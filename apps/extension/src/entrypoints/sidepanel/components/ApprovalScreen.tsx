@@ -1,0 +1,190 @@
+/**
+ * Approval screen (task 4.3): built ENTIRELY from the workflow document via
+ * `renderWorkflow` (summary, one plain-language sentence per step, sites) and
+ * `computeApprovalRequest` (the spelled-out permission ask).
+ *
+ * THE APPROVE CLICK (design.md decision 8 — store-review checklist):
+ * `browser.permissions.request` only works inside a user gesture, so the
+ * handler calls it FIRST, with ZERO awaits, message sends or state reads in
+ * front. Only the resolved answer may start messaging (`approve-version`,
+ * then `schedule-version`). A declined/cancelled request sends
+ * `decline-version` instead and keeps the version unscheduled. All
+ * transitions run through the pure reducer in approval-logic.ts; the
+ * background stores the approval records — this component records nothing
+ * itself.
+ */
+
+import { browser } from '#imports'
+import { useEffect, useState } from 'react'
+import type { WorkflowDocument } from '@bwa/workflow-schema'
+import {
+  buildApprovalView,
+  initialApprovalFlowState,
+  interpretPermissionResult,
+  onApprovalReply,
+  onDeclineReply,
+  onPermissionResolved,
+  onScheduleReply,
+  planPermissionRequest,
+  startApproval,
+  startDecline,
+  type ApprovalFlowState,
+} from '../approval-logic'
+import * as api from '../api'
+
+export interface ApprovalScreenProps {
+  workflowId: string
+  version: number
+  doc: WorkflowDocument
+  /** Back to the status view (after scheduled, or via Back). */
+  onDone: () => void
+}
+
+function phaseMessage(flow: ApprovalFlowState): { text: string; kind: 'info' | 'error' } | null {
+  if (flow.notice !== null) return { text: flow.notice, kind: flow.phase === 'declined-unscheduled' ? 'info' : 'error' }
+  switch (flow.phase) {
+    case 'busy':
+      return { text: 'Asking for access…', kind: 'info' }
+    case 'recording':
+      return { text: 'Recording the approval and scheduling…', kind: 'info' }
+    default:
+      return null
+  }
+}
+
+export function ApprovalScreen({ workflowId, version, doc, onDone }: ApprovalScreenProps) {
+  const [flow, setFlow] = useState<ApprovalFlowState>(initialApprovalFlowState)
+  const view = buildApprovalView(doc)
+  const plan = planPermissionRequest(doc)
+
+  // Happy end: approved + scheduled → back to the list (it now shows the
+  // approved/scheduled chips from the next status poll).
+  useEffect(() => {
+    if (flow.phase === 'scheduled') onDone()
+  }, [flow.phase, onDone])
+
+  const recordApproval = async (): Promise<void> => {
+    const reply = await api.approveVersion(workflowId, version)
+    setFlow((state) => onApprovalReply(state, reply))
+    if (reply === null || !reply.ok || reply.outcome !== 'approved') return
+    const scheduleReply = await api.scheduleVersion(workflowId, version)
+    setFlow((state) => onScheduleReply(state, scheduleReply))
+  }
+
+  const recordDecline = async (): Promise<void> => {
+    const reply = await api.declineVersion(workflowId, version)
+    setFlow((state) => onDeclineReply(state, reply))
+  }
+
+  const onApprove = (): void => {
+    if (flow.phase !== 'pending') return
+    /* ------------------------------------------------------------------
+     * STORE-REVIEW CHECKLIST (design.md decision 8).
+     * Between the click and `browser.permissions.request` below there is
+     * ZERO asynchronous work: no await, no sendMessage, no storage read,
+     * no dynamic import — only the `flow.phase` guard and the PURE
+     * `planPermissionRequest(doc)` computation. The request call itself is
+     * the first async-capable statement of the handler, so it still runs
+     * inside the user gesture.
+     * ------------------------------------------------------------------ */
+    const requestPromise =
+      plan.needsRequest && typeof browser.permissions?.request === 'function'
+        ? browser.permissions.request({
+            origins: plan.origins,
+            permissions: plan.permissions as Parameters<typeof browser.permissions.request>[0]['permissions'],
+          })
+        : // Nothing to request (no sites / no downloads step), or the API is
+          // unavailable (non-extension test env) — skip gracefully: nothing
+          // can be declined, so the flow proceeds to record the approval.
+          Promise.resolve(true)
+    /* ------------------------------------------------------------------
+     * END CHECKLIST — everything after the call above is allowed to await.
+     * ------------------------------------------------------------------ */
+    setFlow((state) => startApproval(state))
+    void requestPromise.then(
+      (granted) => {
+        const outcome = interpretPermissionResult(granted, false)
+        setFlow((state) => onPermissionResolved(state, outcome))
+        if (outcome === 'declined') void recordDecline()
+        else void recordApproval()
+      },
+      (error: unknown) => {
+        // The user cancelled the prompt (or the call failed) → declined.
+        console.warn('[bwa/panel] permissions.request failed', error)
+        setFlow((state) => onPermissionResolved(state, interpretPermissionResult(undefined, true)))
+        void recordDecline()
+      },
+    )
+  }
+
+  const onDecline = (): void => {
+    if (flow.phase !== 'pending') return
+    setFlow((state) => startDecline(state))
+    void recordDecline()
+  }
+
+  const message = phaseMessage(flow)
+  const terminal = flow.phase === 'scheduled' || flow.phase === 'approved-unscheduled' || flow.phase === 'declined-unscheduled' || flow.phase === 'failed'
+
+  return (
+    <section className="approval" aria-label={`Approve ${view.name} version ${version}`}>
+      <button type="button" className="btn btn--link" onClick={onDone} disabled={flow.phase === 'busy' || flow.phase === 'recording'}>
+        ← Back to workflows
+      </button>
+
+      <h1 className="approval-title">
+        Approve “{view.name}” <span className="muted">version {version}</span>
+      </h1>
+      <p className="approval-summary">{view.summary}</p>
+
+      <h2 className="section-title">What it will do</h2>
+      <ol className="steps">
+        {view.steps.map((step, index) => (
+          <li key={index}>{step}</li>
+        ))}
+      </ol>
+
+      <h2 className="section-title">Sites</h2>
+      <ul className="sites">
+        {view.sites.map((site) => (
+          <li key={site}>{site}</li>
+        ))}
+      </ul>
+
+      <h2 className="section-title">Access</h2>
+      <div className="approval-permissions">
+        <p>{view.accessLine}</p>
+        {view.downloadsLine !== null && <p>{view.downloadsLine}</p>}
+        {plan.needsRequest && (
+          <p className="muted">Chrome will ask you to confirm this access when you approve.</p>
+        )}
+      </div>
+
+      {message !== null && (
+        <p className={`notice notice--${message.kind}`} role="status">
+          {message.text}
+        </p>
+      )}
+
+      <div className="actions">
+        <button
+          type="button"
+          className="btn btn--primary"
+          onClick={onApprove}
+          disabled={flow.phase !== 'pending'}
+        >
+          Approve{plan.needsRequest ? ' and grant access' : ''}
+        </button>
+        <button type="button" className="btn" onClick={onDecline} disabled={flow.phase !== 'pending'}>
+          Decline
+        </button>
+        {terminal && (
+          <button type="button" className="btn" onClick={onDone}>
+            Back to workflows
+          </button>
+        )}
+      </div>
+      {terminal && <p className="muted">The version stays unscheduled until it is approved.</p>}
+    </section>
+  )
+}

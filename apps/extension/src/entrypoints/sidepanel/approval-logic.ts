@@ -1,0 +1,201 @@
+/**
+ * Pure approval-flow logic (task 4.3): what the approval screen shows (built
+ * entirely from the workflow document via `renderWorkflow`), what the approve
+ * click must request (`computeApprovalRequest`, design.md decision 8), and
+ * the state machine from "asking" through the permission prompt to
+ * `approve-version` + `schedule-version` — or the declined path, where the
+ * version stays unscheduled.
+ *
+ * The ApprovalScreen component drives this reducer from its click handler;
+ * keeping every transition pure makes the "declined → stays unscheduled"
+ * requirement testable without a browser. No react, no messaging, no
+ * `chrome.*`.
+ */
+
+import { renderWorkflow, type WorkflowDocument } from '@bwa/workflow-schema'
+import { computeApprovalRequest } from '../../lib/approval'
+import type { ApprovalResultReply, OperationResult } from '../../lib/protocol'
+
+/** Surfaced inline whenever the permission request is declined or cancelled. */
+export const DECLINE_NOTICE = 'Access declined — the version stays unscheduled.'
+
+/* ------------------------------------------------------------------ */
+/* Approval screen content (task 4.3)                                  */
+/* ------------------------------------------------------------------ */
+
+export interface ApprovalView {
+  name: string
+  /** From renderWorkflow: name + sites + schedule sentence. */
+  summary: string
+  /** One plain-language sentence per step, in document order. */
+  steps: string[]
+  /** The sites the workflow may visit. */
+  sites: string[]
+  /** "This will request access to a.example, b.example." */
+  accessLine: string
+  /** "It will also ask for permission to manage downloads." — when applicable. */
+  downloadsLine: string | null
+}
+
+/** `*://*.domain/*` → `domain`; anything else passes through unchanged. */
+function stripMatchPattern(pattern: string): string {
+  const match = /^\*:\/\/\*\.(.+?)\/\*$/.exec(pattern)
+  return match === null ? pattern : (match[1] ?? pattern)
+}
+
+export function buildApprovalView(doc: WorkflowDocument): ApprovalView {
+  const rendered = renderWorkflow(doc)
+  const request = computeApprovalRequest(doc)
+  const domains = request.origins.map(stripMatchPattern)
+  return {
+    name: doc.name,
+    summary: rendered.summary,
+    steps: rendered.steps,
+    sites: rendered.sites,
+    accessLine: `This will request access to ${domains.join(', ')}.`,
+    downloadsLine: request.optionalPermissions.includes('downloads')
+      ? 'It will also ask for permission to manage downloads.'
+      : null,
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* The permission request the approve click makes                      */
+/* ------------------------------------------------------------------ */
+
+export interface PermissionRequestPlan {
+  /** False when the version needs nothing (skip the prompt entirely). */
+  needsRequest: boolean
+  origins: string[]
+  permissions: string[]
+}
+
+export function planPermissionRequest(doc: WorkflowDocument): PermissionRequestPlan {
+  const request = computeApprovalRequest(doc)
+  return {
+    needsRequest: request.origins.length > 0 || request.optionalPermissions.length > 0,
+    origins: request.origins,
+    permissions: request.optionalPermissions,
+  }
+}
+
+export type PermissionOutcome = 'granted' | 'declined'
+
+/**
+ * The browser's answer counts as granted ONLY on an explicit resolved `true`
+ * with no error. A resolved `false` (user declined) and a rejection (the
+ * prompt was cancelled or the call failed) both read as declined — the safe
+ * direction, since a wrong "granted" would schedule without access.
+ */
+export function interpretPermissionResult(granted: boolean | undefined, threw: boolean): PermissionOutcome {
+  return !threw && granted === true ? 'granted' : 'declined'
+}
+
+/* ------------------------------------------------------------------ */
+/* The flow state machine (declined → stays unscheduled)               */
+/* ------------------------------------------------------------------ */
+
+export type ApprovalPhase =
+  /** Showing the ask; buttons active. */
+  | 'pending'
+  /** Permission prompt up, or a decline being recorded — buttons disabled. */
+  | 'busy'
+  /** Approval recorded; the schedule request is in flight. */
+  | 'recording'
+  /** Approved AND scheduled — the happy end. */
+  | 'scheduled'
+  /** Approved, but scheduling did not confirm; retry from the list. */
+  | 'approved-unscheduled'
+  /** Declined (permission prompt or button) — never scheduled. */
+  | 'declined-unscheduled'
+  /** The background did not answer or failed — stays unscheduled. */
+  | 'failed'
+
+export interface ApprovalFlowState {
+  phase: ApprovalPhase
+  /** True only once `schedule-version` confirmed the schedule. */
+  scheduled: boolean
+  /** Inline notice for the screen; null while nothing to say. */
+  notice: string | null
+}
+
+export function initialApprovalFlowState(): ApprovalFlowState {
+  return { phase: 'pending', scheduled: false, notice: null }
+}
+
+/** Click on Approve: disable the buttons before the prompt opens. */
+export function startApproval(state: ApprovalFlowState): ApprovalFlowState {
+  return state.phase === 'pending' ? { ...state, phase: 'busy', notice: null } : state
+}
+
+/** Click on Decline: disable the buttons while the decline is recorded. */
+export function startDecline(state: ApprovalFlowState): ApprovalFlowState {
+  return state.phase === 'pending' ? { ...state, phase: 'busy', notice: null } : state
+}
+
+export function onPermissionResolved(state: ApprovalFlowState, outcome: PermissionOutcome): ApprovalFlowState {
+  if (outcome === 'granted') {
+    return { ...state, phase: 'recording', notice: null }
+  }
+  // DECLINED → the version stays unscheduled (delta scenario: "the version
+  // is not scheduled if it is declined"). No approval record, no schedule.
+  return { ...state, phase: 'declined-unscheduled', scheduled: false, notice: DECLINE_NOTICE }
+}
+
+/** Reply to `approve-version`. `null` = the background never answered. */
+export function onApprovalReply(state: ApprovalFlowState, reply: ApprovalResultReply | null): ApprovalFlowState {
+  if (reply === null) {
+    return {
+      ...state,
+      phase: 'failed',
+      scheduled: false,
+      notice: 'The background did not answer the approval — the version stays unscheduled.',
+    }
+  }
+  if (reply.outcome === 'declined') {
+    return { ...state, phase: 'declined-unscheduled', scheduled: false, notice: DECLINE_NOTICE }
+  }
+  if (!reply.ok) {
+    return {
+      ...state,
+      phase: 'failed',
+      scheduled: false,
+      notice: reply.error ?? 'Recording the approval failed — the version stays unscheduled.',
+    }
+  }
+  return { ...state, phase: 'recording', notice: null } // approval stored; scheduling next
+}
+
+/** Reply to `decline-version` (explicit button or declined permission). */
+export function onDeclineReply(state: ApprovalFlowState, reply: ApprovalResultReply | null): ApprovalFlowState {
+  if (reply === null) {
+    return {
+      ...state,
+      phase: 'failed',
+      scheduled: false,
+      notice: 'The background did not answer the decline — the version stays unscheduled.',
+    }
+  }
+  return { ...state, phase: 'declined-unscheduled', scheduled: false, notice: DECLINE_NOTICE }
+}
+
+/** Reply to `schedule-version`. `null` = the background never answered. */
+export function onScheduleReply(state: ApprovalFlowState, reply: OperationResult | null): ApprovalFlowState {
+  if (reply === null) {
+    return {
+      ...state,
+      phase: 'approved-unscheduled',
+      scheduled: false,
+      notice: 'Approved, but scheduling was not confirmed — the version stays unscheduled.',
+    }
+  }
+  if (!reply.ok) {
+    return {
+      ...state,
+      phase: 'approved-unscheduled',
+      scheduled: false,
+      notice: reply.error ?? 'Scheduling failed — the version stays approved but unscheduled.',
+    }
+  }
+  return { ...state, phase: 'scheduled', scheduled: true, notice: null }
+}

@@ -34,8 +34,8 @@
 
 - [x] 4.1 Scaffold the WXT MV3 app with React and the Final Plan 2.6 permission set: `storage`, `alarms`, `sidePanel`, `scripting`, `power`, `offscreen`; optional per-site access and optional `downloads`; `externally_connectable` for the web app origin; `background` only if spike 5 supports it; no `debugger`, `notifications`, `tabs`, `tabGroups`, `webNavigation`
 - [x] 4.2 Implement the on-device stores in `chrome.storage.local`: workflow store (every version, approval record per version, restore of an earlier version, append-only change log), run queue, active run state, succeeded idempotency keys, result outbox
-- [ ] 4.3 Implement the approval screen built from the workflow document (steps, checks, sites) and request site access and `downloads` directly in the approve click; a declined request leaves the version unscheduled
-- [ ] 4.4 Implement the file-import command behind a developer flag: file → validate → approval screen → schedule
+- [x] 4.3 Implement the approval screen built from the workflow document (steps, checks, sites) and request site access and `downloads` directly in the approve click; a declined request leaves the version unscheduled
+- [x] 4.4 Implement the file-import command behind a developer flag: file → validate → approval screen → schedule
 - [x] 4.5 Implement the automation window manager: own unfocused window in the normal profile, acts only in tabs it opened, raised only for the recorded window-state fallback
 - [x] 4.6 Implement the run queue: one active run, arrival order, persisted across restarts and extension updates; waiting runs give up the slot and resume when the device is free
 - [ ] 4.7 Implement the real `PageAdapter` on content scripts injected only into approved origins (all frames, open shadow roots)
@@ -43,7 +43,7 @@
 - [x] 4.9 Implement the per-step watchdog alarm and the pre-run permission check (`permissions.contains`)
 - [ ] 4.10 Implement the offscreen document: file saver for captured bytes, and the optional runner host behind a build flag with `chrome.*` calls bridged to the service worker
 - [x] 4.11 Implement the kill switch: stop the active run as `stopped-by-user`, hold queued and waiting runs, release on user action
-- [ ] 4.12 Implement the side panel status view (last run per workflow, current run, pending questions, held and queued runs) and the toolbar badge states (idle, running, needs sign-in, needs attention)
+- [x] 4.12 Implement the side panel status view (last run per workflow, current run, pending questions, held and queued runs) and the toolbar badge states (idle, running, needs sign-in, needs attention)
 
 ## 5. Scheduler
 
