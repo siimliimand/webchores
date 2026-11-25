@@ -1,0 +1,124 @@
+import { describe, expect, test } from 'vitest'
+import type { WorkflowDocument } from '@bwa/workflow-schema'
+import { computeApprovalRequest } from './approval'
+import { applyBadge, deriveBadge, type BadgeApplier } from './badge'
+import type { RunState } from '@bwa/interpreter'
+
+function docWith(stepTypes: string[], domains: string[]): WorkflowDocument {
+  return {
+    id: 'wf-test',
+    schema: '1.0',
+    version: 1,
+    name: 'Test workflow',
+    kind: 'fetch',
+    permissions: { domains, writes: false },
+    steps: stepTypes.map((type, index) => ({
+      id: `s${index + 1}`,
+      type,
+      ...(type === 'navigate' ? { url: 'https://x.example/list' } : {}),
+      ...(type === 'click' ? { effect: 'read' as const, target: { locators: ['role=button[name=Go]'] } } : {}),
+    })),
+  } as unknown as WorkflowDocument
+}
+
+describe('computeApprovalRequest', () => {
+  test('one match pattern per domain, no optional permissions for plain steps', () => {
+    const request = computeApprovalRequest(
+      docWith(['navigate', 'click'], ['portal.supplier.example', 'cdn.portal.supplier.example']),
+    )
+    expect(request.origins).toEqual(['*://*.portal.supplier.example/*', '*://*.cdn.portal.supplier.example/*'])
+    expect(request.optionalPermissions).toEqual([])
+  })
+
+  test('deduplicates domains and requests downloads for download and save_page steps', () => {
+    expect(computeApprovalRequest(docWith(['navigate'], ['a.example', 'a.example'])).origins).toEqual([
+      '*://*.a.example/*',
+    ])
+    expect(computeApprovalRequest(docWith(['download'], ['a.example'])).optionalPermissions).toEqual(['downloads'])
+    expect(computeApprovalRequest(docWith(['save_page'], ['a.example'])).optionalPermissions).toEqual(['downloads'])
+  })
+})
+
+function run(status: RunState['status']): RunState {
+  return {
+    runId: `run-${status}`,
+    workflowId: 'wf-test',
+    occurrence: null,
+    trigger: 'on-demand',
+    status,
+    stepIndex: 0,
+    vars: {},
+    resolvedInputs: {},
+    restartCount: 0,
+    startedAtDueRef: '2026-01-01T00:00:00.000Z',
+    log: [],
+  } as unknown as RunState
+}
+
+describe('deriveBadge', () => {
+  test('idle when nothing happens', () => {
+    expect(deriveBadge({ held: false, activeRun: null, waitingRuns: [] })).toEqual({
+      kind: 'idle',
+      state: { text: null, color: null, title: null },
+    })
+  })
+
+  test('running while a run is active', () => {
+    const badge = deriveBadge({ held: false, activeRun: run('running'), waitingRuns: [] })
+    expect(badge.kind).toBe('running')
+    expect(badge.state.color).toBe('#1a73e8')
+  })
+
+  test('needs-signin for a sign-in wait, even while another run is active', () => {
+    const badge = deriveBadge({
+      held: false,
+      activeRun: run('running'),
+      waitingRuns: [run('sign-in-requested')],
+    })
+    expect(badge.kind).toBe('needs-signin')
+    expect(badge.state.text).toBe('!')
+  })
+
+  test('needs-attention outranks sign-in and running', () => {
+    expect(
+      deriveBadge({
+        held: true,
+        activeRun: run('running'),
+        waitingRuns: [run('sign-in-requested'), run('ask-human')],
+      }).kind,
+    ).toBe('needs-attention')
+    expect(
+      deriveBadge({ held: false, activeRun: run('running'), waitingRuns: [run('ask-human')] }).state.title,
+    ).toBe('A run needs your answer')
+    expect(deriveBadge({ held: true, activeRun: null, waitingRuns: [] }).state.title).toBe('Runs are on hold')
+  })
+})
+
+describe('applyBadge', () => {
+  test('applies text, color and title, clearing the badge when idle', async () => {
+    const calls: Record<string, unknown> = {}
+    const action = {
+      setBadgeText: async (d: { text: string }) => {
+        calls.text = d.text
+      },
+      setBadgeBackgroundColor: async (d: { color: string }) => {
+        calls.color = d.color
+      },
+      setTitle: async (d: { title: string }) => {
+        calls.title = d.title
+      },
+    } satisfies BadgeApplier
+
+    await applyBadge(action, { text: '!', color: '#f9ab00', title: 'A site needs you to sign in' })
+    expect(calls).toEqual({
+      text: '!',
+      color: '#f9ab00',
+      title: 'A site needs you to sign in',
+    })
+
+    await applyBadge(action, { text: null, color: null, title: null })
+    expect(calls.text).toBe('')
+    expect(calls.color).toBe('#f9ab00') // stale color is harmless with empty text
+    expect(calls.title).toBe('Browser Workflow Automation')
+  })
+})
