@@ -1,0 +1,502 @@
+/**
+ * On-device stores over chrome.storage.local (task 4.2, design.md decision 4).
+ *
+ * All persistence goes through the injected `StorageDriver` (storage.ts) —
+ * never `chrome.*` directly. Unit tests run the whole module against
+ * `MemoryDriver` in plain Node; the service worker runs it against
+ * `chromeStorageDriver` (set once at startup; it is the default).
+ *
+ * ATOMICITY ASSUMPTION (single-writer service worker): every mutation of an
+ * on-device store happens in the MV3 service worker — the side panel only
+ * sends protocol messages, content scripts only reply. Inside one worker JS
+ * is single-threaded; the per-key promise-chain mutex (`withStoreLock`)
+ * additionally serialises read-modify-write pairs so two mutations of the
+ * same store can never interleave between read and write. chrome.storage has
+ * no transactions; we do not claim cross-context atomicity because there is
+ * no second writer.
+ *
+ * JSON CAVEAT: chrome.storage serialises values to JSON, so the numeric keys
+ * of `versions` / `approvals` come back as strings. Every access here uses
+ * `record[version]` (numeric access coerces to the string key), and helpers
+ * returning the record keep that shape — never iterate the keys without
+ * `Number(key)`. The MemoryDriver enforces the same behaviour in tests.
+ */
+
+import type { RunState } from '@bwa/interpreter'
+import type { WorkflowDocument } from '@bwa/workflow-schema'
+import { getStorageDriver } from './storage'
+import { StoreError } from './errors'
+
+/** Storage keys in chrome.storage.local. Exported so hosts/tests share them. */
+export const STORAGE_KEYS = {
+  workflows: 'workflows',
+  runQueue: 'runQueue',
+  activeRun: 'activeRun',
+  waitingRuns: 'waitingRuns',
+  runHistory: 'runHistory',
+  succeededKeys: 'succeededKeys',
+  resultOutbox: 'resultOutbox',
+  killSwitch: 'killSwitch',
+  devFlags: 'devFlags',
+} as const
+
+/* ------------------------------------------------------------------ */
+/* Shapes                                                              */
+/* ------------------------------------------------------------------ */
+
+/** Recorded when the user approves a version (design.md decision 8). */
+export interface ApprovalRecord {
+  approvedAt: string
+  requestedOrigins: string[]
+  requestedOptionalPermissions: string[]
+}
+
+export type ChangeLogKind =
+  | 'imported'
+  | 'approved'
+  | 'declined'
+  | 'scheduled'
+  | 'unscheduled'
+  | 'restored'
+
+/** Append-only; existing entries are never mutated. */
+export interface ChangeLogEntry {
+  at: string
+  kind: ChangeLogKind
+  version?: number
+  detail?: string
+}
+
+/** One validated workflow version. `doc.version` is the record key. */
+export interface WorkflowVersionEntry {
+  doc: WorkflowDocument
+  importedAt: string
+}
+
+export interface WorkflowRecord {
+  id: string
+  name: string
+  /** Numeric doc versions; JSON storage serialises keys to strings (see above). */
+  versions: Record<number, WorkflowVersionEntry>
+  /** Approval record PER VERSION; an unapproved version must not be activated. */
+  approvals: Record<number, ApprovalRecord>
+  /** The version runs execute; undefined until first approval. */
+  activeVersion?: number
+  changeLog: ChangeLogEntry[]
+}
+
+/** workflowId → record. */
+export type WorkflowStore = Record<string, WorkflowRecord>
+
+/** One queued run. Arrival order = array order (FIFO). */
+export interface QueueEntry {
+  runId: string
+  workflowId: string
+  version: number
+  occurrence: { id: string; dueTimeIso: string } | null
+  trigger: 'scheduled' | 'on-demand'
+  resolvedInputs: Record<string, string>
+  enqueuedAt: string
+}
+
+/**
+ * History entry, appended on every TERMINAL *and* WAITING transition — the
+ * side panel's "last run per workflow" reads this.
+ */
+export interface RunRecord {
+  runId: string
+  workflowId: string
+  occurrenceId?: string
+  state: RunState
+  recordedAt: string
+}
+
+export const RUN_HISTORY_LIMIT = 100
+
+/**
+ * Undelivered run results; delivery to the backend is task 8.x — only the
+ * store exists now. `attempts` counts failed delivery tries.
+ */
+export interface OutboxEntry {
+  id: string
+  runId: string
+  workflowId: string
+  occurrenceId?: string
+  summary: {
+    status: RunState['status']
+    endedAt?: string
+    failure?: { code: string; stepId?: string; message: string }
+  }
+  attempts: number
+  queuedAt: string
+}
+
+/** Kill switch: `{ engagedAt }` while engaged, null otherwise. */
+export interface KillSwitchState {
+  engagedAt: string
+}
+
+/** Developer flags; the UI shows gated controls only when set. */
+export interface DevFlags {
+  importWorkflowFile?: boolean
+}
+
+/* ------------------------------------------------------------------ */
+/* Mutex                                                               */
+/* ------------------------------------------------------------------ */
+
+const locks = new Map<string, Promise<unknown>>()
+
+/**
+ * Serialise mutations of one storage key: each closure runs only after the
+ * previous one settled (resolved OR rejected). The stored tail swallows
+ * rejections so the chain never stalls or raises unhandled rejections.
+ */
+function withStoreLock<T>(key: string, mutate: () => Promise<T>): Promise<T> {
+  const previous = locks.get(key) ?? Promise.resolve()
+  const next = previous.then(mutate, mutate)
+  locks.set(
+    key,
+    next.catch(() => undefined),
+  )
+  return next
+}
+
+function nowIso(): string {
+  return new Date().toISOString()
+}
+
+/* ------------------------------------------------------------------ */
+/* Workflow store                                                      */
+/* ------------------------------------------------------------------ */
+
+export async function loadWorkflows(): Promise<WorkflowStore> {
+  return (await getStorageDriver().get<WorkflowStore>(STORAGE_KEYS.workflows)) ?? {}
+}
+
+export async function loadWorkflowRecord(id: string): Promise<WorkflowRecord | undefined> {
+  const workflows = await loadWorkflows()
+  return workflows[id]
+}
+
+async function saveWorkflowRecord(record: WorkflowRecord): Promise<void> {
+  const driver = getStorageDriver()
+  const workflows = await loadWorkflows()
+  workflows[record.id] = record
+  await driver.set(STORAGE_KEYS.workflows, workflows)
+}
+
+/**
+ * Import (or re-import) a VALIDATED document: upserts `versions[doc.version]`,
+ * sets id/name from the doc, appends an `imported` entry. Validation is the
+ * caller's job (background, task 4.4) — this store trusts its input.
+ */
+export async function importWorkflow(doc: WorkflowDocument): Promise<WorkflowRecord> {
+  return withStoreLock(STORAGE_KEYS.workflows, async () => {
+    const workflows = await loadWorkflows()
+    const existing = workflows[doc.id]
+    const record: WorkflowRecord = existing ?? {
+      id: doc.id,
+      name: doc.name,
+      versions: {},
+      approvals: {},
+      changeLog: [],
+    }
+    record.name = doc.name
+    record.versions[doc.version] = { doc, importedAt: nowIso() }
+    record.changeLog.push({ at: nowIso(), kind: 'imported', version: doc.version })
+    workflows[doc.id] = record
+    await getStorageDriver().set(STORAGE_KEYS.workflows, workflows)
+    return record
+  })
+}
+
+/** Record the approval of a version and append an `approved` entry. */
+export async function recordApproval(
+  id: string,
+  version: number,
+  approval: Omit<ApprovalRecord, 'approvedAt'>,
+): Promise<WorkflowRecord> {
+  return withStoreLock(STORAGE_KEYS.workflows, async () => {
+    const record = await requireRecord(id)
+    requireVersion(record, version)
+    record.approvals[version] = { ...approval, approvedAt: nowIso() }
+    record.changeLog.push({
+      at: nowIso(),
+      kind: 'approved',
+      version,
+      detail: `${approval.requestedOrigins.length} origin(s), ${approval.requestedOptionalPermissions.length} optional permission(s)`,
+    })
+    await saveWorkflowRecord(record)
+    return record
+  })
+}
+
+/** Append a `declined` entry (declines change no other state). */
+export async function recordDecline(id: string, version: number, detail?: string): Promise<void> {
+  await withStoreLock(STORAGE_KEYS.workflows, async () => {
+    const record = await requireRecord(id)
+    record.changeLog.push({ at: nowIso(), kind: 'declined', version, detail })
+    await saveWorkflowRecord(record)
+  })
+}
+
+/**
+ * Append the schedule bookkeeping entry. NOTE: the schedule itself (alarms)
+ * is owned by the scheduling host (task group 6); this only keeps the
+ * workflow's change log complete.
+ */
+export async function recordScheduleChange(
+  id: string,
+  version: number,
+  scheduled: boolean,
+  detail?: string,
+): Promise<void> {
+  await withStoreLock(STORAGE_KEYS.workflows, async () => {
+    const record = await requireRecord(id)
+    record.changeLog.push({ at: nowIso(), kind: scheduled ? 'scheduled' : 'unscheduled', version, detail })
+    await saveWorkflowRecord(record)
+  })
+}
+
+/** Point `activeVersion` at an existing (approved or not — caller enforces flow) version. */
+export async function setActiveVersion(id: string, version: number): Promise<void> {
+  await withStoreLock(STORAGE_KEYS.workflows, async () => {
+    const record = await requireRecord(id)
+    requireVersion(record, version)
+    record.activeVersion = version
+    await saveWorkflowRecord(record)
+  })
+}
+
+/**
+ * Restore an earlier version as the active one and append a `restored`
+ * entry. Refused with `restore-without-approval` when the version has NO
+ * approval record: restores arrive unapproved (e.g. from backups) and must
+ * go through the approval flow again (baseline: on-device approval).
+ */
+export async function restoreVersion(id: string, version: number): Promise<WorkflowRecord> {
+  return withStoreLock(STORAGE_KEYS.workflows, async () => {
+    const record = await requireRecord(id)
+    requireVersion(record, version)
+    if (record.approvals[version] === undefined) {
+      throw new StoreError(
+        'restore-without-approval',
+        `Workflow ${id} version ${version} has no approval record; it must be approved again before it can be restored.`,
+      )
+    }
+    record.activeVersion = version
+    record.changeLog.push({ at: nowIso(), kind: 'restored', version })
+    await saveWorkflowRecord(record)
+    return record
+  })
+}
+
+/** Append one entry to a workflow's change log. Append-only by contract. */
+export async function appendChangeLog(id: string, entry: ChangeLogEntry): Promise<void> {
+  await withStoreLock(STORAGE_KEYS.workflows, async () => {
+    const record = await requireRecord(id)
+    record.changeLog.push(entry)
+    await saveWorkflowRecord(record)
+  })
+}
+
+async function requireRecord(id: string): Promise<WorkflowRecord> {
+  const record = await loadWorkflowRecord(id)
+  if (record === undefined) throw new StoreError('workflow-not-found', `No workflow record for ${id}.`)
+  return record
+}
+
+function requireVersion(record: WorkflowRecord, version: number): void {
+  if (record.versions[version] === undefined) {
+    throw new StoreError('version-not-found', `Workflow ${record.id} has no version ${version}.`)
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Run queue                                                           */
+/* ------------------------------------------------------------------ */
+
+export async function loadRunQueue(): Promise<QueueEntry[]> {
+  return (await getStorageDriver().get<{ pending: QueueEntry[] }>(STORAGE_KEYS.runQueue))?.pending ?? []
+}
+
+export async function peekRunQueue(): Promise<QueueEntry | undefined> {
+  const queue = await loadRunQueue()
+  return queue[0]
+}
+
+/** Append one run; arrival order is array order. */
+export async function enqueueRun(entry: QueueEntry): Promise<void> {
+  await withStoreLock(STORAGE_KEYS.runQueue, async () => {
+    const pending = await loadRunQueue()
+    pending.push(entry)
+    await getStorageDriver().set(STORAGE_KEYS.runQueue, { pending })
+  })
+}
+
+/** Remove and return the first entry with this runId (preserves order). */
+export async function dequeueRun(runId: string): Promise<QueueEntry | undefined> {
+  return withStoreLock(STORAGE_KEYS.runQueue, async () => {
+    const pending = await loadRunQueue()
+    const index = pending.findIndex((entry) => entry.runId === runId)
+    if (index === -1) return undefined
+    const [entry] = pending.splice(index, 1)
+    await getStorageDriver().set(STORAGE_KEYS.runQueue, { pending })
+    return entry
+  })
+}
+
+/* ------------------------------------------------------------------ */
+/* Active run                                                          */
+/* ------------------------------------------------------------------ */
+
+export async function loadActiveRun(): Promise<RunState | null> {
+  return (await getStorageDriver().get<RunState | null>(STORAGE_KEYS.activeRun)) ?? null
+}
+
+/** Set (or clear with null) the single active run; persisted per step boundary. */
+export async function setActiveRun(state: RunState | null): Promise<void> {
+  await getStorageDriver().set(STORAGE_KEYS.activeRun, state)
+}
+
+/* ------------------------------------------------------------------ */
+/* Waiting runs                                                        */
+/* ------------------------------------------------------------------ */
+
+/** Runs that gave up the device slot (sign-in-requested, ask-human). */
+export async function loadWaitingRuns(): Promise<RunState[]> {
+  return (await getStorageDriver().get<RunState[]>(STORAGE_KEYS.waitingRuns)) ?? []
+}
+
+export async function addWaitingRun(state: RunState): Promise<void> {
+  await withStoreLock(STORAGE_KEYS.waitingRuns, async () => {
+    const runs = await loadWaitingRuns()
+    const existing = runs.findIndex((run) => run.runId === state.runId)
+    if (existing === -1) runs.push(state)
+    else runs[existing] = state
+    await getStorageDriver().set(STORAGE_KEYS.waitingRuns, runs)
+  })
+}
+
+/** Remove and return the waiting run with this id (when it resumes). */
+export async function removeWaitingRun(runId: string): Promise<RunState | undefined> {
+  return withStoreLock(STORAGE_KEYS.waitingRuns, async () => {
+    const runs = await loadWaitingRuns()
+    const index = runs.findIndex((run) => run.runId === runId)
+    if (index === -1) return undefined
+    const [run] = runs.splice(index, 1)
+    await getStorageDriver().set(STORAGE_KEYS.waitingRuns, runs)
+    return run
+  })
+}
+
+/* ------------------------------------------------------------------ */
+/* Run history (capped)                                                */
+/* ------------------------------------------------------------------ */
+
+/** Most recent last. */
+export async function loadRunHistory(): Promise<RunRecord[]> {
+  return (await getStorageDriver().get<RunRecord[]>(STORAGE_KEYS.runHistory)) ?? []
+}
+
+/** Append and cap at the most recent RUN_HISTORY_LIMIT entries. */
+export async function appendRunRecord(record: RunRecord): Promise<void> {
+  await withStoreLock(STORAGE_KEYS.runHistory, async () => {
+    const history = await loadRunHistory()
+    history.push(record)
+    const capped = history.slice(-RUN_HISTORY_LIMIT)
+    await getStorageDriver().set(STORAGE_KEYS.runHistory, capped)
+  })
+}
+
+/* ------------------------------------------------------------------ */
+/* Succeeded idempotency keys                                          */
+/* ------------------------------------------------------------------ */
+
+export async function loadSucceededKeys(): Promise<string[]> {
+  return (await getStorageDriver().get<string[]>(STORAGE_KEYS.succeededKeys)) ?? []
+}
+
+/** Append an idempotency key (deduplicated; no growth guard needed yet). */
+export async function addSucceededKey(key: string): Promise<void> {
+  await withStoreLock(STORAGE_KEYS.succeededKeys, async () => {
+    const keys = await loadSucceededKeys()
+    if (!keys.includes(key)) keys.push(key)
+    await getStorageDriver().set(STORAGE_KEYS.succeededKeys, keys)
+  })
+}
+
+/* ------------------------------------------------------------------ */
+/* Result outbox                                                       */
+/* ------------------------------------------------------------------ */
+
+export async function loadResultOutbox(): Promise<OutboxEntry[]> {
+  return (await getStorageDriver().get<OutboxEntry[]>(STORAGE_KEYS.resultOutbox)) ?? []
+}
+
+export async function enqueueOutboxEntry(entry: OutboxEntry): Promise<void> {
+  await withStoreLock(STORAGE_KEYS.resultOutbox, async () => {
+    const outbox = await loadResultOutbox()
+    outbox.push(entry)
+    await getStorageDriver().set(STORAGE_KEYS.resultOutbox, outbox)
+  })
+}
+
+/** Count one failed delivery attempt; returns the updated entry. */
+export async function recordOutboxAttempt(id: string): Promise<OutboxEntry | undefined> {
+  return withStoreLock(STORAGE_KEYS.resultOutbox, async () => {
+    const outbox = await loadResultOutbox()
+    const entry = outbox.find((candidate) => candidate.id === id)
+    if (entry === undefined) return undefined
+    entry.attempts += 1
+    await getStorageDriver().set(STORAGE_KEYS.resultOutbox, outbox)
+    return entry
+  })
+}
+
+/** Remove after successful delivery; returns the removed entry. */
+export async function removeOutboxEntry(id: string): Promise<OutboxEntry | undefined> {
+  return withStoreLock(STORAGE_KEYS.resultOutbox, async () => {
+    const outbox = await loadResultOutbox()
+    const index = outbox.findIndex((candidate) => candidate.id === id)
+    if (index === -1) return undefined
+    const [entry] = outbox.splice(index, 1)
+    await getStorageDriver().set(STORAGE_KEYS.resultOutbox, outbox)
+    return entry
+  })
+}
+
+/* ------------------------------------------------------------------ */
+/* Kill switch                                                         */
+/* ------------------------------------------------------------------ */
+
+export async function loadKillSwitch(): Promise<KillSwitchState | null> {
+  return (await getStorageDriver().get<KillSwitchState | null>(STORAGE_KEYS.killSwitch)) ?? null
+}
+
+export async function engageKillSwitch(): Promise<void> {
+  await getStorageDriver().set(STORAGE_KEYS.killSwitch, { engagedAt: nowIso() } satisfies KillSwitchState)
+}
+
+export async function clearKillSwitch(): Promise<void> {
+  await getStorageDriver().remove(STORAGE_KEYS.killSwitch)
+}
+
+/* ------------------------------------------------------------------ */
+/* Dev flags                                                           */
+/* ------------------------------------------------------------------ */
+
+export async function loadDevFlags(): Promise<DevFlags> {
+  return (await getStorageDriver().get<DevFlags>(STORAGE_KEYS.devFlags)) ?? {}
+}
+
+/** Shallow-merge a patch into the stored flags; returns the result. */
+export async function updateDevFlags(patch: DevFlags): Promise<DevFlags> {
+  return withStoreLock(STORAGE_KEYS.devFlags, async () => {
+    const flags = await loadDevFlags()
+    const next = { ...flags, ...patch }
+    await getStorageDriver().set(STORAGE_KEYS.devFlags, next)
+    return next
+  })
+}

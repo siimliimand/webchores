@@ -4,9 +4,27 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "typecheck": "tsc --noEmit"
+    "dev": "wxt",
+    "build": "wxt build",
+    "typecheck": "wxt prepare && tsc --noEmit",
+    "test": "vitest run",
+    "test:manifest": "vitest run --config vitest.manifest.config.ts",
+    "postinstall": "wxt prepare"
+  },
+  "dependencies": {
+    "@bwa/interpreter": "workspace:*",
+    "@bwa/workflow-schema": "workspace:*",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
   },
   "devDependencies": {
-    "typescript": "^5.9.3"
+    "@types/node": "^22.18.0",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@wxt-dev/module-react": "^1.2.2",
+    "typescript": "^5.9.3",
+    "vite": "^8.3.8",
+    "vitest": "^5.1.2",
+    "wxt": "0.21.5"
   }
 }

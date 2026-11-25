@@ -35,6 +35,12 @@ jobs:
       - name: Unit tests
         run: pnpm test
 
+      - name: Build extension (WXT, chrome-mv3)
+        run: pnpm --filter @bwa/extension build
+
+      - name: Extension manifest guard
+        run: pnpm --filter @bwa/extension test:manifest
+
   e2e:
     runs-on: ubuntu-latest
     steps:

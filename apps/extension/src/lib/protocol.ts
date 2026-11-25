@@ -1,0 +1,297 @@
+/**
+ * The runtime message protocol (task 4.1).
+ *
+ * Pure types plus `isMessage` guards — NO runtime dependencies, importable
+ * from every context (service worker, side panel, content script) and from
+ * pure-Node unit tests. Wire formats here are the contract for task groups
+ * 5–8: the runner host implements the background handlers, the side panel
+ * sends panel requests, the chrome PageAdapter (4.7) speaks the content
+ * command set.
+ *
+ * Envelope: every message is the JSON object itself, discriminated by its
+ * `type` field. Replies ride the request's `sendResponse` promise channel;
+ * the reply unions exist so both ends can type their `sendMessage` result.
+ * Guards only check the discriminator — payload validation happens in the
+ * handler (workflow docs additionally through `validateWorkflow`).
+ */
+
+import type { WaitCheck, PlainEvent, ReadResult, RunState, WaitOutcome, Locator } from '@bwa/interpreter'
+import type { Target, WorkflowDocument } from '@bwa/workflow-schema'
+import type { QueueEntry, RunRecord } from './stores'
+
+/* ------------------------------------------------------------------ */
+/* Panel → Background                                                  */
+/* ------------------------------------------------------------------ */
+
+/** Everything the side panel can ask the service worker to do. */
+export type PanelToBackground =
+  | { type: 'ping' }
+  | { type: 'list-workflows' }
+  | { type: 'approve-version'; workflowId: string; version: number }
+  | { type: 'decline-version'; workflowId: string; version: number }
+  /** `doc` arrives untrusted; the background validates it (task 4.4). */
+  | { type: 'import-workflow'; doc: WorkflowDocument }
+  | { type: 'schedule-version'; workflowId: string; version: number }
+  | { type: 'unschedule-version'; workflowId: string; version: number }
+  | { type: 'engage-kill-switch' }
+  | { type: 'release-kill-switch' }
+  | { type: 'run-on-demand'; workflowId: string }
+  /** Returns everything the side panel renders (see `StatusSnapshot`). */
+  | { type: 'get-status' }
+
+/* ------------------------------------------------------------------ */
+/* Background → Panel replies (typed per request)                      */
+/* ------------------------------------------------------------------ */
+
+/** Acknowledgement shape shared by the simple toggle-style requests. */
+export interface OperationResult {
+  type: 'operation-result'
+  /** The `type` of the request this reply answers. */
+  request: PanelToBackground['type']
+  ok: boolean
+  error?: string
+}
+
+/** Approval / decline outcome (design.md decision 8: permissions requested in the click). */
+export interface ApprovalResultReply {
+  type: 'approval-result'
+  workflowId: string
+  version: number
+  outcome: 'approved' | 'declined'
+  ok: boolean
+  error?: string
+}
+
+/** Result of an `import-workflow` request (validation runs before storing). */
+export interface ImportResultReply {
+  type: 'import-result'
+  ok: boolean
+  workflowId?: string
+  version?: number
+  errors?: string[]
+}
+
+/** `run-on-demand` acknowledgement; the run itself then appears in the queue. */
+export interface RunAcceptedReply {
+  type: 'run-accepted'
+  ok: boolean
+  runId?: string
+  error?: string
+}
+
+/** One workflow with its versions, approval state and schedule flags. */
+export interface WorkflowStatusEntry {
+  id: string
+  name: string
+  activeVersion: number | null
+  versions: Array<{
+    version: number
+    importedAt: string
+    approved: boolean
+    approvedAt?: string
+    /** Origins + optional permissions the approval requested (decision 8). */
+    requestedOrigins: string[]
+    requestedOptionalPermissions: string[]
+    scheduled: boolean
+    active: boolean
+  }>
+}
+
+/** Toolbar badge as the side panel should render it. */
+export interface BadgeState {
+  text: string | null
+  color: string | null
+  title: string | null
+}
+
+/**
+ * Everything the side panel renders in one reply (`get-status`):
+ * workflows with versions + approval state + scheduled flag, the active run,
+ * waiting runs, queued runs, the kill-switch hold flag, the last run per
+ * workflow and the badge state.
+ */
+export interface StatusSnapshot {
+  workflows: WorkflowStatusEntry[]
+  activeRun: RunState | null
+  waitingRuns: RunState[]
+  queuedRuns: QueueEntry[]
+  /** True while the kill switch is engaged (device on hold). */
+  held: boolean
+  /** Workflow id → most recent recorded run (from run history). */
+  lastRunPerWorkflow: Record<string, RunRecord>
+  badge: BadgeState
+}
+
+export interface StatusReply {
+  type: 'status'
+  snapshot: StatusSnapshot
+}
+
+/** Stub reply used until a handler is implemented (task groups 5–8). */
+export interface NotImplementedReply {
+  type: 'not-implemented'
+  /** The request `type` that had no handler. */
+  request: string
+}
+
+export interface PingReply {
+  type: 'pong'
+  at: string
+}
+
+/** Reply map: request `type` → the reply the handler must produce. */
+export interface BackgroundToPanelMap {
+  ping: PingReply
+  'list-workflows': { type: 'workflow-list'; workflows: WorkflowStatusEntry[] }
+  'approve-version': ApprovalResultReply
+  'decline-version': ApprovalResultReply
+  'import-workflow': ImportResultReply
+  'schedule-version': OperationResult
+  'unschedule-version': OperationResult
+  'engage-kill-switch': OperationResult
+  'release-kill-switch': OperationResult
+  'run-on-demand': RunAcceptedReply
+  'get-status': StatusReply
+}
+
+export type BackgroundToPanel = BackgroundToPanelMap[keyof BackgroundToPanelMap] | NotImplementedReply
+
+/* ------------------------------------------------------------------ */
+/* Background ↔ Content script (the adapter command set, task 4.7)     */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Commands the background's PageAdapter sends into the run's page. Shapes
+ * mirror `packages/interpreter/src/adapter.ts`: plain DOM events only, no
+ * trusted-input channel anywhere (design.md decision 2). `runId` / `stepId`
+ * ride along so the page side can correlate with the run log.
+ */
+export type BackgroundToContent =
+  /** Try the target's locators in declared order; report which matched first. */
+  | { type: 'resolve-locator'; runId: string; stepId: string; locators: Locator[] }
+  /** Dispatch one plain DOM event onto the matched element. */
+  | { type: 'dispatch-event'; runId: string; stepId: string; locator: import('@bwa/interpreter').Locator; event: PlainEvent }
+  /** Observer-based wait inside the page until every check holds or the deadline passes. */
+  | { type: 'wait-for'; runId: string; stepId: string; check: WaitCheck; deadlineIso: string }
+  /** Resolve + read the target (ranked-locator info, nearby text, field value). */
+  | { type: 'read-page'; runId: string; stepId: string; target: Target }
+  /** Captcha probe (task 3.10): true pauses the run for the user. */
+  | { type: 'is-captcha-present'; runId: string; stepId: string }
+  /** Page readiness probe used before/at run start and after restarts. */
+  | { type: 'page-ready'; runId: string; stepId: string }
+
+/** Reply map for the adapter commands (rides the request's sendResponse). */
+export interface ContentToBackgroundMap {
+  'resolve-locator': {
+    type: 'resolve-locator-result'
+    matched: boolean
+    locatorIndex: number | null
+    matchedLocator: string | null
+  }
+  'dispatch-event': { type: 'dispatch-event-result'; ok: boolean; error?: string }
+  'wait-for': { type: 'wait-for-result'; result: WaitOutcome }
+  'read-page': { type: 'read-page-result'; result: ReadResult }
+  'is-captcha-present': { type: 'captcha-present-result'; present: boolean }
+  'page-ready': { type: 'page-ready-result'; ready: boolean; url: string }
+}
+
+export type ContentToBackground = ContentToBackgroundMap[keyof ContentToBackgroundMap]
+
+/** Spontaneous report from a content script (errors, observer failures). Never page content. */
+export interface ContentErrorReport {
+  type: 'content-error'
+  runId?: string
+  stepId?: string
+  message: string
+}
+
+/* ------------------------------------------------------------------ */
+/* External (web app via onMessageExternal, design.md decision 10)     */
+/* ------------------------------------------------------------------ */
+
+/** Messages the paired web app may send through `externally_connectable`. */
+export type ExternalToBackground = | { type: 'bring-window-forward'; site: string }
+
+export interface BringWindowForwardReply {
+  type: 'bring-window-forward-result'
+  ok: boolean
+  error?: string
+}
+
+export type BackgroundToExternal = BringWindowForwardReply | NotImplementedReply
+
+/* ------------------------------------------------------------------ */
+/* Guards                                                              */
+/* ------------------------------------------------------------------ */
+
+const PANEL_MESSAGE_TYPES = [
+  'ping',
+  'list-workflows',
+  'approve-version',
+  'decline-version',
+  'import-workflow',
+  'schedule-version',
+  'unschedule-version',
+  'engage-kill-switch',
+  'release-kill-switch',
+  'run-on-demand',
+  'get-status',
+] as const
+
+const BACKGROUND_TO_CONTENT_TYPES = [
+  'resolve-locator',
+  'dispatch-event',
+  'wait-for',
+  'read-page',
+  'is-captcha-present',
+  'page-ready',
+] as const
+
+const CONTENT_TO_BACKGROUND_TYPES = [
+  'resolve-locator-result',
+  'dispatch-event-result',
+  'wait-for-result',
+  'read-page-result',
+  'captcha-present-result',
+  'page-ready-result',
+  'content-error',
+] as const
+
+const EXTERNAL_MESSAGE_TYPES = ['bring-window-forward'] as const
+
+const BACKGROUND_TO_PANEL_TYPES = [
+  'pong',
+  'workflow-list',
+  'approval-result',
+  'import-result',
+  'operation-result',
+  'run-accepted',
+  'status',
+  'not-implemented',
+] as const
+
+function hasKnownType(value: unknown, types: readonly string[]): boolean {
+  if (typeof value !== 'object' || value === null) return false
+  const type = (value as { type?: unknown }).type
+  return typeof type === 'string' && (types as readonly string[]).includes(type)
+}
+
+export function isPanelToBackground(value: unknown): value is PanelToBackground {
+  return hasKnownType(value, PANEL_MESSAGE_TYPES)
+}
+
+export function isBackgroundToPanel(value: unknown): value is BackgroundToPanel {
+  return hasKnownType(value, BACKGROUND_TO_PANEL_TYPES)
+}
+
+export function isBackgroundToContent(value: unknown): value is BackgroundToContent {
+  return hasKnownType(value, BACKGROUND_TO_CONTENT_TYPES)
+}
+
+export function isContentToBackground(value: unknown): value is ContentToBackground {
+  return hasKnownType(value, CONTENT_TO_BACKGROUND_TYPES)
+}
+
+export function isExternalToBackground(value: unknown): value is ExternalToBackground {
+  return hasKnownType(value, EXTERNAL_MESSAGE_TYPES)
+}

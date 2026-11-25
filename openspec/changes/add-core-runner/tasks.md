@@ -32,8 +32,8 @@
 
 ## 4. Extension runner host
 
-- [ ] 4.1 Scaffold the WXT MV3 app with React and the Final Plan 2.6 permission set: `storage`, `alarms`, `sidePanel`, `scripting`, `power`, `offscreen`; optional per-site access and optional `downloads`; `externally_connectable` for the web app origin; `background` only if spike 5 supports it; no `debugger`, `notifications`, `tabs`, `tabGroups`, `webNavigation`
-- [ ] 4.2 Implement the on-device stores in `chrome.storage.local`: workflow store (every version, approval record per version, restore of an earlier version, append-only change log), run queue, active run state, succeeded idempotency keys, result outbox
+- [x] 4.1 Scaffold the WXT MV3 app with React and the Final Plan 2.6 permission set: `storage`, `alarms`, `sidePanel`, `scripting`, `power`, `offscreen`; optional per-site access and optional `downloads`; `externally_connectable` for the web app origin; `background` only if spike 5 supports it; no `debugger`, `notifications`, `tabs`, `tabGroups`, `webNavigation`
+- [x] 4.2 Implement the on-device stores in `chrome.storage.local`: workflow store (every version, approval record per version, restore of an earlier version, append-only change log), run queue, active run state, succeeded idempotency keys, result outbox
 - [ ] 4.3 Implement the approval screen built from the workflow document (steps, checks, sites) and request site access and `downloads` directly in the approve click; a declined request leaves the version unscheduled
 - [ ] 4.4 Implement the file-import command behind a developer flag: file → validate → approval screen → schedule
 - [ ] 4.5 Implement the automation window manager: own unfocused window in the normal profile, acts only in tabs it opened, raised only for the recorded window-state fallback

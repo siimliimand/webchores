@@ -6,6 +6,7 @@ export default tseslint.config(
       '**/node_modules/**',
       '**/dist/**',
       '**/.wxt/**',
+      '**/.output/**',
       '**/test-results/**',
       '**/playwright-report/**',
       '**/coverage/**',
