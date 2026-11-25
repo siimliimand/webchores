@@ -354,6 +354,10 @@
               "type": "string",
               "const": "extract"
             },
+            "set": {
+              "type": "string",
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+            },
             "target": {
               "$ref": "#/$defs/__schema6"
             },

@@ -136,4 +136,86 @@ describe('FakePageAdapter', () => {
     expect(adapter.automationWindowOpened).toBe(true)
     expect(adapter.windowStateFallbackCalled).toBe(true)
   })
+
+  test('input and change events land in the field value; click does not', async () => {
+    const adapter = new FakePageAdapter({
+      clock: new FakeClock(),
+      pages: [
+        {
+          urlPrefix: 'https://portal.example.com/form',
+          elements: [
+            { locators: ['css=input.month'] },
+            { locators: ['css=select.month'] },
+            { locators: ['css=button.go'] },
+          ],
+        },
+      ],
+    })
+    const session = await adapter.openPage('https://portal.example.com/form')
+
+    await session.dispatch('css=input.month', { kind: 'input', text: '2026-02' })
+    expect(await session.waitFor({ fieldEquals: '2026-02' }, new Date(0)).then((o) => o.met)).toBe(true)
+
+    await session.dispatch('css=select.month', { kind: 'change', value: 'March' })
+    expect(await session.waitFor({ fieldEquals: 'March' }, new Date(0)).then((o) => o.met)).toBe(true)
+
+    await session.dispatch('css=button.go', { kind: 'click' })
+    expect(await session.waitFor({ fieldEquals: 'March' }, new Date(0)).then((o) => o.met)).toBe(true)
+  })
+
+  test('an element with appearsAfterMs is absent until the clock passes it', async () => {
+    const adapter = new FakePageAdapter({
+      clock: new FakeClock(),
+      pages: [
+        {
+          urlPrefix: 'https://portal.example.com/list',
+          elements: [{ matchLocatorIndex: 0, locators: ['css=h1.late'], text: 'Late heading', appearsAfterMs: 5000 }],
+        },
+      ],
+    })
+    const session = await adapter.openPage('https://portal.example.com/list')
+    expect(await session.read({ locators: ['css=h1.late'] }).then((r) => r.matched)).toBe(false)
+
+    // The observer wait is pending while the content is absent.
+    const pending = session.waitFor({ textVisible: 'Late heading' }, new Date(adapter.clock.now().getTime() + 60_000))
+    let resolved = false
+    void pending.then(() => {
+      resolved = true
+    })
+    await new Promise<void>((resolve) => setTimeout(resolve, 0))
+    expect(resolved).toBe(false)
+
+    adapter.clock.advance(5000)
+    expect(await pending).toMatchObject({ met: true })
+    expect(await session.read({ locators: ['css=h1.late'] }).then((r) => r.matched)).toBe(true)
+  })
+
+  test('on a page with deferred elements waitFor wakes on clock advances and answers unmet past the deadline', async () => {
+    const adapter = new FakePageAdapter({
+      clock: new FakeClock('2026-03-01T00:00:00.000Z'),
+      pages: [
+        {
+          urlPrefix: 'https://portal.example.com/list',
+          elements: [{ locators: ['css=h1.late'], text: 'Late heading', appearsAfterMs: 5000 }],
+        },
+      ],
+    })
+    const session = await adapter.openPage('https://portal.example.com/list')
+    const deadline = new Date('2026-03-01T00:00:10.000Z')
+
+    const met = session.waitFor({ textVisible: 'Late heading' }, deadline)
+    let resolved = false
+    void met.then(() => {
+      resolved = true
+    })
+    await new Promise<void>((resolve) => setTimeout(resolve, 0))
+    expect(resolved).toBe(false) // still waiting in the page
+
+    adapter.clock.advance(5000) // the content appears before the deadline
+    expect((await met).met).toBe(true)
+
+    const missed = session.waitFor({ textVisible: 'Something else' }, deadline)
+    adapter.clock.advance(60_000) // far past the deadline, condition never held
+    expect((await missed).met).toBe(false)
+  })
 })

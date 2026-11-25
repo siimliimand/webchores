@@ -16,9 +16,21 @@
  *   `releaseStalls()` to unblock), and `elements: []` (matchesNothing:
  *   every locator fails).
  *
- * The fake never lets time pass: `waitFor` answers immediately from its
- * script. Waiting and deadlines are the host's concern (watchdog alarms);
- * tests inject a `FakeClock` for timestamps and drive events themselves.
+ * Event kinds and fields:
+ * - `input` and `change` events set the session's field value (the plain
+ *   event's observable effect on a field), on top of the element's
+ *   reactions; `click` / `submit` fire reactions only.
+ * - `appearsAfterMs` on an element makes it ABSENT until that many ms after
+ *   the session opened — deferred content for `wait_for` tests. On such
+ *   pages `waitFor` emulates an in-page observer: it re-checks on every
+ *   injected-clock advance and answers `met: false` once the deadline has
+ *   passed. Pages without deferred elements answer immediately (the
+ *   original behaviour), which keeps the older tests synchronous.
+ *
+ * The fake never advances time itself: tests drive the injected `FakeClock`
+ * and the deferred waits wake on each advance. Waiting and deadlines are
+ * the host's concern (watchdog alarms); tests inject a `FakeClock` for
+ * timestamps and drive events themselves.
  */
 
 import type {
@@ -39,6 +51,7 @@ import type {
 /** Injectable clock: the engine sees only `now()`. */
 export class FakeClock {
   private ms: number
+  private readonly listeners: Array<() => void> = []
 
   constructor(at?: string | number) {
     this.ms = typeof at === 'string' ? new Date(at).getTime() : (at ?? 0)
@@ -51,11 +64,26 @@ export class FakeClock {
   /** Move the clock forward; returns the new time for convenience. */
   advance(ms: number): Date {
     this.ms += ms
+    this.notify()
     return this.now()
   }
 
   set(at: string | number): void {
     this.ms = typeof at === 'string' ? new Date(at).getTime() : at
+    this.notify()
+  }
+
+  /** Subscribes to clock movement (fake observer waits wake on advances). */
+  onAdvance(listener: () => void): () => void {
+    this.listeners.push(listener)
+    return () => {
+      const index = this.listeners.indexOf(listener)
+      if (index >= 0) this.listeners.splice(index, 1)
+    }
+  }
+
+  private notify(): void {
+    for (const listener of [...this.listeners]) listener()
   }
 }
 
@@ -80,6 +108,12 @@ export interface FakeElement {
   tag?: string
   fieldValue?: string
   onEvent?: FakeReaction
+  /**
+   * The element is absent until this many ms after the session opened
+   * (deferred content): `read` does not match it and waits do not see it
+   * until the injected clock has moved that far.
+   */
+  appearsAfterMs?: number
 }
 
 export type StallPoint = 'openPage' | 'waitFor' | 'dispatch' | 'read' | 'captchaProbe'
@@ -113,6 +147,8 @@ interface LiveSessionState {
   fieldValue: string | undefined
   captcha: boolean
   closed: boolean
+  /** The clock time at which the session opened (`appearsAfterMs` measures from here). */
+  openedAtMs: number
 }
 
 class FakePageSession implements PageSession {
@@ -124,32 +160,48 @@ class FakePageSession implements PageSession {
     this.state = state
   }
 
+  /** Elements whose `appearsAfterMs` has not elapsed yet are not on the page. */
+  private presentElements(): FakeElement[] {
+    const elapsed = this.adapter.clock.now().getTime() - this.state.openedAtMs
+    return (this.state.script.elements ?? []).filter(
+      (el) => el.appearsAfterMs === undefined || el.appearsAfterMs <= elapsed,
+    )
+  }
+
+  private hasDeferredElements(): boolean {
+    return (this.state.script.elements ?? []).some((el) => el.appearsAfterMs !== undefined)
+  }
+
   async currentUrl(): Promise<string> {
     return this.state.url
   }
 
   async dispatch(locator: string, event: PlainEvent): Promise<void> {
     await this.adapter.gate('dispatch', this.state.script)
-    const element = this.findElementByLocator(locator)
+    const element = this.presentElements().find((el) => el.locators?.includes(locator) === true)
     if (element === undefined) {
       throw new Error(`FakePageSession: no scripted element answers locator "${locator}"`)
     }
+    // Plain events have plain effects: typing and change events land in the
+    // field value, which is what `fieldEquals` checks observe.
+    if (event.kind === 'input') this.state.fieldValue = event.text
+    if (event.kind === 'change') this.state.fieldValue = event.value
     if (element.onEvent === undefined) return
     const reaction = element.onEvent
     if (reaction.goto !== undefined) this.state.url = reaction.goto
     if (reaction.reveal !== undefined) this.state.revealed.push(reaction.reveal)
     if (reaction.setField !== undefined) this.state.fieldValue = reaction.setField
     if (reaction.showCaptcha === true) this.state.captcha = true
-    void event
   }
 
   async read(target: { locators: string[] }): Promise<ReadResult> {
     await this.adapter.gate('read', this.state.script)
     // Index-scripted resolution: element A answers locators[0], element B
     // locators[1], as the test declared.
+    const present = this.presentElements()
     for (let index = 0; index < target.locators.length; index++) {
       const locator = target.locators[index]
-      const element = this.state.script.elements?.find((el) => el.matchLocatorIndex === index)
+      const element = present.find((el) => el.matchLocatorIndex === index)
       if (element !== undefined) {
         return {
           matched: true,
@@ -169,36 +221,45 @@ class FakePageSession implements PageSession {
     const canned = this.state.script.waitFor
     if (canned !== undefined) return { met: canned.met, observed: canned.observed }
 
-    if (this.deriveMet(check)) return { met: true, observed: this.state.fieldValue }
-    // The fake never lets time pass: an unmet condition answers immediately
-    // (met: false). The deadline is the host's watchdog business; adapters
-    // must return promptly once it is past.
-    void deadline
-    return { met: false, observed: this.state.fieldValue }
+    if (!this.hasDeferredElements()) {
+      // No deferred content: answer immediately (the fake never lets time
+      // pass; deadlines are the host watchdog's business).
+      if (this.deriveMet(check)) return { met: true, observed: this.state.fieldValue }
+      void deadline
+      return { met: false, observed: this.state.fieldValue }
+    }
+
+    // Deferred content: emulate the in-page observer. Re-check on every
+    // injected-clock advance; once the deadline is past, answer unmet.
+    for (;;) {
+      if (this.deriveMet(check)) return { met: true, observed: this.state.fieldValue }
+      if (this.adapter.clock.now().getTime() >= deadline.getTime()) {
+        return { met: false, observed: this.state.fieldValue }
+      }
+      await this.adapter.waitForTick()
+    }
   }
 
   private deriveMet(check: WaitCheck): boolean {
+    const present = this.presentElements()
     const results: boolean[] = []
     if (check.textVisible !== undefined) {
       const wanted = check.textVisible
-      const inElements = (this.state.script.elements ?? []).some((el) => (el.text ?? '').includes(wanted))
+      const inElements = present.some((el) => (el.text ?? '').includes(wanted))
       const revealed = this.state.revealed.some((text) => text.includes(wanted))
       results.push(inElements || revealed)
     }
     if (check.fieldEquals !== undefined) {
       const value =
         this.state.fieldValue ??
-        (this.state.script.elements ?? []).find((el) => el.fieldValue !== undefined)?.fieldValue
+        present.find((el) => el.fieldValue !== undefined)?.fieldValue
       results.push(value === check.fieldEquals)
     }
     if (check.elementPresent !== undefined) {
-      results.push(this.findElementByLocator(check.elementPresent) !== undefined)
+      const wanted = check.elementPresent
+      results.push(present.find((el) => el.locators?.includes(wanted) === true) !== undefined)
     }
     return results.every((met) => met)
-  }
-
-  private findElementByLocator(locator: string): FakeElement | undefined {
-    return (this.state.script.elements ?? []).find((el) => el.locators?.includes(locator) === true)
   }
 
   async isCaptchaPresent(): Promise<boolean> {
@@ -232,6 +293,7 @@ export class FakePageAdapter implements PageAdapter {
   automationWindowOpened = false
   windowStateFallbackCalled = false
   private readonly sessions: LiveSessionState[] = []
+  private readonly tickWaiters: Array<() => void> = []
   private pendingStalls: Array<() => void> = []
 
   constructor(opts: FakePageAdapterOptions = {}) {
@@ -243,6 +305,10 @@ export class FakePageAdapter implements PageAdapter {
       downloadHooks: this.downloads !== null,
       observerWaits: true,
     }
+    // Deferred waits wake whenever the injected clock moves.
+    this.clock.onAdvance(() => {
+      for (const wake of this.tickWaiters.splice(0)) wake()
+    })
   }
 
   /** Add or replace a page script mid-test (e.g. captcha solved, page drifted). */
@@ -266,6 +332,7 @@ export class FakePageAdapter implements PageAdapter {
       fieldValue: script.fieldValue,
       captcha: script.captcha ?? false,
       closed: false,
+      openedAtMs: this.clock.now().getTime(),
     }
     this.sessions.push(state)
     return new FakePageSession(this, state)
@@ -299,6 +366,16 @@ export class FakePageAdapter implements PageAdapter {
   /** The user solved every captcha on live sessions; a resumed run passes the probe. */
   solveCaptcha(): void {
     for (const session of this.sessions) session.captcha = false
+  }
+
+  /**
+   * Resolves on the next injected-clock advance — the wake-up primitive for
+   * the fake's deferred (observer-style) waits.
+   */
+  waitForTick(): Promise<void> {
+    return new Promise<void>((resolve) => {
+      this.tickWaiters.push(resolve)
+    })
   }
 
   private scriptFor(url: string): FakePageScript {

@@ -313,19 +313,22 @@ describe('pre-run gates through startRun', () => {
   })
 
   test('a step type this build does not implement is refused, naming the step', async () => {
-    // F1 registers navigate + transform only; when task 3.5 lands, point
-    // this fixture at whatever type is still unimplemented.
-    expect(SUPPORTED_STEP_TYPES_V1).toContain('extract')
-    expect(implementedStepTypes()).not.toContain('extract')
+    // Tasks 3.5–3.7 registered every v1 type except download / save_page
+    // (task group 7) and compare (refused by design). `download` is what
+    // the fixture uses: schema-valid, validator-accepted, still without an
+    // executor — exactly the runtime gate this test pins.
+    expect(SUPPORTED_STEP_TYPES_V1).toContain('download')
+    expect(implementedStepTypes()).not.toContain('download')
     const base = makeDoc()
     const doc: WorkflowDocument = {
       ...base,
       steps: [
         {
           id: 'pull',
-          type: 'extract',
-          target: { locators: ['role=table'] },
-          expect: { elementPresent: 'role=table' },
+          type: 'download',
+          effect: 'read',
+          target: { locators: ['role=link[name="Statement PDF"]'] },
+          expect: { mime: 'application/pdf' },
         },
       ],
     }
@@ -488,37 +491,65 @@ describe('transform failures', () => {
 })
 
 describe('executor registry (extension point)', () => {
+  test('the bundled executors of tasks 3.5–3.7 are registered', () => {
+    // 13 of the 16-step vocabulary execute; `compare` is refused by design,
+    // `download` / `save_page` land with the extension's file saver (group 7).
+    const registered = implementedStepTypes()
+    for (const type of [
+      'navigate',
+      'click',
+      'type',
+      'select',
+      'check',
+      'extract',
+      'transform',
+      'assert',
+      'branch',
+      'loop',
+      'output',
+      'ask_human',
+      'wait_for',
+    ]) {
+      expect(registered, type).toContain(type)
+    }
+    expect(registered).not.toContain('compare')
+    expect(registered).not.toContain('download')
+    expect(registered).not.toContain('save_page')
+  })
+
   test('executors register by step type and prechecks follow', async () => {
     expect(getExecutor('navigate')).toBeTypeOf('function')
     expect(getExecutor('transform')).toBeTypeOf('function')
     expect(implementedStepTypes()).toEqual(expect.arrayContaining(['navigate', 'transform']))
 
+    // The extension point overwrites per type — demonstrated with
+    // `save_page` (unimplemented until group 7), NOT with a bundled type
+    // like `click`, whose real executor the other tests in this file need.
     const calls: string[] = []
-    registerExecutor('click', async () => {
-      calls.push('clicked')
+    registerExecutor('save_page', async () => {
+      calls.push('saved')
       return { kind: 'passed' }
     })
-    expect(getExecutor('click')).toBeTypeOf('function')
-    expect(implementedStepTypes()).toContain('click')
+    expect(getExecutor('save_page')).toBeTypeOf('function')
+    expect(implementedStepTypes()).toContain('save_page')
 
-    // A click step is now prechecked as executable and dispatched to the
-    // registered executor (the real click executor is task 3.5).
+    // A save_page step is now prechecked as executable and dispatched to
+    // the registered executor.
     const base = makeDoc()
     const doc: WorkflowDocument = {
       ...base,
       steps: [
         {
-          id: 'press',
-          type: 'click',
-          effect: 'read',
-          target: { locators: ['role=button[name="Next"]'] },
-          expect: { textVisible: 'Page 2' },
+          id: 'archive',
+          type: 'save_page',
+          saveAs: 'statement.html',
+          expect: { textVisible: 'Statements' },
         },
       ],
     }
-    const { adapter } = makeAdapter([])
+    const { adapter } = makeAdapter([PORTAL_PAGE])
     const state = await startRun(doc, OK_INPUTS, makeState(), opts(adapter))
-    expect(calls).toEqual(['clicked'])
+    expect(calls).toEqual(['saved'])
     expect(state.status).toBe('succeeded')
   })
 })

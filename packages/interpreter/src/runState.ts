@@ -101,6 +101,39 @@ export function isWaiting(status: RunStatus): status is WaitingRunStatus {
 /** Why a run is waiting; the machine records it alongside the status. */
 export type WaitingReason = 'captcha' | 'sign-in' | 'question'
 
+/**
+ * One active `loop` iteration (tasks 3.6). The state model is a flat
+ * step index, so the machine routes loop bodies with ONE frame — nested
+ * loops are not supported in v1 (entering an inner loop replaces the
+ * frame; the outer loop then continues flat, which the module docs note).
+ * JSON-serialisable: the host persists it with the rest of the state.
+ */
+export interface LoopFrame {
+  /** The `loop` step that owns this frame. */
+  loopStepId: string
+  /** Completed iterations. */
+  iteration: number
+  /** The body's step ids, in the order the loop executes them. */
+  bodyIds: string[]
+  /** Index into `bodyIds` of the NEXT body step to execute. */
+  bodyPos: number
+  /** For `over` loops: the materialised items; null for `while`/plain loops. */
+  items: string[] | null
+  /** For `over` loops: the variable name the array came from; null otherwise. */
+  overVar: string | null
+}
+
+/** One produced `output` record (task 3.6). Never carries file bytes. */
+export interface RunOutput {
+  stepId: string
+  kind: 'local_file' | 'email_notice'
+  /** The interpolated `path` (local_file). Naming is the extension saver's job (task group 7). */
+  path?: string
+  /** The interpolated `subject` (email_notice). */
+  subject?: string
+  createdAtIso: string
+}
+
 /** One check of a step's expected result, as recorded in the run log (task 8.1). */
 export interface CheckResult {
   /** Which declared check: `textVisible`, `fieldEquals` or `elementPresent`. */
@@ -156,8 +189,23 @@ export interface RunState {
   log: StepLogEntry[]
   /** Set only on `failed-and-notified`. */
   failure?: { code: string; stepId?: string; message: string }
-  /** Set only on waiting statuses. */
-  waiting?: { reason: WaitingReason; stepId: string; sinceIso: string }
+  /** Set only on waiting statuses. `message` carries the question or failure context (never page content). */
+  waiting?: { reason: WaitingReason; stepId: string; sinceIso: string; message?: string }
+  /**
+   * The active `loop` frame while the machine executes a loop body
+   * (single slot — v1 has no nested loops). Undefined outside a loop.
+   */
+  loop?: LoopFrame
+  /** Output records produced by `output` steps so far (task 3.6). */
+  outputs?: RunOutput[]
+  /**
+   * Consecutive executor-returned jumps (branch chains). A pure branch
+   * cycle accumulates them; any real step execution resets the count.
+   * Exceeding the budget ends the run instead of pinging-pong forever.
+   */
+  jumpCount?: number
+  /** Retry bookkeeping for the CURRENT step: how many retries already ran. */
+  stepRetry?: { stepId: string; attempt: number }
 }
 
 export interface CreateRunStateParams {

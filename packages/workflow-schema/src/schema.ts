@@ -230,6 +230,10 @@ const waitForStepSchema = z.strictObject({
 const extractStepSchema = z.strictObject({
   id: stepIdSchema,
   type: z.literal('extract'),
+  set: z
+    .string()
+    .regex(identifierPattern, 'set must be a variable name (letters, digits, underscore)')
+    .optional(),
   target: targetSchema,
   expect: expectSchema,
   onFail: onFailSchema,

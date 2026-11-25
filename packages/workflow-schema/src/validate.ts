@@ -321,6 +321,11 @@ function placeholderIssues(doc: WorkflowDocument): ValidationIssue[] {
       scan(expect.fieldEquals, at('.expect.fieldEquals'), step.id, available)
       scan(expect.elementPresent, at('.expect.elementPresent'), step.id, available)
     }
+    // The extracted value becomes available to steps after this one (the
+    // engine stores it under `set` when declared, under the step id otherwise).
+    if (step.type === 'extract' && step.set !== undefined) {
+      available.add(step.set)
+    }
   })
   return issues
 }

@@ -31,19 +31,32 @@
  *   event is a no-op, so a racing alarm cannot corrupt a finished run.
  * - `advance` with `stop-request` — the kill switch: `stopped-by-user`.
  *
- * When a step fails, the machine applies the step's `onFail` hook:
+ * When a step fails, the machine first considers the workflow's retry
+ * policy (task 3.7): a read-only step (non-acting types, or acting types
+ * with `effect: "read"`) failing with a retryable kind (locator miss,
+ * expect mismatch — the in-page wait timeout included) re-runs within the
+ * same run, once per policy retry, each attempt logging its own entry.
+ * Once retries are spent, the step's `onFail` hook applies:
  * `request_sign_in` → status `sign-in-requested`, `ask_human` → `ask-human`
  * (both waiting; the queue ignores waiting runs), `stop`/absent →
- * `failed-and-notified` naming the step and the failed check. The workflow's
- * retry policy (read-only steps only, `onFailure.retry`) is task 3.7; the
- * hook point is `applyFailure` below.
+ * `failed-and-notified` naming the step and the failed check.
+ *
+ * Control flow (tasks 3.5/3.6): the flat machine knows ONE next step
+ * (`stepIndex`). `branch` jumps via a `{kind:'jump'}` outcome the advance
+ * loop resolves to the target's index; `loop` routes its body with the
+ * `loop` frame on the run state (body ids + positions), re-entering the
+ * loop step at every iteration boundary — the machine routes, executors
+ * never recurse. A pure branch cycle (jumps with no step in between)
+ * trips the `BRANCH_CYCLE` budget instead of pinging forever.
  */
 
 import {
+  ACTING_STEP_TYPES,
   defaultTimeoutMs,
   interpolate,
   PlaceholderResolutionError,
   validateWorkflow,
+  type BranchOp,
   type Expectations,
   type TransformFn,
   type WorkflowDocument,
@@ -52,8 +65,8 @@ import {
 import { assertWithinSites, checkUrlAllowed } from './boundary'
 import { prechecks } from './precheck'
 import { runTransform } from './transforms'
-import { canTransition, isTerminal, isWaiting, type CheckResult, type RunState, type WaitingReason } from './runState'
-import type { PageAdapter, PageSession } from './adapter'
+import { type LoopFrame, type RunOutput, canTransition, isTerminal, isWaiting, type CheckResult, type RunState, type WaitingReason } from './runState'
+import type { PageAdapter, PageSession, PlainEvent, ReadResult } from './adapter'
 
 /** Events the host delivers; each one steps the machine forward. */
 export type MachineEvent =
@@ -79,6 +92,12 @@ export const FAILURE_CODES = {
   EXECUTOR_MISSING: 'EXECUTOR_MISSING',
   /** The adapter breaks the port contract (trusted input, no observers). */
   ADAPTER_REJECTED: 'ADAPTER_REJECTED',
+  /** None of a target's locators matched anything on the page (task 3.4). */
+  LOCATOR_MISS: 'LOCATOR_MISS',
+  /** A `loop` step wanted another iteration beyond its `maxIterations` cap (task 3.6). */
+  ITERATION_CAP: 'ITERATION_CAP',
+  /** Branch jumps ping-ponged with no step executing in between (cycle guard). */
+  BRANCH_CYCLE: 'BRANCH_CYCLE',
   /** Anything else a step executor or the document produced. */
   STEP_FAILED: 'STEP_FAILED',
 } as const
@@ -102,11 +121,23 @@ export interface StepLogger {
 /**
  * What an executor reports. The machine merges the logger's records into the
  * log entry regardless of the outcome kind, so failed checks are reported.
+ *
+ * `jump` is the control-flow directive for `branch` (tasks 3.5/3.6): the
+ * advance loop resolves `stepId` to a flat index and moves there — the
+ * machine routes, executors never recurse. `loop` installs or redirects the
+ * loop frame (`LoopFrame` = install, `null` = clear, undefined = the machine
+ * redirects within the active body, or exits when the target lies outside).
  */
 export type StepOutcome =
-  | { kind: 'passed'; setVars?: Record<string, string> }
-  | { kind: 'pause'; reason: WaitingReason; message: string }
+  | {
+      kind: 'passed'
+      setVars?: Record<string, string>
+      /** An `output` record to append to the run state (task 3.6). */
+      output?: RunOutput
+    }
+  | { kind: 'pause'; reason: WaitingReason; message: string; /** Recorded on `waiting` for the side panel. */ waitingMessage?: string }
   | { kind: 'failed'; code: string; message: string }
+  | { kind: 'jump'; stepId: string; setVars?: Record<string, string>; loop?: LoopFrame | null }
 
 /**
  * Everything an executor needs. `values` is the interpolation scope
@@ -126,6 +157,8 @@ export interface StepContext {
   adapter: PageAdapter
   logger: StepLogger
   now: () => Date
+  /** The active loop frame, when the machine is mid-body (task 3.6). */
+  loopFrame: LoopFrame | undefined
 }
 
 /** One step type's behaviour. Registered per type; never store state here. */
@@ -330,6 +363,527 @@ registerExecutor('navigate', navigateExecutor)
 registerExecutor('transform', transformExecutor)
 
 // ---------------------------------------------------------------------------
+// Bundled executors: page steps (tasks 3.5, 3.7)
+//
+// Shared shape for every step that acts on or reads the run's current page:
+// site boundary re-check → ranked locator resolution via `session.read`
+// (logging which locator matched, warning when a FALLBACK locator matched —
+// task 3.4) → the plain event(s) → the declared expected result via the
+// adapter's observer wait. A mismatch fails the step naming the check
+// (`EXPECT_MISMATCH`), a target that matches nothing fails with
+// `LOCATOR_MISS`; both are retryable within the workflow's retry policy
+// (read-only steps only) before the `onFail` hook applies.
+// ---------------------------------------------------------------------------
+
+function stepIndexById(doc: WorkflowDocument, id: string): number | undefined {
+  const index = doc.steps.findIndex((step) => step.id === id)
+  return index === -1 ? undefined : index
+}
+
+function noSessionOutcome(stepId: string, type: string): StepOutcome {
+  return {
+    kind: 'failed',
+    code: FAILURE_CODES.STEP_FAILED,
+    message: `Step "${stepId}" (${type}) needs the run's open page, but no page session is open; a page step must follow a navigate step.`,
+  }
+}
+
+/** The tab may have left the declared sites since the last step (task 3.9): re-check before reading or acting. */
+async function assertOnSite(ctx: StepContext, session: PageSession): Promise<StepOutcome | null> {
+  const landed = assertWithinSites(await session.currentUrl(), ctx.doc.permissions.domains)
+  if (landed.ok) return null
+  return {
+    kind: 'failed',
+    code: landed.code,
+    message: `Step "${ctx.step.id}": ${landed.message}`,
+  }
+}
+
+type TargetResolution = { ok: true; read: ReadResult } | { ok: false; outcome: StepOutcome }
+
+/**
+ * Resolves a step's target by trying its locators IN DECLARED ORDER. Logs
+ * the matched locator; a fallback match (index > 0) logs a warning naming
+ * the locator that was used, which upgrades the log entry to `warned`
+ * (baseline "ranked order with warnings").
+ */
+async function resolveTarget(ctx: StepContext, session: PageSession): Promise<TargetResolution> {
+  const step = ctx.step
+  if (!('target' in step) || step.target === undefined) {
+    return {
+      ok: false,
+      outcome: {
+        kind: 'failed',
+        code: FAILURE_CODES.STEP_FAILED,
+        message: `Step "${step.id}" (${step.type}) declares no target.`,
+      },
+    }
+  }
+  const read = await session.read(step.target)
+  if (!read.matched) {
+    return {
+      ok: false,
+      outcome: {
+        kind: 'failed',
+        code: FAILURE_CODES.LOCATOR_MISS,
+        message: `Step "${step.id}" matched none of its ${step.target.locators.length} locators (${step.target.locators.join(', ')}); the run stops for repair instead of guessing.`,
+      },
+    }
+  }
+  if (read.matchedLocator !== null) ctx.logger.matchedLocator(read.matchedLocator)
+  if ((read.locatorIndex ?? 0) > 0 && read.matchedLocator !== null) {
+    ctx.logger.warn(
+      `fallback locator "${read.matchedLocator}" matched (position ${read.locatorIndex} of ${step.target.locators.length}); the primary locators no longer match.`,
+    )
+  }
+  return { ok: true, read }
+}
+
+/** `type` / `select` need a value; a missing one is a document bug caught at run time. */
+function requiredValue(ctx: StepContext, raw: string | undefined): { ok: true; value: string } | { ok: false; outcome: StepOutcome } {
+  if (raw === undefined) {
+    return {
+      ok: false,
+      outcome: {
+        kind: 'failed',
+        code: FAILURE_CODES.STEP_FAILED,
+        message: `Step "${ctx.step.id}" (${ctx.step.type}) declares no value.`,
+      },
+    }
+  }
+  const resolved = interpolateOr(raw, ctx.values)
+  if (!resolved.ok) {
+    return {
+      ok: false,
+      outcome: {
+        kind: 'failed',
+        code: resolved.error.code,
+        message: `Step "${ctx.step.id}" has an unresolvable placeholder in its value: ${resolved.error.message}`,
+      },
+    }
+  }
+  return { ok: true, value: resolved.value }
+}
+
+async function checkDeclaredExpectations(ctx: StepContext, session: PageSession, expect: Expectations): Promise<StepOutcome | null> {
+  const { failed } = await checkExpectations(session, expect, ctx.values, ctx.deadline, ctx.logger)
+  if (failed === null) return null
+  return {
+    kind: 'failed',
+    code: FAILURE_CODES.EXPECT_MISMATCH,
+    message: `Step "${ctx.step.id}" expected result not met: ${describeFailedCheck(failed)}`,
+  }
+}
+
+/** click / type / select / check share one shape; they differ in event and value handling. */
+async function actingPageExecutor(ctx: StepContext): Promise<StepOutcome> {
+  const step = ctx.step
+  const type = step.type
+  if (type !== 'click' && type !== 'type' && type !== 'select' && type !== 'check') {
+    return { kind: 'failed', code: FAILURE_CODES.STEP_FAILED, message: `acting executor invoked for step "${step.id}" of type "${step.type}"` }
+  }
+  const session = ctx.session
+  if (session === null) return noSessionOutcome(step.id, type)
+
+  const offSite = await assertOnSite(ctx, session)
+  if (offSite !== null) return offSite
+
+  const resolution = await resolveTarget(ctx, session)
+  if (!resolution.ok) return resolution.outcome
+
+  let event: PlainEvent
+  if (step.type === 'click') {
+    event = { kind: 'click' }
+  } else if (step.type === 'check' && step.value === undefined) {
+    // A check without a value toggles (checkbox) via a plain click.
+    event = { kind: 'click' }
+  } else {
+    const value = requiredValue(ctx, step.value)
+    if (!value.ok) return value.outcome
+    event = step.type === 'type' ? { kind: 'input', text: value.value } : { kind: 'change', value: value.value }
+  }
+
+  // Dispatch on the locator that actually matched — on a drifted page the
+  // primary locators may not resolve for the dispatch any more.
+  await session.dispatch(resolution.read.matchedLocator ?? '', event)
+
+  // The action may have moved the tab (a click that navigates): the site
+  // boundary holds before any expected-result READ on the new location.
+  const moved = await assertOnSite(ctx, session)
+  if (moved !== null) return moved
+
+  if (step.expect === undefined) return { kind: 'passed' }
+  const failed = await checkDeclaredExpectations(ctx, session, step.expect)
+  return failed ?? { kind: 'passed' }
+}
+
+registerExecutor('click', actingPageExecutor)
+registerExecutor('type', actingPageExecutor)
+registerExecutor('select', actingPageExecutor)
+registerExecutor('check', actingPageExecutor)
+
+/**
+ * extract: resolve the target and put the matched element's text into `vars`
+ * under the step's declared `set` name, falling back to the step id when the
+ * document gives no name. v1 extracts text; attribute extraction
+ * needs a schema extension.
+ */
+async function extractExecutor(ctx: StepContext): Promise<StepOutcome> {
+  const step = ctx.step
+  if (step.type !== 'extract') {
+    return { kind: 'failed', code: FAILURE_CODES.STEP_FAILED, message: `extract executor invoked for step "${step.id}" of type "${step.type}"` }
+  }
+  const session = ctx.session
+  if (session === null) return noSessionOutcome(step.id, step.type)
+
+  const offSite = await assertOnSite(ctx, session)
+  if (offSite !== null) return offSite
+
+  const resolution = await resolveTarget(ctx, session)
+  if (!resolution.ok) return resolution.outcome
+
+  if (step.expect !== undefined) {
+    const failed = await checkDeclaredExpectations(ctx, session, step.expect)
+    if (failed !== null) return failed
+  }
+  const varName = step.set ?? step.id
+  return { kind: 'passed', setVars: { [varName]: (resolution.read.text ?? '').trim() } }
+}
+
+registerExecutor('extract', extractExecutor)
+
+/**
+ * assert: evaluate the declared expect WITHOUT acting. When the step
+ * declares a target, resolving it is itself recorded as a check
+ * (`targetResolved`) so a drifted page names the locator story too.
+ */
+async function assertExecutor(ctx: StepContext): Promise<StepOutcome> {
+  const step = ctx.step
+  if (step.type !== 'assert') {
+    return { kind: 'failed', code: FAILURE_CODES.STEP_FAILED, message: `assert executor invoked for step "${step.id}" of type "${step.type}"` }
+  }
+  const session = ctx.session
+  if (session === null) return noSessionOutcome(step.id, step.type)
+
+  const offSite = await assertOnSite(ctx, session)
+  if (offSite !== null) return offSite
+
+  if (step.target !== undefined) {
+    const resolution = await resolveTarget(ctx, session)
+    if (!resolution.ok) return resolution.outcome
+    ctx.logger.check({ check: 'targetResolved', passed: true })
+  }
+
+  if (step.expect === undefined) return { kind: 'passed' }
+  const failed = await checkDeclaredExpectations(ctx, session, step.expect)
+  return failed ?? { kind: 'passed' }
+}
+
+registerExecutor('assert', assertExecutor)
+
+/**
+ * wait_for (task 3.7): wait IN the page via the adapter's observer until
+ * the declared conditions hold or the step's time limit passes. A target
+ * without an explicit `elementPresent` check contributes its primary
+ * locator as the presence condition. A timeout fails the step
+ * (`EXPECT_MISMATCH`) and the `onFail` policy applies.
+ */
+async function waitForExecutor(ctx: StepContext): Promise<StepOutcome> {
+  const step = ctx.step
+  if (step.type !== 'wait_for') {
+    return { kind: 'failed', code: FAILURE_CODES.STEP_FAILED, message: `wait_for executor invoked for step "${step.id}" of type "${step.type}"` }
+  }
+  const session = ctx.session
+  if (session === null) return noSessionOutcome(step.id, step.type)
+
+  const offSite = await assertOnSite(ctx, session)
+  if (offSite !== null) return offSite
+
+  const expect: Expectations = { ...step.expect }
+  if (expect.elementPresent === undefined && step.target !== undefined) {
+    expect.elementPresent = step.target.locators[0]
+  }
+  const failed = await checkDeclaredExpectations(ctx, session, expect)
+  return failed ?? { kind: 'passed' }
+}
+
+registerExecutor('wait_for', waitForExecutor)
+
+// ---------------------------------------------------------------------------
+// Bundled executors: control flow, output, questions (tasks 3.6, 3.7)
+// ---------------------------------------------------------------------------
+
+/** The comparison vocabulary of `branch` and `loop.while` (no expression language). */
+function evalCompare(left: string, right: string, op: BranchOp): boolean {
+  switch (op) {
+    case '==':
+      return left === right
+    case '!=':
+      return left !== right
+    case 'contains':
+      return left.includes(right)
+    default: {
+      // Numeric when both sides parse as numbers, lexicographic otherwise.
+      const ln = left === '' ? Number.NaN : Number(left)
+      const rn = right === '' ? Number.NaN : Number(right)
+      if (Number.isFinite(ln) && Number.isFinite(rn)) {
+        if (op === '>') return ln > rn
+        if (op === '<') return ln < rn
+        if (op === '>=') return ln >= rn
+        return ln <= rn
+      }
+      if (op === '>') return left > right
+      if (op === '<') return left < right
+      if (op === '>=') return left >= right
+      return left <= right
+    }
+  }
+}
+
+function interpolatedOperand(ctx: StepContext, side: 'left' | 'right', raw: string): { ok: true; value: string } | { ok: false; outcome: StepOutcome } {
+  const resolved = interpolateOr(raw, ctx.values)
+  if (!resolved.ok) {
+    return {
+      ok: false,
+      outcome: {
+        kind: 'failed',
+        code: resolved.error.code,
+        message: `Step "${ctx.step.id}" has an unresolvable placeholder in its ${side} operand: ${resolved.error.message}`,
+      },
+    }
+  }
+  return { ok: true, value: resolved.value }
+}
+
+/**
+ * branch: compare left/right (literals or `{{var}}`) and jump to
+ * `thenStep` / `elseStep`; with a false condition and no `elseStep` the run
+ * falls through to the next step.
+ */
+async function branchExecutor(ctx: StepContext): Promise<StepOutcome> {
+  const step = ctx.step
+  if (step.type !== 'branch') {
+    return { kind: 'failed', code: FAILURE_CODES.STEP_FAILED, message: `branch executor invoked for step "${step.id}" of type "${step.type}"` }
+  }
+  const left = interpolatedOperand(ctx, 'left', step.left)
+  if (!left.ok) return left.outcome
+  const right = interpolatedOperand(ctx, 'right', step.right)
+  if (!right.ok) return right.outcome
+
+  const condition = evalCompare(left.value, right.value, step.op)
+  ctx.logger.note(`branch evaluated to ${condition ? 'then' : 'else'}`)
+  if (condition) return { kind: 'jump', stepId: step.thenStep }
+  if (step.elseStep !== undefined) return { kind: 'jump', stepId: step.elseStep }
+  return { kind: 'passed' }
+}
+
+registerExecutor('branch', branchExecutor)
+
+/** Parses a `loop.over` variable: a JSON array of primitive values. */
+function parseItems(stepId: string, name: string, raw: string): { ok: true; items: string[] } | { ok: false; outcome: StepOutcome } {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    return {
+      ok: false,
+      outcome: {
+        kind: 'failed',
+        code: FAILURE_CODES.STEP_FAILED,
+        message: `Loop step "${stepId}" iterates over "${name}", whose value is not valid JSON.`,
+      },
+    }
+  }
+  if (!Array.isArray(parsed)) {
+    return {
+      ok: false,
+      outcome: {
+        kind: 'failed',
+        code: FAILURE_CODES.STEP_FAILED,
+        message: `Loop step "${stepId}" iterates over "${name}", whose value is not an array.`,
+      },
+    }
+  }
+  const items: string[] = []
+  for (const item of parsed) {
+    if (typeof item === 'string') items.push(item)
+    else if (typeof item === 'number' || typeof item === 'boolean') items.push(String(item))
+    else {
+      return {
+        ok: false,
+        outcome: {
+          kind: 'failed',
+          code: FAILURE_CODES.STEP_FAILED,
+          message: `Loop step "${stepId}" iterates over "${name}", which contains a non-primitive item; v1 loops over strings, numbers and booleans only.`,
+        },
+      }
+    }
+  }
+  return { ok: true, items }
+}
+
+/**
+ * loop: the body's step ids are executed BY THE MACHINE (flat routing via
+ * the run state's `loop` frame) — never recursively. Every time control
+ * comes back to this step (initial entry or an iteration boundary), the
+ * executor only evaluates the loop's condition:
+ * - `over` names a variable holding a JSON array; the current item lands in
+ *   `vars` under `<loop step id>_item` for the body to interpolate.
+ * - `while` re-evaluates left/op/right each iteration.
+ * - neither declared: the body runs exactly once.
+ * A condition still true beyond `maxIterations` fails the step with
+ * `ITERATION_CAP` — the cap is a safety boundary, not a truncation.
+ */
+async function loopExecutor(ctx: StepContext): Promise<StepOutcome> {
+  const step = ctx.step
+  if (step.type !== 'loop') {
+    return { kind: 'failed', code: FAILURE_CODES.STEP_FAILED, message: `loop executor invoked for step "${step.id}" of type "${step.type}"` }
+  }
+  const maxIterations = step.maxIterations
+  if (maxIterations === undefined) {
+    return {
+      kind: 'failed',
+      code: FAILURE_CODES.STEP_FAILED,
+      message: `Loop step "${step.id}" declares no maxIterations cap; an unbounded loop must not run.`,
+    }
+  }
+  const bodyId = step.steps[0]
+  if (bodyId === undefined) {
+    return {
+      kind: 'failed',
+      code: FAILURE_CODES.STEP_FAILED,
+      message: `Loop step "${step.id}" declares an empty body.`,
+    }
+  }
+
+  const frame = ctx.loopFrame
+  const mine = frame !== undefined && frame.loopStepId === step.id
+  const iteration = mine ? frame.iteration : 0
+
+  let items: string[] | null = null
+  let condition: boolean
+  if (step.over !== undefined) {
+    if (mine && frame.items !== null) {
+      items = frame.items
+      condition = iteration < items.length
+    } else {
+      const raw = ctx.values[step.over]
+      if (raw === undefined) {
+        return {
+          kind: 'failed',
+          code: FAILURE_CODES.STEP_FAILED,
+          message: `Loop step "${step.id}" iterates over "${step.over}", which has no value at this point in the run.`,
+        }
+      }
+      const parsed = parseItems(step.id, step.over, raw)
+      if (!parsed.ok) return parsed.outcome
+      items = parsed.items
+      condition = iteration < items.length
+    }
+  } else if (step.while !== undefined) {
+    const left = interpolatedOperand(ctx, 'left', step.while.left)
+    if (!left.ok) return left.outcome
+    const right = interpolatedOperand(ctx, 'right', step.while.right)
+    if (!right.ok) return right.outcome
+    condition = evalCompare(left.value, right.value, step.while.op)
+  } else {
+    condition = iteration < 1
+  }
+
+  if (!condition) {
+    ctx.logger.note(`loop finished after ${iteration} iteration${iteration === 1 ? '' : 's'}`)
+    return { kind: 'passed' }
+  }
+  if (iteration >= maxIterations) {
+    return {
+      kind: 'failed',
+      code: FAILURE_CODES.ITERATION_CAP,
+      message: `Loop step "${step.id}" wanted iteration ${iteration + 1} beyond its maxIterations cap of ${maxIterations}; the run stops instead of looping without end.`,
+    }
+  }
+
+  const nextFrame: LoopFrame = {
+    loopStepId: step.id,
+    iteration,
+    bodyIds: [...step.steps],
+    bodyPos: 0,
+    items,
+    overVar: step.over ?? null,
+  }
+  const setVars = items !== null ? { [`${step.id}_item`]: items[iteration] ?? '' } : undefined
+  return { kind: 'jump', stepId: bodyId, loop: nextFrame, setVars }
+}
+
+registerExecutor('loop', loopExecutor)
+
+/**
+ * output: produce a record in the run state's `outputs`. The real file
+ * saver (local_file) and the notice delivery (email_notice) are the
+ * extension's job (task group 7); here the step only records WHAT to
+ * deliver, with interpolated path/subject.
+ */
+async function outputExecutor(ctx: StepContext): Promise<StepOutcome> {
+  const step = ctx.step
+  if (step.type !== 'output') {
+    return { kind: 'failed', code: FAILURE_CODES.STEP_FAILED, message: `output executor invoked for step "${step.id}" of type "${step.type}"` }
+  }
+  let path: string | undefined
+  let subject: string | undefined
+  if (step.kind === 'local_file') {
+    if (step.path === undefined) {
+      return {
+        kind: 'failed',
+        code: FAILURE_CODES.STEP_FAILED,
+        message: `Step "${step.id}" produces a local file but declares no path.`,
+      }
+    }
+    const resolved = interpolateOr(step.path, ctx.values)
+    if (!resolved.ok) {
+      return {
+        kind: 'failed',
+        code: resolved.error.code,
+        message: `Step "${step.id}" has an unresolvable placeholder in its path: ${resolved.error.message}`,
+      }
+    }
+    path = resolved.value
+  } else if (step.subject !== undefined) {
+    const resolved = interpolateOr(step.subject, ctx.values)
+    if (!resolved.ok) {
+      return {
+        kind: 'failed',
+        code: resolved.error.code,
+        message: `Step "${step.id}" has an unresolvable placeholder in its subject: ${resolved.error.message}`,
+      }
+    }
+    subject = resolved.value
+  }
+
+  const record: RunOutput = { stepId: step.id, kind: step.kind, createdAtIso: ctx.now().toISOString() }
+  if (path !== undefined) record.path = path
+  if (subject !== undefined) record.subject = subject
+  ctx.logger.note(`output recorded (${step.kind})`)
+  return { kind: 'passed', output: record }
+}
+
+registerExecutor('output', outputExecutor)
+
+/**
+ * ask_human: pause the run as `ask-human` with the question recorded on
+ * `waiting` for the side panel. Resuming past this step is the HOST's move
+ * (it records the user's answer, advances `stepIndex` and delivers
+ * `resume` — the machine re-executes whatever step is next).
+ */
+async function askHumanExecutor(ctx: StepContext): Promise<StepOutcome> {
+  const step = ctx.step
+  if (step.type !== 'ask_human') {
+    return { kind: 'failed', code: FAILURE_CODES.STEP_FAILED, message: `ask_human executor invoked for step "${step.id}" of type "${step.type}"` }
+  }
+  return { kind: 'pause', reason: 'question', message: step.question, waitingMessage: step.question }
+}
+
+registerExecutor('ask_human', askHumanExecutor)
+
+// ---------------------------------------------------------------------------
 // State transitions
 // ---------------------------------------------------------------------------
 
@@ -354,13 +908,13 @@ function failRun(state: RunState, failure: { code: string; stepId?: string; mess
   }
 }
 
-function waitForUser(state: RunState, reason: WaitingReason, stepId: string, now: () => Date): RunState {
+function waitForUser(state: RunState, reason: WaitingReason, stepId: string, now: () => Date, message?: string): RunState {
   const to: RunState['status'] = reason === 'sign-in' ? 'sign-in-requested' : 'ask-human'
   assertTransition(state.status, to, `pause ${reason}`)
   return {
     ...state,
     status: to,
-    waiting: { reason, stepId, sinceIso: now().toISOString() },
+    waiting: message === undefined ? { reason, stepId, sinceIso: now().toISOString() } : { reason, stepId, sinceIso: now().toISOString(), message },
   }
 }
 
@@ -372,9 +926,8 @@ function currentStep(doc: WorkflowDocument, state: RunState): WorkflowStep | und
  * Applies a step failure through the `onFail` hook. `request_sign_in` and
  * `ask_human` turn the failure into a waiting state (the sign-in flow, task
  * group 6, or a side-panel question takes over); everything else ends the
- * run as failed-and-notified naming the step. RETRY HOOK POINT: the
- * workflow's `onFailure.retry` policy (read-only steps only) belongs here —
- * task 3.7.
+ * run as failed-and-notified naming the step. Called only when the retry
+ * policy (see `retryEligible`) is spent or not applicable.
  */
 function applyFailure(state: RunState, doc: WorkflowDocument, outcome: { code: string; message: string }, now: () => Date): RunState {
   const step = currentStep(doc, state)
@@ -384,9 +937,46 @@ function applyFailure(state: RunState, doc: WorkflowDocument, outcome: { code: s
     return waitForUser(state, 'sign-in', stepId ?? '', now)
   }
   if (onFail === 'ask_human') {
-    return waitForUser(state, 'question', stepId ?? '', now)
+    return waitForUser(state, 'question', stepId ?? '', now, outcome.message)
   }
   return failRun(state, { code: outcome.code, stepId, message: outcome.message })
+}
+
+// ---------------------------------------------------------------------------
+// Retry policy (task 3.7)
+// ---------------------------------------------------------------------------
+
+/**
+ * Failure kinds a retry may answer: a locator that stopped matching, an
+ * expected result that did not hold (the in-page wait timeout included).
+ * Refusals, watchdog deadlines and interruptions are NOT retryable — the
+ * problem is not the page, so running the step again cannot help.
+ */
+const RETRYABLE_FAILURE_CODES: ReadonlySet<string> = new Set([
+  FAILURE_CODES.LOCATOR_MISS,
+  FAILURE_CODES.EXPECT_MISMATCH,
+])
+
+/** True when `step` is read-only in the retry sense: non-acting types, or acting types with `effect: "read"`. */
+function isReadOnlyStep(step: WorkflowStep): boolean {
+  if (!(ACTING_STEP_TYPES as readonly string[]).includes(step.type)) return true
+  return 'effect' in step && step.effect === 'read'
+}
+
+/**
+ * True when a failed step must re-run instead of failing the run: the
+ * workflow declares retries, the failure kind is retryable, the step is
+ * read-only, and the per-step retry budget is not spent. `state.stepRetry`
+ * counts the retries already made for the CURRENT step.
+ */
+function retryEligible(state: RunState, doc: WorkflowDocument, failedCode: string): boolean {
+  const policy = doc.onFailure?.retry ?? 0
+  if (policy <= 0) return false
+  if (!RETRYABLE_FAILURE_CODES.has(failedCode)) return false
+  const step = currentStep(doc, state)
+  if (step === undefined || !isReadOnlyStep(step)) return false
+  const attempts = state.stepRetry?.stepId === step.id ? state.stepRetry.attempt : 0
+  return attempts < policy
 }
 
 /** Appends the step's log entry; warnings upgrade a pass to `warned`. */
@@ -413,10 +1003,14 @@ class LoggerRecorder implements StepLogger {
   }
 }
 
+/** Budget of consecutive executor-returned jumps before a pure branch cycle ends the run. */
+const MAX_CONSECUTIVE_JUMPS = 1000
+
 /**
  * Executes the step at `state.stepIndex` and returns the advanced state:
- * stepIndex+1 with the outcome applied, a waiting status, a terminal
- * failure, or `succeeded` when the last step passed.
+ * stepIndex+1 with the outcome applied, a jump to another step, a waiting
+ * status, a terminal failure, a retry of the same step, or `succeeded`
+ * when the last step passed.
  */
 async function runCurrentStep(state: RunState, doc: WorkflowDocument, adapter: PageAdapter, now: () => Date): Promise<RunState> {
   const step = currentStep(doc, state)
@@ -452,6 +1046,7 @@ async function runCurrentStep(state: RunState, doc: WorkflowDocument, adapter: P
     adapter,
     logger,
     now,
+    loopFrame: state.loop,
   }
 
   let outcome: StepOutcome
@@ -479,12 +1074,51 @@ async function runCurrentStep(state: RunState, doc: WorkflowDocument, adapter: P
     entry.status = 'warned'
   }
   if (logger.notes.length > 0) entry.warnings = [...(entry.warnings ?? []), ...logger.notes]
+  // A retried attempt is annotated so the log shows per-attempt entries.
+  const retriedAttempt = state.stepRetry?.stepId === step.id ? state.stepRetry.attempt : 0
+  if (retriedAttempt > 0) {
+    const policy = doc.onFailure?.retry ?? 0
+    entry.warnings = [...(entry.warnings ?? []), `retry attempt ${retriedAttempt} of ${policy} after a retryable failure`]
+    if (entry.status === 'passed') entry.status = 'warned'
+  }
 
   if (outcome.kind === 'passed') {
     assertTransition(state.status, 'running', `step "${step.id}" passed`)
-    const nextIndex = state.stepIndex + 1
+    // Loop-body routing (task 3.6): while a frame is active, a body step
+    // hands control to the next body id, or — at the end of the body — back
+    // to the loop step for the next condition evaluation. Anything else
+    // leaves the declared body, so the loop exits.
+    const frame = state.loop
+    let nextLoop: LoopFrame | undefined = undefined
+    let nextIndex = state.stepIndex + 1
+    if (frame !== undefined && step.id === frame.bodyIds[frame.bodyPos]) {
+      const nextPos = frame.bodyPos + 1
+      if (nextPos < frame.bodyIds.length) {
+        const target = stepIndexById(doc, frame.bodyIds[nextPos] ?? '')
+        if (target !== undefined) {
+          nextLoop = { ...frame, bodyPos: nextPos }
+          nextIndex = target
+        }
+      } else {
+        const target = stepIndexById(doc, frame.loopStepId)
+        if (target !== undefined) {
+          nextLoop = { ...frame, iteration: frame.iteration + 1, bodyPos: 0 }
+          nextIndex = target
+        }
+      }
+    }
     const vars = outcome.setVars !== undefined ? { ...state.vars, ...outcome.setVars } : state.vars
-    const next: RunState = { ...state, stepIndex: nextIndex, vars, log: [...state.log, entry] }
+    const outputs = outcome.output !== undefined ? [...(state.outputs ?? []), outcome.output] : state.outputs
+    const next: RunState = {
+      ...state,
+      stepIndex: nextIndex,
+      vars,
+      outputs,
+      loop: nextLoop,
+      jumpCount: 0,
+      stepRetry: undefined,
+      log: [...state.log, entry],
+    }
     if (nextIndex >= doc.steps.length) {
       assertTransition('running', 'succeeded', 'end of steps')
       return { ...next, status: 'succeeded' }
@@ -492,15 +1126,59 @@ async function runCurrentStep(state: RunState, doc: WorkflowDocument, adapter: P
     return next
   }
 
+  if (outcome.kind === 'jump') {
+    const target = stepIndexById(doc, outcome.stepId)
+    if (target === undefined) {
+      entry.status = 'failed'
+      return applyFailure({ ...state, log: [...state.log, entry] }, doc, {
+        code: FAILURE_CODES.STEP_FAILED,
+        message: `Step "${step.id}" jumped to unknown step "${outcome.stepId}".`,
+      }, now)
+    }
+    const jumps = (state.jumpCount ?? 0) + 1
+    if (jumps > MAX_CONSECUTIVE_JUMPS) {
+      entry.status = 'failed'
+      return applyFailure({ ...state, log: [...state.log, entry] }, doc, {
+        code: FAILURE_CODES.BRANCH_CYCLE,
+        message: `${MAX_CONSECUTIVE_JUMPS} consecutive jumps passed without a step executing; the run stops instead of cycling forever.`,
+      }, now)
+    }
+    assertTransition(state.status, 'running', `step "${step.id}" jumped`)
+    // Frame bookkeeping for the jump: an explicit frame wins; otherwise a
+    // branch jumping to another body step repositions the frame, and a jump
+    // outside the body exits the loop.
+    let loop = state.loop
+    if (outcome.loop !== undefined) loop = outcome.loop ?? undefined
+    else if (loop !== undefined) {
+      const pos = loop.bodyIds.indexOf(outcome.stepId)
+      loop = pos >= 0 ? { ...loop, bodyPos: pos } : undefined
+    }
+    const vars = outcome.setVars !== undefined ? { ...state.vars, ...outcome.setVars } : state.vars
+    return {
+      ...state,
+      status: 'running',
+      stepIndex: target,
+      vars,
+      loop,
+      jumpCount: jumps,
+      stepRetry: undefined,
+      log: [...state.log, entry],
+    }
+  }
+
   if (outcome.kind === 'pause') {
     entry.status = 'skipped'
-    const paused = waitForUser(state, outcome.reason, step.id, now)
+    const paused = waitForUser(state, outcome.reason, step.id, now, outcome.waitingMessage)
     return withLogEntry(paused, entry)
   }
 
   entry.status = 'failed'
-  const failedState = applyFailure({ ...state, log: [...state.log, entry] }, doc, outcome, now)
-  return failedState
+  const failedState: RunState = { ...state, log: [...state.log, entry] }
+  if (retryEligible(failedState, doc, outcome.code)) {
+    const attempts = (failedState.stepRetry?.stepId === step.id ? failedState.stepRetry.attempt : 0) + 1
+    return runCurrentStep({ ...failedState, stepRetry: { stepId: step.id, attempt: attempts } }, doc, adapter, now)
+  }
+  return applyFailure(failedState, doc, outcome, now)
 }
 
 // ---------------------------------------------------------------------------
@@ -585,6 +1263,10 @@ export async function startRun(
     log: [],
     failure: undefined,
     waiting: undefined,
+    loop: undefined,
+    outputs: [],
+    jumpCount: 0,
+    stepRetry: undefined,
   }
   return runCurrentStep(started, doc, opts.adapter, now)
 }
@@ -632,7 +1314,10 @@ export async function advance(
       }
       // tab-gone / chrome-restart: restart from step 1, at most twice; the
       // third interruption ends the run (task 3.10). Bookkeeping only — the
-      // host reopens its automation window, then drives with `resume`.
+      // host reopens its automation window, then drives with `resume`. The
+      // restart re-executes every step, so loop state, retries, jump
+      // bookkeeping and output records from the abandoned pass are cleared
+      // (a fresh pass re-produces its outputs).
       if (state.restartCount >= 2) {
         return failRun(state, {
           code: FAILURE_CODES.RESTART_BUDGET_EXHAUSTED,
@@ -646,6 +1331,10 @@ export async function advance(
         stepIndex: 0,
         restartCount: state.restartCount + 1,
         waiting: undefined,
+        loop: undefined,
+        outputs: [],
+        jumpCount: 0,
+        stepRetry: undefined,
       }
     }
     case 'resume': {
