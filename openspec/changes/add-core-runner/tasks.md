@@ -1,8 +1,8 @@
 ## 1. Preconditions, repository and CI
 
-- [ ] 1.1 Record the phase 0 gate outcome in the decision log (gates A to D, spikes 1 and 3, the five target sites, the `debugger` decision, the spike 5 host finding); if the gate has not been held, write down which spike-dependent choices are being assumed (no `debugger`, service-worker host) before building on them
-- [ ] 1.2 Create the pnpm monorepo with workspaces `packages/workflow-schema`, `packages/interpreter`, `apps/extension`, `apps/backend`, `apps/web`, `fixtures/`, plus `workflows/soak/`; shared TypeScript config and lint
-- [ ] 1.3 Set up CI: typecheck, lint, unit tests and the schema parity test on every push
+- [x] 1.1 Record the phase 0 gate outcome in the decision log (gates A to D, spikes 1 and 3, the five target sites, the `debugger` decision, the spike 5 host finding); if the gate has not been held, write down which spike-dependent choices are being assumed (no `debugger`, service-worker host) before building on them
+- [x] 1.2 Create the pnpm monorepo with workspaces `packages/workflow-schema`, `packages/interpreter`, `apps/extension`, `apps/backend`, `apps/web`, `fixtures/`, plus `workflows/soak/`; shared TypeScript config and lint
+- [x] 1.3 Set up CI: typecheck, lint, unit tests and the schema parity test on every push
 - [ ] 1.4 Build the fixture portal server: sign-in page with an expiring session, statements list, three download styles (plain link, script-built blob, form post), a control that reacts only to trusted events, a captcha placeholder, and drifted variants of each page
 - [ ] 1.5 Set up the Playwright harness that loads the unpacked extension in Chromium or Chrome for Testing (branded Chrome ignores `--load-extension`) against the fixture portal, and add it to CI
 
