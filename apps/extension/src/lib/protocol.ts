@@ -187,15 +187,24 @@ export interface ContentToBackgroundMap {
     matched: boolean
     locatorIndex: number | null
     matchedLocator: string | null
+    /**
+     * The replying frame's own URL (task 4.7 multi-frame resolution): the
+     * adapter maps it to the frame id recorded from the frame's
+     * `page-ready-notify` and dispatches into THAT frame.
+     */
+    frameUrl?: string
   }
   'dispatch-event': { type: 'dispatch-event-result'; ok: boolean; error?: string }
   'wait-for': { type: 'wait-for-result'; result: WaitOutcome }
-  'read-page': { type: 'read-page-result'; result: ReadResult }
-  'is-captcha-present': { type: 'captcha-present-result'; present: boolean }
+  'read-page': { type: 'read-page-result'; result: ReadResult; frameUrl?: string }
+  'is-captcha-present': {
+    type: 'captcha-present-result'
+    present: boolean
+    /** What the in-page heuristic matched (selectors/labels — log-safe, task 4.7). */
+    matched?: string[]
+  }
   'page-ready': { type: 'page-ready-result'; ready: boolean; url: string }
 }
-
-export type ContentToBackground = ContentToBackgroundMap[keyof ContentToBackgroundMap]
 
 /** Spontaneous report from a content script (errors, observer failures). Never page content. */
 export interface ContentErrorReport {
@@ -204,6 +213,43 @@ export interface ContentErrorReport {
   stepId?: string
   message: string
 }
+
+/**
+ * Posted by EVERY frame of an approved page on load (task 4.7): the
+ * background learns the frame's identity (`sender.frameId` arrives only on
+ * this spontaneous path — `tabs.sendMessage` replies carry no sender) and
+ * registers it for multi-frame resolution and targeted dispatch. Fire and
+ * forget; no reply.
+ */
+export interface PageReadyNotify {
+  type: 'page-ready-notify'
+  url: string
+}
+
+export type ContentToBackground =
+  | ContentToBackgroundMap[keyof ContentToBackgroundMap]
+  | ContentErrorReport
+  | PageReadyNotify
+
+/* ------------------------------------------------------------------ */
+/* Background ↔ Offscreen document (the file-saver bridge, design 11)  */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Requests the background sends the offscreen document (task 4.10): service
+ * workers cannot create blob URLs, the offscreen page can. `bytes` is the
+ * captured file as base64 — the saver never persists them.
+ */
+export type BackgroundToOffscreen =
+  /** Create a blob URL for the captured bytes; reply carries `url`. */
+  | { type: 'create-blob-url'; id: string; bytes: string; mime: string }
+  /** Release a blob URL the saver created earlier. */
+  | { type: 'revoke-blob-url'; url: string }
+
+/** Replies from the offscreen document (rides the request's sendResponse). */
+export type OffscreenToBackground =
+  | { type: 'create-blob-url-result'; id: string; ok: boolean; url?: string; error?: string }
+  | { type: 'revoke-blob-url-result'; ok: boolean; error?: string }
 
 /* ------------------------------------------------------------------ */
 /* External (web app via onMessageExternal, design.md decision 10)     */
@@ -255,7 +301,12 @@ const CONTENT_TO_BACKGROUND_TYPES = [
   'captcha-present-result',
   'page-ready-result',
   'content-error',
+  'page-ready-notify',
 ] as const
+
+const BACKGROUND_TO_OFFSCREEN_TYPES = ['create-blob-url', 'revoke-blob-url'] as const
+
+const OFFSCREEN_TO_BACKGROUND_TYPES = ['create-blob-url-result', 'revoke-blob-url-result'] as const
 
 const EXTERNAL_MESSAGE_TYPES = ['bring-window-forward'] as const
 
@@ -290,6 +341,14 @@ export function isBackgroundToContent(value: unknown): value is BackgroundToCont
 
 export function isContentToBackground(value: unknown): value is ContentToBackground {
   return hasKnownType(value, CONTENT_TO_BACKGROUND_TYPES)
+}
+
+export function isBackgroundToOffscreen(value: unknown): value is BackgroundToOffscreen {
+  return hasKnownType(value, BACKGROUND_TO_OFFSCREEN_TYPES)
+}
+
+export function isOffscreenToBackground(value: unknown): value is OffscreenToBackground {
+  return hasKnownType(value, OFFSCREEN_TO_BACKGROUND_TYPES)
 }
 
 export function isExternalToBackground(value: unknown): value is ExternalToBackground {

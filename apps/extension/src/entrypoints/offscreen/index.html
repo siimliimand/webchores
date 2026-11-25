@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Browser Workflow Automation — offscreen</title>
+  </head>
+  <body>
+    <!--
+      Unlisted offscreen page (task 4.10). Registered by the background with
+      reason BLOBS when a blob URL is needed (file-saver bridge, design 11),
+      and at worker start when the OFFSCREEN_HOST build flag is on (design 5).
+      WXT builds this directory entrypoint to `offscreen.html` at the output
+      root; it never appears in the manifest.
+    -->
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

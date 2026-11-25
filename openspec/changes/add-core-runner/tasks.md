@@ -38,10 +38,10 @@
 - [x] 4.4 Implement the file-import command behind a developer flag: file → validate → approval screen → schedule
 - [x] 4.5 Implement the automation window manager: own unfocused window in the normal profile, acts only in tabs it opened, raised only for the recorded window-state fallback
 - [x] 4.6 Implement the run queue: one active run, arrival order, persisted across restarts and extension updates; waiting runs give up the slot and resume when the device is free
-- [ ] 4.7 Implement the real `PageAdapter` on content scripts injected only into approved origins (all frames, open shadow roots)
+- [x] 4.7 Implement the real `PageAdapter` on content scripts injected only into approved origins (all frames, open shadow roots)
 - [x] 4.8 Implement resume: continue from the saved step when the service worker restarts and the tab is still open; restart from step 1 after a Chrome restart or a closed tab
 - [x] 4.9 Implement the per-step watchdog alarm and the pre-run permission check (`permissions.contains`)
-- [ ] 4.10 Implement the offscreen document: file saver for captured bytes, and the optional runner host behind a build flag with `chrome.*` calls bridged to the service worker
+- [x] 4.10 Implement the offscreen document: file saver for captured bytes, and the optional runner host behind a build flag with `chrome.*` calls bridged to the service worker
 - [x] 4.11 Implement the kill switch: stop the active run as `stopped-by-user`, hold queued and waiting runs, release on user action
 - [x] 4.12 Implement the side panel status view (last run per workflow, current run, pending questions, held and queued runs) and the toolbar badge states (idle, running, needs sign-in, needs attention)
 

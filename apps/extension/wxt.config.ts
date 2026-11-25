@@ -16,9 +16,25 @@ import { defineConfig } from 'wxt'
  */
 const REQUIRED_PERMISSIONS = ['storage', 'alarms', 'sidePanel', 'scripting', 'power', 'offscreen'] as const
 
+/**
+ * Runner-host build flag (design.md decision 5: service worker first, the
+ * offscreen document behind a flag). `OFFSCREEN_HOST=1 pnpm --filter
+ * @bwa/extension build` compiles the constant to `true`, which keeps the
+ * dynamic bootstrap import in the offscreen bundle; the DEFAULT build
+ * compiles it to `false` and the bundler dead-code-eliminates the import
+ * entirely (the bridge machinery never lands in background.js either — the
+ * background imports its pieces behind the same constant).
+ */
+const OFFSCREEN_HOST = process.env.OFFSCREEN_HOST === '1'
+
 export default defineConfig({
   srcDir: 'src',
   modules: ['@wxt-dev/module-react'],
+  vite: () => ({
+    define: {
+      OFFSCREEN_HOST: OFFSCREEN_HOST ? 'true' : 'false',
+    },
+  }),
   manifest: {
     name: 'Browser Workflow Automation',
     permissions: [...REQUIRED_PERMISSIONS],

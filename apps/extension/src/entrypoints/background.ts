@@ -6,16 +6,22 @@
  * alarm handler, the automation-tab removal handler and the lifecycle hooks
  * (schedule rebuild + run recovery on every worker start path).
  *
- * ADAPTER SWAP POINT (one line): `createNullAdapter()` below is replaced by
- * the chrome-backed PageAdapter from task 4.7. Until then every run fails
- * loudly at its first page contact instead of acting on unverified code.
+ * ADAPTER SWAP POINT (task 4.7, done): the chrome-backed PageAdapter
+ * (`createChromePageAdapter`) replaced `createNullAdapter()` — the null
+ * adapter stays only as the tests' alternative. The adapter's step pump is
+ * driven by watchdog ARMS (see chromeAdapter.ts): the background therefore
+ * wraps `alarms.create` with `createObservedAlarms` and hands the wrapped
+ * dep to `createHost`.
+ *
+ * Task 4.10 wiring: under the OFFSCREEN_HOST build flag the background
+ * starts the bridge worker (the offscreen host's executor) and ensures the
+ * offscreen document exists; the default build dead-code-eliminates both.
  */
 
 import { browser, defineBackground } from '#imports'
 import {
   buildStatusSnapshot,
   createHost,
-  createNullAdapter,
   parseStepAlarmName,
   rebuildSchedules,
   type AlarmsDep,
@@ -24,10 +30,17 @@ import {
   type TabsDep,
   type WindowsDep,
 } from '../host'
+import { createChromePageAdapter, createObservedAlarms } from '../adapter/chromeAdapter'
+import type { TabsMessagingDep } from '../adapter/chromeAdapter'
+import { addApprovedInpageOrigins, reensureInpageRegistration, type ScriptingRegistrator } from '../adapter/registerInpage'
+import { readActiveRunSnapshot, readRunCorrelation } from '../adapter/runReaders'
 import { loadDevFlags, loadWorkflowRecord, importWorkflow, recordApproval, recordDecline, recordScheduleChange, setActiveVersion } from '../lib/stores'
+import { getStorageDriver } from '../lib/storage'
 import { computeApprovalRequest } from '../lib/approval'
 import { isExternalToBackground, isPanelToBackground, type BackgroundToExternal, type BackgroundToPanel, type OperationResult, type PanelToBackground } from '../lib/protocol'
 import { validateWorkflow } from '@bwa/workflow-schema'
+
+declare const OFFSCREEN_HOST: boolean
 
 /* ------------------------------------------------------------------ */
 /* Chrome-backed dependency implementations                            */
@@ -71,6 +84,43 @@ const tabs: TabsDep = {
   },
 }
 
+/** The wider tabs slice the chrome PageAdapter acts through. */
+const tabsMessaging: TabsMessagingDep = {
+  create: tabs.create,
+  get: async (tabId) => {
+    const found = await tabs.get(tabId)
+    return { id: found.id }
+  },
+  remove: (tabId) => browser.tabs.remove(tabId),
+  sendMessage: (tabId, message, options) => browser.tabs.sendMessage(tabId, message, options),
+}
+
+/**
+ * Late registration for the first-navigate gap (see chromeAdapter.ts): the
+ * run tab is opened BEFORE the run is persisted, so the adapter registers it
+ * into the window manager's registry as soon as the runId appears. Same
+ * shape and key as windowManager.ts's persisted registry.
+ */
+async function registerRunTab(runId: string, tabId: number): Promise<void> {
+  const driver = getStorageDriver()
+  const registry = (await driver.get<Array<{ runId: string; tabId: number }>>('automationTabs')) ?? []
+  if (registry.some((entry) => entry.tabId === tabId)) return
+  registry.push({ runId, tabId })
+  await driver.set('automationTabs', registry)
+}
+
+/** Re-assert the dynamically registered in-page script (startup path). */
+const scriptingRegistrator: ScriptingRegistrator = {
+  register: (scripts) => browser.scripting.registerContentScripts(scripts),
+  update: (scripts) => browser.scripting.updateContentScripts(scripts),
+  unregister: (filter) => browser.scripting.unregisterContentScripts(filter),
+  getRegistered: () => browser.scripting.getRegisteredContentScripts(),
+}
+
+async function ensureStartupInpageRegistration(): Promise<void> {
+  await reensureInpageRegistration({ scripting: scriptingRegistrator })
+}
+
 /* ------------------------------------------------------------------ */
 /* Panel request handlers                                              */
 /* ------------------------------------------------------------------ */
@@ -93,6 +143,15 @@ async function approveVersion(raw: Extract<PanelToBackground, { type: 'approve-v
   })
   await setActiveVersion(raw.workflowId, raw.version)
   await recordScheduleChange(raw.workflowId, raw.version, true, 'approval recorded; alarm creation lands with the scheduler (task group 5)')
+  // Task 4.7: approve = the user granted site access → the in-page script
+  // may inject into exactly these origins (decision 9). The set accumulates
+  // across approvals; a failure here must not fail the approval itself —
+  // runs fail loudly at their first page contact instead.
+  try {
+    await addApprovedInpageOrigins(request.origins, { scripting: scriptingRegistrator })
+  } catch (error) {
+    console.error('[bwa] in-page script registration failed', error)
+  }
   return { type: 'approval-result', workflowId: raw.workflowId, version: raw.version, outcome: 'approved', ok: true }
 }
 
@@ -186,36 +245,102 @@ function logHookFailure(hook: string): (error: unknown) => void {
 }
 
 export default defineBackground(() => {
-  // ADAPTER SWAP POINT: task 4.7 replaces createNullAdapter() with the real one.
-  const host = createHost({
-    adapter: createNullAdapter(),
+  // Watchdog arms drive the chrome adapter's step pump (see chromeAdapter.ts).
+  const observedAlarms = createObservedAlarms(alarms)
+
+  // ADAPTER SWAP POINT (task 4.7): the real chrome-backed adapter replaces
+  // createNullAdapter() — which remains only in host/nullAdapter.ts for tests.
+  const pageAdapter = createChromePageAdapter({
+    tabs: tabsMessaging,
+    runtime: browser.runtime,
+    alarms: observedAlarms,
+    automation: {
+      openTab: (url, runId) => host.automation.openTab(url, runId),
+      forgetRun: (runId) => host.automation.forgetRun(runId),
+      ensureAutomationWindow: () => host.automation.ensureAutomationWindow(),
+      raiseWindow: () => host.raiseWindow(),
+      registerTab: registerRunTab,
+    },
+    onStepCompleted: () => host.advanceActive({ type: 'step-completed' }),
+    readActiveRun: readActiveRunSnapshot,
+    readRunCorrelation: readRunCorrelation,
     now: () => new Date(),
-    alarms,
+  })
+
+  const host = createHost({
+    adapter: pageAdapter,
+    now: () => new Date(),
+    alarms: observedAlarms.alarms,
     permissions,
     windows,
     tabs,
     badge: browser.action,
   })
 
+  // OFFSCREEN_HOST build flag (decision 5): start the bridge worker (the
+  // offscreen host's executor) and make sure the offscreen document exists.
+  // The default build compiles OFFSCREEN_HOST to false and the bundler drops
+  // both imports entirely.
+  if (typeof OFFSCREEN_HOST !== 'undefined' && OFFSCREEN_HOST) {
+    void import('../host/bridgeWorker').then(
+      (module) => {
+        module.startBridgeWorker({
+          runtime: browser.runtime,
+          storage: getStorageDriver(),
+          alarms,
+          permissions,
+          windows,
+          tabs: { ...tabs, sendMessage: tabsMessaging.sendMessage, remove: tabsMessaging.remove },
+          badge: browser.action,
+        })
+        console.info('[bwa] bridge worker started (OFFSCREEN_HOST build)')
+      },
+      (error: unknown) => logHookFailure('bridgeWorker')(error),
+    )
+    void import('../offscreen/ensure').then(
+      (module) =>
+        module.ensureOffscreenDocument({
+          // Narrow local shim over the chrome the ensure module declares.
+          chrome: {
+            runtime: {
+              getURL: (path: string) => browser.runtime.getURL(path as Parameters<typeof browser.runtime.getURL>[0]),
+              getContexts: (filter: { contextTypes: string[] }) => browser.runtime.getContexts(filter as Parameters<typeof browser.runtime.getContexts>[0]),
+            },
+            offscreen: {
+              createDocument: (parameters: { reasons: string[]; url: string; justification: string }) =>
+                browser.offscreen.createDocument(parameters as Parameters<typeof browser.offscreen.createDocument>[0]),
+            },
+          },
+        }),
+      (error: unknown) => logHookFailure('ensureOffscreenDocument')(error),
+    )
+  }
+
   // Lifecycle: rebuild alarms + recover runs on EVERY worker start path
-  // (design.md risks — alarm loss, killed worker).
+  // (design.md risks — alarm loss, killed worker). The dynamically
+  // registered in-page script is re-asserted too (persistAcrossSessions
+  // makes this a no-op in the common case).
   browser.runtime.onStartup.addListener(() => {
     console.info('[bwa] browser startup: rebuilding schedules, recovering runs')
     void rebuildSchedules().catch(logHookFailure('rebuildSchedules'))
     void host.recoverRuns().catch(logHookFailure('recoverRuns'))
+    void ensureStartupInpageRegistration().catch(logHookFailure('inpageRegistration'))
   })
 
   browser.runtime.onInstalled.addListener((details) => {
     console.info(`[bwa] installed/updated (${details.reason}): rebuilding schedules, recovering runs`)
     void rebuildSchedules().catch(logHookFailure('rebuildSchedules'))
     void host.recoverRuns().catch(logHookFailure('recoverRuns'))
+    void ensureStartupInpageRegistration().catch(logHookFailure('inpageRegistration'))
   })
 
   // Top level: the service worker itself restarted (SW death is invisible to
   // the lifecycle hooks) — recover from the persisted state.
   void host.recoverRuns().catch(logHookFailure('recoverRuns'))
+  void ensureStartupInpageRegistration().catch(logHookFailure('inpageRegistration'))
 
-  // Side panel traffic (task 4.1 protocol).
+  // Side panel traffic (task 4.1 protocol). Content-script traffic (the
+  // adapter's frame registry) has its own listener inside the adapter.
   browser.runtime.onMessage.addListener(handleRuntimeMessage(host))
 
   // Watchdog: a fired step deadline advances the active run (decision 6).

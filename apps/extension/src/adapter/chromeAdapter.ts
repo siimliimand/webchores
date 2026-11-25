@@ -1,0 +1,553 @@
+/**
+ * The REAL PageAdapter over chrome messaging (task 4.7).
+ *
+ * Everything page-facing crosses `runtime`/`tabs` messaging into the content
+ * script (`content/inpage.ts`): resolution, plain events, observer waits and
+ * the captcha probe run IN THE PAGE; the adapter orchestrates them from the
+ * service worker. It never reads tab URLs (no `tabs` permission anywhere) —
+ * page URLs come from content-script messages.
+ *
+ * MULTI-FRAME RESOLUTION: `sender.frameId` exists only on SPONTANEOUS
+ * messages, so every frame announces itself with a `page-ready-notify` on
+ * load and the adapter keeps a per-tab frame registry (insertion ≈ document
+ * order). Resolve/read fan out to all registered frames (per-frame
+ * `tabs.sendMessage` with `frameId`), prefer the top frame's match, else the
+ * first frame that matched. Dispatch goes to the frame whose reply matched.
+ *
+ * EVENT DELIVERY (the adapter ↔ runner contract, as implemented): the
+ * machine executes ONE step per `advanceActive` event; the host persists
+ * after each step and then arms the NEXT step's watchdog alarm
+ * (`applyStartResult` / `applyAdvanceResult` in runner.ts). That arm is the
+ * exact "the previous step settled" signal, so the background wraps
+ * `alarms.create` (`createObservedAlarms`) and every `step:<runId>:<stepId>`
+ * arm wakes this adapter's PUMP: a single-flight loop that delivers
+ * `host.advanceActive({type:'step-completed'})` while the persisted run is
+ * `running` and its `log.length` has grown since the last delivered step.
+ * The log-length guard is what makes mid-step wakes (or a duplicate arm)
+ * harmless: an executing step has not been persisted yet, so nothing is
+ * delivered until its own arm announces the settle. Terminal and waiting
+ * settles arm nothing, so the chain stops by itself; the per-step watchdog
+ * remains the hang net (decision 6). No polling anywhere.
+ *
+ * The FIRST navigate of a freshly started run is the one correlation gap:
+ * `tryStart` dequeues the entry BEFORE `startRun`, so no active run is
+ * persisted (and no arm has fired) while `openPage` runs — the port carries
+ * no runId either. The adapter then opens the tab raw in the automation
+ * window, keeps it as a pending registration and registers it in the run-tab
+ * registry (`deps.automation.registerTab`) as soon as a correlation appears
+ * (typically milliseconds later, at the first arm).
+ */
+
+import type {
+  OpenPageOptions,
+  PageAdapter,
+  PageAdapterCapabilities,
+  PageSession,
+  PlainEvent,
+  ReadResult,
+  WaitCheck,
+  WaitOutcome,
+} from '@bwa/interpreter'
+import type { AlarmsDep } from '../host/types'
+import { parseStepAlarmName } from '../host/watchdog'
+import type { BackgroundToContent, ContentToBackground } from '../lib/protocol'
+
+/* ------------------------------------------------------------------ */
+/* Typed outcomes                                                      */
+/* ------------------------------------------------------------------ */
+
+/** A command that never produced a reply within its own deadline. */
+export class AdapterTimeoutError extends Error {
+  readonly code = 'adapter-timeout' as const
+  constructor(what: string, ms: number) {
+    super(`${what} got no reply within ${ms}ms`)
+    this.name = 'AdapterTimeoutError'
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Injected browser slices                                             */
+/* ------------------------------------------------------------------ */
+
+/** The `chrome.tabs` slice the adapter acts through (injected for tests). */
+export interface TabsMessagingDep {
+  create(createData: { windowId?: number; url?: string; active?: boolean }): Promise<{ id: number }>
+  get(tabId: number): Promise<{ id: number }>
+  remove(tabId: number): Promise<void>
+  sendMessage(tabId: number, message: unknown, options?: { frameId?: number }): Promise<unknown>
+}
+
+/** The `chrome.runtime.onMessage` slice the frame registry feeds on. */
+export interface RuntimeEventSlice {
+  onMessage: {
+    addListener(listener: (message: unknown, sender: unknown) => void): void
+  }
+}
+
+/** The persisted active run, narrowed to what the pump and correlation need. */
+export interface ActiveRunSnapshot {
+  runId: string
+  status: string
+  /** Grows by ≥1 per executed step; the pump's settle marker. */
+  logLength: number
+  stepIndex: number
+}
+
+export interface ChromePageAdapterDeps {
+  tabs: TabsMessagingDep
+  runtime: RuntimeEventSlice
+  /**
+   * Watchdog-arm tap (`createObservedAlarms`): every `step:<runId>:<stepId>`
+   * arm wakes the step pump. Optional so tests can drive steps by hand.
+   */
+  alarms?: ObservedAlarms
+  /** Host-side window/tab management (lazy thunks — the host outlives construction order). */
+  automation: {
+    openTab(url: string, runId: string): Promise<number>
+    forgetRun(runId: string): Promise<void>
+    ensureAutomationWindow(): Promise<number>
+    /** Bring the automation window forward (the window-state fallback). */
+    raiseWindow(): Promise<boolean>
+    /**
+     * Late registration for a tab opened before its run was persisted (the
+     * first-navigate gap; see the module docs). Best effort.
+     */
+    registerTab?(runId: string, tabId: number): Promise<void>
+  }
+  /** Delivers one step-completed to the active run (`host.advanceActive`). */
+  onStepCompleted(): Promise<void>
+  /** Narrow read of the persisted active run (the pump's state source). */
+  readActiveRun(): Promise<ActiveRunSnapshot | null>
+  /** runId + in-flight stepId for content-command correlation (null pre-persist). */
+  readRunCorrelation(): Promise<{ runId: string; stepId: string } | null>
+  now(): Date
+  /** Per-command backstop when the deadline-free calls hang (floor 1000). */
+  commandTimeoutMs?: number
+  /** openPage's page-ready budget (page loads are slow; default 30s). */
+  pageReadyTimeoutMs?: number
+  /** Injected sleep for the page-ready retry loop (tests drive the clock). */
+  delay?(ms: number): Promise<void>
+}
+
+/* ------------------------------------------------------------------ */
+/* Watchdog arm observation                                            */
+/* ------------------------------------------------------------------ */
+
+export interface ObservedAlarms {
+  alarms: AlarmsDep
+  /** Subscribe to `alarms.create` calls; returns the unsubscribe function. */
+  onCreated(listener: (name: string, info: { when: number }) => void): () => void
+}
+
+/**
+ * Wraps an AlarmsDep so the host's watchdog arms are observable. The
+ * background passes `observed.alarms` to `createHost` and the observed
+ * wrapper to the adapter — the host code is untouched.
+ */
+export function createObservedAlarms(base: AlarmsDep): ObservedAlarms {
+  const listeners = new Set<(name: string, info: { when: number }) => void>()
+  return {
+    alarms: {
+      create: (name, info) => {
+        const result = base.create(name, info)
+        for (const listener of [...listeners]) listener(name, info)
+        return result
+      },
+      clear: (name) => base.clear(name),
+    },
+    onCreated(listener) {
+      listeners.add(listener)
+      return () => {
+        listeners.delete(listener)
+      }
+    },
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Adapter                                                             */
+/* ------------------------------------------------------------------ */
+
+interface RegisteredFrame {
+  frameId: number
+  url: string
+}
+
+interface OpenSession {
+  runId: string
+  tabId: number
+  requestedUrl: string
+  session: PageSession
+}
+
+const DEFAULT_COMMAND_TIMEOUT_MS = 10_000
+const DEFAULT_PAGE_READY_TIMEOUT_MS = 30_000
+const MIN_COMMAND_TIMEOUT_MS = 1_000
+
+function defaultDelay(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    globalThis.setTimeout(resolve, ms)
+  })
+}
+
+export function createChromePageAdapter(deps: ChromePageAdapterDeps): PageAdapter {
+  const capabilities: PageAdapterCapabilities = {
+    // Plain DOM events only — there is no trusted-input channel (decision 2).
+    trustedEventsOnly: false,
+    // Arming exists (the saver plumbing of task 4.10); byte capture lands with task group 7.
+    downloadHooks: true,
+    // `waitFor` is a MutationObserver wait inside the page — never polled.
+    observerWaits: true,
+  }
+
+  const commandTimeout = () => Math.max(deps.commandTimeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS, MIN_COMMAND_TIMEOUT_MS)
+  const delay = deps.delay ?? defaultDelay
+
+  /* ---------------- frame registry (page-ready-notify) ---------------- */
+
+  const frames = new Map<number, RegisteredFrame[]>() // tabId → frames in load order
+  const notifiedTabs = new Set<number>()
+
+  deps.runtime.onMessage.addListener((message, sender) => {
+    if (typeof message !== 'object' || message === null) return
+    const type = (message as { type?: unknown }).type
+    if (type !== 'page-ready-notify') return
+    const tabId = (sender as { tab?: { id?: number } } | null)?.tab?.id
+    const frameId = (sender as { frameId?: number } | null)?.frameId
+    if (typeof tabId !== 'number' || typeof frameId !== 'number') return
+    const url = (message as { url?: unknown }).url
+    const list = frames.get(tabId) ?? []
+    const existing = list.find((frame) => frame.frameId === frameId)
+    const frameUrl = typeof url === 'string' ? url : ((sender as { url?: string } | null)?.url ?? '')
+    if (existing === undefined) list.push({ frameId, url: frameUrl })
+    else existing.url = frameUrl
+    frames.set(tabId, list)
+    notifiedTabs.add(tabId)
+  })
+
+  function registeredFrames(tabId: number): RegisteredFrame[] {
+    return frames.get(tabId) ?? []
+  }
+
+  function frameIdForUrl(tabId: number, frameUrl: string | undefined): number | undefined {
+    if (frameUrl === undefined) return undefined
+    return registeredFrames(tabId).find((frame) => frame.url === frameUrl)?.frameId
+  }
+
+  /* ---------------- command plumbing ---------------- */
+
+  async function sendCommand(
+    tabId: number,
+    command: BackgroundToContent,
+    opts: { frameId?: number; timeoutMs: number },
+  ): Promise<ContentToBackground | undefined> {
+    let timer: ReturnType<typeof globalThis.setTimeout> | undefined
+    const timeout = new Promise<never>((_, reject) => {
+      timer = globalThis.setTimeout(() => reject(new AdapterTimeoutError(`command ${command.type}`, opts.timeoutMs)), opts.timeoutMs)
+    })
+    try {
+      const reply = (await Promise.race([deps.tabs.sendMessage(tabId, command, opts.frameId !== undefined ? { frameId: opts.frameId } : undefined), timeout])) as unknown
+      if (typeof reply !== 'object' || reply === null) return undefined
+      return reply as ContentToBackground
+    } finally {
+      if (timer !== undefined) globalThis.clearTimeout(timer)
+    }
+  }
+
+  async function correlation(): Promise<{ runId: string; stepId: string }> {
+    return (await deps.readRunCorrelation()) ?? { runId: '', stepId: '' }
+  }
+
+  /** Fan a command to every registered frame; replies come back with their frame ids. */
+  async function fanOut(
+    tabId: number,
+    command: BackgroundToContent,
+    timeoutMs: number,
+  ): Promise<Array<{ frame: RegisteredFrame | undefined; reply: ContentToBackground }>> {
+    const list = registeredFrames(tabId)
+    const targets: Array<{ frameId: number | undefined; frame: RegisteredFrame | undefined }> =
+      list.length > 0 ? list.map((frame) => ({ frameId: frame.frameId, frame })) : [{ frameId: undefined, frame: undefined }]
+    const settled = await Promise.allSettled(
+      targets.map((target) => sendCommand(tabId, command, { frameId: target.frameId, timeoutMs })),
+    )
+    const replies: Array<{ frame: RegisteredFrame | undefined; reply: ContentToBackground }> = []
+    settled.forEach((outcome, index) => {
+      if (outcome.status === 'fulfilled' && outcome.value !== undefined) {
+        replies.push({ frame: targets[index]?.frame, reply: outcome.value })
+      }
+    })
+    return replies
+  }
+
+  /** Best reply across frames: the top frame's match first, else the first frame that matched. */
+  function pickReply(replies: Array<{ frame: RegisteredFrame | undefined; reply: ContentToBackground }>, matched: (reply: ContentToBackground) => boolean): ContentToBackground | undefined {
+    const top = replies.find((entry) => entry.frame?.frameId === 0 && matched(entry.reply))
+    if (top !== undefined) return top.reply
+    return replies.find((entry) => matched(entry.reply))?.reply
+  }
+
+  /* ---------------- the step pump (adapter ↔ runner contract) ---------------- */
+
+  let pumping = false
+  let deliveredLogLength: number | null = null
+
+  async function pump(): Promise<void> {
+    if (pumping) return // single flight; the running loop re-reads after each delivery
+    pumping = true
+    try {
+      for (;;) {
+        const stored = await deps.readActiveRun()
+        if (stored === null || stored.status !== 'running') {
+          deliveredLogLength = null // a fresh run starts un-delivered
+          return
+        }
+        if (deliveredLogLength === stored.logLength) return // the in-flight step has not settled yet
+        deliveredLogLength = stored.logLength
+        await deps.onStepCompleted()
+        // Loop: the settle of the just-executed step armed the next watchdog;
+        // if its tap raced ahead, the next iteration delivers that step too.
+      }
+    } catch (error) {
+      console.error('[bwa] adapter step pump failed', error)
+    } finally {
+      pumping = false
+    }
+  }
+
+  /* ---------------- pending first-navigate registration ---------------- */
+
+  let pendingTab: { tabId: number; url: string } | undefined
+
+  async function settlePendingRegistration(runId: string): Promise<void> {
+    const pending = pendingTab
+    if (pending === undefined || runId === '') return
+    pendingTab = undefined
+    if (deps.automation.registerTab === undefined) return
+    try {
+      await deps.automation.registerTab(runId, pending.tabId)
+    } catch (error) {
+      console.error('[bwa] late tab registration failed', error)
+    }
+  }
+
+  /* ---------------- sessions ---------------- */
+
+  async function tabAlive(tabId: number): Promise<boolean> {
+    try {
+      await deps.tabs.get(tabId)
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  class ChromePageSession implements PageSession {
+    constructor(
+      readonly runId: string,
+      readonly tabId: number,
+      private readonly requestedUrl: string,
+    ) {}
+
+    async currentUrl(): Promise<string> {
+      // Lightweight probe: the content script answers with its own URL (no
+      // `tabs` permission anywhere — windowManager.ts does the same dance).
+      const corr = await correlation()
+      const reply = await sendCommand(
+        this.tabId,
+        { type: 'page-ready', runId: corr.runId, stepId: corr.stepId },
+        { frameId: 0, timeoutMs: commandTimeout() },
+      )
+      if (reply?.type === 'page-ready-result') return reply.url
+      throw new AdapterTimeoutError('currentUrl probe', commandTimeout())
+    }
+
+    async dispatch(locator: string, event: PlainEvent): Promise<void> {
+      // Route to the frame that matched: re-resolve the single locator
+      // across frames, then target the winner.
+      const corr = await correlation()
+      const resolveReplies = await fanOut(
+        this.tabId,
+        { type: 'resolve-locator', runId: corr.runId, stepId: corr.stepId, locators: [locator] },
+        commandTimeout(),
+      )
+      const matched = pickReply(resolveReplies, (reply) => reply.type === 'resolve-locator-result' && reply.matched)
+      if (matched?.type !== 'resolve-locator-result') {
+        throw new Error(`dispatch: locator "${locator}" matched no frame`)
+      }
+      const frameId = frameIdForUrl(this.tabId, matched.frameUrl)
+      const reply = await sendCommand(
+        this.tabId,
+        { type: 'dispatch-event', runId: corr.runId, stepId: corr.stepId, locator, event },
+        { frameId, timeoutMs: commandTimeout() },
+      )
+      if (reply?.type === 'dispatch-event-result' && reply.ok) return
+      const message = reply?.type === 'dispatch-event-result' ? reply.error : 'no dispatch reply'
+      throw new Error(`dispatch failed for locator "${locator}": ${message ?? 'unknown error'}`)
+    }
+
+    async read(target: { locators: string[] }): Promise<ReadResult> {
+      const corr = await correlation()
+      const replies = await fanOut(
+        this.tabId,
+        { type: 'read-page', runId: corr.runId, stepId: corr.stepId, target: { locators: target.locators } },
+        commandTimeout(),
+      )
+      const best = pickReply(replies, (reply) => reply.type === 'read-page-result' && reply.result.matched)
+      if (best?.type === 'read-page-result') return best.result
+      // Nothing matched anywhere: report the miss (the engine turns this
+      // into LOCATOR_MISS with the declared locator list).
+      return { matched: false, locatorIndex: null, matchedLocator: null, text: '' }
+    }
+
+    async waitFor(check: WaitCheck, deadline: Date): Promise<WaitOutcome> {
+      const corr = await correlation()
+      const remaining = deadline.getTime() - deps.now().getTime()
+      const inPageMs = Math.max(0, remaining)
+      // Backstop slightly past the page's own deadline: normally the page
+      // answers `{timedOut}` first; the backstop covers a dead frame.
+      const backstopMs = Math.max(inPageMs, MIN_COMMAND_TIMEOUT_MS) + 2_000
+      const replies = await fanOut(
+        this.tabId,
+        { type: 'wait-for', runId: corr.runId, stepId: corr.stepId, check, deadlineIso: new Date(deps.now().getTime() + inPageMs).toISOString() },
+        backstopMs,
+      )
+      const met = replies.find((entry) => entry.reply.type === 'wait-for-result' && entry.reply.result.met)
+      if (met !== undefined) {
+        const result = (met.reply as { type: 'wait-for-result'; result: WaitOutcome }).result
+        return { met: true, ...(result.observed !== undefined ? { observed: result.observed } : {}) }
+      }
+      if (replies.length > 0) {
+        // The page(s) answered: unmet at the deadline is a WaitOutcome, not an error.
+        const observed = replies.map((entry) => entry.reply).find((reply): reply is Extract<ContentToBackground, { type: 'wait-for-result' }> => reply.type === 'wait-for-result')?.result.observed
+        return { met: false, ...(observed !== undefined ? { observed } : {}) }
+      }
+      throw new AdapterTimeoutError('waitFor', backstopMs)
+    }
+
+    async isCaptchaPresent(): Promise<boolean> {
+      const corr = await correlation()
+      const replies = await fanOut(
+        this.tabId,
+        { type: 'is-captcha-present', runId: corr.runId, stepId: corr.stepId },
+        commandTimeout(),
+      )
+      // A captcha in ANY frame pauses the run for the user.
+      return replies.some((entry) => entry.reply.type === 'captcha-present-result' && entry.reply.present)
+    }
+
+    async close(): Promise<void> {
+      try {
+        await deps.tabs.remove(this.tabId)
+      } catch {
+        // Already gone (user closed it, navigation removed it) — forgetting
+        // the registry entry is still worth doing.
+      }
+      frames.delete(this.tabId)
+      notifiedTabs.delete(this.tabId)
+      if (this.runId !== '') await deps.automation.forgetRun(this.runId)
+    }
+  }
+
+  /* ---------------- the adapter port ---------------- */
+
+  const sessions: OpenSession[] = []
+
+  const adapter: PageAdapter = {
+    capabilities,
+    downloads: null, // DownloadHooks arrive with task group 7 (the saver plumbing below exists).
+
+    async openPage(url: string, opts?: OpenPageOptions): Promise<PageSession> {
+      const corr = await deps.readRunCorrelation()
+      const runId = corr?.runId ?? ''
+
+      if (opts?.reuseExisting === true) {
+        for (const entry of [...sessions].reverse()) {
+          if (entry.requestedUrl !== url) continue
+          // A session opened before the run was persisted (the first-navigate
+          // gap) has runId '' and is adopted: the waiting/resume path keeps
+          // exactly that tab instead of opening a second one.
+          if (entry.runId !== runId && entry.runId !== '') continue
+          if (await tabAlive(entry.tabId)) return entry.session
+        }
+      }
+
+      let tabId: number
+      if (runId !== '') {
+        await settlePendingRegistration(runId)
+        tabId = await deps.automation.openTab(url, runId)
+      } else {
+        // The first navigate of a freshly started run: no correlation exists
+        // yet (the entry is dequeued before startRun persists the run — see
+        // the module docs). Open the tab in the automation window and
+        // register it as soon as the run appears.
+        const windowId = await deps.automation.ensureAutomationWindow()
+        const created = await deps.tabs.create({ windowId, url, active: false })
+        if (created.id === undefined) throw new Error('chrome.tabs.create returned no id')
+        tabId = created.id
+        pendingTab = { tabId, url }
+      }
+
+      await waitForPageReady(tabId)
+      const session = new ChromePageSession(runId, tabId, url)
+      sessions.push({ runId, tabId, requestedUrl: url, session })
+      return session
+    },
+
+    async currentSession(): Promise<PageSession | null> {
+      for (const entry of [...sessions].reverse()) {
+        if (await tabAlive(entry.tabId)) return entry.session
+      }
+      return null
+    },
+
+    async openAutomationWindow(): Promise<void> {
+      await deps.automation.ensureAutomationWindow()
+    },
+
+    async windowStateFallback(): Promise<void> {
+      // Pages that draw content only when visible: bring the window forward;
+      // the run log records the fallback through the step's own checks.
+      try {
+        await deps.automation.raiseWindow()
+      } catch {
+        // No window to raise — the step's expected-result check will fail loudly.
+      }
+    },
+  }
+
+  async function waitForPageReady(tabId: number): Promise<void> {
+    const timeoutMs = deps.pageReadyTimeoutMs ?? DEFAULT_PAGE_READY_TIMEOUT_MS
+    const deadline = deps.now().getTime() + timeoutMs
+    const corr = await correlation()
+    for (;;) {
+      if (notifiedTabs.has(tabId)) return
+      try {
+        const reply = await sendCommand(
+          tabId,
+          { type: 'page-ready', runId: corr.runId, stepId: corr.stepId },
+          { frameId: 0, timeoutMs: MIN_COMMAND_TIMEOUT_MS },
+        )
+        if (reply?.type === 'page-ready-result' && reply.ready) return
+      } catch {
+        // No receiving end yet (the registered script runs at document_idle):
+        // retry until the deadline.
+      }
+      const remaining = deadline - deps.now().getTime()
+      if (remaining <= 0) {
+        throw new AdapterTimeoutError(`page-ready for tab ${tabId}`, timeoutMs)
+      }
+      await delay(Math.min(remaining, 250))
+    }
+  }
+
+  if (deps.alarms !== undefined) {
+    deps.alarms.onCreated((name) => {
+      const parsed = parseStepAlarmName(name)
+      if (parsed === null) return
+      void settlePendingRegistration(parsed.runId)
+      void pump()
+    })
+  }
+
+  return adapter
+}
