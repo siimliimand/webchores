@@ -649,7 +649,7 @@ Checked on 25 November 2026 against primary sources:
 | `chrome.downloads` exposes file metadata, not contents | [chrome.downloads](https://developer.chrome.com/docs/extensions/reference/api/downloads) |
 | Offscreen documents: only the `runtime` API, no lifetime limit except for audio; the `BLOBS` reason covers `URL.createObjectURL` | [chrome.offscreen](https://developer.chrome.com/docs/extensions/reference/api/offscreen) |
 | Optional permissions must be requested from inside a user gesture | [chrome.permissions](https://developer.chrome.com/docs/extensions/reference/api/permissions) |
-| Web pages can message an extension only if its manifest lists them under `externally_connectable` | [externally_connectable](https://developer.chrome.com/docs/extensions/reference/manifest/externally-connectable) |
+| Web pages can message an extension only if its manifest lists them under `externally_connectable`; it is a manifest key, not a permission, and adds no install warning | [externally_connectable](https://developer.chrome.com/docs/extensions/reference/manifest/externally-connectable), [permission warnings](https://developer.chrome.com/docs/extensions/develop/concepts/permission-warnings) |
 | Autofilled passwords are hidden from scripts until the user interacts | [Chromium issue 40164298](https://issues.chromium.org/issues/40164298) |
 | `--load-extension` removed from branded Chrome 137 | [Chromium extensions group](https://groups.google.com/a/chromium.org/g/chromium-extensions/c/1-g8EFx2BBY) |
 | Gmail restricted scopes need a yearly security assessment when data passes through a server | [Google restricted-scope verification](https://developers.google.com/identity/protocols/oauth2/production-readiness/restricted-scope-verification) |
@@ -668,6 +668,5 @@ Not checked, carried over from the earlier documents or from memory:
 - GetMyInvoices as a comparable paid service.
 - That Claude in Chrome needs Chrome open and uses the `debugger` permission (third-party guides only).
 - Memory Saver unloading background tabs, and `chrome.dom.openOrClosedShadowRoot` for closed shadow roots.
-- Whether an `externally_connectable` entry changes the install prompt. Check it with the Extension Update Testing Tool.
 - The open-source candidates and licence notes in the original plan (OpenAdapt, workflow-use, openclaw-rpa, Notte, rrweb, Ajv, Tesseract) and its small-model candidates.
 - All effort estimates and all thresholds, which are judgment calls to tune with data.

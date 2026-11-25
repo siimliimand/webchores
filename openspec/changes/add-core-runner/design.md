@@ -55,7 +55,7 @@ Constraints that shape everything: read-only v1 (the interpreter refuses write s
 
 13. **Hosting: one Hetzner VM in the EU for the API and the web app, managed PostgreSQL from a separate EU-region provider.** Hetzner Cloud has no managed PostgreSQL product, so the candidates are Neon (EU region) and Ubicloud (managed Postgres in Hetzner's German data centres); decided at M2.1 by backup tooling and a restore drill. Self-managed Postgres on the VM was rejected: backups and upgrades are someone's week. Transactional email from the product's own domain via Postmark or Resend, behind a mailer interface.
 
-14. **Accounts through an auth library, not hand-rolled.** Email and password, email verification, password reset, optional TOTP with recovery codes; Better Auth with its Drizzle adapter is the candidate, confirmed at task 9.2. Pairing: the signed-in web app shows a short-lived one-time code; typing it into the side panel exchanges it for a device token. The extension never sees the account password and needs no login form. Alternatives: magic link only (no second factor), OAuth (heavier than v1 needs).
+14. **Accounts through an auth library, not hand-rolled.** Email and password, email verification, password reset, optional TOTP with recovery codes. Better Auth selected (verified: all of these are built in, including the two-factor plugin with backup codes and the Drizzle adapter with the pg provider; it integrates with Fastify and is ESM-only). Task 9.2 confirms it inside our codebase. Pairing: the signed-in web app shows a short-lived one-time code; typing it into the side panel exchanges it for a device token. The extension never sees the account password and needs no login form. Alternatives: magic link only (no second factor), OAuth (heavier than v1 needs).
 
 15. **React for the side panel and for `apps/web`.** One UI framework for three people. The web app is a small Vite single-page app served as static files by the API host.
 
@@ -90,7 +90,7 @@ The baseline specs describe all of version 1. This change implements part of the
 - [Large files cross extension messaging as serialised chunks] → measure on the spike 3 sites; fall back to the watch method above a size limit.
 - [A result is queued on an offline device and the backend emails "missed"] → the email says no result was received, not that the run failed; a late result corrects the history. A short grace period after the window end absorbs clock skew.
 - [An uninstalled extension keeps producing missed-run emails] → the uninstall URL deregisters the device; unpairing withdraws its schedules.
-- [`externally_connectable` or `background` changes the install prompt] → run the manifest through the Extension Update Testing Tool before the thin build is submitted.
+- [`background` changes the install prompt] → `externally_connectable` is a manifest key, not a permission, and adds no warning (verified against the permission documentation); `background` ships only if spike 5 supports it. Run the manifest through the Extension Update Testing Tool before the thin build is submitted.
 - [Three people on a greenfield monorepo create drift] → CI gates on every push; decisions in this file and in the decision log.
 
 ## Migration Plan

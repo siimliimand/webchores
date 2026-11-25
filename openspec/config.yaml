@@ -15,9 +15,9 @@ context: |
   Status of openspec/specs: the baseline specs are the intended version 1 contract, written
   before any code. They are not a record of what is built. Each change's design.md carries a
   "Baseline Coverage" table saying which baseline requirements it implements and which it
-  defers. Not specified yet, to be introduced as new capabilities by the change of their
-  phase: the AI teaching loop (Final Plan 2.10), repair, rating and autonomy levels (2.11),
-  billing, and the web app beyond pairing and run history.
+  defers. Three specs are written ahead of their phase as contract only, and each phase's
+  gate decides whether that phase is built: teaching-loop (phase 3), repair-and-autonomy
+  (phases 2 to 4), billing (phase 4).
 
   Run states used everywhere: terminal = succeeded, failed-and-notified, expired-missed,
   skipped-duplicate, stopped-by-user; waiting = sign-in-requested, ask-human. A scheduled
