@@ -274,7 +274,7 @@ Run the final list through Chrome's Extension Update Testing Tool before the fir
 | Catch the file as the page creates it | The page builds the file in script (blob) | Yes |
 | Let Chrome download it and watch `chrome.downloads` | Form posts and anything else | No. We learn name, size and type only. |
 
-The default result is a file saved under a clear name in a subfolder of Downloads, which works with all three methods and keeps the file on the user's computer. Email with the file attached is offered only when one of the first two methods works on that site.
+The default result is a file saved under a clear name in a subfolder of Downloads, which works with all three methods and keeps the file on the user's computer. Only `chrome.downloads` can place a file in a named subfolder, so every download step needs the optional `downloads` permission, whichever method fetches the bytes. Chrome grants optional permissions only in response to a click, so site access and `downloads` are requested when the user approves a workflow, never in the middle of a scheduled run. Email with the file attached is offered only when one of the first two methods works on that site.
 
 **Window state.** Chrome slows timers and pauses animation frames in windows it considers hidden, including fully covered ones. Pages that draw content only when visible may then show nothing to read. The spike measures this on the target sites; the fallback is to bring the automation window forward for the affected step.
 
@@ -285,10 +285,11 @@ The user's sessions live in their own Chrome. The product never sees, stores or 
 **Sign-in request.** Every workflow starts by opening the site and checking that it is on the expected page. If it lands on a sign-in page instead:
 
 1. The run pauses and its state is saved.
-2. The toolbar badge and an email say "(Site) needs you to sign in", with a button that brings the automation window forward.
+2. The toolbar badge, the side panel and an email say "(Site) needs you to sign in". The side panel has a button that brings the automation window forward. An email cannot focus a Chrome window by itself, so its link opens a page of our web app that asks the extension to do it; that works only when the link is opened in the same Chrome.
 3. The user signs in as usual, with their password manager and 2FA.
 4. The extension sees the expected page and continues from the paused step.
-5. The run waits until the end of its late-run window, then is marked missed.
+5. The run waits until the end of its late-run window, then is marked missed. While it waits, other runs are not blocked.
+6. A request is raised only when the page looks like a sign-in page. If the site is down or has changed, the run fails with a report instead. One site has at most one open request, however many runs wait on it.
 
 **Early check.** At the start of the day a job is due, the extension opens the site once and checks the session. If the user is signed out, the request arrives while they are at the computer and before the run starts. Several sites are grouped into one list.
 
@@ -314,6 +315,8 @@ The spike measures real session lifetimes on the target sites, and that table go
 | New email matching a rule | Not in version 1 | Forward-to-trigger address: a mail rule forwards matching mail to a private address of ours. Works with any provider and needs no Google scope. |
 | Another system | Not in version 1 | Incoming webhook |
 
+**Late runs.** Each scheduled occurrence is tracked by its due time. A late run uses the inputs of its due time: a job due on 30 April that runs on 2 May still fetches March when its input is "previous month". If several occurrences were missed, each one still inside its window runs once, oldest first.
+
 **Missed runs.** The backend knows when each scheduled result is due. If none arrives by the end of the late-run window, it emails the user. A run is never skipped silently.
 
 **Watch workflows.** The first check is a baseline and triggers nothing. Seen items are stored on the device, so a restart cannot report the same item twice. If the list can no longer be found, the workflow reports a broken page, not "no changes".
@@ -332,7 +335,7 @@ The spike measures real session lifetimes on the target sites, and that table go
 
 ## 2.9 Workflow format
 
-A workflow is a versioned JSON document with a trigger, typed inputs, ordered steps and an expected result for every step. The extension validates it against a JSON Schema before running it. Users never see the JSON; they see the plain-language list the extension builds from it.
+A workflow is a versioned JSON document with a trigger, typed inputs, ordered steps and an expected result for every step that touches a page. The extension validates it against a JSON Schema before running it. Users never see the JSON; they see the plain-language list the extension builds from it.
 
 | Step type | What it does | Version |
 | --- | --- | --- |
@@ -386,7 +389,7 @@ A workflow is a versioned JSON document with a trigger, typed inputs, ordered st
     { "id": "s4", "type": "click", "effect": "read",
       "target": { "locators": ["role=button[name=Search]"] },
       "expect": { "textVisible": "{{monthLabel}}", "timeoutMs": 15000 }, "onFail": "ask_human" },
-    { "id": "s5", "type": "download",
+    { "id": "s5", "type": "download", "effect": "read",
       "target": { "locators": ["role=link[name=Download PDF]"] },
       "saveAs": "Statements/supplier-{{month}}.pdf",
       "expect": { "mime": "application/pdf", "minBytes": 10000 } },
@@ -425,7 +428,7 @@ The AI builds the workflow from one recording and a short conversation. It is "r
 | Criterion | Meaning |
 | --- | --- |
 | Inputs named | Every changing value has a name, a type and a source |
-| Results defined | Every step has an expected result the interpreter can check |
+| Results defined | Every step that touches a page has an expected result the interpreter can check |
 | Effects settled | Every acting step is marked read-only with the user's confirmation; no write steps remain |
 | Empty and multiple cases answered | The user chose what happens when nothing or several things are found |
 | Replay passes | The draft reproduces the recorded result |
@@ -462,7 +465,9 @@ A workflow drops one level when a run fails or is flagged, when a new version is
 | An element is not found | Try the remaining locators, then nearby text and position. If that fails, pause and repair (below). |
 | Nothing to fetch, or several matches | Do what the user chose during teaching; otherwise ask. |
 | Same item twice | The idempotency key is checked on the device before a run starts. Watch workflows keep a seen-items list. |
-| Chrome restarted mid-run | The saved state is checked against the page. Read-only runs restart from the first step. |
+| Chrome restarted mid-run | The saved state is checked against the page. Read-only runs restart from the first step, at most twice. |
+| A tab freezes or is closed mid-run | Every step has a time limit that is enforced outside the page. The run restarts or fails; it never stays active forever. |
+| A run is waiting for a sign-in or an answer | It gives up its place so other runs continue, and it expires at the end of its late-run window. |
 | Captcha | The run pauses and asks the user. We do not try to solve it. |
 | Site changed and the workflow keeps breaking | After two failed repairs the workflow is paused and the user is asked to record the job again. |
 
@@ -547,7 +552,7 @@ A local run costs us almost nothing, so local runs are not metered. That is a re
 
 Reference points: Axiom charges $15 to $250 a month with runtime caps, and the general assistants bundle scheduling into subscriptions of about $20. A group-specific offer, for example for bookkeeping firms, may support a higher price. Gate B decides whether that is available.
 
-**The number that decides the business is support time.** At 12 USD a month, fifteen minutes of our time per customer per month costs more than the customer pays, at any reasonable hourly value. So:
+**The number that decides the business is support time.** At 12 USD a month, fifteen minutes of our time per customer per month costs as much as the customer pays once that time is valued at 48 USD an hour. So:
 
 - Measure support minutes per paying customer and repairs per workflow per month from the first pilot.
 - Self-service repair must work before the public launch.
@@ -568,7 +573,7 @@ Each phase ends at a gate. The sizes are rough estimates for one full-time devel
 | 5. Write workflows | Move with approvals, upload step, forwarded-email and webhook triggers, document reading | 8 to 10 weeks | A pilot with no wrong or duplicate saves |
 | 6. Options | Cloud runs, companion extension, templates, Edge, integrations | By evidence | Each has its own condition (section 2.18) |
 
-Public launch is roughly six to eight months of one developer's work after a successful demand test.
+Public launch is roughly five to seven months of one developer's work after a successful demand test (phases 1 to 4 add up to 20 to 28 weeks).
 
 **Phase 0B spikes**
 
@@ -642,7 +647,9 @@ Checked on 25 November 2026 against primary sources:
 | Service worker stops after 30 seconds idle; WebSocket keep-alive from Chrome 116; 30-second alarms from Chrome 120 | [Service worker lifecycle](https://developer.chrome.com/docs/extensions/develop/concepts/service-workers/lifecycle) |
 | Timer throttling in hidden pages | [Chrome 88 timer throttling](https://developer.chrome.com/blog/timer-throttling-in-chrome-88) |
 | `chrome.downloads` exposes file metadata, not contents | [chrome.downloads](https://developer.chrome.com/docs/extensions/reference/api/downloads) |
-| Offscreen documents: only the `runtime` API, no lifetime limit except for audio | [chrome.offscreen](https://developer.chrome.com/docs/extensions/reference/api/offscreen) |
+| Offscreen documents: only the `runtime` API, no lifetime limit except for audio; the `BLOBS` reason covers `URL.createObjectURL` | [chrome.offscreen](https://developer.chrome.com/docs/extensions/reference/api/offscreen) |
+| Optional permissions must be requested from inside a user gesture | [chrome.permissions](https://developer.chrome.com/docs/extensions/reference/api/permissions) |
+| Web pages can message an extension only if its manifest lists them under `externally_connectable` | [externally_connectable](https://developer.chrome.com/docs/extensions/reference/manifest/externally-connectable) |
 | Autofilled passwords are hidden from scripts until the user interacts | [Chromium issue 40164298](https://issues.chromium.org/issues/40164298) |
 | `--load-extension` removed from branded Chrome 137 | [Chromium extensions group](https://groups.google.com/a/chromium.org/g/chromium-extensions/c/1-g8EFx2BBY) |
 | Gmail restricted scopes need a yearly security assessment when data passes through a server | [Google restricted-scope verification](https://developers.google.com/identity/protocols/oauth2/production-readiness/restricted-scope-verification) |
@@ -661,5 +668,6 @@ Not checked, carried over from the earlier documents or from memory:
 - GetMyInvoices as a comparable paid service.
 - That Claude in Chrome needs Chrome open and uses the `debugger` permission (third-party guides only).
 - Memory Saver unloading background tabs, and `chrome.dom.openOrClosedShadowRoot` for closed shadow roots.
+- Whether an `externally_connectable` entry changes the install prompt. Check it with the Extension Update Testing Tool.
 - The open-source candidates and licence notes in the original plan (OpenAdapt, workflow-use, openclaw-rpa, Notte, rrweb, Ajv, Tesseract) and its small-model candidates.
 - All effort estimates and all thresholds, which are judgment calls to tune with data.

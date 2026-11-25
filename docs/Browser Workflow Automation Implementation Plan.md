@@ -144,11 +144,13 @@ A findings document: per site, what worked, which locators held, download method
 
 All of: gates A to D from 0A, spikes 1 and 3 passed, `debugger` decision made, target site list confirmed. If anything fails, the stop rules apply. If all pass, phase 1 starts in week 5 with no gap.
 
+One case sits between the spike pass mark (four of five sites) and the stop rule (fewer than three): exactly three working sites. The meeting decides that case, and the decision log records why.
+
 ---
 
 # Phase 1: Core runner (weeks 5 to 11)
 
-Three parallel workstreams. Six weeks including buffer; the store review timing is the least controllable part.
+Three parallel workstreams. Seven weeks including buffer; the store review timing is the least controllable part.
 
 ## Goal
 
@@ -158,13 +160,26 @@ Three real Fetch workflows, hand-written as JSON, running on schedule on our own
 
 ```
 / (pnpm monorepo)
-  packages/workflow-schema   # workflow types, JSON Schema, zod schemas, shared by all apps
+  packages/workflow-schema   # workflow types, zod validator, generated JSON Schema, schedule occurrence computation, shared by all apps
   packages/interpreter       # pure step engine; page actions behind an interface, so it is unit-testable
   apps/extension             # WXT, Manifest V3
   apps/backend               # API, PostgreSQL, job queue on the database, email
   apps/web                   # account, billing, run list (deliberately minimal)
-  fixtures/                  # local test sites and recorded pages for interpreter tests
+  fixtures/                  # local test portal and recorded pages for interpreter tests
+  workflows/soak/            # hand-written workflow JSON for the soak, outside the extension bundle
 ```
+
+## OpenSpec changes in this phase
+
+Phase 1 is three OpenSpec changes that run in parallel, one per track:
+
+| Change | Covers | Status |
+| --- | --- | --- |
+| `add-core-runner` | Workstreams 1 and 2, M3.4 and the soak | Proposed |
+| Recorder | M3.1 and M3.2. Phase 2 needs it, so it does not wait for the soak | Not proposed yet |
+| Web Store thin build | M3.3. Needs the runner host from `add-core-runner` | Not proposed yet |
+
+The phase 1 gate needs all three: the soak from the first, a recorder for the pilot from the second, the store's answer from the third.
 
 ## Workstream 1: extension runtime (R1)
 
@@ -172,11 +187,11 @@ Three real Fetch workflows, hand-written as JSON, running on schedule on our own
 | --- | --- | --- |
 | M1.1 | 5 | Monorepo, schema package, WXT app skeleton, manifest with the permission list from the Final Plan, CI with typecheck and unit tests |
 | M1.2 | 5 to 6 | Interpreter core: step engine, locator resolution with the ranked order and fallback logging, expected-result checks, resumable state machine with state saved after every step |
-| M1.3 | 6 to 7 | Runner host: service worker first, offscreen document behind a flag. Waiting via page observers and alarms, not timer loops. One run at a time, queue |
-| M1.4 | 7 | Scheduler: local alarms, due time and late-run window, catch-up on Chrome start, `chrome.power` keep-awake during runs |
+| M1.3 | 6 to 7 | Runner host: service worker first, offscreen document behind a flag. Waiting via page observers and alarms, not timer loops. One run at a time, queue. Step log and run states |
+| M1.4 | 7 | Scheduler: local alarms, due time and late-run window, catch-up on Chrome start, `chrome.power` keep-awake during runs. Results delivered to the backend, queued while offline (pairs with M2.3) |
 | M1.5 | 7 to 8 | Sign-in request: login-page detection, pause and save, badge and email, resume on expected page. Early session check at the start of the due day |
 | M1.6 | 8 | Download step with the three methods from spike 3, per-workflow output to a Downloads subfolder, file type and size assertions |
-| M1.7 | 9 to 10 | Run log, side panel status view, toolbar badge states, kill switch, hardening from the soak |
+| M1.7 | 9 to 10 | Side panel status view, remaining toolbar badge states, kill switch, hardening from the soak |
 
 ## Workstream 2: backend and web app (R2)
 
@@ -194,7 +209,7 @@ Three real Fetch workflows, hand-written as JSON, running on schedule on our own
 | --- | --- | --- |
 | M3.1 | 5 to 6 | Production recorder grown from the spike harness: captures the same data the interpreter consumes, so a recording can be replayed immediately. Values replaced by placeholders on the device |
 | M3.2 | 6 | Effect classification: per-action note of whether the page sent data, plus the user question "does this change anything, or only show results?" |
-| M3.3 | 6 | Thin store build: the runner plus one demo workflow, reviewer notes explaining the user-made, device-approved design, privacy policy and listing text. Submit in week 6, respond to questions in weeks 7 to 9 |
+| M3.3 | 6 to 7 | Thin store build: the runner plus one demo workflow, reviewer notes explaining the user-made, device-approved design, privacy policy and listing text. It needs the runner host (M1.3), so it is submitted at the end of week 7; respond to questions in weeks 8 to 10 |
 | M3.4 | 9 to 10 | Hand-written JSON for the three pilot-candidate workflows; soak test begins |
 
 ## The soak test (weeks 9 to 11)
@@ -202,8 +217,8 @@ Three real Fetch workflows, hand-written as JSON, running on schedule on our own
 The phase 1 gate: three real Fetch workflows on our own machines, on schedule, for two weeks.
 
 - At least one monthly job simulated by parameterised runs (run it with different months), and at least one weekly job.
-- Every scheduled run must end in one of three backend-confirmed states: succeeded, failed-and-notified, or sign-in-requested. Anything else is a silent failure and blocks the gate.
-- Deliberately disruptive drills during the soak: kill the service worker mid-run, close Chrome overnight, let the laptop sleep through a due time, cover the automation window, change a portal's DOM slightly and watch the repair-free failure path behave.
+- Every scheduled run must end in a backend-confirmed terminal state: succeeded, failed-and-notified, expired-missed, skipped-duplicate or stopped-by-user. While its late-run window is open it may be in a backend-confirmed waiting state: sign-in-requested or ask-human. Anything else is a silent failure and blocks the gate.
+- Deliberately disruptive drills during the soak: kill the service worker mid-run, close Chrome overnight, let the laptop sleep through a due time, cover the automation window, close it mid-run, take the backend offline for a day, change a page's DOM slightly on a fixture copy of a portal and watch the repair-free failure path behave.
 
 ## Testing approach
 
@@ -222,7 +237,7 @@ The phase 1 gate: three real Fetch workflows on our own machines, on schedule, f
 
 # Phase 2: Hand-built pilot (weeks 12 to 18)
 
-Owner: R3 operates, R1 and R2 fix what the pilot finds. Six weeks, calendar-bound.
+Owner: R3 operates, R1 and R2 fix what the pilot finds. Seven weeks, calendar-bound.
 
 ## Goal
 
@@ -274,7 +289,7 @@ Sizes assume the same team. Each keeps its gate from the Final Plan.
 | 5. Write workflows | 6 to 7 weeks | Move with approvals, upload step, forwarded-email and webhook triggers (remember Gmail's verification link and sender checks), document reading | A pilot with no wrong or duplicate saves |
 | 6. Options | By evidence | Cloud runs, companion extension, templates, Edge, integrations | Each option's own condition from Final Plan section 2.18 |
 
-Public launch lands around week 22 to 26 after a clean run through phases 3 and 4.
+Public launch lands around week 27 to 29 after a clean run through phases 3 and 4 (phase 3 starts in week 19).
 
 ---
 
@@ -282,5 +297,5 @@ Public launch lands around week 22 to 26 after a clean run through phases 3 and 
 
 - **The poll scatters.** Gate B fails and there is no group. The honest response is stopping, not widening.
 - **A spike fails badly.** For example, all five target sites need trusted input. That flips the `debugger` decision, which changes the permission story and the landing page claims. Handle it in the phase 0 gate meeting, not later.
-- **The store is slow or refuses.** The submission in week 6 is early on purpose. If objections arrive, weeks 7 to 9 absorb them; if the appeal fails, the stop rule applies and the desktop-app alternative would be a new planning round.
+- **The store is slow or refuses.** The submission in week 7 is early on purpose. If objections arrive, weeks 8 to 10 absorb them; if the appeal fails, the stop rule applies and the desktop-app alternative would be a new planning round.
 - **Pilot users churn because of sign-ins.** That is data for the session-lifetime problem, and it would pull the password-manager hand-off and cloud-run options forward. It is a pricing and positioning problem more than a build problem, so it goes back to the Final Plan's decisions rather than into silent scope creep.
