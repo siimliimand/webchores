@@ -1,91 +1,106 @@
-## 1. Repository and CI
+## 1. Preconditions, repository and CI
 
-- [ ] 1.1 Create the pnpm monorepo with workspaces: `packages/workflow-schema`, `packages/interpreter`, `apps/extension`, `apps/backend`, `fixtures/`; shared TypeScript config
-- [ ] 1.2 Set up CI: typecheck, unit tests and schema parity test on every push; add lint for shared packages
-- [ ] 1.3 Add the decision log file and the fixture test-server scaffold under `fixtures/`
+- [ ] 1.1 Record the phase 0 gate outcome in the decision log (gates A to D, spikes 1 and 3, the five target sites, the `debugger` decision, the spike 5 host finding); if the gate has not been held, write down which spike-dependent choices are being assumed (no `debugger`, service-worker host) before building on them
+- [ ] 1.2 Create the pnpm monorepo with workspaces `packages/workflow-schema`, `packages/interpreter`, `apps/extension`, `apps/backend`, `apps/web`, `fixtures/`, plus `workflows/soak/`; shared TypeScript config and lint
+- [ ] 1.3 Set up CI: typecheck, lint, unit tests and the schema parity test on every push
+- [ ] 1.4 Build the fixture portal server: sign-in page with an expiring session, statements list, three download styles (plain link, script-built blob, form post), a control that reacts only to trusted events, a captcha placeholder, and drifted variants of each page
+- [ ] 1.5 Set up the Playwright harness that loads the unpacked extension in Chromium or Chrome for Testing (branded Chrome ignores `--load-extension`) against the fixture portal, and add it to CI
 
 ## 2. Workflow schema package
 
-- [ ] 2.1 Define the workflow JSON Schema (schema version, trigger, inputs, steps, effects, locators, expect, onFail, idempotencyKey, site list) with zod as the single source and a generated JSON Schema artifact
-- [ ] 2.2 Implement validation helpers for both ends (accept/reject with named errors) and reject write steps and unknown step types in schema 1
-- [ ] 2.3 Implement the plain-language renderer: steps, checks and site list as sentences, used by the side panel and the approval screen
-- [ ] 2.4 Write the parity test: valid and invalid documents produce the same accept/reject decision through extension and backend validators
-- [ ] 2.5 Add unit tests for input interpolation (placeholders in URLs, `saveAs`, values)
+- [ ] 2.1 Define schema version 1 in zod with `jitless` set before any schema is built: schema version, trigger (cron, timezone, late-run window and its unit), inputs, the sixteen step types, effects, locators, expect, `onFail`, `idempotencyKey`, site list; generate the JSON Schema artifact from it
+- [ ] 2.2 Implement `validateWorkflow()` with named errors: structural rules, then semantic rules (effect on every acting step, locator order, unique step ids, expected result on every page step, `navigate` URLs inside the declared domains, placeholders that name declared inputs, iteration cap on `loop`); reject write steps, `permissions.writes: true` and later-phase step types
+- [ ] 2.3 Implement typed inputs and `{{name}}` interpolation in URLs, values and `saveAs`, with time-relative defaults such as `previous_month` resolved against a supplied reference time; unit tests
+- [ ] 2.4 Implement occurrence computation with croner: due times in the workflow's timezone, late-window end, occurrence identity (workflow id plus scheduled due time), exactly one occurrence across DST gaps and overlaps; unit tests
+- [ ] 2.5 Implement the plain-language renderer (steps, checks, site list as sentences) and a test that every step type renders
+- [ ] 2.6 Write the parity test: the same valid and invalid documents through the validator as bundled in the extension, as bundled in the backend, and through the generated JSON Schema
 
 ## 3. Interpreter package
 
-- [ ] 3.1 Define the `PageAdapter` port (open page, dispatch event, read DOM/role/name, wait via observer, download hooks) and the fake adapter for tests
-- [ ] 3.2 Implement the resumable state machine: state + next step, saved after every step, event-driven stepping
-- [ ] 3.3 Implement ranked locator resolution with logging of which locator matched and warnings on fallback
-- [ ] 3.4 Implement expected-result checks (text visible, field equals, element present) with time limits
-- [ ] 3.5 Implement `wait_for` via the adapter's observer with a time limit, and `onFail` policies (`request_sign_in`, `ask_human`, `stop`) with one retry on read-only steps
-- [ ] 3.6 Enforce read-only: refuse workflows with write steps or `permissions.writes: true`, naming the offending step
-- [ ] 3.7 Implement captcha pause and ask-human pause
-- [ ] 3.8 Write fixture unit tests: locator fallback + warning, expected-result failure, `wait_for` timeout, restart-from-first-step
-- [ ] 3.9 Implement the idempotency check against completed runs before a run starts
+- [ ] 3.1 Define the `PageAdapter` port (open page, dispatch event, read DOM, role and name, wait via observer, download hooks) and the fake adapter for tests
+- [ ] 3.2 Implement the resumable state machine: state plus next step, saved after every step, event-driven stepping, no timer loops
+- [ ] 3.3 Implement the run state model: terminal states (`succeeded`, `failed-and-notified`, `expired-missed`, `skipped-duplicate`, `stopped-by-user`), waiting states (`sign-in-requested`, `ask-human`) and the allowed transitions between them
+- [ ] 3.4 Implement ranked locator resolution with logging of which locator matched and a warning on fallback
+- [ ] 3.5 Implement the page steps `navigate`, `click`, `type`, `select`, `check`, `extract` and `assert` with expected-result checks (text visible, field equals, element present) and time limits
+- [ ] 3.6 Implement the non-page steps: `transform` with the bundled functions (format date, parse number, regex, table lookup), `branch`, `loop` with its iteration cap, `output` (local file, email notice) and `ask_human`
+- [ ] 3.7 Implement `wait_for` through the adapter's observer with a time limit, the `onFail` policies (`request_sign_in`, `ask_human`, `stop`) and the workflow retry policy on read-only steps
+- [ ] 3.8 Implement the pre-run checks: read-only enforcement naming the offending step, refusal of step types this build cannot execute (`compare`), and the idempotency check against succeeded keys
+- [ ] 3.9 Enforce the site boundary: refuse a `navigate` whose resolved URL is outside the declared domains; no read or action while the tab is on another domain
+- [ ] 3.10 Implement step time limits enforced by the host, the restart counter (at most two restarts, then `failed-and-notified`) and the captcha pause
+- [ ] 3.11 Write engine unit tests with the fake adapter: locator fallback and warning, expected-result failure, `wait_for` timeout, each `onFail` policy, stalled step, third interruption, off-site URL, unsupported step type
+- [ ] 3.12 Write DOM-side locator tests in jsdom against the fixture HTML, including the drifted variants and open shadow roots
 
 ## 4. Extension runner host
 
-- [ ] 4.1 Scaffold the WXT MV3 app with the Final Plan 2.6 permission set (storage, alarms, sidePanel, scripting, power, offscreen; per-site access; optional `downloads`; no `debugger`, `notifications`, `tabs`, `tabGroups`, `webNavigation`)
-- [ ] 4.2 Implement the automation window manager: own window in the normal profile, never raised except the recorded window-state fallback
-- [ ] 4.3 Implement the run queue: one run at a time, queued runs persisted in `chrome.storage.local`, surviving restarts and extension updates
-- [ ] 4.4 Implement the real `PageAdapter` on top of content scripts (all frames, shadow-DOM walk)
-- [ ] 4.5 Implement run state save/resume on service worker death and Chrome restart (resume check against the page; read-only runs restart from step 1)
-- [ ] 4.6 Put the offscreen host behind a build flag, sharing the same adapter contract
-- [ ] 4.7 Implement the kill switch: halt active run, hold queue, record explicit states
-- [ ] 4.8 Implement the side panel status view (last run, current run, pending questions) and toolbar badge states (idle, running, needs sign-in, needs attention)
-- [ ] 4.9 Implement the dev-only import command that loads a hand-authored workflow JSON through validate → approve → schedule
+- [ ] 4.1 Scaffold the WXT MV3 app with React and the Final Plan 2.6 permission set: `storage`, `alarms`, `sidePanel`, `scripting`, `power`, `offscreen`; optional per-site access and optional `downloads`; `externally_connectable` for the web app origin; `background` only if spike 5 supports it; no `debugger`, `notifications`, `tabs`, `tabGroups`, `webNavigation`
+- [ ] 4.2 Implement the on-device stores in `chrome.storage.local`: workflow store (every version, approval record per version, restore of an earlier version, append-only change log), run queue, active run state, succeeded idempotency keys, result outbox
+- [ ] 4.3 Implement the approval screen built from the workflow document (steps, checks, sites) and request site access and `downloads` directly in the approve click; a declined request leaves the version unscheduled
+- [ ] 4.4 Implement the file-import command behind a developer flag: file → validate → approval screen → schedule
+- [ ] 4.5 Implement the automation window manager: own unfocused window in the normal profile, acts only in tabs it opened, raised only for the recorded window-state fallback
+- [ ] 4.6 Implement the run queue: one active run, arrival order, persisted across restarts and extension updates; waiting runs give up the slot and resume when the device is free
+- [ ] 4.7 Implement the real `PageAdapter` on content scripts injected only into approved origins (all frames, open shadow roots)
+- [ ] 4.8 Implement resume: continue from the saved step when the service worker restarts and the tab is still open; restart from step 1 after a Chrome restart or a closed tab
+- [ ] 4.9 Implement the per-step watchdog alarm and the pre-run permission check (`permissions.contains`)
+- [ ] 4.10 Implement the offscreen document: file saver for captured bytes, and the optional runner host behind a build flag with `chrome.*` calls bridged to the service worker
+- [ ] 4.11 Implement the kill switch: stop the active run as `stopped-by-user`, hold queued and waiting runs, release on user action
+- [ ] 4.12 Implement the side panel status view (last run per workflow, current run, pending questions, held and queued runs) and the toolbar badge states (idle, running, needs sign-in, needs attention)
 
 ## 5. Scheduler
 
-- [ ] 5.1 Parse cron triggers with croner, honoring timezone and DST
-- [ ] 5.2 Implement due-time alarms with late-run windows; catch-up runs on Chrome start inside the window; record expired occurrences
-- [ ] 5.3 Recreate alarms from stored schedules on Chrome start and after extension update
-- [ ] 5.4 Hold `chrome.power` keep-awake during runs and release afterwards
-- [ ] 5.5 Enforce the per-site hourly run cap with excess runs held in queue
-- [ ] 5.6 Implement on-demand runs from the side panel under the same checks and reporting
+- [ ] 5.1 Create alarms from the shared occurrence computation; rebuild them from stored schedules on every service worker start, on `onStartup` and on `onInstalled`
+- [ ] 5.2 Implement late runs and catch-up: each missed occurrence inside its window runs once, oldest first, with inputs resolved against its due time; occurrences outside the window are recorded as `expired-missed`
+- [ ] 5.3 Hold `chrome.power` keep-awake during a run and release it afterwards
+- [ ] 5.4 Enforce the per-site hourly run cap, with excess runs held visibly in the queue
+- [ ] 5.5 Implement on-demand runs from the side panel under the same checks and reporting
+- [ ] 5.6 Write scheduler tests with a fake clock: computer off for several days, extension update inside a late window, month boundary, DST change
 
 ## 6. Sign-in flow
 
-- [ ] 6.1 Implement session check at run start: open site, verify expected page, else pause-and-save into a sign-in request
-- [ ] 6.2 Implement the sign-in request: badge state, email via backend, bring-window-forward action, side panel entry
-- [ ] 6.3 Implement resume when the expected page appears, and expiry to missed at the end of the late-run window
-- [ ] 6.4 Implement the early check on the first due day, with grouped sites in one list
-- [ ] 6.5 Add integration tests against a fixture site with a sign-in page (pause → resume → expiry)
+- [ ] 6.1 Implement the session check at run start and sign-in detection (sign-in form present, or tab left the workflow's sites); a missing expected page without a sign-in signal fails with a broken-page report
+- [ ] 6.2 Implement the sign-in request keyed by site: badge state, side panel entry, email through the backend; later runs and checks for the same site join the open request
+- [ ] 6.3 Implement the bring-window-forward action: button in the side panel, and the web-app landing page that messages the extension through `externally_connectable`
+- [ ] 6.4 Implement resume from the paused step when the expected page appears, for every run waiting on that site, and expiry to `expired-missed` at the end of the late-run window
+- [ ] 6.5 Implement the early check at the start of each due day, with signed-out sites grouped into one list
+- [ ] 6.6 Add end-to-end tests against the fixture portal: pause → sign in → resume; expiry; error page instead of sign-in page; early check followed by the run produces one request
 
 ## 7. Download and save_page steps
 
-- [ ] 7.1 Implement the fetch method: page-session fetch of the link, bytes captured
-- [ ] 7.2 Implement the blob-catch method for script-built files
-- [ ] 7.3 Implement the `chrome.downloads` watch method (optional permission prompt on first use) and record which method applied in the step log
-- [ ] 7.4 Implement `saveAs` into a named Downloads subfolder with interpolated names
-- [ ] 7.5 Implement MIME/size assertions with failures that stop the run and name the failed check
-- [ ] 7.6 Implement `save_page` as HTML/text reusing the Web Page Downloader saving code
-- [ ] 7.7 Add fixture tests: plain-link download, error-page-as-PDF rejection, watch-method metadata path
+- [ ] 7.1 Implement the fetch method: page-session fetch of a plain link, bytes captured and passed to the offscreen saver
+- [ ] 7.2 Implement the blob-catch method for script-built files (main-world hook)
+- [ ] 7.3 Implement the `chrome.downloads` watch method: metadata only, renamed in `onDeterminingFilename`, completion and interruption tracked
+- [ ] 7.4 Implement method selection per step (fetch for plain links, otherwise blob catcher and watcher armed together) and record the method that worked in the step log and in the per-site table
+- [ ] 7.5 Implement saving under `saveAs` in a Downloads subfolder with interpolated names and overwrite on conflict
+- [ ] 7.6 Implement the MIME and size assertions, naming the failed check; interrupted, cancelled or unfinished downloads fail the step and no partial file is reported
+- [ ] 7.7 Implement `save_page` as HTML or text, using the page-saving code copied from Web Page Downloader
+- [ ] 7.8 Add end-to-end tests against the fixture portal: each of the three methods, error page served as a PDF, interrupted download, restarted run leaves one file
 
 ## 8. Run observability
 
-- [ ] 8.1 Record the per-step run log: status, timing, matched locator, checks passed/failed; no page content
-- [ ] 8.2 Implement explicit terminal states (succeeded, failed-and-notified, sign-in-requested, ask-human, expired-missed) for every run
-- [ ] 8.3 Queue results on the device when the backend is unreachable and deliver on reconnect
-- [ ] 8.4 Send the default email notice (workflow, time, outcome; no content, no attachment) through the backend
+- [ ] 8.1 Record the per-step run log: status, timing, matched locator, checks passed or failed; no page content
+- [ ] 8.2 Report every terminal and waiting state to the backend with the occurrence's scheduled due time
+- [ ] 8.3 Queue results in the outbox while the backend is unreachable and deliver them on reconnect
+- [ ] 8.4 Send the default run notice (workflow, time, outcome; no content, no attachment) through the backend
 
-## 9. Backend
+## 9. Backend and web app
 
-- [ ] 9.1 Scaffold Fastify + Drizzle + PostgreSQL; define the migrations for account, device, workflow, workflow_version, run, step_log, all account-scoped
-- [ ] 9.2 Implement accounts: email + password, TOTP two-factor, sessions
-- [ ] 9.3 Implement device pairing with a one-time code and the device status list
-- [ ] 9.4 Implement workflow backup (versions, test cases) and restore endpoints; server copy is backup only
-- [ ] 9.5 Implement run-result ingest (status + step log, no page content) restricted to the account
-- [ ] 9.6 Implement the expected-run schedule, missed-run detection at late-window end, and the reconciliation job that surfaces runs with neither result nor expiry
-- [ ] 9.7 Integrate the transactional email provider behind a mailer interface with SPF/DKIM on the product domain; log delivery failures with recipient and reason
-- [ ] 9.8 Deploy to the EU VM with managed Postgres; run a restore drill; verify run history appears in the minimal web app (sign-in, devices, workflows, run history)
+- [ ] 9.1 Scaffold Fastify + Drizzle + PostgreSQL + pg-boss; write the migrations for account, device, workflow, workflow_version, run, step_log and the supporting tables (schedule registration, expected run, email log), all account-scoped
+- [ ] 9.2 Implement accounts with the chosen auth library: email and password, email verification, password reset, optional TOTP with recovery codes, sessions
+- [ ] 9.3 Implement device pairing: one-time code shown in the web app, exchanged for a device token; device status list; unpairing withdraws the device's schedules
+- [ ] 9.4 Implement workflow backup (all versions) and restore; restored versions arrive unapproved on the new device
+- [ ] 9.5 Implement schedule registration and withdrawal from the device, and expected runs per device computed with the shared occurrence code
+- [ ] 9.6 Implement run-result ingest: terminal and waiting states with step log, matched to the expected run by workflow and scheduled due time, restricted to the account, no page content
+- [ ] 9.7 Implement missed-run detection at the late-window end plus a grace period, and the reconciliation job that surfaces expected runs with neither a terminal state nor a sent missed-run notice
+- [ ] 9.8 Integrate the transactional email provider behind a mailer interface with SPF and DKIM on the product domain; send run notices and failure, sign-in and missed-run emails; log delivery failures with recipient and reason
+- [ ] 9.9 Implement the retention job that deletes run logs older than 30 days
+- [ ] 9.10 Build the minimal web app in React: sign-up and sign-in with TOTP enrolment, pairing code, device list, workflow list with last run, run history, sign-in request landing page
+- [ ] 9.11 Write backend integration tests (pairing, ingest, schedule registration, missed-run detector, reconciliation) and the scheduled self-check that runs the detector against synthetic runs
+- [ ] 9.12 Deploy to the EU VM with managed Postgres; set up error alerting and database backups; run a restore drill; set the uninstall URL that deregisters a device
 
 ## 10. Soak test and gate
 
-- [ ] 10.1 Choose the three real Fetch workflows (from demand-test poll sites) and hand-author their JSON, including `onFail: request_sign_in` and download checks
-- [ ] 10.2 Import, approve on device and schedule all three; verify idempotency keys prevent duplicate fetches
-- [ ] 10.3 Run the two-week soak with the no-silent-failure audit: every scheduled run must have a backend-confirmed terminal state
-- [ ] 10.4 Run the disruptive drills: kill service worker mid-run, close Chrome overnight, sleep through a due time, cover the automation window, mutate a fixture DOM and verify the failure path
-- [ ] 10.5 Triage and fix every soak finding; log repairs and locator warnings; update the per-site download-method table
-- [ ] 10.6 Write the phase 1 gate report: soak results, terminal-state reconciliation, known limitations; confirm the next change (recorder + store thin build)
+- [ ] 10.1 Choose the three real Fetch workflows from the target sites (at least one monthly job run with different months, at least one weekly or daily job) and hand-author their JSON in `workflows/soak/`, including `onFail: request_sign_in` and download checks
+- [ ] 10.2 Import, approve on device and schedule all three; verify that idempotency keys prevent duplicate fetches
+- [ ] 10.3 Run the two-week soak with the no-silent-failure audit: every scheduled occurrence has a backend-confirmed terminal state, or a waiting state while its late-run window is still open
+- [ ] 10.4 Run the disruptive drills: kill the service worker mid-run, close Chrome overnight, sleep through a due time, cover the automation window, close the automation window mid-run, revoke site access, take the backend offline for a day, change a fixture page's DOM and verify the failure path
+- [ ] 10.5 Triage and fix every soak finding; log locator warnings; update the per-site download-method table and the session-lifetime table
+- [ ] 10.6 Write this change's part of the phase 1 gate report: soak results, state reconciliation, session-lifetime data, known limitations, and what the recorder and store changes need from the findings
