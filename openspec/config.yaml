@@ -1,0 +1,32 @@
+schema: spec-driven
+context: |
+  Product: "Browser Workflow Automation" - a Chrome extension (Manifest V3, WXT, TypeScript)
+  that repeats read-only browser chores (Fetch and Watch workflows) on the user's own
+  computer, plus a deliberately small EU-hosted TypeScript/PostgreSQL backend for accounts,
+  workflow backup, run results, missed-run emails and, later, AI drafting and repair.
+
+  Authoritative planning documents - read the relevant sections before proposing a change:
+  - docs/Browser Workflow Automation Final Plan.md - the product contract. Section 2.19
+    holds all locked decisions; 2.6-2.14 define the extension, workflow format, teaching
+    loop, autonomy, backend, AI usage, security and pricing.
+  - docs/Browser Workflow Automation Implementation Plan.md - phases 0-2 week by week,
+    phases 3-6 as outline.
+
+  Invariants that hold for every change unless a change explicitly modifies them:
+  - The device is the source of truth; the server copy is a backup.
+  - No workflow version runs until the user approves it on the device. Approval screens
+    are built by the extension from the workflow document itself, never from server text.
+  - Version 1 is read-only: the interpreter refuses any write step. No payments, ever.
+  - No AI at run time. AI is used only for setup (drafting) and repair.
+  - No secrets in workflows. Recorded values are masked into placeholders on the device.
+  - No silent failures: every scheduled run ends in a backend-confirmed terminal state.
+  - Schedules are local alarms with late-run windows. No background page watching in v1.
+  - Plain DOM events only in v1; no chrome.debugger in the main extension.
+  - EU hosting, GDPR from the start. Chrome Web Store compliance is a top risk: never
+    fetch or execute remote logic; workflows are user-authored data approved on device.
+rules:
+  specs:
+    - "Every requirement must be testable; write scenarios as potential test cases."
+    - "Keep each requirement under 500 characters; split rather than let it ramble."
+  tasks:
+    - "Order tasks to match the phase structure in the implementation plan."
