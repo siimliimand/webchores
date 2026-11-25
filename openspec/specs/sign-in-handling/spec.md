@@ -26,7 +26,7 @@ A sign-in request MUST appear as a toolbar badge state and as an email saying th
 
 ### Requirement: Runs resume from the paused step
 
-After the user signs in and the expected page appears, the run MUST continue from the paused step. The run MUST wait until the end of its late-run window; if the user never signs in, the run MUST be marked missed and reported, never silently dropped.
+After the user signs in and the expected page appears, the run MUST continue from the paused step. The run MUST wait until the end of its late-run window; if the user never signs in, the run MUST end as `expired-missed` and be reported, never silently dropped.
 
 #### Scenario: Continue after sign-in
 
@@ -36,15 +36,15 @@ After the user signs in and the expected page appears, the run MUST continue fro
 #### Scenario: Never signed in
 
 - **WHEN** the late-run window ends without a sign-in
-- **THEN** the run is marked missed and the user is told
+- **THEN** the run ends as `expired-missed` and the user is told
 
 ### Requirement: An early check warns before runs are due
 
-On the day a scheduled job is first due, the extension MUST open the site once and check the session. If the user is signed out, the sign-in request MUST be raised at that moment, while the user is likely at the computer. Two or more sites needing sign-in MUST be grouped into one list rather than separate requests.
+At the start of each day on which a scheduled run is due, the extension MUST open the site once and check the session. If the user is signed out, the sign-in request MUST be raised at that moment, while the user is likely at the computer. Two or more sites needing sign-in MUST be grouped into one list rather than separate requests.
 
 #### Scenario: Early request while the user is present
 
-- **WHEN** the morning check finds a signed-out session
+- **WHEN** the early check on a due day finds a signed-out session
 - **THEN** the sign-in request appears before the run is due
 
 #### Scenario: Several sites grouped

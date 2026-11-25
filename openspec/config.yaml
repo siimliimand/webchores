@@ -12,6 +12,17 @@ context: |
   - docs/Browser Workflow Automation Implementation Plan.md - phases 0-2 week by week,
     phases 3-6 as outline.
 
+  Status of openspec/specs: the baseline specs are the intended version 1 contract, written
+  before any code. They are not a record of what is built. Each change's design.md carries a
+  "Baseline Coverage" table saying which baseline requirements it implements and which it
+  defers. Not specified yet, to be introduced as new capabilities by the change of their
+  phase: the AI teaching loop (Final Plan 2.10), repair, rating and autonomy levels (2.11),
+  billing, and the web app beyond pairing and run history.
+
+  Run states used everywhere: terminal = succeeded, failed-and-notified, expired-missed,
+  skipped-duplicate, stopped-by-user; waiting = sign-in-requested, ask-human. A scheduled
+  occurrence is identified by workflow plus scheduled due time.
+
   Invariants that hold for every change unless a change explicitly modifies them:
   - The device is the source of truth; the server copy is a backup.
   - No workflow version runs until the user approves it on the device. Approval screens
@@ -25,7 +36,12 @@ context: |
   - EU hosting, GDPR from the start. Chrome Web Store compliance is a top risk: never
     fetch or execute remote logic; workflows are user-authored data approved on device.
 rules:
+  proposal:
+    - "Name the implementation-plan milestones the change covers and the changes it runs in parallel with."
+  design:
+    - "Include a Baseline Coverage table: per capability, baseline requirements implemented and deferred."
   specs:
+    - "Deltas add or modify behaviour only. Never restate a baseline requirement; architecture belongs in design.md."
     - "Every requirement must be testable; write scenarios as potential test cases."
     - "Keep each requirement under 500 characters; split rather than let it ramble."
   tasks:

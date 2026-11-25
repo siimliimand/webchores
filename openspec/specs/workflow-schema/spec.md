@@ -36,12 +36,12 @@ Each acting step (click, type, select, check, download, upload) MUST declare its
 
 ### Requirement: Locators are an ordered fallback list
 
-Each step target MUST carry an ordered list of locators: role and accessible name first, then label text, then stable attributes, then nearby text, with CSS path and position last. A structural locator MUST never precede a semantic one.
+Each step target MUST carry an ordered list of locators: role and accessible name first, then label text, then stable attributes, then nearby text, with CSS path and position last. A structural locator MUST never precede a semantic one, and validation MUST reject a target that breaks this order.
 
-#### Scenario: Ordered fallback declared
+#### Scenario: Structural locator listed first is rejected
 
-- **WHEN** a workflow step declares its target
-- **THEN** the locators appear in ranked order with accessible role and name before structural CSS or positional locators
+- **WHEN** a step target lists a CSS path or positional locator before a role, label or attribute locator
+- **THEN** validation fails and names the step
 
 ### Requirement: Workflows contain no secrets
 
@@ -54,7 +54,7 @@ A workflow document MUST NOT contain passwords, cookies, session tokens, 2FA sec
 
 ### Requirement: The step vocabulary is fixed
 
-The schema MUST define a fixed set of step types. It MUST NOT allow a custom script step, an expression language beyond comparing named values, or a `transform` step that calls anything other than functions bundled with the extension. Step types planned for later phases (`upload`, `call_server`, `decide`) MUST be rejected by schema version 1.
+Schema version 1 MUST accept exactly these step types: `navigate`, `click`, `type`, `select`, `check`, `wait_for`, `extract`, `transform`, `assert`, `branch`, `loop`, `download`, `save_page`, `compare`, `output`, `ask_human`. It MUST reject every other type, including the later-phase `upload`, `call_server` and `decide`. It MUST NOT allow a script step, an expression language beyond comparing named values, or a `transform` that calls functions not bundled with the extension.
 
 #### Scenario: Unknown step type rejected
 
@@ -81,12 +81,17 @@ A workflow MUST list the domains it may open. A proposed version that adds a dom
 
 ### Requirement: The idempotency key prevents duplicate work
 
-A workflow MAY declare an idempotency key computed from its inputs (for example `statement:{{month}}`). Before a run starts, the extension MUST check the key against completed runs on the device and skip a run whose key already completed.
+A workflow MAY declare an idempotency key computed from its inputs (for example `statement:{{month}}`). Before a run starts, the extension MUST check the key against runs that succeeded on the device and end a run whose key already succeeded as `skipped-duplicate`. A failed, missed or stopped run MUST NOT block a later run with the same key.
 
 #### Scenario: Same month fetched once
 
-- **WHEN** a scheduled run starts for an input whose idempotency key matches an already completed run
-- **THEN** the extension skips the run and records it as already done
+- **WHEN** a scheduled run starts for an input whose idempotency key matches a run that already succeeded
+- **THEN** the extension skips the run and records it as `skipped-duplicate`
+
+#### Scenario: Failed run can be repeated
+
+- **WHEN** a run starts whose idempotency key matches only a failed earlier run
+- **THEN** the run executes normally
 
 ### Requirement: The plain-language view is built from the document
 

@@ -17,12 +17,17 @@ A user MUST be able to sign in to an account and pair an extension installation 
 
 ### Requirement: Workflows are backed up and restorable
 
-The extension MUST back up each workflow with all of its versions and saved test cases to the backend, and the user MUST be able to restore their workflows to a new device. The server copy MUST be treated as a backup, never as the source of truth.
+The extension MUST back up each workflow with all of its versions and saved test cases to the backend, and the user MUST be able to restore their workflows to a new device. The server copy MUST be treated as a backup, never as the source of truth, and a restored workflow MUST stay unscheduled until the user approves it on the new device.
 
 #### Scenario: Restore to a new device
 
 - **WHEN** the user pairs a replacement device and restores
 - **THEN** the workflows, versions and test cases come back on the new device
+
+#### Scenario: Restored workflow waits for approval
+
+- **WHEN** a workflow has been restored to a new device
+- **THEN** it does not run or schedule there until the user approves it on that device
 
 ### Requirement: Drafts do nothing until approved on the device
 
@@ -53,11 +58,11 @@ The backend MUST know when each scheduled workflow's next result is due. If no r
 
 ### Requirement: Expected runs are reconciled against received results
 
-The backend MUST regularly compare its expected-run schedule against received results and surface discrepancies, so that a lost result or a broken schedule becomes visible instead of silent.
+The backend MUST regularly compare its expected-run schedule against received results and sent missed-run notices, and surface discrepancies, so that a lost result, a broken schedule or a failed detector becomes visible instead of silent.
 
 #### Scenario: Discrepancy found
 
-- **WHEN** reconciliation finds a due run with neither a result nor an expiry record
+- **WHEN** reconciliation finds an expected run past its late-run window with neither a received terminal state nor a sent missed-run notice
 - **THEN** the discrepancy is surfaced to the user and logged for us
 
 ### Requirement: A server outage never stops runs

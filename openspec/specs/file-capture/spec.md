@@ -54,7 +54,7 @@ Attaching a downloaded file to an email MUST be offered only where the fetch or 
 
 ### Requirement: Pages can be saved as copies
 
-The `save_page` step MUST save the current page as HTML or text, reusing the page-saving code from Web Page Downloader, into the workflow's output location.
+The `save_page` step MUST save the current page as HTML or text into the workflow's output location.
 
 #### Scenario: Page copy saved
 

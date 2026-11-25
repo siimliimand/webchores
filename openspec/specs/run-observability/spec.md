@@ -17,7 +17,7 @@ Each run MUST produce a log with one entry per step: status, timing, which locat
 
 ### Requirement: Every run ends in an explicit terminal state
 
-A run MUST end in one of these terminal states: succeeded, failed-and-notified, sign-in-requested, ask-human (paused), or expired-missed. The result MUST be delivered to the backend, or queued on the device and delivered when the backend is reachable again. A scheduled run MUST never end without a state.
+A run MUST end in exactly one terminal state: `succeeded`, `failed-and-notified`, `expired-missed`, `skipped-duplicate` or `stopped-by-user`. The result MUST be delivered to the backend, or queued on the device and delivered when the backend is reachable again. A scheduled run MUST never end without a state.
 
 #### Scenario: Scheduled run always accounted for
 
@@ -28,6 +28,20 @@ A run MUST end in one of these terminal states: succeeded, failed-and-notified, 
 
 - **WHEN** a run finishes while the backend cannot be reached
 - **THEN** the result is queued on the device and delivered when the backend is reachable again
+
+### Requirement: Waiting is a reported state, not an ending
+
+While a run waits for the user it MUST be in one of two waiting states, `sign-in-requested` or `ask-human`, and the backend MUST be told. A waiting scheduled run MUST reach a terminal state no later than the end of its late-run window, becoming `expired-missed` if the user never responds. An on-demand run, which has no late-run window, MUST wait until the user responds or stops it.
+
+#### Scenario: Waiting state reported
+
+- **WHEN** a run pauses for a sign-in or for a question to the user
+- **THEN** the backend records the waiting state for that run
+
+#### Scenario: Unanswered question expires
+
+- **WHEN** the late-run window ends while a scheduled run is still waiting
+- **THEN** the run becomes `expired-missed` and the user is told
 
 ### Requirement: Status is visible in the side panel and the badge
 
@@ -40,12 +54,17 @@ The side panel MUST show each workflow's last run, the current run and pending q
 
 ### Requirement: A kill switch halts everything
 
-The extension MUST provide a stop control that immediately halts the active run, holds queued runs, and marks the interrupted runs with an explicit state.
+The extension MUST provide a stop control that immediately halts the active run and records it as `stopped-by-user`. Queued and waiting runs MUST be held until the user releases the stop, and a held run whose late-run window ends MUST become `expired-missed`.
 
 #### Scenario: Stop pressed mid-run
 
 - **WHEN** the user presses the stop control
-- **THEN** the active run stops at its current step, queued runs are held, and both are recorded
+- **THEN** the active run stops at its current step as `stopped-by-user` and queued runs are held
+
+#### Scenario: Stop released
+
+- **WHEN** the user releases the stop
+- **THEN** held runs that are still inside their late-run window start in queue order
 
 ### Requirement: Email notices say what ran and carry nothing extra by default
 

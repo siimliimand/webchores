@@ -8,17 +8,17 @@ Define how the extension executes a workflow: a deterministic, resumable, event-
 
 ### Requirement: Runs are resumable state machines
 
-A run MUST be represented as saved state plus the next step. The extension MUST save the state after every step and start each step from an event (a message from the page or an alarm), never from a busy timer loop. After Chrome or the service worker stops mid-run, the extension MUST check the saved state against the page and then resume or stop the run. A read-only run restarted this way MUST restart from the first step.
+A run MUST be represented as saved state plus the next step. The extension MUST save the state after every step and start each step from an event (a message from the page or an alarm), never from a busy timer loop. If the service worker stops while the run's tab stays open, the run MUST continue from the saved step. If Chrome restarted or the tab is gone, the run MUST restart from the first step, which is safe because version 1 runs are read-only, or stop with a report.
 
 #### Scenario: Service worker dies mid-run
 
-- **WHEN** Chrome stops the service worker while a run is between steps
+- **WHEN** Chrome stops the service worker while a run is between steps and the run's tab stays open
 - **THEN** the run's saved state is reloaded on the next event and the run continues from the saved step
 
 #### Scenario: Chrome restarts mid-run
 
 - **WHEN** Chrome restarts and finds an interrupted run
-- **THEN** the saved state is checked against the page and the run restarts from the first step or stops with a report
+- **THEN** the run restarts from the first step or stops with a report
 
 ### Requirement: The interpreter acts only in its own windows
 
@@ -59,7 +59,12 @@ The interpreter MUST try a target's locators in their declared order and MUST lo
 
 ### Requirement: Every step's expected result is checked
 
-Each step MUST declare an expected result, and the interpreter MUST verify it after acting. A mismatch MUST stop the run at that step with a report naming the failed check. Retries MUST be attempted only on read-only steps and only within the workflow's retry policy.
+Each step that opens, reads or acts on a page MUST declare an expected result, and the interpreter MUST verify it after acting. A mismatch MUST stop the run at that step with a report naming the failed check. Steps that only compute or deliver (`transform`, `branch`, `loop`, `output`) MUST stop the run the same way when they fail. Retries MUST be attempted only on read-only steps and only within the workflow's retry policy.
+
+#### Scenario: Page step without an expected result is rejected
+
+- **WHEN** a workflow contains a page step that declares no expected result
+- **THEN** validation fails and names the step
 
 #### Scenario: Unexpected result stops the run
 
@@ -82,12 +87,17 @@ Execution MUST NOT call any AI model or remote decision service. Every decision 
 
 ### Requirement: Plain page events only in version 1
 
-The interpreter MUST act through ordinary DOM events and MUST NOT use `chrome.debugger` or any other trusted-input channel. A site that does not respond to plain events MUST fail the affected step with an explicit unsupported-site reason rather than silently continuing.
+The interpreter MUST act through ordinary DOM events and MUST NOT use `chrome.debugger` or any other trusted-input channel. A site that ignores plain events MUST surface as a failed expected-result check on the affected step, never as a step that silently continues.
 
-#### Scenario: Trusted-input site reported as unsupported
+#### Scenario: Trusted-input site fails visibly
 
-- **WHEN** a step cannot be completed with plain DOM events
-- **THEN** the run stops with a reason that names the step and the site as unsupported
+- **WHEN** a control reacts only to trusted input, so a step's expected result never holds
+- **THEN** the run stops at that step and reports the failed check
+
+#### Scenario: No debugger in the build
+
+- **WHEN** the packaged extension's manifest and code are inspected
+- **THEN** neither the `debugger` permission nor a `chrome.debugger` call is present
 
 ### Requirement: Waiting happens in the page with a time limit
 

@@ -72,7 +72,7 @@ The backend MUST be hosted in the EU, encrypt data in transit and at rest, separ
 #### Scenario: Deletion on request
 
 - **WHEN** a user asks for deletion
-- **THEN** their account data is deleted and the subprocessor list documents what was involved
+- **THEN** their account, workflows, run logs and recordings are deleted from the backend, and the published subprocessor list names every processor that held them
 
 ### Requirement: Retention defaults are short
 
