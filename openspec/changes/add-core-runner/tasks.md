@@ -11,7 +11,7 @@
 - [x] 2.1 Define schema version 1 in zod with `jitless` set before any schema is built: schema version, trigger (cron, timezone, late-run window and its unit), inputs, the sixteen step types, effects, locators, expect, `onFail`, `idempotencyKey`, site list; generate the JSON Schema artifact from it
 - [x] 2.2 Implement `validateWorkflow()` with named errors: structural rules, then semantic rules (effect on every acting step, locator order, unique step ids, expected result on every page step, `navigate` URLs inside the declared domains, placeholders that name declared inputs, iteration cap on `loop`); reject write steps, `permissions.writes: true` and later-phase step types
 - [x] 2.3 Implement typed inputs and `{{name}}` interpolation in URLs, values and `saveAs`, with time-relative defaults such as `previous_month` resolved against a supplied reference time; unit tests
-- [ ] 2.4 Implement occurrence computation with croner: due times in the workflow's timezone, late-window end, occurrence identity (workflow id plus scheduled due time), exactly one occurrence across DST gaps and overlaps; unit tests
+- [x] 2.4 Implement occurrence computation with croner: due times in the workflow's timezone, late-window end, occurrence identity (workflow id plus scheduled due time), exactly one occurrence across DST gaps and overlaps; unit tests
 - [x] 2.5 Implement the plain-language renderer (steps, checks, site list as sentences) and a test that every step type renders
 - [x] 2.6 Write the parity test: the same valid and invalid documents through the validator as bundled in the extension, as bundled in the backend, and through the generated JSON Schema
 

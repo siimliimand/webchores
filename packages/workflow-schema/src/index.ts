@@ -29,3 +29,4 @@ export {
 } from './parity'
 
 // occurrence: added by task 2.4
+export * from './occurrence'
