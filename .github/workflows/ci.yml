@@ -66,8 +66,13 @@ jobs:
       - name: Typecheck
         run: pnpm --filter @bwa/e2e typecheck
 
+      - name: Build extension for e2e (E2E_AUTO_GRANT variant)
+        run: E2E_AUTO_GRANT=1 pnpm --filter @bwa/extension build
+
       - name: End-to-end tests
         run: pnpm e2e
+        env:
+          E2E_EXTENSION_PATH: apps/extension/.output/chrome-mv3
 
       - name: Upload Playwright report
         if: failure()

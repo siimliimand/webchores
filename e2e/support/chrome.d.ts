@@ -17,4 +17,15 @@ declare namespace chrome {
     const id: string
     function sendMessage(message: unknown): Promise<unknown>
   }
+
+  namespace action {
+    /**
+     * WXT aliases the global `chrome` to a webextension-polyfill-style shim
+     * in built bundles: the promise resolves to the UNWRAPPED value (the
+     * raw string), not the `{text}` / `{title}` results object of the native
+     * API. Callers accept both shapes.
+     */
+    function getBadgeText(details: { tabId?: number }): Promise<string | { text: string }>
+    function getTitle(details: { tabId?: number }): Promise<string | { title: string }>
+  }
 }

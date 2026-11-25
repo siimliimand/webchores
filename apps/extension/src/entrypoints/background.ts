@@ -37,6 +37,7 @@ import { readActiveRunSnapshot, readRunCorrelation } from '../adapter/runReaders
 import { loadDevFlags, loadWorkflowRecord, importWorkflow, recordApproval, recordDecline, recordScheduleChange, setActiveVersion } from '../lib/stores'
 import { getStorageDriver } from '../lib/storage'
 import { computeApprovalRequest } from '../lib/approval'
+import { containsWithRecordedApprovals } from '../lib/e2eGrant'
 import { isExternalToBackground, isPanelToBackground, type BackgroundToExternal, type BackgroundToPanel, type OperationResult, type PanelToBackground } from '../lib/protocol'
 import { validateWorkflow } from '@bwa/workflow-schema'
 
@@ -53,7 +54,12 @@ const alarms: AlarmsDep = {
 
 const permissions: PermissionsDep = {
   contains: (request) =>
-    browser.permissions.contains(request as Parameters<typeof browser.permissions.contains>[0]),
+    // E2E auto-grant seam (lib/e2eGrant.ts): under the E2E_AUTO_GRANT build
+    // the recorded approval records answer first; otherwise this is a thin
+    // call straight through to browser.permissions.contains.
+    containsWithRecordedApprovals(request, (checked) =>
+      browser.permissions.contains(checked as Parameters<typeof browser.permissions.contains>[0]),
+    ),
 }
 
 const windows: WindowsDep = {

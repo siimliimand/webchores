@@ -5,14 +5,21 @@ it against the fixture portal. This is the "packaged extension against the
 fixture portal" test layer from the design (decision 2) — the layer that
 proves the interpreter's rules hold in a real Chrome, not just in jsdom.
 
+The suite covers all three layers that live here: the harness itself
+(mini extension), the fixture portal, and **the real extension runner**
+(`tests/extension-runner*.spec.ts`) — import → approve → run on demand, the
+kill switch hold, and the queue surviving a Chrome restart.
+
 ## Run
 
 ```sh
-pnpm e2e                        # from the repo root (serial, one browser)
-pnpm --filter @bwa/e2e test     # same thing, scoped to this workspace
+pnpm e2e                        # from the repo root: builds the e2e extension, then runs everything
+pnpm --filter @bwa/e2e test     # same suite, scoped to this workspace (no extension build)
 pnpm --filter @bwa/e2e typecheck
 ```
 
+`pnpm e2e` runs `pnpm e2e:build-ext` first (the `E2E_AUTO_GRANT` extension
+build, see below), because the runner specs load the real extension build.
 First run needs the browser binary (CI does this in the `e2e` job):
 
 ```sh
@@ -23,12 +30,13 @@ pnpm --filter @bwa/e2e exec playwright install --with-deps chromium
 
 `support/harness.ts`:
 
-- **`launchWithExtension(extensionPath)`** launches a persistent context with
-  `--load-extension=<path>` and `--disable-extensions-except=<path>`. A
-  persistent context is mandatory — extensions do not load in a normal
-  browser context. Every test gets its own fresh context and portal (see
-  `support/fixtures.ts`), which is the same lifecycle as
-  beforeEach/afterEach, expressed as Playwright fixtures.
+- **`launchWithExtension(extensionPath, {userDataDir})`** launches a persistent
+  context with `--load-extension=<path>` and
+  `--disable-extensions-except=<path>`. A persistent context is mandatory —
+  extensions do not load in a normal browser context. Pass a fixed
+  `userDataDir` to launch the SAME profile twice (the restart spec reads the
+  first launch's chrome.storage in the second launch's worker). Every test
+  gets its own fresh context and portal (see `support/fixtures.ts`).
 - **`getBackground(context)`** returns the extension's MV3 background service
   worker: it takes `context.serviceWorkers()` (which only ever contains
   service workers) filtered to `chrome-extension://` URLs and otherwise waits
@@ -37,23 +45,120 @@ pnpm --filter @bwa/e2e exec playwright install --with-deps chromium
 - **`startPortal()`** imports `createApp()` from the `fixtures` workspace
   package (exposed as TS source through its `exports` map) and serves it on
   an ephemeral `127.0.0.1` port. Each test boots and closes its own instance.
+- **`portalUrl(portal)`** — the same portal under `portal.e2e.test`
+  (see "The portal hostname" below).
 
-## The extension under test: `E2E_EXTENSION_PATH`
+Three extension fixtures (`support/fixtures.ts`):
 
-By default the harness loads `support/mini-extension/` — a throwaway MV3
-extension (`background.service_worker`, `action` popup, `storage` permission)
-whose only job is to prove the harness can load a real extension today: its
-service worker starts, its install-time `chrome.storage` write lands, its
-popup page opens, and worker messaging round-trips.
+- `extension` — env-aware (`E2E_EXTENSION_PATH`, resolved relative to the
+  repo root); the portal specs use it and only need *a* browser.
+- `miniExtension` — pinned to `support/mini-extension/` so the harness specs
+  keep testing the harness even when CI exports `E2E_EXTENSION_PATH`.
+- `runnerExtension` — the real apps/extension build (default
+  `apps/extension/.output/chrome-mv3`, same env override).
 
-Task group 4 replaces it with the real build without touching the harness:
+## The extension under test: two build variants
 
-```sh
-E2E_EXTENSION_PATH=../../apps/extension/.output/chrome-mv3 pnpm e2e
-```
+| Command | Output | Used by |
+| --- | --- | --- |
+| `pnpm --filter @bwa/extension build` | `.output/chrome-mv3` | CI `unit` job (manifest guard), production |
+| `pnpm e2e:build-ext` (= `E2E_AUTO_GRANT=1 pnpm --filter @bwa/extension build`) | same dir | the runner specs, CI `e2e` job |
 
-(Paths resolve relative to `e2e/`.) The mini-extension specs will fail under
-the real extension — by design; runner-specific specs replace them.
+Both variants write the same directory — building one replaces the other.
+`E2E_EXTENSION_PATH=<dir>` (absolute or repo-root-relative) overrides where
+the runner specs load the extension from; CI exports
+`E2E_EXTENSION_PATH=apps/extension/.output/chrome-mv3` after the build step.
+
+### The auto-grant variant (`E2E_AUTO_GRANT`), and why it exists
+
+Headless Chromium cannot render extension permission prompts: the side
+panel's `browser.permissions.request` in the approve click (decision 8)
+cannot be answered, and without a real grant nothing runs. The e2e build
+compiles the `E2E_AUTO_GRANT` constant (vite define, set from
+`process.env.E2E_AUTO_GRANT === '1'`, **default off**) to `true`, which
+changes exactly two seams, both in ONE module — `src/lib/e2eGrant.ts`, the
+only file referencing the define:
+
+1. **Approve click** (`ApprovalScreen.tsx`): the permission request resolves
+   `true` immediately. Everything after it is the REAL flow: the approval is
+   recorded (with the requested origins), the version is activated and
+   scheduled, the in-page script registration happens.
+2. **Pre-run permission gate** (`background.ts`'s `permissions.contains`
+   dep): consults the union of the RECORDED approval records (what the user
+   approved) before falling back to the real API — approved workflows run
+   without real grants, unapproved ones still fail the gate.
+
+The default build compiles the constant to `false` and the bundler
+dead-code-eliminates both branches: grep the built JS for the `[bwa/e2e]`
+marker — **0 hits** in the production build, present in the e2e build. The
+production manifest also has NO `host_permissions`; the e2e build adds
+`*://*.portal.e2e.test/*` (see below), which is a manifest diff, not a
+permission-list change — the manifest guard passes on both variants.
+
+### The portal hostname (`portal.e2e.test`)
+
+Workflow documents declare `permissions.domains` and the validator's
+hostname rule rejects IP literals (`127.0.0.1` fails zod — the last label
+must start with a letter). So the e2e workflows declare the domain
+`portal.e2e.test`, and the harness maps it to 127.0.0.1 **inside the test
+browser only** via `--host-resolver-rules=MAP portal.e2e.test 127.0.0.1`.
+No `/etc/hosts` entry, no network — ports do not affect Chrome match
+patterns, so `*://*.portal.e2e.test/*` covers the ephemeral portal port.
+Chrome accepts the dynamically registered in-page script for this origin
+because the e2e build's manifest grants it at load time (headless cannot
+grant at runtime, and Chrome silently does not inject into ungranted
+origins even when their registration succeeded).
+
+## The runner specs: what they pin
+
+`tests/extension-runner.spec.ts` and `tests/extension-runner-hold.spec.ts`:
+
+- **App shell** — SW alive, side panel renders (badge strip idle, empty
+  workflow list, "connected" indicator), file import gated by the dev flag.
+- **Golden path** — dev flag → file import → approval screen (the
+  `renderWorkflow` sentences, sites line, NO downloads line) → approve (the
+  auto-grant resolves; approval recorded, version activated + scheduled) →
+  run now → the run reaches `succeeded`: automation tab on the portal sign-in
+  page (not the user's tabs), the run log names the matched locator,
+  outbox entry, empty queue, badge back to idle. A second run of the same
+  workflow is skipped as `skipped-duplicate` (constant idempotency key), no
+  new tab. (Delta specs: on-device approval; idempotency.)
+- **Kill switch** — workflow A (sign-in page, then a never-true
+  `wait_for`) runs, workflow B (captcha page) queues behind it → engage the
+  hold via the panel → A ends `stopped-by-user`, badge "Runs are on hold",
+  B stays queued → release → B starts and reaches its recorded end state.
+- **Queue survives restart** — hold engaged BEFORE run-now: the entry is
+  queued, never started; the whole context is closed and relaunched with the
+  same `userDataDir`; the new worker's storage still has the entry; release
+  through the new panel → the run completes. (Delta spec: "Queued run
+  survives Chrome restart".)
+
+Two documented deviations from the original sketch:
+
+- The kill-switch spec's workflow B navigates to `/captcha`, where the
+  interpreter's captcha probe ALWAYS matches (the fixture page has
+  `id="captcha-checkbox"`). A captcha pause is a *waiting* state
+  (`ask-human`), not a terminal one — "never solve a captcha" is the rule —
+  so the spec pins B pausing as `ask-human` after release (and thereby pins
+  the captcha probe e2e).
+- The `run-on-demand` reply arrives only after the FIRST step executed (the
+  background handler awaits `maybeStartNext` → `startRun`), so the panel's
+  "Run queued." notice can lag the queue by a step — the specs poll storage
+  for the run state instead of relying on the notice.
+
+## The side panel as a tab
+
+The panel is tested as a TAB: `context.newPage()` +
+`chrome-extension://<id>/sidepanel.html`. Everything extension-internal is
+read through that page (`chrome.storage` and `chrome.runtime.sendMessage`
+exist in every extension page), so storage and protocol access never depend
+on the background service worker being awake — a captured `background`
+Worker handle goes stale whenever Chrome recycles the MV3 worker, while the
+panel page survives (and its 2 s poll keeps the worker warm).
+`support/runner.ts` wraps the patterns: `readStorage`, `panelRequest`
+(real protocol messages), `pollFor` (deadline + last-value-on-timeout),
+`readBadgeText`/`readBadgeTitle` (re-acquire the worker, unwrap both the
+native `{text}` and the polyfill's raw-string shape).
 
 ## Headless verdict (verified empirically)
 
@@ -83,7 +188,8 @@ runner image ships xvfb).
 
 - `playwright.config.ts` sets `workers: 1`, `fullyParallel: false`,
   `retries: 0`: extensions share one profile per persistent context and the
-  suite is deliberately serial and deterministic.
+  suite is deliberately serial and deterministic. The runner specs raise the
+  per-test timeout to 120 s (import → approve → run flows plus polls).
 - The config also sets `NODE_ENV=test` (if unset) so that importing the
   `fixtures` package does not start its self-hosted listener on port 8765 —
   tests boot their own ephemeral portals.

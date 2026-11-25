@@ -3,12 +3,12 @@ import { expect, test } from '../support/fixtures.js'
 /**
  * Proves the harness itself can load a real MV3 extension in headless
  * Chromium: service worker starts, install-time storage ran, popup page and
- * worker messaging both work. When task group 4 swaps in the real extension
- * via E2E_EXTENSION_PATH these assertions break — that is expected, the
- * runner-specific specs replace them.
+ * worker messaging both work. Pinned to the MINI extension explicitly: the
+ * runner specs load the real build (via E2E_EXTENSION_PATH), and these
+ * harness assertions must keep testing the mini extension in both setups.
  */
 test.describe('mini extension harness', () => {
-  test('starts the extension service worker', async ({ extension }) => {
+  test('starts the extension service worker', async ({ miniExtension: extension }) => {
     const { background } = extension
     // `context.serviceWorkers()` only ever contains service workers; the URL
     // filter pinned it to our extension's worker.
@@ -16,7 +16,7 @@ test.describe('mini extension harness', () => {
     expect(runtimeId).toBe(extension.extensionId)
   })
 
-  test('set the install-time storage key', async ({ extension }) => {
+  test('set the install-time storage key', async ({ miniExtension: extension }) => {
     // onInstalled is async; poll until the marker has definitely landed.
     await expect
       .poll(() =>
@@ -28,7 +28,7 @@ test.describe('mini extension harness', () => {
   })
 
   test('opens the popup page and round-trips a message to the worker', async ({
-    extension,
+    miniExtension: extension,
   }) => {
     const page = await extension.context.newPage()
     await page.goto(`chrome-extension://${extension.extensionId}/popup.html`)

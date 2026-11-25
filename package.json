@@ -11,7 +11,8 @@
     "typecheck": "pnpm -r run typecheck",
     "lint": "eslint .",
     "test": "vitest run",
-    "e2e": "pnpm --filter @bwa/e2e test",
+    "e2e:build-ext": "E2E_AUTO_GRANT=1 pnpm --filter @bwa/extension build",
+    "e2e": "pnpm e2e:build-ext && pnpm --filter @bwa/e2e test",
     "format": "prettier --write ."
   },
   "devDependencies": {

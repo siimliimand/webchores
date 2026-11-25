@@ -12,13 +12,53 @@ const e2eRoot = path.dirname(e2eDir) // e2e
 /** The throwaway MV3 extension that proves the harness works (task 1.5). */
 export const MINI_EXTENSION_PATH = path.join(e2eRoot, 'support', 'mini-extension')
 
+/** Repo root (the e2e workspace sits directly inside it). */
+const repoRoot = path.dirname(e2eRoot)
+
+/**
+ * The default build of the REAL extension (apps/extension). The runner
+ * specs load it; `E2E_EXTENSION_PATH` overrides the directory.
+ */
+export const DEFAULT_RUNNER_EXTENSION_PATH = path.join(
+  repoRoot,
+  'apps',
+  'extension',
+  '.output',
+  'chrome-mv3',
+)
+
 /**
  * Which unpacked extension to load. Task group 4 points this at the real
- * apps/extension build output via `E2E_EXTENSION_PATH=<dir>`.
+ * apps/extension build output via `E2E_EXTENSION_PATH=<dir>` (absolute, or
+ * relative to the REPO ROOT).
  */
 export function resolveExtensionPath(): string {
   const fromEnv = process.env.E2E_EXTENSION_PATH
-  return fromEnv === undefined ? MINI_EXTENSION_PATH : path.resolve(e2eRoot, fromEnv)
+  return fromEnv === undefined ? MINI_EXTENSION_PATH : path.resolve(repoRoot, fromEnv)
+}
+
+/**
+ * The extension the runner specs test: the real build by default, the same
+ * `E2E_EXTENSION_PATH` override as `resolveExtensionPath`.
+ */
+export function resolveRunnerExtensionPath(): string {
+  const fromEnv = process.env.E2E_EXTENSION_PATH
+  return fromEnv === undefined ? DEFAULT_RUNNER_EXTENSION_PATH : path.resolve(repoRoot, fromEnv)
+}
+
+/**
+ * Hostname the workflow documents declare (passes the schema's hostname
+ * rule, unlike `127.0.0.1`, which zod rejects) and the run tabs navigate
+ * to. The harness maps it to 127.0.0.1 inside the test browser only
+ * (`--host-resolver-rules`), so the ephemeral portal stays on 127.0.0.1 and
+ * no /etc/hosts entry or network is needed — ports do not affect Chrome
+ * match patterns, so `*://*.portal.e2e.test/*` covers every ephemeral port.
+ */
+export const E2E_PORTAL_HOSTNAME = 'portal.e2e.test'
+
+/** The fixture portal's routes under the mapped hostname (same port). */
+export function portalUrl(portal: { baseUrl: string }): string {
+  return portal.baseUrl.replace('127.0.0.1', E2E_PORTAL_HOSTNAME)
 }
 
 export interface ExtensionSession {
@@ -27,6 +67,15 @@ export interface ExtensionSession {
   background: Worker
   /** Extension id, discovered from the service worker URL. */
   extensionId: string
+}
+
+export interface LaunchOptions {
+  /**
+   * Persistent profile directory. Default `''` = a throwaway temp profile.
+ * Pass a fixed path to launch the SAME profile twice (restart specs): the
+ * extension's chrome.storage state survives across the two launches.
+   */
+  userDataDir?: string
 }
 
 /**
@@ -39,13 +88,15 @@ export interface ExtensionSession {
  */
 export async function launchWithExtension(
   extensionPath: string,
+  options: LaunchOptions = {},
 ): Promise<ExtensionSession> {
-  const context = await chromium.launchPersistentContext('', {
+  const context = await chromium.launchPersistentContext(options.userDataDir ?? '', {
     channel: 'chromium',
     headless: true,
     args: [
       `--disable-extensions-except=${extensionPath}`,
       `--load-extension=${extensionPath}`,
+      `--host-resolver-rules=MAP ${E2E_PORTAL_HOSTNAME} 127.0.0.1`,
     ],
   })
   try {

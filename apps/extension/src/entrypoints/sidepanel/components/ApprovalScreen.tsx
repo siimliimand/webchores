@@ -17,6 +17,7 @@
 import { browser } from '#imports'
 import { useEffect, useState } from 'react'
 import type { WorkflowDocument } from '@bwa/workflow-schema'
+import { autoGrantOrRequest } from '../../../lib/e2eGrant'
 import {
   buildApprovalView,
   initialApprovalFlowState,
@@ -89,10 +90,16 @@ export function ApprovalScreen({ workflowId, version, doc, onDone }: ApprovalScr
      * ------------------------------------------------------------------ */
     const requestPromise =
       plan.needsRequest && typeof browser.permissions?.request === 'function'
-        ? browser.permissions.request({
-            origins: plan.origins,
-            permissions: plan.permissions as Parameters<typeof browser.permissions.request>[0]['permissions'],
-          })
+        ? // E2E auto-grant seam (lib/e2eGrant.ts): under the E2E_AUTO_GRANT
+          // build the request resolves `true` immediately; otherwise this
+          // calls browser.permissions.request synchronously in the gesture.
+          autoGrantOrRequest(
+            { origins: plan.origins, permissions: plan.permissions },
+            (granted) =>
+              browser.permissions.request(
+                granted as Parameters<typeof browser.permissions.request>[0],
+              ),
+          )
         : // Nothing to request (no sites / no downloads step), or the API is
           // unavailable (non-extension test env) — skip gracefully: nothing
           // can be declined, so the flow proceeds to record the approval.
