@@ -176,8 +176,8 @@ Phase 1 is three OpenSpec changes that run in parallel, one per track:
 | Change | Covers | Status |
 | --- | --- | --- |
 | `add-core-runner` | Workstreams 1 and 2, M3.4 and the soak | Proposed |
-| Recorder | M3.1 and M3.2. Phase 2 needs it, so it does not wait for the soak | Not proposed yet |
-| Web Store thin build | M3.3. Needs the runner host from `add-core-runner` | Not proposed yet |
+| `add-recorder` | M3.1 and M3.2. Phase 2 needs it, so it does not wait for the soak | Proposed |
+| `add-store-thin-build` | M3.3. Needs the runner host from `add-core-runner` | Proposed |
 
 The phase 1 gate needs all three: the soak from the first, a recorder for the pilot from the second, the store's answer from the third.
 
