@@ -1,0 +1,378 @@
+/**
+ * Hand-rolled fakes for the runner-host unit tests (tasks 4.5–4.11).
+ *
+ * The Host runs against the REAL stores over MemoryDriver, the REAL machine
+ * over FakePageAdapter, and these tiny fakes for the browser seams the host
+ * cannot reach in Node: chrome.alarms, chrome.permissions.contains,
+ * chrome.windows/tabs and chrome.action (the badge applier). Every fake
+ * records the calls tests assert on.
+ */
+
+import { FakeClock, FakePageAdapter, type FakePageScript, type PageAdapter } from '@bwa/interpreter'
+import { validateWorkflow, workflowDocumentSchema, type WorkflowDocument } from '@bwa/workflow-schema'
+import type { BadgeApplier } from '../lib/badge'
+import type { BadgeState } from '../lib/protocol'
+import type { QueueEntry } from '../lib/stores'
+import { importWorkflow, setActiveVersion } from '../lib/stores'
+import { MemoryDriver, setStorageDriver } from '../lib/storage'
+import { makeQueueEntry } from './queue'
+import { newRunId } from './ids'
+import { createHost, type AlarmsDep, type Host, type PermissionsDep, type TabsDep, type WindowsDep } from './index'
+import type { AutomationWindowManager } from './windowManager'
+
+/* ------------------------------------------------------------------ */
+/* Alarms                                                              */
+/* ------------------------------------------------------------------ */
+
+export class FakeAlarms implements AlarmsDep {
+  readonly created = new Map<string, { when: number }>()
+  readonly cleared: string[] = []
+
+  create(name: string, info: { when: number }): void {
+    this.created.set(name, { when: info.when })
+  }
+
+  async clear(name: string): Promise<boolean> {
+    this.cleared.push(name)
+    return this.created.delete(name)
+  }
+
+  /** The watchdog deadline armed for a run/step, if any. */
+  when(runId: string, stepId: string): number | undefined {
+    return this.created.get(`step:${runId}:${stepId}`)?.when
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Permissions                                                         */
+/* ------------------------------------------------------------------ */
+
+export class FakePermissions implements PermissionsDep {
+  constructor(
+    private readonly grantedOrigins: string[] = [],
+    private readonly grantedPermissions: string[] = [],
+  ) {}
+
+  async contains(request: { origins?: string[]; permissions?: string[] }): Promise<boolean> {
+    // chrome.permissions.contains: true only when EVERYTHING requested is granted.
+    const origins = request.origins ?? []
+    const permissions = request.permissions ?? []
+    return (
+      origins.every((origin) => this.grantedOrigins.includes(origin)) &&
+      permissions.every((permission) => this.grantedPermissions.includes(permission))
+    )
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Windows + tabs                                                      */
+/* ------------------------------------------------------------------ */
+
+interface FakeWindow {
+  id: number
+  focused: boolean
+  state: string
+}
+
+interface FakeTab {
+  id: number
+  windowId: number
+  url: string
+}
+
+export class FakeWindowsTabs {
+  readonly windows = new Map<number, FakeWindow>()
+  readonly tabs = new Map<number, FakeTab>()
+  readonly createdWindows: Array<{ focused?: boolean; type?: string; url?: string }> = []
+  readonly createdTabs: Array<{ windowId?: number; url?: string; active?: boolean }> = []
+  readonly updates: Array<{ windowId: number; updateInfo: { focused?: boolean; state?: string } }> = []
+  private nextWindowId = 1
+  private nextTabId = 1
+
+  readonly windowsDep: WindowsDep = {
+    create: async (createData) => {
+      this.createdWindows.push({ ...createData })
+      const id = this.nextWindowId++
+      this.windows.set(id, { id, focused: createData.focused ?? false, state: 'normal' })
+      return { id }
+    },
+    get: async (windowId) => {
+      const found = this.windows.get(windowId)
+      if (found === undefined) throw new Error(`No window with id: ${windowId}.`)
+      return { id: found.id }
+    },
+    update: async (windowId, updateInfo) => {
+      const found = this.windows.get(windowId)
+      if (found === undefined) throw new Error(`No window with id: ${windowId}.`)
+      this.updates.push({ windowId, updateInfo: { ...updateInfo } })
+      if (updateInfo.focused !== undefined) found.focused = updateInfo.focused
+      if (updateInfo.state !== undefined) found.state = updateInfo.state
+      return { id: windowId }
+    },
+  }
+
+  readonly tabsDep: TabsDep = {
+    create: async (createData) => {
+      this.createdTabs.push({ ...createData })
+      const id = this.nextTabId++
+      const windowId = createData.windowId ?? 0
+      this.tabs.set(id, { id, windowId, url: createData.url ?? '' })
+      return { id }
+    },
+    get: async (tabId) => {
+      const found = this.tabs.get(tabId)
+      if (found === undefined) throw new Error(`No tab with id: ${tabId}.`)
+      return { id: found.id, windowId: found.windowId }
+    },
+  }
+
+  /** Test helper: the user/browser closed a tab (chrome removes it, then fires onRemoved). */
+  closeTab(tabId: number): void {
+    this.tabs.delete(tabId)
+  }
+
+  /** Test helper: the user closed the whole automation window. */
+  closeWindow(windowId: number): void {
+    this.windows.delete(windowId)
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Badge applier                                                       */
+/* ------------------------------------------------------------------ */
+
+export class FakeBadge implements BadgeApplier {
+  /** The badge as the LAST applyBadge left it. */
+  current: BadgeState = { text: null, color: null, title: null }
+  /** Every setBadgeText call, in order (one per recompute). */
+  readonly texts: string[] = []
+
+  async setBadgeText(details: { text: string }): Promise<void> {
+    this.current = { ...this.current, text: details.text === '' ? null : details.text }
+    this.texts.push(details.text)
+  }
+
+  async setBadgeBackgroundColor(details: { color: string }): Promise<void> {
+    this.current = { ...this.current, color: details.color }
+  }
+
+  async setTitle(details: { title: string }): Promise<void> {
+    this.current = { ...this.current, title: details.title }
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Documents                                                           */
+/* ------------------------------------------------------------------ */
+
+/** Build a VALID workflow document through the one validator. */
+export function makeDoc(raw: Record<string, unknown>): WorkflowDocument {
+  const result = validateWorkflow(raw)
+  if (!result.ok) {
+    throw new Error(`fixture doc must validate: ${result.errors.map((issue) => `${issue.code} at ${issue.path}: ${issue.message}`).join('; ')}`)
+  }
+  return workflowDocumentSchema.parse(raw)
+}
+
+const PORTAL = 'portal.supplier.example'
+
+export function portalDomain(): string {
+  return PORTAL
+}
+
+export function portalOrigin(): string {
+  return `*://*.${PORTAL}/*`
+}
+
+/** The page the happy fixtures land on (text satisfies the navigate expect). */
+export function portalPage(elements: FakeElementSpec[] = [{ text: 'Statements' }]): FakePageScript {
+  return { urlPrefix: `https://${PORTAL}/`, elements }
+}
+
+type FakeElementSpec = import('@bwa/interpreter').FakeElement
+
+/** Happy-path navigate document (optionally with extra steps). */
+export function makeFetchDoc(id: string, extraSteps: Array<Record<string, unknown>> = []): WorkflowDocument {
+  return makeDoc({
+    id,
+    schema: '1.0',
+    version: 1,
+    name: `Fetch ${id}`,
+    kind: 'fetch',
+    permissions: { domains: [PORTAL], writes: false },
+    inputs: {},
+    steps: [
+      {
+        id: 's1',
+        type: 'navigate',
+        url: `https://${PORTAL}/statements`,
+        expect: { textVisible: 'Statements' },
+        onFail: 'stop',
+      },
+      ...extraSteps,
+    ],
+  })
+}
+
+/** Second page step so a run is still `running` after its first step. */
+export function assertStep(): Record<string, unknown> {
+  return { id: 's2', type: 'assert', expect: { textVisible: 'Statements' } }
+}
+
+/** Document whose first navigate fails and asks for a sign-in (delta scenario). */
+export function makeSignInDoc(id: string): WorkflowDocument {
+  return makeDoc({
+    id,
+    schema: '1.0',
+    version: 1,
+    name: `Sign-in ${id}`,
+    kind: 'fetch',
+    permissions: { domains: [PORTAL], writes: false },
+    inputs: {},
+    steps: [
+      {
+        id: 's1',
+        type: 'navigate',
+        url: `https://${PORTAL}/statements`,
+        expect: { textVisible: 'Statements' },
+        onFail: 'request_sign_in',
+      },
+    ],
+  })
+}
+
+/** Document with a `download` step: needs the optional `downloads` permission. */
+export function makeDownloadDoc(id: string): WorkflowDocument {
+  return makeDoc({
+    id,
+    schema: '1.0',
+    version: 1,
+    name: `Download ${id}`,
+    kind: 'fetch',
+    permissions: { domains: [PORTAL], writes: false },
+    inputs: {},
+    steps: [
+      {
+        id: 'd1',
+        type: 'download',
+        effect: 'read',
+        target: { locators: ['css=#statement-pdf'] },
+        saveAs: 'statement.pdf',
+        expect: { textVisible: 'Statements' },
+      },
+    ],
+  })
+}
+
+/** Document with a `save_page` step: schema-valid, but this build does not implement it (task group 7). */
+export function makeSavePageDoc(id: string): WorkflowDocument {
+  return makeDoc({
+    id,
+    schema: '1.0',
+    version: 1,
+    name: `Save ${id}`,
+    kind: 'fetch',
+    permissions: { domains: [PORTAL], writes: false },
+    inputs: {},
+    steps: [
+      {
+        id: 'save_it',
+        type: 'save_page',
+        saveAs: 'page.html',
+        expect: { textVisible: 'Statements' },
+      },
+    ],
+  })
+}
+
+/** A second navigate step: keeps a run `running` after start and survives a fresh adapter (it opens its own page). */
+export function navigateStep(): Record<string, unknown> {
+  return {
+    id: 's2',
+    type: 'navigate',
+    url: `https://${PORTAL}/settings`,
+    expect: { textVisible: 'Statements' },
+    onFail: 'stop',
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Host harness                                                        */
+/* ------------------------------------------------------------------ */
+
+export interface HostHarness {
+  host: Host & { automation: AutomationWindowManager }
+  adapter: FakePageAdapter
+  alarms: FakeAlarms
+  browser: FakeWindowsTabs
+  badge: FakeBadge
+  permissions: FakePermissions
+  /** The persisted-storage view (MemoryDriver) for restart simulations. */
+  driver: MemoryDriver
+  /** The page scripts the adapter matches against (mutable mid-test). */
+  pages: FakePageScript[]
+  /** Imports + activates a doc (runOnDemand needs an active version). */
+  activate(doc: WorkflowDocument): Promise<void>
+  /** One on-demand queue entry for a doc (for direct enqueue control). */
+  entryFor(doc: WorkflowDocument, runId?: string): QueueEntry
+  clock: FakeClock
+}
+
+export async function makeHarness(opts: {
+  pages?: FakePageScript[]
+  grantedOrigins?: string[]
+  grantedPermissions?: string[]
+  withBadge?: boolean
+  /** Reuse the SAME storage (simulated worker restart over persisted state). */
+  storage?: MemoryDriver
+  /** Reuse the SAME windows/tabs (the browser did not restart). */
+  browser?: FakeWindowsTabs
+} = {}): Promise<HostHarness> {
+  const driver = opts.storage ?? new MemoryDriver()
+  setStorageDriver(driver)
+  const clock = new FakeClock('2026-11-25T08:00:00.000Z')
+  const pages = opts.pages ?? [portalPage()]
+  const adapter = new FakePageAdapter({ pages, clock })
+  const alarms = new FakeAlarms()
+  const browser = opts.browser ?? new FakeWindowsTabs()
+  const badge = new FakeBadge()
+  const permissions = new FakePermissions(opts.grantedOrigins ?? [portalOrigin()], opts.grantedPermissions ?? [])
+  const host = createHost({
+    adapter,
+    now: () => clock.now(),
+    alarms,
+    permissions,
+    windows: browser.windowsDep,
+    tabs: browser.tabsDep,
+    ...(opts.withBadge === false ? {} : { badge }),
+  })
+
+  return {
+    host,
+    adapter,
+    alarms,
+    browser,
+    badge,
+    permissions,
+    driver,
+    pages,
+    clock,
+    async activate(doc: WorkflowDocument): Promise<void> {
+      await importWorkflow(doc)
+      await setActiveVersion(doc.id, doc.version)
+    },
+    entryFor(doc: WorkflowDocument, runId?: string): QueueEntry {
+      return makeQueueEntry({
+        runId: runId ?? newRunId(clock.now()),
+        workflowId: doc.id,
+        version: doc.version,
+        occurrence: null,
+        trigger: 'on-demand',
+        resolvedInputs: {},
+        now: clock.now(),
+      })
+    },
+  }
+}
+
+export type { PageAdapter }

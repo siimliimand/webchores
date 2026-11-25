@@ -1,0 +1,90 @@
+/**
+ * Pure queue helpers (task 4.6): entry construction, the occurrence-derived
+ * run state, idempotency-key resolution and the permission-gate messages.
+ * No storage, no browser — everything here is testable without fixtures.
+ */
+
+import { interpolate, PlaceholderResolutionError, type WorkflowDocument } from '@bwa/workflow-schema'
+import { createRunState, type RunState } from '@bwa/interpreter'
+import type { QueueEntry } from '../lib/stores'
+import { dueRef } from './ids'
+
+/** Build one queue entry; arrival order is the store's array order (FIFO). */
+export function makeQueueEntry(params: {
+  runId: string
+  workflowId: string
+  version: number
+  occurrence: { id: string; dueTimeIso: string } | null
+  trigger: 'scheduled' | 'on-demand'
+  resolvedInputs: Record<string, string>
+  now: Date
+}): QueueEntry {
+  return {
+    runId: params.runId,
+    workflowId: params.workflowId,
+    version: params.version,
+    occurrence: params.occurrence,
+    trigger: params.trigger,
+    resolvedInputs: params.resolvedInputs,
+    enqueuedAt: params.now.toISOString(),
+  }
+}
+
+/** The fresh `queued` RunState a QueueEntry starts from (decision 7 identity). */
+export function queuedRunState(entry: QueueEntry): RunState {
+  return createRunState({
+    runId: entry.runId,
+    workflowId: entry.workflowId,
+    trigger: entry.trigger,
+    startedAtDueRef: dueRef(entry.workflowId, entry.occurrence, new Date(entry.enqueuedAt)),
+    occurrence: entry.occurrence,
+    resolvedInputs: entry.resolvedInputs,
+  })
+}
+
+export type ResolvedIdempotencyKey =
+  | { kind: 'none' }
+  | { kind: 'resolved'; key: string }
+  | { kind: 'error'; message: string }
+
+/**
+ * The workflow's idempotency key for THIS run: interpolated against the
+ * resolved inputs when the doc declares one. An unresolvable key is a
+ * document bug — reported, never silently ignored (a wrong key would defeat
+ * the duplicate protection).
+ */
+export function resolveIdempotencyKey(doc: WorkflowDocument, resolvedInputs: Record<string, string>): ResolvedIdempotencyKey {
+  if (doc.idempotencyKey === undefined) return { kind: 'none' }
+  try {
+    return { kind: 'resolved', key: interpolate(doc.idempotencyKey, resolvedInputs) }
+  } catch (error) {
+    if (error instanceof PlaceholderResolutionError) {
+      return { kind: 'error', message: `The workflow's idempotency key could not be resolved for this run: ${error.message}` }
+    }
+    throw error
+  }
+}
+
+/** `*://*.portal.supplier.example/*` → `portal.supplier.example` (for gate messages). */
+export function originToDomain(origin: string): string {
+  const withoutScheme = origin.includes('://') ? origin.slice(origin.indexOf('://') + 3) : origin
+  return withoutScheme.replace(/^\*\./, '').replace(/\/.*$/, '')
+}
+
+export type MissingPermission =
+  | { kind: 'origin'; domain: string }
+  | { kind: 'permission'; name: string }
+
+/** Human-readable, NAMING the missing origin or permission (delta requirement). */
+export function describeMissingPermission(missing: MissingPermission): string {
+  if (missing.kind === 'origin') {
+    return (
+      `Site access for "${missing.domain}" is missing; the run cannot start. ` +
+      'Re-approve the workflow version to request it again — permissions are never prompted for during a run.'
+    )
+  }
+  return (
+    `Optional permission "${missing.name}" is not granted; the run cannot start. ` +
+    'Re-approve the workflow version to request it again — permissions are never prompted for during a run.'
+  )
+}

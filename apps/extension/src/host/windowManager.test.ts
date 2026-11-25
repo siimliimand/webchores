@@ -1,0 +1,109 @@
+/**
+ * Automation window manager tests (task 4.5): the singleton window, the
+ * persisted tab registry, liveness via tabs/windows errors only, and
+ * raiseWindow (exposed, never called from the run flow).
+ */
+
+import { beforeEach, describe, expect, test } from 'vitest'
+import { createWindowManager } from './windowManager'
+import { FakeWindowsTabs } from './fakes'
+import { MemoryDriver, setStorageDriver } from '../lib/storage'
+
+let browser: FakeWindowsTabs
+let driver: MemoryDriver
+
+beforeEach(() => {
+  driver = new MemoryDriver()
+  setStorageDriver(driver)
+  browser = new FakeWindowsTabs()
+})
+
+function manager(): ReturnType<typeof createWindowManager> {
+  return createWindowManager({ windows: browser.windowsDep, tabs: browser.tabsDep })
+}
+
+describe('ensureAutomationWindow', () => {
+  test('creates ONE unfocused normal window at about:blank and persists its id', async () => {
+    const wm = manager()
+    const windowId = await wm.ensureAutomationWindow()
+
+    expect(browser.createdWindows).toEqual([{ focused: false, type: 'normal', url: 'about:blank' }])
+    expect(await driver.get('automationWindow')).toEqual({ windowId })
+
+    const again = await wm.ensureAutomationWindow()
+    expect(again).toBe(windowId)
+    expect(browser.createdWindows).toHaveLength(1) // reused, not recreated
+  })
+
+  test('rediscovers (or recreates) the persisted window after a worker restart', async () => {
+    const first = manager()
+    const windowId = await first.ensureAutomationWindow()
+    await first.openTab('https://portal.supplier.example/statements', 'run-1')
+
+    // The service worker restarted; chrome did NOT (same browser, same storage).
+    const revived = manager()
+    expect(await revived.ensureAutomationWindow()).toBe(windowId)
+
+    // The user closed the automation window meanwhile: recreate + re-persist.
+    browser.closeWindow(windowId)
+    const recreated = await revived.ensureAutomationWindow()
+    expect(recreated).not.toBe(windowId)
+    expect(await driver.get('automationWindow')).toEqual({ windowId: recreated })
+  })
+})
+
+describe('the tab registry', () => {
+  test('openTab creates the tab IN the automation window, inactive, and registers it', async () => {
+    const wm = manager()
+    const windowId = await wm.ensureAutomationWindow()
+    const tabId = await wm.openTab('https://portal.supplier.example/statements', 'run-9')
+
+    expect(browser.createdTabs).toEqual([{ windowId, url: 'https://portal.supplier.example/statements', active: false }])
+    expect(await driver.get('automationTabs')).toEqual([{ runId: 'run-9', tabId }])
+    expect(await wm.tabAlive('run-9')).toBe(true)
+  })
+
+  test('tabAlive is false for unknown runs, closed tabs and closed windows', async () => {
+    const wm = manager()
+    expect(await wm.tabAlive('run-none')).toBe(false)
+
+    const tabId = await wm.openTab('https://portal.supplier.example/a', 'run-x')
+    const windowId = (await browser.tabsDep.get(tabId)).windowId
+
+    browser.closeTab(tabId)
+    expect(await wm.tabAlive('run-x')).toBe(false)
+
+    // A fresh tab whose WINDOW is gone is not alive either (no tabs
+    // permission needed: liveness reads tabs.get/windows.get errors only).
+    const tabId2 = await wm.openTab('https://portal.supplier.example/b', 'run-y')
+    expect(await wm.tabAlive('run-y')).toBe(true)
+    browser.closeWindow(windowId)
+    expect(await wm.tabAlive('run-y')).toBe(false)
+    expect(tabId2).not.toBe(tabId)
+  })
+
+  test('forgetRun drops the registry entry; removeTab returns the run and cleans up', async () => {
+    const wm = manager()
+    const tabId = await wm.openTab('https://portal.supplier.example/a', 'run-term')
+    const otherTabId = await wm.openTab('https://portal.supplier.example/b', 'run-other')
+
+    await wm.forgetRun('run-term')
+    expect(await wm.tabAlive('run-term')).toBe(false)
+    expect(await wm.tabAlive('run-other')).toBe(true)
+
+    expect(await wm.removeTab(999)).toBeNull()
+    expect(await wm.removeTab(tabId)).toBeNull() // run-term was already forgotten
+    expect(await wm.removeTab(otherTabId)).toBe('run-other')
+    expect(await driver.get('automationTabs')).toEqual([])
+  })
+
+  test('raiseWindow focuses + restores via windows.update; false when no window is known', async () => {
+    const wm = manager()
+    expect(await wm.raiseWindow()).toBe(false) // nothing created yet
+    expect(browser.updates).toHaveLength(0)
+
+    const windowId = await wm.ensureAutomationWindow()
+    expect(await wm.raiseWindow()).toBe(true)
+    expect(browser.updates).toEqual([{ windowId, updateInfo: { focused: true, state: 'normal' } }])
+  })
+})
