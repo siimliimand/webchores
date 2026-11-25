@@ -1,0 +1,14 @@
+{
+  "manifest_version": 3,
+  "name": "BWA mini extension",
+  "version": "0.1.0",
+  "description": "Throwaway MV3 extension that proves the e2e harness can load a real extension. Replaced by apps/extension's build output via E2E_EXTENSION_PATH (task group 4).",
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "BWA mini extension"
+  },
+  "background": {
+    "service_worker": "sw.js"
+  },
+  "permissions": ["storage"]
+}

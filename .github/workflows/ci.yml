@@ -21,6 +21,10 @@ jobs:
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+        env:
+          # The lockfile includes @playwright/test (e2e workspace); browsers
+          # are installed explicitly in the e2e job only.
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
 
       - name: Typecheck
         run: pnpm typecheck
@@ -31,19 +35,38 @@ jobs:
       - name: Unit tests
         run: pnpm test
 
-  # e2e — disabled skeleton.
-  # TODO(task 1.5): fill in the Playwright end-to-end job (build the extension,
-  # start the fixture portal, run the packaged-extension suite).
-  # e2e:
-  #   runs-on: ubuntu-latest
-  #   steps:
-  #     - uses: actions/checkout@v4
-  #     - uses: pnpm/action-setup@v4
-  #       with:
-  #         version: 9.15.9
-  #     - uses: actions/setup-node@v4
-  #       with:
-  #         node-version: 22
-  #         cache: pnpm
-  #     - run: pnpm install --frozen-lockfile
-  #     - run: pnpm e2e
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.9
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+
+      - name: Install Playwright Chromium
+        run: pnpm --filter @bwa/e2e exec playwright install --with-deps chromium
+
+      - name: Typecheck
+        run: pnpm --filter @bwa/e2e typecheck
+
+      - name: End-to-end tests
+        run: pnpm e2e
+
+      - name: Upload Playwright report
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: e2e/playwright-report/
+          retention-days: 7

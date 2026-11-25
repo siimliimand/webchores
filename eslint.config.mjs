@@ -12,4 +12,16 @@ export default tseslint.config(
     ],
   },
   ...tseslint.configs.recommended,
+  {
+    // Unpacked extension sources: plain browser JS running in Chrome, not
+    // Node, so they get browser globals instead of TS-only rules.
+    files: ['e2e/support/mini-extension/**/*.js'],
+    languageOptions: {
+      globals: {
+        chrome: 'readonly',
+        document: 'readonly',
+        window: 'readonly',
+      },
+    },
+  },
 )

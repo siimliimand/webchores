@@ -72,9 +72,10 @@ before it is sent:
   a `form` attribute, so they still submit);
 - wraps the statements table in an extra `<div>`.
 
-Stable on purpose: the headings ("Statements", "Sign in"), the "Username" and
-"Password" labels, the "Month" filter label and the "Download" links — drifted
-pages keep valid flows and exercise the locator fallback paths instead.
+Stable on purpose: the "Statements" heading (the sign-in heading is NOT
+stable — drift renames it to "Log in"), the "Username" and "Password" labels,
+the "Month" filter label and the "Download" links — drifted pages keep valid
+flows and exercise the locator fallback paths instead.
 
 ## Tests
 

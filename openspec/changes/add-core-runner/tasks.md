@@ -4,7 +4,7 @@
 - [x] 1.2 Create the pnpm monorepo with workspaces `packages/workflow-schema`, `packages/interpreter`, `apps/extension`, `apps/backend`, `apps/web`, `fixtures/`, plus `workflows/soak/`; shared TypeScript config and lint
 - [x] 1.3 Set up CI: typecheck, lint, unit tests and the schema parity test on every push
 - [x] 1.4 Build the fixture portal server: sign-in page with an expiring session, statements list, three download styles (plain link, script-built blob, form post), a control that reacts only to trusted events, a captcha placeholder, and drifted variants of each page
-- [ ] 1.5 Set up the Playwright harness that loads the unpacked extension in Chromium or Chrome for Testing (branded Chrome ignores `--load-extension`) against the fixture portal, and add it to CI
+- [x] 1.5 Set up the Playwright harness that loads the unpacked extension in Chromium or Chrome for Testing (branded Chrome ignores `--load-extension`) against the fixture portal, and add it to CI
 
 ## 2. Workflow schema package
 
