@@ -1,0 +1,50 @@
+## Context
+
+Submits at the end of week 7 per the implementation plan; the review window is weeks 8 to 10, ahead of the phase 1 gate. The store's rejection guide names "an interpreter to run complex commands fetched from a remote source". This build must let a reviewer conclude the opposite in minutes: workflows are local documents the user authors or imports as files, validated and approved on the device, executed by a fixed step vocabulary shipped inside the package.
+
+## Goals / Non-Goals
+
+**Goals:**
+
+- A reviewer can import, edit, approve and run a workflow unaided.
+- Zero surprises at install: no new permission warnings, no disabled-extension prompts.
+- Claims that match behaviour, verified by an audit before submission.
+
+**Non-Goals:**
+
+- Recorder, AI, billing, accounts, or any feature outside `add-core-runner` task groups 1 to 8.
+- Getting the listing "perfect": it can be revised after approval; the reviewer notes carry the weight.
+
+## Decisions
+
+1. **What ships.** The runner as of week 7 (engine, host, scheduler, sign-in flow, downloads, observability, side panel), import and export, one bundled sample workflow. No account required: pairing is offered and skippable, and the core loop — schedule, run, file in Downloads — works fully offline.
+
+2. **Import is the authoring story.** An explicit file pick (no URLs, no remote fetch of any kind), strict validation with named errors, then the normal approval screen with the permission requests. Reviewer notes frame it as opening a document: the data is the user's, the logic ships in the package. This is also the honest answer to "how do workflows get made?" in a build without the recorder.
+
+3. **The sample workflow runs for real.** A read-only fetch on a stable public site (chosen from the target-site shortlist; a fixed public PDF report is the fallback), so the reviewer can grant one site, run it, and see the approval screen, the badge, and a file land in Downloads.
+
+4. **Reviewer notes carry the design argument.** In the listing's notes field and on a page linked from the listing: a design summary, a policy mapping (each item of the rejection guide answered with a design fact), and the import/edit/run walkthrough with screenshots.
+
+5. **Local-only mode is product behaviour, not a store trick.** The device is the source of truth; pairing adds backup and email. This keeps the review independent of backend uptime and matches the baseline's outage requirement.
+
+6. **Manifest is warning-clean.** The `background` permission ships only if spike 5 supported it; otherwise the build omits it. `externally_connectable` is a manifest key, not a permission — it adds no install warning — and it is needed only for the sign-in email link, which is optional in an unpaired build; include it only if that link ships. Warnings are checked with `chrome.management.getPermissionWarningsByManifest` and the Extension Update Testing Tool before submission.
+
+7. **Reproducible build.** A store build tag and branch; the same artefact runs in the soak and is what reviewers see, so a review question can be answered from the soak build.
+
+8. **Objection handling.** If review raises objections: assess against the plan's two-week fix budget, appeal if the objection misreads the design, and escalate a rejection after appeal to the phase 1 gate as the stop-rule input.
+
+## Risks / Trade-offs
+
+- [A reviewer reads "workflow interpreter" and rejects] → notes lead with the policy mapping; the sample makes the user-authored path visible; support is asked for guidance at the same time.
+- [Import is read as a remote-command vector] → it is a local file pick; the build fetches no external resources; validation is strict; execution waits for on-device approval.
+- [Review stalls past week 10] → the gate accepts "specific objections with a credible fix inside two weeks"; anything worse is the stop rule, decided at the gate meeting.
+- [The sample site changes before review] → pick a stable document and re-test the sample during the review window.
+
+## Migration Plan
+
+The store build is a tagged configuration of the same extension. Approval or rejection changes nothing about the running soak build; reviewer feedback becomes tasks in the normal flow.
+
+## Open Questions
+
+- Which public site hosts the sample fetch; fallback chosen in task 1.
+- Final listing copy (R3), due before submission.

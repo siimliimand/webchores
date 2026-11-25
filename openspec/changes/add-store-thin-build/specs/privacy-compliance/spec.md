@@ -1,0 +1,19 @@
+## ADDED Requirements
+
+### Requirement: The submitted build demonstrates its own design
+
+The Web Store build MUST ship a sample workflow as a data file that loads through the same import, validation and on-device approval path as any user-made workflow. Nothing in the build MAY be pre-approved, and the reviewer notes MUST include a walkthrough that imports, edits and runs the sample.
+
+#### Scenario: Reviewer walks the path
+
+- **WHEN** a reviewer imports the bundled sample and edits a step
+- **THEN** validation and the approval screen treat it like any user-authored document
+
+### Requirement: Listing claims match the build
+
+The listing text and privacy policy MUST describe what the build does — read-only runs, sign-in requests, email notices — and MUST NOT promise capabilities the build lacks. Claims MUST be audited against the shipped features before every submission.
+
+#### Scenario: Claims audit before submission
+
+- **WHEN** the listing and the build are compared before a submission
+- **THEN** every claim corresponds to a shipped feature and no missing capability is promised
