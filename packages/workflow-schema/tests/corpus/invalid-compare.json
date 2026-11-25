@@ -1,0 +1,14 @@
+{
+  "id": "wf_compare",
+  "schema": "1.0",
+  "version": 1,
+  "name": "Compare two runs",
+  "kind": "fetch",
+  "permissions": { "domains": ["portal.supplier.example"], "writes": false },
+  "inputs": {},
+  "steps": [
+    { "id": "k1", "type": "navigate", "url": "https://portal.supplier.example/history",
+      "expect": { "textVisible": "History" } },
+    { "id": "k2", "type": "compare" }
+  ]
+}

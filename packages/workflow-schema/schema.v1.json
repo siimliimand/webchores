@@ -1,0 +1,784 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "schema": {
+      "type": "string",
+      "const": "1.0"
+    },
+    "version": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "kind": {
+      "type": "string",
+      "const": "fetch"
+    },
+    "trigger": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "schedule"
+        },
+        "cron": {
+          "type": "string",
+          "pattern": "^\\S+\\s+\\S+\\s+\\S+\\s+\\S+\\s+\\S+$"
+        },
+        "timezone": {
+          "type": "string"
+        },
+        "lateRunDays": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 60
+        },
+        "lateRunHours": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 168
+        }
+      },
+      "required": [
+        "type",
+        "cron",
+        "timezone"
+      ],
+      "additionalProperties": false
+    },
+    "permissions": {
+      "type": "object",
+      "properties": {
+        "domains": {
+          "minItems": 1,
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/__schema0"
+          }
+        },
+        "writes": {
+          "type": "boolean",
+          "const": false
+        }
+      },
+      "required": [
+        "domains",
+        "writes"
+      ],
+      "additionalProperties": false
+    },
+    "inputs": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "text",
+              "email",
+              "number",
+              "month",
+              "date"
+            ]
+          },
+          "default": {
+            "type": [
+              "string",
+              "number"
+            ]
+          },
+          "required": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "idempotencyKey": {
+      "type": "string"
+    },
+    "steps": {
+      "minItems": 1,
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/__schema1"
+      }
+    },
+    "onFailure": {
+      "type": "object",
+      "properties": {
+        "retry": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3
+        },
+        "then": {
+          "type": "string",
+          "enum": [
+            "pause_and_notify",
+            "stop"
+          ]
+        }
+      },
+      "required": [
+        "retry",
+        "then"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "id",
+    "schema",
+    "version",
+    "name",
+    "kind",
+    "permissions",
+    "inputs",
+    "steps"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "__schema0": {
+      "type": "string",
+      "pattern": "^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$"
+    },
+    "__schema1": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/__schema2"
+            },
+            "type": {
+              "type": "string",
+              "const": "navigate"
+            },
+            "url": {
+              "type": "string",
+              "minLength": 1
+            },
+            "expect": {
+              "$ref": "#/$defs/__schema3"
+            },
+            "onFail": {
+              "$ref": "#/$defs/__schema4"
+            }
+          },
+          "required": [
+            "id",
+            "type",
+            "url"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/__schema2"
+            },
+            "type": {
+              "type": "string",
+              "const": "click"
+            },
+            "effect": {
+              "$ref": "#/$defs/__schema5"
+            },
+            "target": {
+              "$ref": "#/$defs/__schema6"
+            },
+            "expect": {
+              "$ref": "#/$defs/__schema3"
+            },
+            "onFail": {
+              "$ref": "#/$defs/__schema4"
+            }
+          },
+          "required": [
+            "id",
+            "type",
+            "target"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/__schema2"
+            },
+            "type": {
+              "type": "string",
+              "const": "type"
+            },
+            "effect": {
+              "$ref": "#/$defs/__schema5"
+            },
+            "target": {
+              "$ref": "#/$defs/__schema6"
+            },
+            "value": {
+              "type": "string"
+            },
+            "expect": {
+              "$ref": "#/$defs/__schema3"
+            },
+            "onFail": {
+              "$ref": "#/$defs/__schema4"
+            }
+          },
+          "required": [
+            "id",
+            "type",
+            "target"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/__schema2"
+            },
+            "type": {
+              "type": "string",
+              "const": "select"
+            },
+            "effect": {
+              "$ref": "#/$defs/__schema5"
+            },
+            "target": {
+              "$ref": "#/$defs/__schema6"
+            },
+            "value": {
+              "type": "string"
+            },
+            "expect": {
+              "$ref": "#/$defs/__schema3"
+            },
+            "onFail": {
+              "$ref": "#/$defs/__schema4"
+            }
+          },
+          "required": [
+            "id",
+            "type",
+            "target"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/__schema2"
+            },
+            "type": {
+              "type": "string",
+              "const": "check"
+            },
+            "effect": {
+              "$ref": "#/$defs/__schema5"
+            },
+            "target": {
+              "$ref": "#/$defs/__schema6"
+            },
+            "value": {
+              "type": "string"
+            },
+            "expect": {
+              "$ref": "#/$defs/__schema3"
+            },
+            "onFail": {
+              "$ref": "#/$defs/__schema4"
+            }
+          },
+          "required": [
+            "id",
+            "type",
+            "target"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/__schema2"
+            },
+            "type": {
+              "type": "string",
+              "const": "wait_for"
+            },
+            "target": {
+              "$ref": "#/$defs/__schema6"
+            },
+            "expect": {
+              "$ref": "#/$defs/__schema3"
+            },
+            "onFail": {
+              "$ref": "#/$defs/__schema4"
+            }
+          },
+          "required": [
+            "id",
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/__schema2"
+            },
+            "type": {
+              "type": "string",
+              "const": "extract"
+            },
+            "target": {
+              "$ref": "#/$defs/__schema6"
+            },
+            "expect": {
+              "$ref": "#/$defs/__schema3"
+            },
+            "onFail": {
+              "$ref": "#/$defs/__schema4"
+            }
+          },
+          "required": [
+            "id",
+            "type",
+            "target"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/__schema2"
+            },
+            "type": {
+              "type": "string",
+              "const": "transform"
+            },
+            "set": {
+              "type": "string",
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+            },
+            "fn": {
+              "type": "string",
+              "enum": [
+                "format_date",
+                "parse_number",
+                "regex",
+                "table_lookup"
+              ]
+            },
+            "args": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "type": [
+                  "string",
+                  "number",
+                  "boolean"
+                ]
+              }
+            },
+            "onFail": {
+              "$ref": "#/$defs/__schema4"
+            }
+          },
+          "required": [
+            "id",
+            "type",
+            "set",
+            "fn",
+            "args"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/__schema2"
+            },
+            "type": {
+              "type": "string",
+              "const": "assert"
+            },
+            "target": {
+              "$ref": "#/$defs/__schema6"
+            },
+            "expect": {
+              "$ref": "#/$defs/__schema3"
+            },
+            "onFail": {
+              "$ref": "#/$defs/__schema4"
+            }
+          },
+          "required": [
+            "id",
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/__schema2"
+            },
+            "type": {
+              "type": "string",
+              "const": "branch"
+            },
+            "left": {
+              "type": "string"
+            },
+            "op": {
+              "type": "string",
+              "enum": [
+                "==",
+                "!=",
+                ">",
+                "<",
+                ">=",
+                "<=",
+                "contains"
+              ]
+            },
+            "right": {
+              "type": "string"
+            },
+            "thenStep": {
+              "$ref": "#/$defs/__schema2"
+            },
+            "elseStep": {
+              "$ref": "#/$defs/__schema2"
+            },
+            "onFail": {
+              "$ref": "#/$defs/__schema4"
+            }
+          },
+          "required": [
+            "id",
+            "type",
+            "left",
+            "op",
+            "right",
+            "thenStep"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/__schema2"
+            },
+            "type": {
+              "type": "string",
+              "const": "loop"
+            },
+            "over": {
+              "type": "string"
+            },
+            "while": {
+              "type": "object",
+              "properties": {
+                "left": {
+                  "type": "string"
+                },
+                "op": {
+                  "type": "string",
+                  "enum": [
+                    "==",
+                    "!=",
+                    ">",
+                    "<",
+                    ">=",
+                    "<=",
+                    "contains"
+                  ]
+                },
+                "right": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "left",
+                "op",
+                "right"
+              ],
+              "additionalProperties": false
+            },
+            "maxIterations": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000
+            },
+            "steps": {
+              "minItems": 1,
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/__schema2"
+              }
+            },
+            "onFail": {
+              "$ref": "#/$defs/__schema4"
+            }
+          },
+          "required": [
+            "id",
+            "type",
+            "steps"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/__schema2"
+            },
+            "type": {
+              "type": "string",
+              "const": "download"
+            },
+            "effect": {
+              "$ref": "#/$defs/__schema5"
+            },
+            "target": {
+              "$ref": "#/$defs/__schema6"
+            },
+            "saveAs": {
+              "$ref": "#/$defs/__schema8"
+            },
+            "expect": {
+              "$ref": "#/$defs/__schema3"
+            },
+            "onFail": {
+              "$ref": "#/$defs/__schema4"
+            }
+          },
+          "required": [
+            "id",
+            "type",
+            "target"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/__schema2"
+            },
+            "type": {
+              "type": "string",
+              "const": "save_page"
+            },
+            "target": {
+              "$ref": "#/$defs/__schema6"
+            },
+            "saveAs": {
+              "$ref": "#/$defs/__schema8"
+            },
+            "expect": {
+              "$ref": "#/$defs/__schema3"
+            },
+            "onFail": {
+              "$ref": "#/$defs/__schema4"
+            }
+          },
+          "required": [
+            "id",
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/__schema2"
+            },
+            "type": {
+              "type": "string",
+              "const": "compare"
+            },
+            "onFail": {
+              "$ref": "#/$defs/__schema4"
+            }
+          },
+          "required": [
+            "id",
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/__schema2"
+            },
+            "type": {
+              "type": "string",
+              "const": "output"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "local_file",
+                "email_notice"
+              ]
+            },
+            "to": {
+              "type": "string",
+              "const": "owner"
+            },
+            "subject": {
+              "type": "string"
+            },
+            "path": {
+              "type": "string"
+            },
+            "onFail": {
+              "$ref": "#/$defs/__schema4"
+            }
+          },
+          "required": [
+            "id",
+            "type",
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/__schema2"
+            },
+            "type": {
+              "type": "string",
+              "const": "ask_human"
+            },
+            "question": {
+              "type": "string",
+              "minLength": 1
+            },
+            "onFail": {
+              "$ref": "#/$defs/__schema4"
+            }
+          },
+          "required": [
+            "id",
+            "type",
+            "question"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "__schema2": {
+      "type": "string",
+      "minLength": 1
+    },
+    "__schema3": {
+      "type": "object",
+      "properties": {
+        "textVisible": {
+          "type": "string"
+        },
+        "fieldEquals": {
+          "type": "string"
+        },
+        "elementPresent": {
+          "type": "string"
+        },
+        "mime": {
+          "type": "string"
+        },
+        "minBytes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "maxBytes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "timeoutMs": {
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 120000
+        }
+      },
+      "additionalProperties": false
+    },
+    "__schema4": {
+      "type": "string",
+      "enum": [
+        "request_sign_in",
+        "ask_human",
+        "stop"
+      ]
+    },
+    "__schema5": {
+      "type": "string",
+      "enum": [
+        "read",
+        "write"
+      ]
+    },
+    "__schema6": {
+      "type": "object",
+      "properties": {
+        "locators": {
+          "minItems": 1,
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/__schema7"
+          }
+        }
+      },
+      "required": [
+        "locators"
+      ],
+      "additionalProperties": false
+    },
+    "__schema7": {
+      "type": "string"
+    },
+    "__schema8": {
+      "type": "string"
+    }
+  }
+}

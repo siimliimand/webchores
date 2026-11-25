@@ -1,0 +1,12 @@
+{
+  "id": "wf_no_name",
+  "schema": "1.0",
+  "version": 1,
+  "kind": "fetch",
+  "permissions": { "domains": ["portal.supplier.example"], "writes": false },
+  "inputs": {},
+  "steps": [
+    { "id": "g1", "type": "navigate", "url": "https://portal.supplier.example",
+      "expect": { "textVisible": "Portal" } }
+  ]
+}

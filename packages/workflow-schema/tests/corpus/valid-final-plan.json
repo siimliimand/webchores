@@ -1,0 +1,30 @@
+{
+  "id": "wf_portal_statement",
+  "schema": "1.0",
+  "version": 3,
+  "name": "Download monthly statement from supplier portal",
+  "kind": "fetch",
+  "trigger": { "type": "schedule", "cron": "0 8 1 * *", "timezone": "Europe/Berlin", "lateRunDays": 5 },
+  "permissions": { "domains": ["portal.supplier.example"], "writes": false },
+  "inputs": { "month": { "type": "month", "default": "previous_month" } },
+  "idempotencyKey": "statement:{{month}}",
+  "steps": [
+    { "id": "s1", "type": "navigate", "url": "https://portal.supplier.example/statements",
+      "expect": { "textVisible": "Statements" }, "onFail": "request_sign_in" },
+    { "id": "s2", "type": "transform", "set": "monthLabel", "fn": "format_date",
+      "args": { "value": "{{month}}", "pattern": "MM.YYYY" } },
+    { "id": "s3", "type": "select", "effect": "read",
+      "target": { "locators": ["role=combobox[name=Month]", "label=Month"] },
+      "value": "{{monthLabel}}", "expect": { "fieldEquals": "{{monthLabel}}" } },
+    { "id": "s4", "type": "click", "effect": "read",
+      "target": { "locators": ["role=button[name=Search]"] },
+      "expect": { "textVisible": "{{monthLabel}}", "timeoutMs": 15000 }, "onFail": "ask_human" },
+    { "id": "s5", "type": "download", "effect": "read",
+      "target": { "locators": ["role=link[name=Download PDF]"] },
+      "saveAs": "Statements/supplier-{{month}}.pdf",
+      "expect": { "mime": "application/pdf", "minBytes": 10000 } },
+    { "id": "s6", "type": "output", "kind": "email_notice", "to": "owner",
+      "subject": "Statement {{monthLabel}} saved" }
+  ],
+  "onFailure": { "retry": 1, "then": "pause_and_notify" }
+}

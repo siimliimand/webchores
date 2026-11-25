@@ -1,0 +1,16 @@
+{
+  "id": "wf_placeholder_unknown",
+  "schema": "1.0",
+  "version": 1,
+  "name": "Pick a quarter",
+  "kind": "fetch",
+  "permissions": { "domains": ["portal.supplier.example"], "writes": false },
+  "inputs": { "month": { "type": "month", "default": "previous_month" } },
+  "steps": [
+    { "id": "h1", "type": "navigate", "url": "https://portal.supplier.example/statements",
+      "expect": { "textVisible": "Statements" } },
+    { "id": "h2", "type": "select", "effect": "read",
+      "target": { "locators": ["role=combobox[name=Period]"] },
+      "value": "{{quarter}}", "expect": { "fieldEquals": "{{quarter}}" } }
+  ]
+}

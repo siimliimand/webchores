@@ -1,0 +1,13 @@
+{
+  "id": "wf_portal_statement",
+  "schema": "1.0",
+  "version": 3,
+  "name": "Download monthly statement from supplier portal",
+  "kind": "fetch",
+  "permissions": { "domains": ["portal.supplier.example"], "writes": true },
+  "inputs": {},
+  "steps": [
+    { "id": "s1", "type": "navigate", "url": "https://portal.supplier.example/statements",
+      "expect": { "textVisible": "Statements" } }
+  ]
+}

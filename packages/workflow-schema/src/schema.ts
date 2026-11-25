@@ -1,0 +1,410 @@
+import './config'
+import { z } from 'zod'
+
+/**
+ * Structural schema for workflow documents (schema version 1).
+ *
+ * Deliberately syntax-only: the rules a JSON Schema cannot express — unique
+ * step ids, `expect` on page steps, effect rules, locator order, the loop
+ * iteration cap, step references, the site boundary and placeholder
+ * resolution — live in `validate.ts` as semantic passes. The JSON Schema
+ * artifact (`jsonSchema.ts`) is generated from THIS schema, so it accepts a
+ * superset of what `validateWorkflow` accepts. That direction is contractual:
+ * JSON Schema accepts ⊇ validator accepts.
+ */
+
+export const SCHEMA_VERSION = '1.0'
+
+/** The fixed v1 step vocabulary. Anything else (incl. `upload`, `call_server`, `decide`) is rejected. */
+export const STEP_TYPES = [
+  'navigate',
+  'click',
+  'type',
+  'select',
+  'check',
+  'wait_for',
+  'extract',
+  'transform',
+  'assert',
+  'branch',
+  'loop',
+  'download',
+  'save_page',
+  'compare',
+  'output',
+  'ask_human',
+] as const
+export type StepType = (typeof STEP_TYPES)[number]
+
+/** Steps that inspect or act on a page and therefore must carry `expect`. */
+export const PAGE_STEP_TYPES = [
+  'navigate',
+  'click',
+  'type',
+  'select',
+  'check',
+  'wait_for',
+  'extract',
+  'assert',
+  'download',
+  'save_page',
+] as const
+
+/** Steps that act on the page and therefore must declare `effect`. Version 1 refuses `write`. */
+export const ACTING_STEP_TYPES = ['click', 'type', 'select', 'check', 'download'] as const
+
+/** Step types that may carry a `target`. */
+export const TARGET_STEP_TYPES = [
+  'click',
+  'type',
+  'select',
+  'check',
+  'extract',
+  'assert',
+  'download',
+  'wait_for',
+  'save_page',
+] as const
+
+export const EFFECTS = ['read', 'write'] as const
+export type Effect = (typeof EFFECTS)[number]
+
+export const ON_FAIL_ACTIONS = ['request_sign_in', 'ask_human', 'stop'] as const
+export type OnFailAction = (typeof ON_FAIL_ACTIONS)[number]
+
+export const BRANCH_OPS = ['==', '!=', '>', '<', '>=', '<=', 'contains'] as const
+export type BranchOp = (typeof BRANCH_OPS)[number]
+
+export const TRANSFORM_FNS = ['format_date', 'parse_number', 'regex', 'table_lookup'] as const
+export type TransformFn = (typeof TRANSFORM_FNS)[number]
+
+export const INPUT_TYPES = ['text', 'email', 'number', 'month', 'date'] as const
+export type InputType = (typeof INPUT_TYPES)[number]
+
+export const OUTPUT_KINDS = ['local_file', 'email_notice'] as const
+export type OutputKind = (typeof OUTPUT_KINDS)[number]
+
+export const FAILURE_THENS = ['pause_and_notify', 'stop'] as const
+export type FailureThen = (typeof FAILURE_THENS)[number]
+
+/** Default per-step check timeout in ms. */
+export const defaultTimeoutMs = 15_000
+
+/** Names usable as inputs, transform variables and `{{placeholders}}`. */
+export const identifierPattern = /^[A-Za-z_][A-Za-z0-9_]*$/
+
+// ---------------------------------------------------------------------------
+// Locators
+// ---------------------------------------------------------------------------
+
+/** Locator classes in the contractual order: semantic first, structural last. */
+export const LOCATOR_CLASSES = ['role', 'label', 'attr', 'text', 'css', 'pos'] as const
+export type LocatorClass = (typeof LOCATOR_CLASSES)[number]
+
+export const LOCATOR_RANKS: Record<LocatorClass, number> = {
+  role: 0,
+  label: 1,
+  attr: 2,
+  text: 3,
+  css: 4,
+  pos: 5,
+}
+
+const LOCATOR_PATTERNS: Record<LocatorClass, RegExp> = {
+  // role=<aria-role>[name=<accessible name>]
+  role: /^role=[a-z]+(\[name=[^\]]+\])?$/,
+  label: /^label=.+$/,
+  attr: /^attr:[A-Za-z_][A-Za-z0-9_-]*=.+$/,
+  text: /^text=.+$/,
+  css: /^css=.+$/,
+  pos: /^pos=\d+,\d+$/,
+}
+
+export interface ParsedLocator {
+  kind: LocatorClass
+  rank: number
+}
+
+/** Returns the locator class and rank, or null when the locator syntax is unknown. */
+export function parseLocator(locator: string): ParsedLocator | null {
+  for (const kind of LOCATOR_CLASSES) {
+    if (LOCATOR_PATTERNS[kind].test(locator)) return { kind, rank: LOCATOR_RANKS[kind] }
+  }
+  return null
+}
+
+// ---------------------------------------------------------------------------
+// Shared step fragments
+// ---------------------------------------------------------------------------
+
+export const targetSchema = z.strictObject({
+  /** Ordered fallback list: role and accessible name first … CSS path and position last. */
+  locators: z.array(z.string()).min(1),
+})
+export type Target = z.infer<typeof targetSchema>
+
+export const expectationsSchema = z.strictObject({
+  textVisible: z.string().optional(),
+  fieldEquals: z.string().optional(),
+  elementPresent: z.string().optional(),
+  mime: z.string().optional(),
+  minBytes: z.number().int().min(0).optional(),
+  maxBytes: z.number().int().min(0).optional(),
+  timeoutMs: z.number().int().min(1000).max(120_000).optional(),
+})
+export type Expectations = z.infer<typeof expectationsSchema>
+
+const onFailSchema = z.enum(ON_FAIL_ACTIONS).optional()
+const effectSchema = z.enum(EFFECTS).optional()
+const expectSchema = expectationsSchema.optional()
+const saveAsSchema = z.string().optional()
+
+const branchOperandSchema = z.strictObject({
+  left: z.string(),
+  op: z.enum(BRANCH_OPS),
+  right: z.string(),
+})
+export type BranchOperand = z.infer<typeof branchOperandSchema>
+
+const stepIdSchema = z.string().min(1)
+
+// ---------------------------------------------------------------------------
+// Steps
+// ---------------------------------------------------------------------------
+
+const navigateStepSchema = z.strictObject({
+  id: stepIdSchema,
+  type: z.literal('navigate'),
+  url: z.string().min(1),
+  expect: expectSchema,
+  onFail: onFailSchema,
+})
+
+const clickStepSchema = z.strictObject({
+  id: stepIdSchema,
+  type: z.literal('click'),
+  effect: effectSchema,
+  target: targetSchema,
+  expect: expectSchema,
+  onFail: onFailSchema,
+})
+
+const typeStepSchema = z.strictObject({
+  id: stepIdSchema,
+  type: z.literal('type'),
+  effect: effectSchema,
+  target: targetSchema,
+  value: z.string().optional(),
+  expect: expectSchema,
+  onFail: onFailSchema,
+})
+
+const selectStepSchema = z.strictObject({
+  id: stepIdSchema,
+  type: z.literal('select'),
+  effect: effectSchema,
+  target: targetSchema,
+  value: z.string().optional(),
+  expect: expectSchema,
+  onFail: onFailSchema,
+})
+
+const checkStepSchema = z.strictObject({
+  id: stepIdSchema,
+  type: z.literal('check'),
+  effect: effectSchema,
+  target: targetSchema,
+  value: z.string().optional(),
+  expect: expectSchema,
+  onFail: onFailSchema,
+})
+
+const waitForStepSchema = z.strictObject({
+  id: stepIdSchema,
+  type: z.literal('wait_for'),
+  target: targetSchema.optional(),
+  expect: expectSchema,
+  onFail: onFailSchema,
+})
+
+const extractStepSchema = z.strictObject({
+  id: stepIdSchema,
+  type: z.literal('extract'),
+  target: targetSchema,
+  expect: expectSchema,
+  onFail: onFailSchema,
+})
+
+const transformStepSchema = z.strictObject({
+  id: stepIdSchema,
+  type: z.literal('transform'),
+  set: z.string().regex(identifierPattern, 'set must be a variable name (letters, digits, underscore)'),
+  fn: z.enum(TRANSFORM_FNS),
+  args: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])),
+  onFail: onFailSchema,
+})
+
+const assertStepSchema = z.strictObject({
+  id: stepIdSchema,
+  type: z.literal('assert'),
+  target: targetSchema.optional(),
+  expect: expectSchema,
+  onFail: onFailSchema,
+})
+
+const branchStepSchema = z.strictObject({
+  id: stepIdSchema,
+  type: z.literal('branch'),
+  left: z.string(),
+  op: z.enum(BRANCH_OPS),
+  right: z.string(),
+  thenStep: stepIdSchema,
+  elseStep: stepIdSchema.optional(),
+  onFail: onFailSchema,
+})
+
+const loopStepSchema = z.strictObject({
+  id: stepIdSchema,
+  type: z.literal('loop'),
+  over: z.string().optional(),
+  while: branchOperandSchema.optional(),
+  /** Required in practice; enforced semantically (LOOP_CAP_MISSING) so the JSON Schema stays a superset. */
+  maxIterations: z.number().int().min(1).max(1000).optional(),
+  steps: z.array(stepIdSchema).min(1),
+  onFail: onFailSchema,
+})
+
+const downloadStepSchema = z.strictObject({
+  id: stepIdSchema,
+  type: z.literal('download'),
+  effect: effectSchema,
+  target: targetSchema,
+  saveAs: saveAsSchema,
+  expect: expectSchema,
+  onFail: onFailSchema,
+})
+
+const savePageStepSchema = z.strictObject({
+  id: stepIdSchema,
+  type: z.literal('save_page'),
+  target: targetSchema.optional(),
+  saveAs: saveAsSchema,
+  expect: expectSchema,
+  onFail: onFailSchema,
+})
+
+/** Structurally valid for forward compatibility; `validateWorkflow` rejects it (STEP_TYPE_REJECTED). */
+const compareStepSchema = z.strictObject({
+  id: stepIdSchema,
+  type: z.literal('compare'),
+  onFail: onFailSchema,
+})
+
+const outputStepSchema = z.strictObject({
+  id: stepIdSchema,
+  type: z.literal('output'),
+  kind: z.enum(OUTPUT_KINDS),
+  to: z.literal('owner').optional(),
+  subject: z.string().optional(),
+  path: z.string().optional(),
+  onFail: onFailSchema,
+})
+
+const askHumanStepSchema = z.strictObject({
+  id: stepIdSchema,
+  type: z.literal('ask_human'),
+  question: z.string().min(1),
+  onFail: onFailSchema,
+})
+
+export const stepSchema = z.discriminatedUnion('type', [
+  navigateStepSchema,
+  clickStepSchema,
+  typeStepSchema,
+  selectStepSchema,
+  checkStepSchema,
+  waitForStepSchema,
+  extractStepSchema,
+  transformStepSchema,
+  assertStepSchema,
+  branchStepSchema,
+  loopStepSchema,
+  downloadStepSchema,
+  savePageStepSchema,
+  compareStepSchema,
+  outputStepSchema,
+  askHumanStepSchema,
+])
+export type WorkflowStep = z.infer<typeof stepSchema>
+
+// ---------------------------------------------------------------------------
+// Document
+// ---------------------------------------------------------------------------
+
+const hostnamePattern =
+  /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$/
+
+export const scheduleTriggerSchema = z.strictObject({
+  type: z.literal('schedule'),
+  /** Exactly five space-separated fields. Semantic cron validation happens at occurrence time via croner. */
+  cron: z.string().regex(/^\S+\s+\S+\s+\S+\s+\S+\s+\S+$/, 'cron must be exactly five space-separated fields'),
+  timezone: z
+    .string()
+    .refine(
+      (tz) => {
+        try {
+          new Intl.DateTimeFormat('en-US', { timeZone: tz })
+          return true
+        } catch {
+          return false
+        }
+      },
+      'timezone must be a valid IANA time zone',
+    ),
+  /** Mutually exclusive with `lateRunHours`; enforced semantically (LATE_WINDOW_CONFLICT). */
+  lateRunDays: z.number().int().min(0).max(60).optional(),
+  /** Mutually exclusive with `lateRunDays`; enforced semantically (LATE_WINDOW_CONFLICT). */
+  lateRunHours: z.number().int().min(1).max(168).optional(),
+})
+export type ScheduleTrigger = z.infer<typeof scheduleTriggerSchema>
+
+export const permissionsSchema = z.strictObject({
+  domains: z
+    .array(z.string().regex(hostnamePattern, 'must be a hostname: lowercase, no scheme, path or port'))
+    .min(1),
+  writes: z.literal(false, {
+    error: () => 'permissions.writes must be false; write access is not supported in version 1',
+  }),
+})
+export type Permissions = z.infer<typeof permissionsSchema>
+
+export const inputSchema = z.strictObject({
+  type: z.enum(INPUT_TYPES),
+  default: z.union([z.string(), z.number()]).optional(),
+  required: z.boolean().optional(),
+})
+export type WorkflowInput = z.infer<typeof inputSchema>
+
+export const onFailureSchema = z.strictObject({
+  retry: z.number().int().min(0).max(3),
+  then: z.enum(FAILURE_THENS),
+})
+export type OnFailure = z.infer<typeof onFailureSchema>
+
+export const workflowDocumentSchema = z.strictObject({
+  id: z.string().min(1),
+  schema: z.literal(SCHEMA_VERSION, {
+    error: () =>
+      `Unsupported schema version; this build supports "${SCHEMA_VERSION}". Update the extension to open this workflow.`,
+  }),
+  version: z.number().int().min(1),
+  name: z.string().min(1),
+  kind: z.literal('fetch', { error: () => 'kind must be "fetch" in schema version 1' }),
+  trigger: scheduleTriggerSchema.optional(),
+  permissions: permissionsSchema,
+  inputs: z.record(z.string(), inputSchema),
+  idempotencyKey: z.string().optional(),
+  steps: z.array(stepSchema).min(1),
+  onFailure: onFailureSchema.optional(),
+})
+export type WorkflowDocument = z.infer<typeof workflowDocumentSchema>

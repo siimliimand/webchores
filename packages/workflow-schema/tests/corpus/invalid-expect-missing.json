@@ -1,0 +1,13 @@
+{
+  "id": "wf_expect_missing",
+  "schema": "1.0",
+  "version": 1,
+  "name": "Open the statements page",
+  "kind": "fetch",
+  "permissions": { "domains": ["portal.supplier.example"], "writes": false },
+  "inputs": {},
+  "steps": [
+    { "id": "e1", "type": "navigate", "url": "https://portal.supplier.example/statements" },
+    { "id": "e2", "type": "output", "kind": "local_file" }
+  ]
+}

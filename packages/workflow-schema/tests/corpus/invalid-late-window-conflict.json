@@ -1,0 +1,15 @@
+{
+  "id": "wf_late_conflict",
+  "schema": "1.0",
+  "version": 1,
+  "name": "Fetch the dashboard",
+  "kind": "fetch",
+  "trigger": { "type": "schedule", "cron": "0 6 * * *", "timezone": "Europe/Berlin",
+    "lateRunDays": 5, "lateRunHours": 6 },
+  "permissions": { "domains": ["dashboard.internal.example"], "writes": false },
+  "inputs": {},
+  "steps": [
+    { "id": "c1", "type": "navigate", "url": "https://dashboard.internal.example/today",
+      "expect": { "textVisible": "Today" } }
+  ]
+}

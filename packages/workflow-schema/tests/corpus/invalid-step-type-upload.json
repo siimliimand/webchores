@@ -1,0 +1,12 @@
+{
+  "id": "wf_upload_thing",
+  "schema": "1.0",
+  "version": 1,
+  "name": "Upload a document",
+  "kind": "fetch",
+  "permissions": { "domains": ["portal.supplier.example"], "writes": false },
+  "inputs": {},
+  "steps": [
+    { "id": "u1", "type": "upload", "target": { "locators": ["role=button[name=Upload]"] } }
+  ]
+}

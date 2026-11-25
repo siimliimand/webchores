@@ -1,0 +1,15 @@
+{
+  "id": "wf_duplicate_ids",
+  "schema": "1.0",
+  "version": 1,
+  "name": "Open two pages",
+  "kind": "fetch",
+  "permissions": { "domains": ["portal.supplier.example"], "writes": false },
+  "inputs": {},
+  "steps": [
+    { "id": "s1", "type": "navigate", "url": "https://portal.supplier.example/one",
+      "expect": { "textVisible": "One" } },
+    { "id": "s1", "type": "navigate", "url": "https://portal.supplier.example/two",
+      "expect": { "textVisible": "Two" } }
+  ]
+}

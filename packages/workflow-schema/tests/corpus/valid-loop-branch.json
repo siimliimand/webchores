@@ -1,0 +1,23 @@
+{
+  "id": "wf_loop_branch",
+  "schema": "1.0",
+  "version": 1,
+  "name": "Collect statement rows",
+  "kind": "fetch",
+  "permissions": { "domains": ["portal.supplier.example"], "writes": false },
+  "inputs": { "month": { "type": "month", "default": "previous_month" } },
+  "steps": [
+    { "id": "l1", "type": "navigate", "url": "https://portal.supplier.example/statements",
+      "expect": { "textVisible": "Statements" } },
+    { "id": "l2", "type": "transform", "set": "rowLabel", "fn": "regex",
+      "args": { "value": "{{month}}", "pattern": "\\d{2}" } },
+    { "id": "l3", "type": "click", "effect": "read",
+      "target": { "locators": ["role=button[name=Next page]", "text=Next"] },
+      "expect": { "elementPresent": "role=button[name=Next page]" } },
+    { "id": "l4", "type": "branch", "left": "{{rowLabel}}", "op": "contains", "right": "12",
+      "thenStep": "l5", "elseStep": "l3" },
+    { "id": "l5", "type": "loop", "over": "rowLabel", "maxIterations": 20, "steps": ["l3", "l4"] },
+    { "id": "l6", "type": "output", "kind": "email_notice", "to": "owner",
+      "subject": "Rows for {{month}}" }
+  ]
+}

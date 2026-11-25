@@ -1,0 +1,16 @@
+{
+  "id": "wf_locator_order",
+  "schema": "1.0",
+  "version": 1,
+  "name": "Search the portal",
+  "kind": "fetch",
+  "permissions": { "domains": ["portal.supplier.example"], "writes": false },
+  "inputs": {},
+  "steps": [
+    { "id": "o1", "type": "navigate", "url": "https://portal.supplier.example/search",
+      "expect": { "textVisible": "Search" } },
+    { "id": "o2", "type": "click", "effect": "read",
+      "target": { "locators": ["css=#search-button", "role=button[name=Search]"] },
+      "expect": { "textVisible": "Results" } }
+  ]
+}

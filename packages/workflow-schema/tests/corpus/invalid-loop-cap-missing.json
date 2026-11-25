@@ -1,0 +1,14 @@
+{
+  "id": "wf_loop_cap_missing",
+  "schema": "1.0",
+  "version": 1,
+  "name": "Walk the pages",
+  "kind": "fetch",
+  "permissions": { "domains": ["portal.supplier.example"], "writes": false },
+  "inputs": {},
+  "steps": [
+    { "id": "p1", "type": "navigate", "url": "https://portal.supplier.example/list",
+      "expect": { "textVisible": "List" } },
+    { "id": "p2", "type": "loop", "steps": ["p1"] }
+  ]
+}

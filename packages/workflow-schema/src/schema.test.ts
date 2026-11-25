@@ -1,0 +1,189 @@
+import { readFileSync } from 'node:fs'
+import { globalConfig } from 'zod/v4/core'
+import { describe, expect, test } from 'vitest'
+import './index'
+import {
+  ACTING_STEP_TYPES,
+  PAGE_STEP_TYPES,
+  SCHEMA_VERSION,
+  STEP_TYPES,
+  TARGET_STEP_TYPES,
+  defaultTimeoutMs,
+  parseLocator,
+  workflowDocumentSchema,
+} from './schema'
+
+const finalPlanDoc: Record<string, unknown> = JSON.parse(
+  readFileSync(new URL('../tests/corpus/valid-final-plan.json', import.meta.url), 'utf8'),
+)
+
+describe('config', () => {
+  test('jitless is enabled before any schema is built (extension CSP forbids eval)', () => {
+    expect(globalConfig.jitless).toBe(true)
+  })
+})
+
+describe('step vocabulary', () => {
+  test('exactly the 16 fixed v1 step types', () => {
+    expect(STEP_TYPES).toHaveLength(16)
+    expect([...STEP_TYPES]).toEqual([
+      'navigate',
+      'click',
+      'type',
+      'select',
+      'check',
+      'wait_for',
+      'extract',
+      'transform',
+      'assert',
+      'branch',
+      'loop',
+      'download',
+      'save_page',
+      'compare',
+      'output',
+      'ask_human',
+    ])
+  })
+
+  test('acting steps are the five read-only-capable page actions', () => {
+    expect([...ACTING_STEP_TYPES]).toEqual(['click', 'type', 'select', 'check', 'download'])
+  })
+
+  test('classification sets stay inside the vocabulary', () => {
+    for (const type of [...PAGE_STEP_TYPES, ...ACTING_STEP_TYPES, ...TARGET_STEP_TYPES]) {
+      expect(STEP_TYPES).toContain(type)
+    }
+  })
+})
+
+describe('structural schema', () => {
+  test('accepts the canonical Final Plan example unchanged', () => {
+    expect(workflowDocumentSchema.safeParse(finalPlanDoc).success).toBe(true)
+  })
+
+  test('rejects a foreign schema version', () => {
+    const result = workflowDocumentSchema.safeParse({ ...finalPlanDoc, schema: '9.9' })
+    expect(result.success).toBe(false)
+  })
+
+  test('rejects permissions.writes true', () => {
+    const doc = structuredClone(finalPlanDoc) as Record<string, unknown>
+    const permissions = structuredClone(doc.permissions) as Record<string, unknown>
+    permissions.writes = true
+    doc.permissions = permissions
+    expect(workflowDocumentSchema.safeParse(doc).success).toBe(false)
+  })
+
+  test('rejects unknown step types such as upload', () => {
+    const doc = structuredClone(finalPlanDoc) as Record<string, unknown>
+    const steps = structuredClone(doc.steps) as unknown[]
+    steps.push({ id: 's9', type: 'upload' })
+    doc.steps = steps
+    expect(workflowDocumentSchema.safeParse(doc).success).toBe(false)
+  })
+
+  test('is strict about unknown properties', () => {
+    const result = workflowDocumentSchema.safeParse({ ...(finalPlanDoc as object), surprise: true })
+    expect(result.success).toBe(false)
+  })
+
+  test('enforces the expect timeout range', () => {
+    const tooSmall = structuredClone(finalPlanDoc) as Record<string, unknown>
+    const stepsSmall = structuredClone(tooSmall.steps) as Array<Record<string, unknown>>
+    stepsSmall[0] = { ...stepsSmall[0], expect: { textVisible: 'Statements', timeoutMs: 500 } }
+    tooSmall.steps = stepsSmall
+
+    const tooBig = structuredClone(finalPlanDoc) as Record<string, unknown>
+    const stepsBig = structuredClone(tooBig.steps) as Array<Record<string, unknown>>
+    stepsBig[0] = { ...stepsBig[0], expect: { textVisible: 'Statements', timeoutMs: 130_000 } }
+    tooBig.steps = stepsBig
+
+    expect(workflowDocumentSchema.safeParse(tooSmall).success).toBe(false)
+    expect(workflowDocumentSchema.safeParse(tooBig).success).toBe(false)
+  })
+
+  test('loop maxIterations is bounded 1..1000', () => {
+    const step = { id: 'x', type: 'loop', steps: ['y'] }
+    expect(
+      workflowDocumentSchema.safeParse(makeDocWithStep({ ...step, maxIterations: 0 })).success,
+    ).toBe(false)
+    expect(
+      workflowDocumentSchema.safeParse(makeDocWithStep({ ...step, maxIterations: 1001 })).success,
+    ).toBe(false)
+    expect(
+      workflowDocumentSchema.safeParse(makeDocWithStep({ ...step, maxIterations: 100 })).success,
+    ).toBe(true)
+  })
+})
+
+function makeDocWithStep(step: unknown): Record<string, unknown> {
+  return {
+    id: 'wf_x',
+    schema: SCHEMA_VERSION,
+    version: 1,
+    name: 'x',
+    kind: 'fetch',
+    permissions: { domains: ['a.example'], writes: false },
+    inputs: {},
+    steps: [{ id: 'y', type: 'navigate', url: 'https://a.example/', expect: {} }, step],
+  }
+}
+
+describe('semantic-only rules are absent from the structural schema', () => {
+  test('a page step without expect passes structurally', () => {
+    const result = workflowDocumentSchema.safeParse(
+      makeDocWithStep({ id: 'n', type: 'navigate', url: 'https://a.example/' }),
+    )
+    expect(result.success).toBe(true)
+  })
+
+  test('an acting step without effect passes structurally', () => {
+    const result = workflowDocumentSchema.safeParse(
+      makeDocWithStep({ id: 'c', type: 'click', target: { locators: ['role=button[name=Go]'] } }),
+    )
+    expect(result.success).toBe(true)
+  })
+
+  test('a loop without maxIterations passes structurally', () => {
+    const result = workflowDocumentSchema.safeParse(makeDocWithStep({ id: 'l', type: 'loop', steps: ['y'] }))
+    expect(result.success).toBe(true)
+  })
+
+  test('a compare step passes structurally', () => {
+    const result = workflowDocumentSchema.safeParse(makeDocWithStep({ id: 'k', type: 'compare' }))
+    expect(result.success).toBe(true)
+  })
+
+  test('conflicting late windows pass structurally', () => {
+    const doc = structuredClone(finalPlanDoc) as Record<string, unknown>
+    const trigger = structuredClone(doc.trigger) as Record<string, unknown>
+    trigger.lateRunHours = 6
+    doc.trigger = trigger
+    expect(workflowDocumentSchema.safeParse(doc).success).toBe(true)
+  })
+})
+
+describe('locators', () => {
+  test('parses every locator class with its contractual rank', () => {
+    expect(parseLocator('role=button[name=Search]')).toEqual({ kind: 'role', rank: 0 })
+    expect(parseLocator('label=Month')).toEqual({ kind: 'label', rank: 1 })
+    expect(parseLocator('attr:data-testid=submit')).toEqual({ kind: 'attr', rank: 2 })
+    expect(parseLocator('text=Next page')).toEqual({ kind: 'text', rank: 3 })
+    expect(parseLocator('css=#results > li')).toEqual({ kind: 'css', rank: 4 })
+    expect(parseLocator('pos=120,80')).toEqual({ kind: 'pos', rank: 5 })
+  })
+
+  test('rejects unknown locator syntax', () => {
+    expect(parseLocator('xpath=//button')).toBeNull()
+    expect(parseLocator('role=')).toBeNull()
+    expect(parseLocator('pos=1;2')).toBeNull()
+    expect(parseLocator('')).toBeNull()
+  })
+})
+
+describe('constants', () => {
+  test('defaultTimeoutMs is 15 seconds', () => {
+    expect(defaultTimeoutMs).toBe(15_000)
+  })
+})

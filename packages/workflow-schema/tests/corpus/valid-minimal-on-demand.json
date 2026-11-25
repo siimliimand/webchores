@@ -1,0 +1,14 @@
+{
+  "id": "wf_quick_lookup",
+  "schema": "1.0",
+  "version": 2,
+  "name": "Look up one order",
+  "kind": "fetch",
+  "permissions": { "domains": ["shop.example"], "writes": false },
+  "inputs": { "order": { "type": "text", "required": true } },
+  "idempotencyKey": "order:{{order}}",
+  "steps": [
+    { "id": "q1", "type": "navigate", "url": "https://shop.example/orders/{{order}}",
+      "expect": { "textVisible": "Order" } }
+  ]
+}

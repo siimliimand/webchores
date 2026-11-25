@@ -1,0 +1,13 @@
+{
+  "id": "wf_domain_mismatch",
+  "schema": "1.0",
+  "version": 1,
+  "name": "Wander off site",
+  "kind": "fetch",
+  "permissions": { "domains": ["portal.supplier.example"], "writes": false },
+  "inputs": {},
+  "steps": [
+    { "id": "x1", "type": "navigate", "url": "https://other-site.example/page",
+      "expect": { "textVisible": "Page" } }
+  ]
+}

@@ -1,0 +1,16 @@
+{
+  "id": "wf_effect_write",
+  "schema": "1.0",
+  "version": 1,
+  "name": "Search the portal",
+  "kind": "fetch",
+  "permissions": { "domains": ["portal.supplier.example"], "writes": false },
+  "inputs": {},
+  "steps": [
+    { "id": "w1", "type": "navigate", "url": "https://portal.supplier.example/search",
+      "expect": { "textVisible": "Search" } },
+    { "id": "w2", "type": "type", "effect": "write",
+      "target": { "locators": ["role=textbox[name=Query]"] },
+      "value": "statements", "expect": { "fieldEquals": "statements" } }
+  ]
+}

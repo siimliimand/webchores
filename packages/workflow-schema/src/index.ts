@@ -1,2 +1,31 @@
-/** Placeholder export; the real zod schema lands with a later task. */
+/**
+ * @bwa/workflow-schema — the shared workflow document contract.
+ *
+ * Structural rules live in zod (`schema.ts`), semantic rules a JSON Schema
+ * cannot express in `validate.ts`. `runParity` guards that the generated JSON
+ * Schema artifact accepts a superset of what the validator accepts.
+ */
+import './config'
+
+/**
+ * Scaffold-compat export kept for packages/interpreter/src/smoke.test.ts,
+ * which asserts the workspace link resolves. Remove together with that test.
+ */
 export const placeholder = 'workflow-schema' as const
+
+export * from './schema'
+export * from './lateWindow'
+export * from './interpolate'
+export * from './validate'
+export * from './render'
+export * from './jsonSchema'
+// CI/backend only — Ajv generates code at runtime, which extension pages forbid (CSP).
+export {
+  compileJsonSchema,
+  loadSchemaV1Json,
+  runParity,
+  type ParityDocResult,
+  type ParityReport,
+} from './parity'
+
+// occurrence: added by task 2.4

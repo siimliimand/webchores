@@ -1,0 +1,26 @@
+{
+  "id": "wf_form_reader",
+  "schema": "1.0",
+  "version": 4,
+  "name": "Read the archived form",
+  "kind": "fetch",
+  "permissions": { "domains": ["archive.example"], "writes": false },
+  "inputs": { "tag": { "type": "text", "default": "2026" }, "limit": { "type": "number", "default": 10 } },
+  "steps": [
+    { "id": "f1", "type": "navigate", "url": "https://archive.example/forms",
+      "expect": { "textVisible": "Archive" } },
+    { "id": "f2", "type": "type", "effect": "read",
+      "target": { "locators": ["role=textbox[name=Tag]", "label=Tag"] },
+      "value": "{{tag}}", "expect": { "fieldEquals": "{{tag}}" } },
+    { "id": "f3", "type": "check", "effect": "read",
+      "target": { "locators": ["role=checkbox[name=Include drafts]"] },
+      "value": "true", "expect": { "elementPresent": "role=checkbox[name=Include drafts]" } },
+    { "id": "f4", "type": "wait_for", "expect": { "textVisible": "Results" } },
+    { "id": "f5", "type": "extract", "target": { "locators": ["css=#results"] },
+      "expect": { "elementPresent": "css=#results" } },
+    { "id": "f6", "type": "save_page", "saveAs": "Archive/forms-{{tag}}.html",
+      "expect": { "textVisible": "Results" } },
+    { "id": "f7", "type": "ask_human", "question": "Is the list complete?" },
+    { "id": "f8", "type": "output", "kind": "local_file", "path": "Archive/{{tag}}-result.txt" }
+  ]
+}

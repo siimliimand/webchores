@@ -1,0 +1,420 @@
+import type { $ZodIssue } from 'zod/v4/core'
+import { extractPlaceholderNames } from './interpolate'
+import {
+  ACTING_STEP_TYPES,
+  PAGE_STEP_TYPES,
+  parseLocator,
+  workflowDocumentSchema,
+  type WorkflowDocument,
+  type WorkflowStep,
+} from './schema'
+
+/**
+ * The one validator, shared by extension and backend (design.md decision 3).
+ *
+ * Two phases:
+ * 1. structural — the zod schema in `schema.ts`; its issues are mapped to
+ *    named codes where the contract names one, generic ones keep a `ZOD_` code.
+ * 2. semantic — the rules a JSON Schema cannot express, in contractual order:
+ *    unique step ids → expect on page steps → effect rules → locator order →
+ *    loop cap → step references → site boundary → placeholders.
+ */
+
+export interface ValidationIssue {
+  code: string
+  /** Dotted path into the document, e.g. `steps[2].target.locators[1]`. */
+  path: string
+  message: string
+  /** Set when the issue attaches to a step. */
+  stepId?: string
+}
+
+export type ValidationResult =
+  | { ok: true; doc: WorkflowDocument }
+  | { ok: false; errors: ValidationIssue[] }
+
+export const VALIDATION_CODES = {
+  SCHEMA_VERSION_UNSUPPORTED: 'SCHEMA_VERSION_UNSUPPORTED',
+  WRITES_FORBIDDEN: 'WRITES_FORBIDDEN',
+  STEP_TYPE_UNKNOWN: 'STEP_TYPE_UNKNOWN',
+  STEP_TYPE_REJECTED: 'STEP_TYPE_REJECTED',
+  LATE_WINDOW_CONFLICT: 'LATE_WINDOW_CONFLICT',
+  DUPLICATE_STEP_ID: 'DUPLICATE_STEP_ID',
+  EXPECT_MISSING: 'EXPECT_MISSING',
+  EFFECT_MISSING: 'EFFECT_MISSING',
+  EFFECT_WRITE: 'EFFECT_WRITE',
+  LOCATOR_UNKNOWN: 'LOCATOR_UNKNOWN',
+  LOCATOR_ORDER: 'LOCATOR_ORDER',
+  LOOP_CAP_MISSING: 'LOOP_CAP_MISSING',
+  STEP_REF_UNKNOWN: 'STEP_REF_UNKNOWN',
+  DOMAIN_MISMATCH: 'DOMAIN_MISMATCH',
+  PLACEHOLDER_UNKNOWN: 'PLACEHOLDER_UNKNOWN',
+  INPUT_DEFAULT_INVALID: 'INPUT_DEFAULT_INVALID',
+  INPUT_NAME_INVALID: 'INPUT_NAME_INVALID',
+} as const
+
+function formatPath(path: readonly (string | number | symbol)[]): string {
+  let out = ''
+  for (const segment of path) {
+    if (typeof segment === 'number') out += `[${segment}]`
+    else out += out === '' ? String(segment) : `.${String(segment)}`
+  }
+  return out === '' ? '(root)' : out
+}
+
+/** Resolves the raw document value at an issue path (some issues don't carry their input). */
+function rawValueAt(root: unknown, path: readonly (string | number | symbol)[]): unknown {
+  let current: unknown = root
+  for (const segment of path) {
+    if (current === null || typeof current !== 'object') return undefined
+    current = (current as Record<string | number | symbol, unknown>)[segment]
+  }
+  return current
+}
+
+function mapStructuralIssue(issue: $ZodIssue, root: unknown): ValidationIssue {
+  const path = formatPath(issue.path)
+
+  // Named structural codes.
+  const segments = issue.path
+  if (segments.length === 1 && segments[0] === 'schema' && issue.code === 'invalid_value') {
+    return { code: 'SCHEMA_VERSION_UNSUPPORTED', path, message: issue.message }
+  }
+  if (
+    segments.length === 2 &&
+    segments[0] === 'permissions' &&
+    segments[1] === 'writes' &&
+    issue.code === 'invalid_value'
+  ) {
+    return { code: 'WRITES_FORBIDDEN', path, message: issue.message }
+  }
+  if (segments.length === 3 && segments[0] === 'steps' && segments[2] === 'type') {
+    const rawType = rawValueAt(root, segments)
+    const named = typeof rawType === 'string' ? `"${rawType}"` : '(missing)'
+    return {
+      code: 'STEP_TYPE_UNKNOWN',
+      path,
+      message: `Unknown step type ${named}. Schema version 1 allows only the fixed 16-step vocabulary.`,
+    }
+  }
+  return {
+    code: `ZOD_${issue.code.toUpperCase()}`,
+    path,
+    message: issue.message,
+  }
+}
+
+type PageStep = Extract<WorkflowStep, { type: (typeof PAGE_STEP_TYPES)[number] }>
+type ActingStep = Extract<WorkflowStep, { type: (typeof ACTING_STEP_TYPES)[number] }>
+
+function isPageStep(step: WorkflowStep): step is PageStep {
+  return (PAGE_STEP_TYPES as readonly string[]).includes(step.type)
+}
+
+function isActingStep(step: WorkflowStep): step is ActingStep {
+  return (ACTING_STEP_TYPES as readonly string[]).includes(step.type)
+}
+
+function pageStepIssues(doc: WorkflowDocument): ValidationIssue[] {
+  const issues: ValidationIssue[] = []
+  doc.steps.forEach((step, index) => {
+    if (isPageStep(step) && step.expect === undefined) {
+      issues.push({
+        code: 'EXPECT_MISSING',
+        path: `steps[${index}]`,
+        stepId: step.id,
+        message: `Step "${step.id}" (${step.type}) must declare "expect": a page step must say what it waits for or checks.`,
+      })
+    }
+  })
+  return issues
+}
+
+function effectIssues(doc: WorkflowDocument): ValidationIssue[] {
+  const issues: ValidationIssue[] = []
+  doc.steps.forEach((step, index) => {
+    if (!isActingStep(step)) return
+    if (step.effect === undefined) {
+      issues.push({
+        code: 'EFFECT_MISSING',
+        path: `steps[${index}]`,
+        stepId: step.id,
+        message: `Acting step "${step.id}" (${step.type}) must declare its effect as "read" or "write".`,
+      })
+    } else if (step.effect === 'write') {
+      issues.push({
+        code: 'EFFECT_WRITE',
+        path: `steps[${index}].effect`,
+        stepId: step.id,
+        message: `Step "${step.id}" declares effect "write"; the version 1 interpreter refuses write steps.`,
+      })
+    }
+  })
+  return issues
+}
+
+function locatorIssues(doc: WorkflowDocument): ValidationIssue[] {
+  const issues: ValidationIssue[] = []
+  doc.steps.forEach((step, index) => {
+    const target = 'target' in step ? step.target : undefined
+    if (target === undefined) return
+    let previousRank = -1
+    target.locators.forEach((locator, locatorIndex) => {
+      const parsed = parseLocator(locator)
+      if (parsed === null) {
+        issues.push({
+          code: 'LOCATOR_UNKNOWN',
+          path: `steps[${index}].target.locators[${locatorIndex}]`,
+          stepId: step.id,
+          message: `Step "${step.id}" uses unknown locator "${locator}". Supported classes: role=, label=, attr:<name>=, text=, css=, pos=.`,
+        })
+        return
+      }
+      if (parsed.rank < previousRank) {
+        issues.push({
+          code: 'LOCATOR_ORDER',
+          path: `steps[${index}].target.locators[${locatorIndex}]`,
+          stepId: step.id,
+          message: `Step "${step.id}" lists structural locator "${locator}" (${parsed.kind}) after a more semantic one; reorder them: role, then label, then attributes, then nearby text, then CSS path and position last.`,
+        })
+        return
+      }
+      previousRank = parsed.rank
+    })
+  })
+  return issues
+}
+
+function loopCapIssues(doc: WorkflowDocument): ValidationIssue[] {
+  const issues: ValidationIssue[] = []
+  doc.steps.forEach((step, index) => {
+    if (step.type !== 'loop') return
+    if (step.maxIterations === undefined) {
+      issues.push({
+        code: 'LOOP_CAP_MISSING',
+        path: `steps[${index}]`,
+        stepId: step.id,
+        message: `Loop step "${step.id}" must declare "maxIterations" (1..1000); an unbounded loop must not run.`,
+      })
+    }
+  })
+  return issues
+}
+
+function stepRefIssues(doc: WorkflowDocument): ValidationIssue[] {
+  const issues: ValidationIssue[] = []
+  const ids = new Set(doc.steps.map((step) => step.id))
+  doc.steps.forEach((step, index) => {
+    if (step.type === 'branch') {
+      if (!ids.has(step.thenStep)) {
+        issues.push({
+          code: 'STEP_REF_UNKNOWN',
+          path: `steps[${index}].thenStep`,
+          stepId: step.id,
+          message: `Branch step "${step.id}" jumps to unknown step "${step.thenStep}".`,
+        })
+      }
+      if (step.elseStep !== undefined && !ids.has(step.elseStep)) {
+        issues.push({
+          code: 'STEP_REF_UNKNOWN',
+          path: `steps[${index}].elseStep`,
+          stepId: step.id,
+          message: `Branch step "${step.id}" jumps to unknown step "${step.elseStep}".`,
+        })
+      }
+    }
+    if (step.type === 'loop') {
+      step.steps.forEach((ref, refIndex) => {
+        if (!ids.has(ref)) {
+          issues.push({
+            code: 'STEP_REF_UNKNOWN',
+            path: `steps[${index}].steps[${refIndex}]`,
+            stepId: step.id,
+            message: `Loop step "${step.id}" references unknown step "${ref}".`,
+          })
+        }
+      })
+    }
+  })
+  return issues
+}
+
+/** Strips `{{...}}` tokens, then checks the URL's host against the declared domains. */
+function domainIssues(doc: WorkflowDocument): ValidationIssue[] {
+  const issues: ValidationIssue[] = []
+  const domains = doc.permissions.domains.map((domain) => domain.toLowerCase())
+  const hostAllowed = (host: string): boolean =>
+    domains.some((domain) => host === domain || host.endsWith(`.${domain}`))
+
+  doc.steps.forEach((step, index) => {
+    if (step.type !== 'navigate') return
+    const stripped = step.url.replace(/\{\{\s*[^{}]*\s*\}\}/g, '')
+    let host = ''
+    try {
+      host = new URL(stripped).hostname.toLowerCase()
+    } catch {
+      host = ''
+    }
+    if (host === '' || !hostAllowed(host)) {
+      issues.push({
+        code: 'DOMAIN_MISMATCH',
+        path: `steps[${index}].url`,
+        stepId: step.id,
+        message: `Step "${step.id}" navigates to "${step.url}", whose host is not declared in permissions.domains (${domains.join(', ')}).`,
+      })
+    }
+  })
+  return issues
+}
+
+/** Every `{{name}}` on the contract's scan surfaces must resolve to a declared input or an earlier `transform` variable. */
+function placeholderIssues(doc: WorkflowDocument): ValidationIssue[] {
+  const issues: ValidationIssue[] = []
+  const scan = (value: string | undefined, path: string, stepId: string | undefined, available: Set<string>) => {
+    if (value === undefined) return
+    for (const name of extractPlaceholderNames(value)) {
+      if (!available.has(name)) {
+        issues.push({
+          code: 'PLACEHOLDER_UNKNOWN',
+          path,
+          stepId,
+          message: `Placeholder {{${name}}} at ${path} does not name a declared input or a value set by an earlier transform step.`,
+        })
+      }
+    }
+  }
+
+  const available = new Set(Object.keys(doc.inputs))
+  scan(doc.idempotencyKey, 'idempotencyKey', undefined, available)
+
+  doc.steps.forEach((step, index) => {
+    const at = (suffix: string) => `steps[${index}]${suffix}`
+    if (step.type === 'navigate') scan(step.url, at('.url'), step.id, available)
+    if (step.type === 'type' || step.type === 'select' || step.type === 'check') {
+      scan(step.value, at('.value'), step.id, available)
+    }
+    if (step.type === 'download' || step.type === 'save_page') {
+      scan(step.saveAs, at('.saveAs'), step.id, available)
+    }
+    if (step.type === 'output') {
+      scan(step.subject, at('.subject'), step.id, available)
+      scan(step.path, at('.path'), step.id, available)
+    }
+    if (step.type === 'branch') {
+      scan(step.left, at('.left'), step.id, available)
+      scan(step.right, at('.right'), step.id, available)
+    }
+    if (step.type === 'loop' && step.while !== undefined) {
+      scan(step.while.left, at('.while.left'), step.id, available)
+      scan(step.while.right, at('.while.right'), step.id, available)
+    }
+    if (step.type === 'transform') {
+      for (const [key, arg] of Object.entries(step.args)) {
+        scan(typeof arg === 'string' ? arg : undefined, at(`.args.${key}`), step.id, available)
+      }
+      // The variable becomes available to steps after this one, not to its own args.
+      available.add(step.set)
+    }
+    const expect = 'expect' in step ? step.expect : undefined
+    if (expect !== undefined) {
+      scan(expect.textVisible, at('.expect.textVisible'), step.id, available)
+      scan(expect.fieldEquals, at('.expect.fieldEquals'), step.id, available)
+      scan(expect.elementPresent, at('.expect.elementPresent'), step.id, available)
+    }
+  })
+  return issues
+}
+
+function lateWindowIssues(doc: WorkflowDocument): ValidationIssue[] {
+  const issues: ValidationIssue[] = []
+  const trigger = doc.trigger
+  if (trigger !== undefined && trigger.lateRunDays !== undefined && trigger.lateRunHours !== undefined) {
+    issues.push({
+      code: 'LATE_WINDOW_CONFLICT',
+      path: 'trigger',
+      message:
+        'trigger declares both lateRunDays and lateRunHours; declare exactly one of the two (neither means a 2-day window).',
+    })
+  }
+  return issues
+}
+
+function inputIssues(doc: WorkflowDocument): ValidationIssue[] {
+  const issues: ValidationIssue[] = []
+  for (const [name, input] of Object.entries(doc.inputs)) {
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) {
+      issues.push({
+        code: 'INPUT_NAME_INVALID',
+        path: `inputs.${name}`,
+        message: `Input name "${name}" must be a placeholder-safe name (letters, digits, underscore).`,
+      })
+    }
+    if (input.default === 'previous_month' && input.type !== 'month') {
+      issues.push({
+        code: 'INPUT_DEFAULT_INVALID',
+        path: `inputs.${name}.default`,
+        message: `Input "${name}" is of type "${input.type}"; the default "previous_month" is only valid for month inputs.`,
+      })
+    }
+  }
+  return issues
+}
+
+function rejectedTypeIssues(doc: WorkflowDocument): ValidationIssue[] {
+  const issues: ValidationIssue[] = []
+  doc.steps.forEach((step: WorkflowStep, index) => {
+    if (step.type === 'compare') {
+      issues.push({
+        code: 'STEP_TYPE_REJECTED',
+        path: `steps[${index}]`,
+        stepId: step.id,
+        message: `Step "${step.id}" uses type "compare", which is not supported by this build.`,
+      })
+    }
+  })
+  return issues
+}
+
+function duplicateIdIssues(doc: WorkflowDocument): ValidationIssue[] {
+  const issues: ValidationIssue[] = []
+  const seen = new Set<string>()
+  doc.steps.forEach((step, index) => {
+    if (seen.has(step.id)) {
+      issues.push({
+        code: 'DUPLICATE_STEP_ID',
+        path: `steps[${index}].id`,
+        stepId: step.id,
+        message: `Step id "${step.id}" is used more than once; step ids must be unique.`,
+      })
+    }
+    seen.add(step.id)
+  })
+  return issues
+}
+
+function semanticIssues(doc: WorkflowDocument): ValidationIssue[] {
+  return [
+    ...rejectedTypeIssues(doc),
+    ...duplicateIdIssues(doc),
+    ...pageStepIssues(doc),
+    ...effectIssues(doc),
+    ...locatorIssues(doc),
+    ...loopCapIssues(doc),
+    ...stepRefIssues(doc),
+    ...domainIssues(doc),
+    ...placeholderIssues(doc),
+    ...lateWindowIssues(doc),
+    ...inputIssues(doc),
+  ]
+}
+
+/** Validates a workflow document: structural (zod) first, then the semantic passes. */
+export function validateWorkflow(input: unknown): ValidationResult {
+  const parsed = workflowDocumentSchema.safeParse(input)
+  if (!parsed.success) {
+    return { ok: false, errors: parsed.error.issues.map((issue) => mapStructuralIssue(issue, input)) }
+  }
+  const errors = semanticIssues(parsed.data)
+  if (errors.length > 0) return { ok: false, errors }
+  return { ok: true, doc: parsed.data }
+}

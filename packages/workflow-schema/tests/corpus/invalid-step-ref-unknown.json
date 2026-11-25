@@ -1,0 +1,15 @@
+{
+  "id": "wf_step_ref_unknown",
+  "schema": "1.0",
+  "version": 1,
+  "name": "Check the balance then jump",
+  "kind": "fetch",
+  "permissions": { "domains": ["portal.supplier.example"], "writes": false },
+  "inputs": {},
+  "steps": [
+    { "id": "r1", "type": "navigate", "url": "https://portal.supplier.example/account",
+      "expect": { "textVisible": "Balance" } },
+    { "id": "r2", "type": "branch", "left": "Balance", "op": ">", "right": "0",
+      "thenStep": "s99" }
+  ]
+}

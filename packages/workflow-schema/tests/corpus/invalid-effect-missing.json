@@ -1,0 +1,15 @@
+{
+  "id": "wf_effect_missing",
+  "schema": "1.0",
+  "version": 1,
+  "name": "Search the portal",
+  "kind": "fetch",
+  "permissions": { "domains": ["portal.supplier.example"], "writes": false },
+  "inputs": {},
+  "steps": [
+    { "id": "m1", "type": "navigate", "url": "https://portal.supplier.example/search",
+      "expect": { "textVisible": "Search" } },
+    { "id": "m2", "type": "click", "target": { "locators": ["role=button[name=Search]"] },
+      "expect": { "textVisible": "Results" } }
+  ]
+}

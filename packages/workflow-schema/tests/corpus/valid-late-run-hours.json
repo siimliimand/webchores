@@ -1,0 +1,17 @@
+{
+  "id": "wf_daily_report",
+  "schema": "1.0",
+  "version": 1,
+  "name": "Fetch daily dashboard numbers",
+  "kind": "fetch",
+  "trigger": { "type": "schedule", "cron": "30 7 * * *", "timezone": "Europe/Berlin", "lateRunHours": 6 },
+  "permissions": { "domains": ["dashboard.internal.example"], "writes": false },
+  "inputs": {},
+  "steps": [
+    { "id": "d1", "type": "navigate", "url": "https://dashboard.internal.example/today",
+      "expect": { "textVisible": "Today" } },
+    { "id": "d2", "type": "assert", "expect": { "textVisible": "Revenue" } },
+    { "id": "d3", "type": "output", "kind": "local_file" }
+  ],
+  "onFailure": { "retry": 2, "then": "stop" }
+}

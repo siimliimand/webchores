@@ -1,0 +1,14 @@
+{
+  "id": "wf_portal_statement",
+  "schema": "2.0",
+  "version": 3,
+  "name": "Download monthly statement from supplier portal",
+  "kind": "fetch",
+  "trigger": { "type": "schedule", "cron": "0 8 1 * *", "timezone": "Europe/Berlin", "lateRunDays": 5 },
+  "permissions": { "domains": ["portal.supplier.example"], "writes": false },
+  "inputs": { "month": { "type": "month", "default": "previous_month" } },
+  "steps": [
+    { "id": "s1", "type": "navigate", "url": "https://portal.supplier.example/statements",
+      "expect": { "textVisible": "Statements" } }
+  ]
+}
