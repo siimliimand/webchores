@@ -28,7 +28,7 @@
 - [x] 3.9 Enforce the site boundary: refuse a `navigate` whose resolved URL is outside the declared domains; no read or action while the tab is on another domain
 - [x] 3.10 Implement step time limits enforced by the host, the restart counter (at most two restarts, then `failed-and-notified`) and the captcha pause
 - [x] 3.11 Write engine unit tests with the fake adapter: locator fallback and warning, expected-result failure, `wait_for` timeout, each `onFail` policy, stalled step, third interruption, off-site URL, unsupported step type
-- [ ] 3.12 Write DOM-side locator tests in jsdom against the fixture HTML, including the drifted variants and open shadow roots
+- [x] 3.12 Write DOM-side locator tests in jsdom against the fixture HTML, including the drifted variants and open shadow roots
 
 ## 4. Extension runner host
 
