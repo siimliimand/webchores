@@ -17,16 +17,16 @@
 
 ## 3. Interpreter package
 
-- [ ] 3.1 Define the `PageAdapter` port (open page, dispatch event, read DOM, role and name, wait via observer, download hooks) and the fake adapter for tests
-- [ ] 3.2 Implement the resumable state machine: state plus next step, saved after every step, event-driven stepping, no timer loops
-- [ ] 3.3 Implement the run state model: terminal states (`succeeded`, `failed-and-notified`, `expired-missed`, `skipped-duplicate`, `stopped-by-user`), waiting states (`sign-in-requested`, `ask-human`) and the allowed transitions between them
+- [x] 3.1 Define the `PageAdapter` port (open page, dispatch event, read DOM, role and name, wait via observer, download hooks) and the fake adapter for tests
+- [x] 3.2 Implement the resumable state machine: state plus next step, saved after every step, event-driven stepping, no timer loops
+- [x] 3.3 Implement the run state model: terminal states (`succeeded`, `failed-and-notified`, `expired-missed`, `skipped-duplicate`, `stopped-by-user`), waiting states (`sign-in-requested`, `ask-human`) and the allowed transitions between them
 - [ ] 3.4 Implement ranked locator resolution with logging of which locator matched and a warning on fallback
 - [ ] 3.5 Implement the page steps `navigate`, `click`, `type`, `select`, `check`, `extract` and `assert` with expected-result checks (text visible, field equals, element present) and time limits
 - [ ] 3.6 Implement the non-page steps: `transform` with the bundled functions (format date, parse number, regex, table lookup), `branch`, `loop` with its iteration cap, `output` (local file, email notice) and `ask_human`
 - [ ] 3.7 Implement `wait_for` through the adapter's observer with a time limit, the `onFail` policies (`request_sign_in`, `ask_human`, `stop`) and the workflow retry policy on read-only steps
-- [ ] 3.8 Implement the pre-run checks: read-only enforcement naming the offending step, refusal of step types this build cannot execute (`compare`), and the idempotency check against succeeded keys
-- [ ] 3.9 Enforce the site boundary: refuse a `navigate` whose resolved URL is outside the declared domains; no read or action while the tab is on another domain
-- [ ] 3.10 Implement step time limits enforced by the host, the restart counter (at most two restarts, then `failed-and-notified`) and the captcha pause
+- [x] 3.8 Implement the pre-run checks: read-only enforcement naming the offending step, refusal of step types this build cannot execute (`compare`), and the idempotency check against succeeded keys
+- [x] 3.9 Enforce the site boundary: refuse a `navigate` whose resolved URL is outside the declared domains; no read or action while the tab is on another domain
+- [x] 3.10 Implement step time limits enforced by the host, the restart counter (at most two restarts, then `failed-and-notified`) and the captcha pause
 - [ ] 3.11 Write engine unit tests with the fake adapter: locator fallback and warning, expected-result failure, `wait_for` timeout, each `onFail` policy, stalled step, third interruption, off-site URL, unsupported step type
 - [ ] 3.12 Write DOM-side locator tests in jsdom against the fixture HTML, including the drifted variants and open shadow roots
 
