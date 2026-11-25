@@ -1,0 +1,22 @@
+{
+  "name": "@bwa/interpreter",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@bwa/workflow-schema": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^22.18.0",
+    "jsdom": "^31.0.1",
+    "typescript": "^5.9.3",
+    "vitest": "^5.1.2"
+  }
+}

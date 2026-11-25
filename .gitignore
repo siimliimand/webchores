@@ -2,14 +2,23 @@
 node_modules/
 
 # Build output
-.output/
 dist/
 build/
+.output/
+coverage/
+
+# WXT (extension dev)
+.wxt/
+
+# Test artifacts
+test-results/
+playwright-report/
 
 # Environment
 .env
 .env.*
 !.env.example
+*.local
 
 # Logs
 *.log

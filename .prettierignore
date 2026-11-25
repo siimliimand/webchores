@@ -1,0 +1,7 @@
+pnpm-lock.yaml
+node_modules/
+dist/
+coverage/
+.wxt/
+test-results/
+playwright-report/

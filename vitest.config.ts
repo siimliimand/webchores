@@ -1,0 +1,11 @@
+import { defineConfig } from 'vitest/config'
+
+export default defineConfig({
+  test: {
+    projects: [
+      'packages/workflow-schema/vitest.config.ts',
+      'packages/interpreter/vitest.config.ts',
+      'fixtures/vitest.config.ts',
+    ],
+  },
+})
