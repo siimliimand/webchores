@@ -1,0 +1,122 @@
+# Workflow Interpreter Specification
+
+## Purpose
+
+Define how the extension executes a workflow: a deterministic, resumable, event-driven state machine that acts only in windows the extension opened, checks every step's expected result, honours each step's failure policy, and uses no AI at run time.
+
+## Requirements
+
+### Requirement: Runs are resumable state machines
+
+A run MUST be represented as saved state plus the next step. The extension MUST save the state after every step and start each step from an event (a message from the page or an alarm), never from a busy timer loop. After Chrome or the service worker stops mid-run, the extension MUST check the saved state against the page and then resume or stop the run. A read-only run restarted this way MUST restart from the first step.
+
+#### Scenario: Service worker dies mid-run
+
+- **WHEN** Chrome stops the service worker while a run is between steps
+- **THEN** the run's saved state is reloaded on the next event and the run continues from the saved step
+
+#### Scenario: Chrome restarts mid-run
+
+- **WHEN** Chrome restarts and finds an interrupted run
+- **THEN** the saved state is checked against the page and the run restarts from the first step or stops with a report
+
+### Requirement: The interpreter acts only in its own windows
+
+Runs MUST open their tabs in a separate automation window in the user's normal Chrome profile. The interpreter MUST NOT act in tabs it did not open. The automation window MUST NOT be brought to the front, except as the window-state fallback for a page that draws content only when visible, which the run log MUST record.
+
+#### Scenario: User tabs untouched
+
+- **WHEN** a run executes while the user works in other tabs
+- **THEN** the interpreter clicks and reads only inside tabs it opened itself
+
+#### Scenario: Window-state fallback is recorded
+
+- **WHEN** a step needs a page that renders only when visible
+- **THEN** the interpreter may bring the automation window forward for that step and the run log records that it did
+
+### Requirement: One run at a time per device
+
+The extension MUST execute at most one run at a time per device. Additional triggered runs MUST queue in arrival order.
+
+#### Scenario: Second run queues
+
+- **WHEN** a second workflow becomes due while a run is active
+- **THEN** it waits in the queue and starts after the current run ends
+
+### Requirement: Locators resolve in ranked order with warnings
+
+The interpreter MUST try a target's locators in their declared order and MUST log which locator matched. When a fallback locator matches instead of the primary one, the run log MUST record a warning before the workflow can fail.
+
+#### Scenario: Primary locator drifts
+
+- **WHEN** the primary locator matches nothing and a fallback locator matches
+- **THEN** the step succeeds and the run log records a warning naming the locator that was used
+
+#### Scenario: All locators fail
+
+- **WHEN** no locator of a target matches
+- **THEN** the run stops at that step and reports the failure for repair instead of guessing
+
+### Requirement: Every step's expected result is checked
+
+Each step MUST declare an expected result, and the interpreter MUST verify it after acting. A mismatch MUST stop the run at that step with a report naming the failed check. Retries MUST be attempted only on read-only steps and only within the workflow's retry policy.
+
+#### Scenario: Unexpected result stops the run
+
+- **WHEN** a step completes but its expected result does not hold within its time limit
+- **THEN** the run stops at that step and reports which check failed
+
+#### Scenario: Retry on a read-only step
+
+- **WHEN** a read-only step fails and the workflow's policy allows a retry
+- **THEN** the interpreter retries the step once and then reports the failure
+
+### Requirement: No AI at run time
+
+Execution MUST NOT call any AI model or remote decision service. Every decision during a run MUST come from the workflow document, its inputs and the page itself.
+
+#### Scenario: Runs work without the AI vendor
+
+- **WHEN** the AI vendor is unreachable
+- **THEN** normal runs still start, execute and report
+
+### Requirement: Plain page events only in version 1
+
+The interpreter MUST act through ordinary DOM events and MUST NOT use `chrome.debugger` or any other trusted-input channel. A site that does not respond to plain events MUST fail the affected step with an explicit unsupported-site reason rather than silently continuing.
+
+#### Scenario: Trusted-input site reported as unsupported
+
+- **WHEN** a step cannot be completed with plain DOM events
+- **THEN** the run stops with a reason that names the step and the site as unsupported
+
+### Requirement: Waiting happens in the page with a time limit
+
+A `wait_for` step MUST wait in the page using observers with a declared time limit, not by polling from the service worker. A wait that exceeds its limit MUST fail the step and follow the step's failure policy.
+
+#### Scenario: Element never appears
+
+- **WHEN** a `wait_for` step's condition does not hold within its time limit
+- **THEN** the step fails and the run follows the step's `onFail` policy
+
+### Requirement: Captchas pause the run
+
+When the interpreter detects a captcha, the run MUST pause and ask the user to solve it by hand. The extension MUST NOT attempt to solve captchas.
+
+#### Scenario: Captcha found
+
+- **WHEN** a page during a run presents a captcha
+- **THEN** the run pauses and the user is asked to solve it before the run continues
+
+### Requirement: Step failure policies are honoured
+
+Each step MAY declare an `onFail` policy of `request_sign_in`, `ask_human` or `stop`, and the interpreter MUST follow it. `request_sign_in` MUST hand the run over to the sign-in flow instead of failing it; `ask_human` MUST pause the run and ask the user in the side panel.
+
+#### Scenario: Sign-in page becomes a request
+
+- **WHEN** a navigate step lands on a sign-in page with `onFail: request_sign_in`
+- **THEN** the run pauses into the sign-in flow instead of failing
+
+#### Scenario: Ask the user instead of guessing
+
+- **WHEN** an acting step has `onFail: ask_human` and fails
+- **THEN** the run pauses and asks the user in the side panel
