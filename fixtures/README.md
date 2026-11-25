@@ -1,0 +1,83 @@
+# Fixture portal
+
+A small Express server that emulates the five target-site categories of the
+product (bank, telecom/utility billing, invoicing SaaS, government filing,
+shipping portal) so the extension's Playwright end-to-end tests have a
+realistic, controllable target. Everything is in-memory; nothing is persisted.
+
+All pages are plain semantic HTML — roles, labels and aria-names only, **no
+test-id attributes** — because the locator engine under test works on
+accessibility semantics.
+
+## Run
+
+```sh
+pnpm --filter fixtures dev      # tsx watch, http://localhost:8765
+pnpm --filter fixtures start    # without watch
+```
+
+Environment:
+
+| Variable              | Default | Meaning                          |
+| --------------------- | ------- | -------------------------------- |
+| `PORT`                | `8765`  | Listen port                      |
+| `SESSION_TTL_MINUTES` | `30`    | In-memory session lifetime       |
+| `NODE_ENV=test`       | —       | Suppresses the `listen` (tests boot their own server via `createApp()`) |
+
+Credentials: username **`demo`**, password **`hunter2`** (`DEMO_USERNAME` /
+`DEMO_PASSWORD` in `src/server.ts`).
+
+## Route map
+
+Every portal route exists twice: normal at the root and **drifted** under
+`/drift` (see below). Paths below show the normal mount.
+
+| Path | Purpose | Interpreter rule it exercises |
+| --- | --- | --- |
+| `GET /signin` | Username + password form | Sign-in detection (password field is a sign-in signal) |
+| `POST /signin` | Sets in-memory session cookie; wrong credentials render an error | Sign-in handling; expected-check "text visible" on the error paragraph |
+| `POST /signout` | Destroys the session, back to `/signin` | Sign-out detection |
+| `GET /` | Redirects to `/statements` or `/signin` | Entry-point navigation |
+| `GET /statements` | Statement table ("Month", "Download"), month `<select>` filter + "Search" button that filters client-side | Expected checks "text visible" / "field equals"; locator ranking (label, role, table semantics) |
+| `GET /files/statement-<month>.pdf` | **Plain link** download; `Content-Type: application/pdf`, `Content-Disposition: attachment` | Download method 1 (fetch); MIME/size assertions |
+| `GET /download/blob` | Page "Export" with button "Export CSV"; builds a `Blob` and triggers `a.download` via an object URL (no server round-trip) | Download method 2 (blob catcher + `chrome.downloads`) |
+| `POST /download/form` | **Form post**; the POST response is the PDF as an attachment | Download method 3 (form submit, response capture) |
+| `GET /files/broken.pdf` | `Content-Type: application/pdf` but the body is an HTML error page | Download validation failure path (MIME mismatch / unexpected size) |
+| `GET /trusted` | Button "Trusted only" reacts only to `isTrusted === true` clicks; synthetic clicks produce the red span "Ignored untrusted event" | "Plain page events only" failure path |
+| `GET /captcha` | Fake captcha: `role="checkbox"` aria-label "I am not a robot" + image placeholder; never auto-passes, marks checked 1 s after a click | Failure path when automation is blocked |
+
+`SESSION_TTL_MINUTES` expiry: sessions live in `src/sessions.ts`; a lazy check
+plus a periodic sweep drop expired ids, so a signed-in flow starts redirecting
+to `/signin` once the TTL passes.
+
+## Statement months
+
+The portal serves the fixed year `2026` (`STATEMENT_MONTHS` in
+`src/pages/statements.ts`), months `2026-01` … `2026-12`, displayed as
+"January 2026" etc. Each PDF embeds the month label in its title, so file sizes
+differ slightly per month.
+
+## Drifted variants
+
+`src/server.ts` mounts the **same router twice**: undrifted at `/`, drifted at
+`/drift`. The drift transform (`src/drift.ts`) rewrites the generated HTML just
+before it is sent:
+
+- renames **all** `class` attributes (and the matching `<style>` selectors, so
+  styling survives);
+- changes some visible label text: "Search" → "Find", "Sign in" → "Log in";
+- changes some aria-labels: "I am not a robot" → "Confirm human verification",
+  "Captcha challenge" → "Verification image";
+- moves the first `<main>` button to the end of the page (submit buttons carry
+  a `form` attribute, so they still submit);
+- wraps the statements table in an extra `<div>`.
+
+Stable on purpose: the headings ("Statements", "Sign in"), the "Username" and
+"Password" labels, the "Month" filter label and the "Download" links — drifted
+pages keep valid flows and exercise the locator fallback paths instead.
+
+## Tests
+
+`src/server.test.ts` (vitest) boots the app on an ephemeral port and exercises:
+sign-in/expiry/redirect flows, the three download endpoints' headers and
+bodies, `broken.pdf`, the trusted/captcha controls, and the drift differences.

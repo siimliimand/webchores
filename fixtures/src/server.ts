@@ -1,0 +1,231 @@
+import express from 'express'
+import type {
+  Express,
+  NextFunction,
+  Request,
+  RequestHandler,
+  Response,
+  Router,
+} from 'express'
+
+import { driftHtml } from './drift.js'
+import { buildPdf } from './pdf.js'
+import {
+  captchaPage,
+  downloadBlobPage,
+  downloadFormPage,
+  signinPage,
+  statementFileName,
+  statementPdfTitle,
+  statementsPage,
+  trustedPage,
+} from './pages/index.js'
+import { createSessionStore, type SessionStore } from './sessions.js'
+
+export const DEMO_USERNAME = 'demo'
+export const DEMO_PASSWORD = 'hunter2'
+export const SESSION_COOKIE = 'sid'
+
+export interface CreateAppOptions {
+  /** Replace the session store; tests inject one with a controllable clock. */
+  sessions?: SessionStore
+  /** Session lifetime in minutes. Defaults to `SESSION_TTL_MINUTES` env or 30. */
+  sessionTtlMinutes?: number
+}
+
+function readCookie(req: Request, name: string): string | undefined {
+  const header = req.headers.cookie
+  if (header === undefined) return undefined
+  for (const part of header.split(';')) {
+    const [key, ...rest] = part.trim().split('=')
+    if (key === name) return rest.join('=')
+  }
+  return undefined
+}
+
+function formField(body: unknown, key: string): string {
+  if (typeof body !== 'object' || body === null) return ''
+  const value = (body as Record<string, unknown>)[key]
+  return typeof value === 'string' ? value : ''
+}
+
+function signedInUsername(req: Request, sessions: SessionStore): string | undefined {
+  const sid = readCookie(req, SESSION_COOKIE)
+  return sid === undefined ? undefined : sessions.get(sid)?.username
+}
+
+/**
+ * Build the fixture portal. The same router is mounted twice: undrifted at `/`
+ * and passed through the drift HTML rewriter at `/drift`.
+ */
+export function createApp(options: CreateAppOptions = {}): Express {
+  const ttlMinutes =
+    options.sessionTtlMinutes ??
+    Number(process.env.SESSION_TTL_MINUTES ?? 30)
+  const sessions =
+    options.sessions ??
+    createSessionStore({ ttlMinutes: Number.isFinite(ttlMinutes) ? ttlMinutes : 30 })
+
+  const app = express()
+  app.disable('x-powered-by')
+  app.use(express.urlencoded({ extended: false }))
+  app.set('sessions', sessions)
+
+  function buildRouter(drifted: boolean): Router {
+    const router = express.Router()
+
+    function sendPage(res: Response, html: string): void {
+      res.type('html').send(drifted ? driftHtml(html) : html)
+    }
+
+    const requireSession: RequestHandler = (
+      req,
+      res,
+      next: NextFunction,
+    ): void => {
+      const username = signedInUsername(req, sessions)
+      if (username === undefined) {
+        res.redirect(`${req.baseUrl}/signin`)
+        return
+      }
+      res.locals.username = username
+      next()
+    }
+
+    router.get('/', (req, res) => {
+      const username = signedInUsername(req, sessions)
+      res.redirect(
+        `${req.baseUrl}${username === undefined ? '/signin' : '/statements'}`,
+      )
+    })
+
+    router.get('/signin', (req, res) => {
+      if (signedInUsername(req, sessions) !== undefined) {
+        res.redirect(`${req.baseUrl}/statements`)
+        return
+      }
+      sendPage(res, signinPage({ base: req.baseUrl }))
+    })
+
+    router.post('/signin', (req, res) => {
+      const username = formField(req.body, 'username')
+      const password = formField(req.body, 'password')
+      if (username !== DEMO_USERNAME || password !== DEMO_PASSWORD) {
+        sendPage(
+          res,
+          signinPage({
+            base: req.baseUrl,
+            error: 'Invalid username or password.',
+          }),
+        )
+        return
+      }
+      const session = sessions.create(username)
+      res.cookie(SESSION_COOKIE, session.id, {
+        httpOnly: true,
+        sameSite: 'lax',
+        path: '/',
+        maxAge: sessions.ttlMinutes * 60 * 1000,
+      })
+      res.redirect(`${req.baseUrl}/statements`)
+    })
+
+    router.post('/signout', (req, res) => {
+      const sid = readCookie(req, SESSION_COOKIE)
+      if (sid !== undefined) sessions.destroy(sid)
+      res.clearCookie(SESSION_COOKIE, { path: '/' })
+      res.redirect(`${req.baseUrl}/signin`)
+    })
+
+    router.get('/statements', requireSession, (req, res) => {
+      sendPage(
+        res,
+        statementsPage({
+          base: req.baseUrl,
+          username: String(res.locals.username ?? ''),
+        }),
+      )
+    })
+
+    router.get('/download/blob', requireSession, (req, res) => {
+      sendPage(
+        res,
+        downloadBlobPage({ username: String(res.locals.username ?? '') }),
+      )
+    })
+
+    router.get('/download/form', requireSession, (req, res) => {
+      sendPage(
+        res,
+        downloadFormPage({
+          base: req.baseUrl,
+          username: String(res.locals.username ?? ''),
+        }),
+      )
+    })
+
+    router.post('/download/form', requireSession, (req, res) => {
+      res.type('application/pdf')
+      res.setHeader('Content-Disposition', 'attachment; filename="report.pdf"')
+      res.send(
+        buildPdf({
+          title: 'Monthly report',
+          body: 'Generated by the fixture portal form post.',
+        }),
+      )
+    })
+
+    router.get('/files/:name', requireSession, (req, res) => {
+      const param = req.params.name
+      const name = typeof param === 'string' ? param : ''
+      const statement = /^statement-(\d{4}-\d{2})\.pdf$/.exec(name)
+      const monthId = statement?.[1]
+      if (monthId !== undefined) {
+        res.type('application/pdf')
+        res.setHeader(
+          'Content-Disposition',
+          `attachment; filename="${statementFileName(monthId)}"`,
+        )
+        res.send(
+          buildPdf({
+            title: statementPdfTitle(monthId),
+            body: `Statement download fixture for ${monthId}.`,
+          }),
+        )
+        return
+      }
+      if (name === 'broken.pdf') {
+        // Content type promises a PDF, the body is an HTML error page.
+        // Sent as bytes so express does not append a text charset.
+        res.type('application/pdf')
+        res.setHeader('Content-Disposition', 'attachment; filename="broken.pdf"')
+        res.send(Buffer.from('<html><body><h1>Error</h1></body></html>', 'utf8'))
+        return
+      }
+      res.status(404).send('Not found')
+    })
+
+    router.get('/trusted', (req, res) => {
+      sendPage(res, trustedPage())
+    })
+
+    router.get('/captcha', (req, res) => {
+      sendPage(res, captchaPage())
+    })
+
+    return router
+  }
+
+  app.use('/', buildRouter(false))
+  app.use('/drift', buildRouter(true))
+
+  return app
+}
+
+const port = Number(process.env.PORT ?? 8765)
+
+if (process.env.NODE_ENV !== 'test') {
+  createApp().listen(port, () => {
+    console.log(`[fixtures] fixture portal listening on http://localhost:${port}`)
+  })
+}
