@@ -50,6 +50,7 @@ import type {
   WaitOutcome,
 } from '@bwa/interpreter'
 import type { AlarmsDep } from '../host/types'
+import { parseSignInExpireAlarmName } from '../host/signIn'
 import { parseStepAlarmName } from '../host/watchdog'
 import type { BackgroundToContent, ContentToBackground } from '../lib/protocol'
 import type { SignInProbeCommand, SignInProbeReply } from '../content/inpageCore'
@@ -672,10 +673,24 @@ export function createChromePageAdapter(deps: ChromePageAdapterDeps): ChromePage
 
   if (deps.alarms !== undefined) {
     deps.alarms.onCreated((name) => {
-      const parsed = parseStepAlarmName(name)
-      if (parsed === null) return
-      void settlePendingRegistration(parsed.runId)
-      void pump()
+      // DEFECT FIX (group 6.6 e2e): a run that pauses `sign-in-requested` at
+      // its FIRST step never armed a step watchdog (waiting settles arm
+      // nothing), so the pending first-navigate registration below never
+      // settled and the automation tab never reached the run-tab registry —
+      // the task-6.4 page-ready observation maps tabs to runs THROUGH that
+      // registry, so the sign-in could never be observed and the run sat
+      // waiting until its late-window expiry. The `signin-expire:<runId>`
+      // arm (finalizeWaiting, task 6.4) is the host's wait-time signal this
+      // module already observes: settling the SAME pending registration on
+      // it gives first-step sign-in pauses their tab registration too.
+      const step = parseStepAlarmName(name)
+      if (step !== null) {
+        void settlePendingRegistration(step.runId)
+        void pump()
+        return
+      }
+      const expired = parseSignInExpireAlarmName(name)
+      if (expired !== null) void settlePendingRegistration(expired)
     })
   }
 

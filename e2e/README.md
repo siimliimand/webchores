@@ -8,7 +8,9 @@ proves the interpreter's rules hold in a real Chrome, not just in jsdom.
 The suite covers all three layers that live here: the harness itself
 (mini extension), the fixture portal, and **the real extension runner**
 (`tests/extension-runner*.spec.ts`) — import → approve → run on demand, the
-kill switch hold, and the queue surviving a Chrome restart.
+kill switch hold, and the queue surviving a Chrome restart — plus the
+sign-in flow (`tests/extension-signin.spec.ts`): pause → one request →
+resume, expiry, the broken-page rule and the early check (task group 6.6).
 
 ## Run
 
@@ -76,8 +78,7 @@ panel's `browser.permissions.request` in the approve click (decision 8)
 cannot be answered, and without a real grant nothing runs. The e2e build
 compiles the `E2E_AUTO_GRANT` constant (vite define, set from
 `process.env.E2E_AUTO_GRANT === '1'`, **default off**) to `true`, which
-changes exactly two seams, both in ONE module — `src/lib/e2eGrant.ts`, the
-only file referencing the define:
+changes exactly these seams:
 
 1. **Approve click** (`ApprovalScreen.tsx`): the permission request resolves
    `true` immediately. Everything after it is the REAL flow: the approval is
@@ -88,12 +89,42 @@ only file referencing the define:
    approved) before falling back to the real API — approved workflows run
    without real grants, unapproved ones still fail the gate.
 
+Both permission seams live in ONE module — `src/lib/e2eGrant.ts`. The same
+define also gates the `__bwa_test` alarm-handler surface in
+`background.ts` (see below), so the define is referenced from exactly two
+files.
+
 The default build compiles the constant to `false` and the bundler
-dead-code-eliminates both branches: grep the built JS for the `[bwa/e2e]`
-marker — **0 hits** in the production build, present in the e2e build. The
+dead-code-eliminates every guarded branch: grep the built JS for the
+`[bwa/e2e]` and `__bwa_test` markers — **0 hits** in the production build,
+present in the e2e build. The
 production manifest also has NO `host_permissions`; the e2e build adds
 `*://*.portal.e2e.test/*` (see below), which is a manifest diff, not a
 permission-list change — the manifest guard passes on both variants.
+
+### The `__bwa_test` test surface (e2e build only, same define)
+
+Time-dependent alarm handlers cannot fire on schedule inside a test: the
+early check is 08:00 in the trigger's timezone, and a sign-in late-run
+window is hours long. Under the SAME `E2E_AUTO_GRANT` define, the e2e
+build's `background.ts` installs the alarm dispatcher's handlers on the
+service worker global:
+
+```ts
+globalThis.__bwa_test = {
+  handleSignInExpiry(runId),      // what a fired signin-expire:<runId> runs
+  handleEarlyCheck(workflowId),   // what a fired early-check:<id> runs
+  sendGroupedEarlyCheckEmail(),   // what the signin-group-email alarm runs
+}
+```
+
+These are the REAL host/scheduler functions the `onAlarm` listener routes
+to, over the real stores — the surface only replaces the clock. It is
+re-installed on every service-worker revival (the background module re-runs).
+The default build compiles the constant to `false` and eliminates the branch:
+grep the built JS for `__bwa_test` — **0 hits** in the production build,
+present in the e2e build. The specs reach it through
+`callTestSurface()` in `support/runner.ts`. No new defines were added.
 
 ### The portal hostname (`portal.e2e.test`)
 
@@ -145,6 +176,87 @@ Two documented deviations from the original sketch:
   background handler awaits `maybeStartNext` → `startRun`), so the panel's
   "Run queued." notice can lag the queue by a step — the specs poll storage
   for the run state instead of relying on the notice.
+
+## The sign-in specs: what they pin
+
+`tests/extension-signin.spec.ts` — the group-6.6 scenarios. The workflow
+documents are the sign-in under-test shape (`signInWorkflowDoc` in
+`support/runner.ts`): navigate to `/statements` expecting the statements
+table ("Month"), `onFail: 'request_sign_in'` on that step — the
+golden-path document's `onFail: 'stop'` is untouched. A signed-out portal
+redirects to `/signin` (password field = the sign-in signal), so the run
+pauses `sign-in-requested`.
+
+**Portal state isolation:** every test boots its OWN portal instance
+(`support/fixtures.ts` — `startPortal()` per test) whose in-memory sessions
+start empty, so every run lands signed-out unless the TEST itself signs in
+(through the run's kept automation tab, `demo`/`hunter2`). `POST /signout`
+is never needed: there is no prior session to destroy, and one test's
+sign-in can never leak into another's portal or browser profile.
+
+- **Pause → sign in → resume** — the run waits, exactly ONE
+  `sign-in-email` outbox entry, the request names the run, badge
+  needs-sign-in; the user signs in on the kept tab; that page-ready load is
+  the observation that resolves the request and resumes the run from the
+  paused step → `succeeded`, request resolved, badge idle, queue empty.
+  Delta ("two workflows on one portal"): B runs behind A and JOINS the open
+  request (still one request, one email); one sign-in resumes A, and only
+  after A's slot frees does B resume — pinned by history order plus a
+  sampling guard that B is never the active run while A holds the slot.
+- **Expiry** — the waiting run arms `signin-expire:<runId>` at due +
+  `lateRunHours` (the spec reads the due instant from `startedAtDueRef` and
+  asserts the alarm's `scheduledTime`); firing it through `__bwa_test` ends
+  the run `expired-missed` (history + outbox, occurrence-free matching the
+  on-demand identity), CLOSES the automation tab, empties `waitingRuns`,
+  closes the run-sourced request and returns the badge to idle.
+- **Broken page, not a sign-in page** — a 404 target (the fixture's unknown
+  paths serve plain "Not found", no form) with `request_sign_in` ends
+  `failed-and-notified` with `BROKEN_PAGE`; no request in `signInRequests`,
+  no `sign-in-email` entry, badge idle.
+- **Early check → run joins** — `handleEarlyCheck` probes through the
+  throwaway probe tab and raises ONE `early-check`-sourced request (the tab
+  is closed again; `sendGroupedEarlyCheckEmail()` produces exactly ONE
+  grouped entry listing the site); a run started while still signed out
+  JOINS it (no second email, original source kept); one sign-in resumes it
+  to `succeeded`.
+
+### Sign-in spec deviations and notes
+
+- **A group-6 defect, found by these specs and fixed minimally**
+  (`src/adapter/chromeAdapter.ts`, the `alarms.onCreated` handler): a run
+  that pauses `sign-in-requested` at its FIRST step never arms a step
+  watchdog (waiting settles arm nothing), so the pending first-navigate
+  tab registration never settled — the automation tab never reached the
+  run-tab registry, and the task-6.4 page-ready observation (which maps
+  tabs to runs THROUGH that registry) could never resolve the sign-in. The
+  fix settles the same pending registration when the `signin-expire:<runId>`
+  arm fires (the host's wait-time signal the adapter already observes).
+  Every resume-based spec above hangs without it.
+- **The expiry spec pins an ON-DEMAND run** (document declared with
+  `lateRunHours: 6` but not scheduled): an on-demand run's due instant is
+  its enqueue moment, so the expected `when` is computable exactly. The
+  scheduled-occurrence variant was tried first and cannot work at every
+  test hour: scheduling arms the morning early check at 08:00 on the due
+  DAY (today), which is in the PAST whenever the test runs after 08:00 in
+  the trigger's timezone — Chrome fires it immediately, the probe raises an
+  early-check request, and that request STAYS OPEN without joined runs by
+  design (the morning email still covers it), so the badge can never return
+  idle. The occurrence→window math itself is pinned by the unit suite
+  (`lateWindowEnd`, `rearmWaitingExpiryAlarms`, the scheduler's expired
+  states).
+- **"A run resumed then left waiting again re-arms its expiry"** is not
+  re-pinned e2e (it needs a second still-signed-out cycle after a resume);
+  the unit suite covers the re-arm, and the wave's `resumedOnce` guard
+  (no second email on the re-wait) is implicitly pinned by the one-email
+  assertions above.
+- **The early-check probe tab is pinned indirectly**: it lives for well
+  under a second, so the spec asserts the OUTCOME — the `early-check`
+  request exists (only the probe can raise it) and no portal page remains
+  after `handleEarlyCheck` returns (the tab was closed).
+- The early-check request's daily guard (`lastGroupedEmailDate`) is what
+  makes the spec quiet even though `handleEarlyCheck` also arms the real
+  60-second debounce alarm: by the time it fires, the request is already
+  marked emailed-today, so the grouped email fires once.
 
 ## The side panel as a tab
 

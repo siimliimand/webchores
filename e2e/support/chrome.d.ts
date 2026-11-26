@@ -18,6 +18,15 @@ declare namespace chrome {
     function sendMessage(message: unknown): Promise<unknown>
   }
 
+  namespace alarms {
+    /** Only the fields the e2e specs read (chrome.alarms.Alarm). */
+    interface Alarm {
+      name: string
+      scheduledTime: number
+    }
+    function getAll(): Promise<Alarm[]>
+  }
+
   namespace action {
     /**
      * WXT aliases the global `chrome` to a webextension-polyfill-style shim

@@ -61,7 +61,7 @@
 - [x] 6.3 Implement the bring-window-forward action: button in the side panel, and the web-app landing page that messages the extension through `externally_connectable`
 - [x] 6.4 Implement resume from the paused step when the expected page appears, for every run waiting on that site, and expiry to `expired-missed` at the end of the late-run window
 - [x] 6.5 Implement the early check at the start of each due day, with signed-out sites grouped into one list
-- [ ] 6.6 Add end-to-end tests against the fixture portal: pause → sign in → resume; expiry; error page instead of sign-in page; early check followed by the run produces one request
+- [x] 6.6 Add end-to-end tests against the fixture portal: pause → sign in → resume; expiry; error page instead of sign-in page; early check followed by the run produces one request
 
 ## 7. Download and save_page steps
 

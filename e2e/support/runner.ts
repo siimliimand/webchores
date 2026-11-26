@@ -34,6 +34,7 @@ export const STORAGE_KEYS = {
   resultOutbox: 'resultOutbox',
   killSwitch: 'killSwitch',
   devFlags: 'devFlags',
+  signInRequests: 'signInRequests',
 } as const
 
 /* ------------------------------------------------------------------ */
@@ -49,11 +50,16 @@ export interface RunLogEntry {
 export interface RunHistoryRecord {
   runId: string
   workflowId: string
+  /** The scheduled occurrence identity (absent on on-demand runs). */
+  occurrenceId?: string
   state: {
     runId: string
     workflowId: string
     status: string
     log: RunLogEntry[]
+    occurrence?: { id: string; dueTimeIso: string } | null
+    failure?: { code: string; stepId?: string; message: string }
+    waiting?: { reason: string; stepId: string; sinceIso: string } | null
   }
   recordedAt: string
 }
@@ -69,7 +75,56 @@ export interface OutboxEntryMirror {
   id: string
   runId: string
   workflowId: string
-  summary: { status: string }
+  /** Absent on legacy run-result entries; 'sign-in-email' on the sign-in flow's entries. */
+  kind?: string
+  occurrenceId?: string
+  summary: {
+    status: string
+    failure?: { code: string; stepId?: string; message: string }
+  }
+}
+
+/** The `sign-in-email` outbox entries' full shape (task 6.2). */
+export interface SignInEmailOutboxMirror {
+  kind: 'sign-in-email'
+  id: string
+  attempts?: number
+  queuedAt?: string
+  payload: {
+    sites: string[]
+    reason: 'run' | 'early-check'
+    raisedAt: string
+  }
+}
+
+/** Narrows an outbox mirror entry to the sign-in flow's email entries. */
+export function isSignInEmailEntry(entry: OutboxEntryMirror): entry is OutboxEntryMirror & SignInEmailOutboxMirror {
+  return entry.kind === 'sign-in-email'
+}
+
+/** One open sign-in request (structural mirror of SignInRequestRecord). */
+export interface SignInRequestMirror {
+  site: string
+  openedAt: string
+  source: 'run' | 'early-check'
+  joinedRunIds: string[]
+  lastGroupedEmailDate?: string
+}
+
+/** The slice of a waiting RunState the sign-in specs assert on. */
+export interface WaitingRunMirror {
+  runId: string
+  workflowId: string
+  status: string
+  waiting?: { reason: string; stepId: string; sinceIso: string }
+  occurrence?: { id: string; dueTimeIso: string } | null
+  startedAtDueRef?: string
+}
+
+/** One chrome.alarms entry as read back through an extension page. */
+export interface AlarmMirror {
+  name: string
+  scheduledTime: number
 }
 
 export interface WorkflowRecordMirror {
@@ -138,6 +193,52 @@ export async function readBadgeTitle(context: BrowserContext): Promise<string> {
     const title = await chrome.action.getTitle({})
     return typeof title === 'string' ? title : (title.title ?? '')
   })
+}
+
+/**
+ * The chrome.alarms entries as the CURRENT service worker sees them (the
+ * expiry spec asserts the armed `signin-expire:<runId>` and the scheduler's
+ * `workflow:<id>` alarm).
+ */
+export async function readAlarms(context: BrowserContext): Promise<AlarmMirror[]> {
+  return backgroundEvaluate(context, async () => {
+    const alarms = await chrome.alarms.getAll()
+    return alarms.map((alarm) => ({ name: alarm.name, scheduledTime: alarm.scheduledTime }))
+  })
+}
+
+/* ------------------------------------------------------------------ */
+/* The e2e build's `__bwa_test` surface (see e2e/README.md)             */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Invokes one `__bwa_test` handler in the CURRENT service worker and returns
+ * its result. The surface exposes the real alarm-dispatcher handlers because
+ * time-dependent alarms cannot fire on schedule in a test (the early check
+ * is 08:00 local; sign-in late windows are hours long). Only exists in the
+ * E2E_AUTO_GRANT build — a missing surface fails loudly here.
+ */
+export async function callTestSurface<R>(
+  context: BrowserContext,
+  method: 'handleSignInExpiry' | 'handleEarlyCheck' | 'sendGroupedEarlyCheckEmail',
+  arg?: string,
+): Promise<R> {
+  const worker = await getBackground(context)
+  return worker.evaluate(async ({ method, arg }) => {
+    const surface = (globalThis as {
+      __bwa_test?: Record<string, (a: string | undefined) => Promise<unknown>>
+    }).__bwa_test
+    if (surface === undefined) {
+      throw new Error(
+        'globalThis.__bwa_test is missing — the loaded extension build is not the E2E_AUTO_GRANT e2e variant',
+      )
+    }
+    const handler = surface[method]
+    if (typeof handler !== 'function') {
+      throw new Error(`globalThis.__bwa_test.${method} is not a function`)
+    }
+    return (await handler(arg)) as R
+  }, { method, arg }) as Promise<R>
 }
 
 /** Sets the developer flag that gates the side panel's file import. */
@@ -354,4 +455,83 @@ export function restartWorkflowDoc(portalOrigin: string): WorkflowDocument {
       },
     ],
   }
+}
+
+/* ------------------------------------------------------------------ */
+/* Sign-in flow documents (task group 6.6 specs)                        */
+/* ------------------------------------------------------------------ */
+
+/**
+ * The sign-in under-test shape (group 6.6): navigate to the portal's
+ * EXPECTED page (the statements table) with `onFail: 'request_sign_in'` on
+ * that step. A signed-out portal redirects to /signin (password field =
+ * sign-in signal) and the run pauses `sign-in-requested`; the golden-path
+ * document's `onFail: 'stop'` stays untouched. An optional trigger is for
+ * the expiry/early-check specs (its cron arms the schedule when the test
+ * sends schedule-version).
+ */
+export function signInWorkflowDoc(
+  portalOrigin: string,
+  id: string,
+  name: string,
+  trigger?: WorkflowDocument['trigger'],
+): WorkflowDocument {
+  return {
+    id,
+    schema: '1.0',
+    version: 1,
+    name,
+    kind: 'fetch',
+    permissions: { domains: [E2E_DOMAIN], writes: false },
+    inputs: {},
+    ...(trigger !== undefined ? { trigger } : {}),
+    steps: [
+      {
+        id: 's1',
+        type: 'navigate',
+        url: `${portalOrigin}/statements`,
+        expect: { textVisible: 'Month' },
+        onFail: 'request_sign_in',
+      },
+    ],
+  }
+}
+
+/**
+ * The broken-page under-test shape: the navigate target is an UNKNOWN portal
+ * path — the fixture 404s it with a plain "Not found" body, i.e. no expected
+ * page and NO sign-in signal. `request_sign_in` without a signal must end
+ * the run `failed-and-notified` with a BROKEN_PAGE report (task 6.1), never
+ * raise a sign-in request.
+ */
+export function brokenPageWorkflowDoc(portalOrigin: string): WorkflowDocument {
+  return {
+    id: 'e2e_signin_broken',
+    schema: '1.0',
+    version: 1,
+    name: 'Broken page target',
+    kind: 'fetch',
+    permissions: { domains: [E2E_DOMAIN], writes: false },
+    inputs: {},
+    steps: [
+      {
+        id: 's1',
+        type: 'navigate',
+        url: `${portalOrigin}/no-such-page`,
+        expect: { textVisible: 'Month' },
+        onFail: 'request_sign_in',
+      },
+    ],
+  }
+}
+
+/**
+ * Signs the fixture user in on a portal page (demo/hunter2 — see
+ * fixtures/README.md): fills the semantic form and submits. The POST sets
+ * the in-memory session and redirects to /statements.
+ */
+export async function fillPortalSignIn(page: Page): Promise<void> {
+  await page.getByLabel('Username').fill('demo')
+  await page.getByLabel('Password').fill('hunter2')
+  await page.getByRole('button', { name: 'Sign in' }).click()
 }

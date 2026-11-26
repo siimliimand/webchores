@@ -47,6 +47,7 @@ import type { Scheduler } from '../host/scheduler'
 import { validateWorkflow } from '@bwa/workflow-schema'
 
 declare const OFFSCREEN_HOST: boolean
+declare const E2E_AUTO_GRANT: boolean
 
 /* ------------------------------------------------------------------ */
 /* Chrome-backed dependency implementations                            */
@@ -340,6 +341,34 @@ export default defineBackground(() => {
       close: (tabId) => pageAdapter.closeProbe(tabId),
     },
   })
+
+  // E2E TEST SURFACE (the auto-grant seam's other half — see e2e/README.md).
+  // Time-dependent handlers cannot fire on schedule inside a test (the early
+  // check is 08:00 local; a sign-in late-run window is hours long), so the
+  // e2e build installs the alarm dispatcher's handlers on the service worker
+  // global and the specs invoke them directly — the REAL functions the
+  // onAlarm listener below routes to, over the real stores. Re-installed on
+  // every worker start (the module re-runs on revival). The DEFAULT build
+  // compiles E2E_AUTO_GRANT to false and the bundler dead-code-eliminates
+  // this branch: grep the built JS for `__bwa_test` — 0 hits in production,
+  // present in the e2e build.
+  if (typeof E2E_AUTO_GRANT !== 'undefined' && E2E_AUTO_GRANT) {
+    const testSurface = {
+      /** `signin-expire:<runId>` alarm fire (waiting run → expired-missed). */
+      handleSignInExpiry: (runId: string): Promise<void> => host.handleSignInExpiry(runId),
+      /** `early-check:<workflowId>` alarm fire (probe → raise-or-join). */
+      handleEarlyCheck: (workflowId: string): Promise<void> => scheduler.handleEarlyCheck(workflowId),
+      /** `signin-group-email` alarm fire (one grouped morning email). */
+      sendGroupedEarlyCheckEmail: async (): Promise<string[]> => {
+        const sites = await scheduler.sendGroupedEarlyCheckEmail()
+        await host.recomputeBadge()
+        return sites
+      },
+    }
+    const globalWithTestSurface = globalThis as typeof globalThis & { __bwa_test?: typeof testSurface }
+    globalWithTestSurface.__bwa_test = testSurface
+    console.info('[bwa/e2e] test surface installed on globalThis.__bwa_test')
+  }
 
   // OFFSCREEN_HOST build flag (decision 5): start the bridge worker (the
   // offscreen host's executor) and make sure the offscreen document exists.

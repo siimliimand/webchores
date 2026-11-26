@@ -1,0 +1,47 @@
+{
+  "id": "fixture_portal_statements",
+  "schema": "1.0",
+  "version": 1,
+  "name": "Fixture portal statements check",
+  "kind": "fetch",
+  "permissions": { "domains": ["portal.fixture.test"], "writes": false },
+  "inputs": {},
+  "steps": [
+    {
+      "id": "s1",
+      "type": "navigate",
+      "url": "http://portal.fixture.test:8765/signin",
+      "expect": { "textVisible": "Sign in" },
+      "onFail": "stop"
+    },
+    {
+      "id": "s2",
+      "type": "type",
+      "effect": "read",
+      "target": { "locators": ["role=textbox[name=Username]", "label=Username"] },
+      "value": "demo",
+      "expect": { "fieldEquals": "demo" }
+    },
+    {
+      "id": "s3",
+      "type": "type",
+      "effect": "read",
+      "target": { "locators": ["role=textbox[name=Password]", "label=Password"] },
+      "value": "hunter2",
+      "expect": { "fieldEquals": "hunter2" }
+    },
+    {
+      "id": "s4",
+      "type": "click",
+      "effect": "read",
+      "target": { "locators": ["role=button[name=Sign in]", "text=Sign in"] },
+      "expect": { "textVisible": "Statements" }
+    },
+    {
+      "id": "s5",
+      "type": "assert",
+      "target": { "locators": ["role=table[name=Monthly statements]", "text=Monthly statements"] },
+      "expect": { "textVisible": "January 2026" }
+    }
+  ]
+}
