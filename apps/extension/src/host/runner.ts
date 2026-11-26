@@ -43,6 +43,7 @@ import {
   loadKillSwitch,
   loadRunHistory,
   loadRunQueue,
+  loadSignInRequests,
   loadSucceededKeys,
   loadWaitingRuns,
   loadWorkflows,
@@ -166,8 +167,18 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
 
   async function recomputeBadge(): Promise<void> {
     if (deps.badge === undefined) return
-    const [activeRun, waitingRuns, killSwitch] = await Promise.all([loadActiveRun(), loadWaitingRuns(), loadKillSwitch()])
-    const { state } = deriveBadge({ held: killSwitch !== null, activeRun, waitingRuns })
+    const [activeRun, waitingRuns, killSwitch, signInRequests] = await Promise.all([
+      loadActiveRun(),
+      loadWaitingRuns(),
+      loadKillSwitch(),
+      loadSignInRequests(),
+    ])
+    const { state } = deriveBadge({
+      held: killSwitch !== null,
+      activeRun,
+      waitingRuns,
+      openSignInRequests: signInRequests.length,
+    })
     await applyBadge(deps.badge, state)
   }
 

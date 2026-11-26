@@ -17,6 +17,8 @@ export interface BadgeInput {
   held: boolean
   activeRun: RunState | null
   waitingRuns: RunState[]
+  /** Open sign-in requests raise the badge even before a run is waiting (task 6.2). */
+  openSignInRequests: number
 }
 
 export interface DerivedBadge {
@@ -32,7 +34,8 @@ const COLORS = {
 
 export function deriveBadge(input: BadgeInput): DerivedBadge {
   const asksHuman = input.waitingRuns.some((run) => run.status === 'ask-human')
-  const asksSignIn = input.waitingRuns.some((run) => run.status === 'sign-in-requested')
+  const asksSignIn =
+    input.waitingRuns.some((run) => run.status === 'sign-in-requested') || input.openSignInRequests > 0
 
   if (input.held || asksHuman) {
     return {

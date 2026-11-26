@@ -224,7 +224,12 @@ export interface BadgeChip {
  * them, falling back to the derivation for idle (nulls).
  */
 export function toBadgeChip(snapshot: StatusSnapshot): BadgeChip {
-  const derived = deriveBadge({ held: snapshot.held, activeRun: snapshot.activeRun, waitingRuns: snapshot.waitingRuns })
+  const derived = deriveBadge({
+    held: snapshot.held,
+    activeRun: snapshot.activeRun,
+    waitingRuns: snapshot.waitingRuns,
+    openSignInRequests: snapshot.signInRequests.length,
+  })
   const label = BADGE_KIND_LABELS[derived.kind]
   const state = derived.state
   return {

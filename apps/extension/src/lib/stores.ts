@@ -40,6 +40,7 @@ export const STORAGE_KEYS = {
   devFlags: 'devFlags',
   schedules: 'schedules',
   scheduleWatermarks: 'scheduleWatermarks',
+  signInRequests: 'signInRequests',
 } as const
 
 /* ------------------------------------------------------------------ */
@@ -522,6 +523,34 @@ export async function removeSchedule(id: string): Promise<void> {
 export async function loadScheduleWatermarks(): Promise<ScheduleWatermarks> {
   return (await getStorageDriver().get<ScheduleWatermarks>(STORAGE_KEYS.scheduleWatermarks)) ?? {}
 }
+
+/* Sign-in requests                                                     */
+/* ------------------------------------------------------------------ */
+
+/**
+ * One open sign-in request per site (task 6.2). The lifecycle — raising,
+ * joining, resolving — lives in the host's sign-in module; the store only
+ * persists the list, oldest first.
+ */
+export interface SignInRequestRecord {
+  /** Site key (registrable domain) the request is open for. */
+  site: string
+  /** When the request was first raised (ISO). */
+  openedAt: string
+  /** What raised it. */
+  source: 'run' | 'early-check'
+  /** Run ids of waiting runs joined to this request. */
+  joinedRunIds: string[]
+}
+
+export async function loadSignInRequests(): Promise<SignInRequestRecord[]> {
+  return (await getStorageDriver().get<SignInRequestRecord[]>(STORAGE_KEYS.signInRequests)) ?? []
+}
+
+export async function saveSignInRequests(requests: SignInRequestRecord[]): Promise<void> {
+  await getStorageDriver().set(STORAGE_KEYS.signInRequests, requests)
+}
+
 
 /**
  * Advance the watermark for `id` to `dueTimeIso`. Forward-only: an earlier

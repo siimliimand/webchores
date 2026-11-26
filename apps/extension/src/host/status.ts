@@ -11,6 +11,7 @@ import {
   loadRunHistory,
   loadRunQueue,
   loadSchedules,
+  loadSignInRequests,
   loadWaitingRuns,
   loadWorkflows,
   type WorkflowRecord,
@@ -63,23 +64,31 @@ export function lastRunPerWorkflow(history: RunRecord[]): Record<string, RunReco
 }
 
 export async function buildStatusSnapshot(): Promise<StatusSnapshot> {
-  const [workflows, activeRun, waitingRuns, queuedRuns, killSwitch, history, schedules] = await Promise.all([
-    loadWorkflows() as Promise<WorkflowStore>,
-    loadActiveRun(),
-    loadWaitingRuns(),
-    loadRunQueue(),
-    loadKillSwitch(),
-    loadRunHistory(),
-    loadSchedules(),
-  ])
+  const [workflows, activeRun, waitingRuns, queuedRuns, killSwitch, history, schedules, signInRequests] =
+    await Promise.all([
+      loadWorkflows() as Promise<WorkflowStore>,
+      loadActiveRun(),
+      loadWaitingRuns(),
+      loadRunQueue(),
+      loadKillSwitch(),
+      loadRunHistory(),
+      loadSchedules(),
+      loadSignInRequests(),
+    ])
   const held = killSwitch !== null
   return {
     workflows: Object.values(workflows).map((record) => workflowEntry(record, schedules)),
     activeRun,
     waitingRuns,
     queuedRuns,
+    signInRequests: signInRequests.map((request) => ({
+      site: request.site,
+      openedAt: request.openedAt,
+      waitingRunCount: request.joinedRunIds.length,
+      source: request.source,
+    })),
     held,
     lastRunPerWorkflow: lastRunPerWorkflow(history),
-    badge: deriveBadge({ held, activeRun, waitingRuns }).state,
+    badge: deriveBadge({ held, activeRun, waitingRuns, openSignInRequests: signInRequests.length }).state,
   }
 }

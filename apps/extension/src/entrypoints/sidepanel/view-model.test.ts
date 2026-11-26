@@ -88,6 +88,7 @@ function snapshot(overrides: Partial<StatusSnapshot> = {}): StatusSnapshot {
   return {
     workflows: [],
     activeRun: null,
+    signInRequests: [],
     waitingRuns: [],
     queuedRuns: [],
     held: false,

@@ -35,6 +35,8 @@ export type PanelToBackground =
   | { type: 'unschedule-version'; workflowId: string; version: number }
   | { type: 'engage-kill-switch' }
   | { type: 'release-kill-switch' }
+  /** Bring the automation window forward for this site's sign-in (task 6.3). */
+  | { type: 'bring-window-forward'; site?: string }
   | { type: 'run-on-demand'; workflowId: string }
   /** Returns everything the side panel renders (see `StatusSnapshot`). */
   | { type: 'get-status' }
@@ -110,11 +112,25 @@ export interface BadgeState {
  * waiting runs, queued runs, the kill-switch hold flag, the last run per
  * workflow and the badge state.
  */
+/** An open sign-in request, keyed by site (task 6.2). */
+export interface SignInRequestStatus {
+  /** The site key (registrable domain) the request is open for. */
+  site: string
+  /** When the request was first raised (ISO). */
+  openedAt: string
+  /** How many waiting runs are joined to this request right now. */
+  waitingRunCount: number
+  /** What raised it: a waiting run or the early session check. */
+  source: 'run' | 'early-check'
+}
+
 export interface StatusSnapshot {
   workflows: WorkflowStatusEntry[]
   activeRun: RunState | null
   waitingRuns: RunState[]
   queuedRuns: QueueEntry[]
+  /** Open sign-in requests, oldest first (task 6.2). */
+  signInRequests: SignInRequestStatus[]
   /** True while the kill switch is engaged (device on hold). */
   held: boolean
   /** Workflow id → most recent recorded run (from run history). */

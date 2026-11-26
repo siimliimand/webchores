@@ -57,20 +57,21 @@ function run(status: RunState['status']): RunState {
 
 describe('deriveBadge', () => {
   test('idle when nothing happens', () => {
-    expect(deriveBadge({ held: false, activeRun: null, waitingRuns: [] })).toEqual({
+    expect(deriveBadge({ openSignInRequests: 0, held: false, activeRun: null, waitingRuns: [] })).toEqual({
       kind: 'idle',
       state: { text: null, color: null, title: null },
     })
   })
 
   test('running while a run is active', () => {
-    const badge = deriveBadge({ held: false, activeRun: run('running'), waitingRuns: [] })
+    const badge = deriveBadge({ openSignInRequests: 0, held: false, activeRun: run('running'), waitingRuns: [] })
     expect(badge.kind).toBe('running')
     expect(badge.state.color).toBe('#1a73e8')
   })
 
   test('needs-signin for a sign-in wait, even while another run is active', () => {
     const badge = deriveBadge({
+      openSignInRequests: 0,
       held: false,
       activeRun: run('running'),
       waitingRuns: [run('sign-in-requested')],
@@ -79,18 +80,26 @@ describe('deriveBadge', () => {
     expect(badge.state.text).toBe('!')
   })
 
+
+  test('needs-signin for an open request even with no waiting run yet (early check)', () => {
+    const badge = deriveBadge({ openSignInRequests: 1, held: false, activeRun: null, waitingRuns: [] })
+    expect(badge.kind).toBe('needs-signin')
+    expect(badge.state.text).toBe('!')
+  })
+
   test('needs-attention outranks sign-in and running', () => {
     expect(
       deriveBadge({
+        openSignInRequests: 0,
         held: true,
         activeRun: run('running'),
         waitingRuns: [run('sign-in-requested'), run('ask-human')],
       }).kind,
     ).toBe('needs-attention')
     expect(
-      deriveBadge({ held: false, activeRun: run('running'), waitingRuns: [run('ask-human')] }).state.title,
+      deriveBadge({ openSignInRequests: 0, held: false, activeRun: run('running'), waitingRuns: [run('ask-human')] }).state.title,
     ).toBe('A run needs your answer')
-    expect(deriveBadge({ held: true, activeRun: null, waitingRuns: [] }).state.title).toBe('Runs are on hold')
+    expect(deriveBadge({ openSignInRequests: 0, held: true, activeRun: null, waitingRuns: [] }).state.title).toBe('Runs are on hold')
   })
 })
 
