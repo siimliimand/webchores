@@ -37,6 +37,12 @@ export class FakeAlarms implements AlarmsDep {
     return this.created.delete(name)
   }
 
+  /** chrome.alarms.get: the pending alarm with this name, if any (task 8.3's arm-if-absent). */
+  async get(name: string): Promise<{ name: string } | undefined> {
+    const found = this.created.get(name)
+    return found === undefined ? undefined : { name }
+  }
+
   /** The watchdog deadline armed for a run/step, if any. */
   when(runId: string, stepId: string): number | undefined {
     return this.created.get(`step:${runId}:${stepId}`)?.when

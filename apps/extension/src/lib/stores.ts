@@ -22,7 +22,7 @@
  * `Number(key)`. The MemoryDriver enforces the same behaviour in tests.
  */
 
-import type { RunState } from '@bwa/interpreter'
+import type { RunState, StepLogEntry } from '@bwa/interpreter'
 import type { WorkflowDocument } from '@bwa/workflow-schema'
 import { getStorageDriver } from './storage'
 import { StoreError } from './errors'
@@ -45,6 +45,8 @@ export const STORAGE_KEYS = {
   signInResolvedSites: 'signInResolvedSites',
   /** Per-site download-method table: `${siteKey}|${targetSignature}` → the method that worked (task 7.4). */
   downloadMethods: 'downloadMethods',
+  /** Device settings: backend URL override, pairing (token/device id), last sync (task 8.3). */
+  settings: 'settings',
 } as const
 
 /* ------------------------------------------------------------------ */
@@ -121,14 +123,21 @@ export interface RunRecord {
 export const RUN_HISTORY_LIMIT = 100
 
 /**
- * Undelivered run results; delivery to the backend is task 8.x — only the
- * store exists now. `attempts` counts failed delivery tries.
+ * Undelivered run results; delivered by the host's flush loop (task 8.3).
+ * `attempts` counts failed delivery tries.
  *
  * Outbox union (task 6.2, additive): `kind` discriminates the entry kinds.
  * `run-result` is the ORIGINAL shape — its `kind` is OPTIONAL and every
  * existing writer keeps writing it without the field (a missing `kind`
  * reads as `run-result`). `sign-in-email` entries are appended by the
- * sign-in flow; group 8 delivers them. Nothing sends them today.
+ * sign-in flow; the delivery loop sends both. Nothing here talks to the
+ * network — that is `lib/backend.ts` + `host/delivery.ts` (8.3).
+ *
+ * INGEST CONTRACT (task 8.2, additive fields below): the backend applies
+ * run results LAST-WRITE-WINS per (device, runId) — a waiting entry
+ * (`finishedAt: null`) is always followed by the run's terminal entry,
+ * which wins. The wire mapping (device `scheduled` → contract `schedule`,
+ * `workflowId` → `workflowClientId`) lives in `lib/backend.ts`.
  */
 export interface RunResultOutboxEntry {
   /** Absent on legacy entries; treat undefined as `run-result`. */
@@ -144,6 +153,26 @@ export interface RunResultOutboxEntry {
   }
   attempts: number
   queuedAt: string
+  /* --- task 8.2 (additive): the fields the ingest contract needs --- */
+  /** The workflow's display name — the default run notice quotes it (task 8.4). */
+  workflowName: string
+  /** First step's start moment; pre-start failures use the recording moment. */
+  startedAt: string
+  /** The recording moment for terminal states; null while only WAITING. */
+  finishedAt: string | null
+  /** The scheduled occurrence's due time; null for on-demand runs. */
+  scheduledDueTime: string | null
+  /** Device vocabulary ('scheduled'); the wire layer maps it to 'schedule'. */
+  triggerKind: 'scheduled' | 'on-demand'
+  /**
+   * Terminal entries default true (the backend emails the default run
+   * notice from this flag + its own email_log dedupe — task 8.4); a
+   * WAITING state is not a notice, so waiting entries carry false (the
+   * sign-in EMAIL entry is separate and exists).
+   */
+  noticeWanted: boolean
+  /** The full per-step log — status, timing, matched locator, checks. NEVER page content (task 8.1). */
+  log: StepLogEntry[]
 }
 
 /** One pending "these sites need you to sign in" email (task 6.2). */
@@ -499,12 +528,36 @@ export async function loadResultOutbox(): Promise<OutboxEntry[]> {
   return (await getStorageDriver().get<OutboxEntry[]>(STORAGE_KEYS.resultOutbox)) ?? []
 }
 
+/*
+ * Outbox enqueue hook (task 8.3): the delivery loop arms its 30 s debounce
+ * alarm when anything lands in the outbox. A module-level seam exactly like
+ * the storage driver: the background installs it once at startup; tests may
+ * install their own observer. Fire-and-forget by contract — delivery is a
+ * pure background concern and NEVER blocks, couples with, or fails a run.
+ */
+let outboxEnqueuedListener: (() => void) | null = null
+
+export function setOutboxEnqueuedListener(listener: (() => void) | null): void {
+  outboxEnqueuedListener = listener
+}
+
+function notifyOutboxEnqueued(): void {
+  const listener = outboxEnqueuedListener
+  if (listener === null) return
+  try {
+    listener()
+  } catch (error) {
+    console.error('[bwa] outbox enqueue listener failed', error)
+  }
+}
+
 export async function enqueueOutboxEntry(entry: OutboxEntry): Promise<void> {
   await withStoreLock(STORAGE_KEYS.resultOutbox, async () => {
     const outbox = await loadResultOutbox()
     outbox.push(entry)
     await getStorageDriver().set(STORAGE_KEYS.resultOutbox, outbox)
   })
+  notifyOutboxEnqueued()
 }
 
 /** Count one failed delivery attempt; returns the updated entry. */
@@ -528,6 +581,35 @@ export async function removeOutboxEntry(id: string): Promise<OutboxEntry | undef
     const [entry] = outbox.splice(index, 1)
     await getStorageDriver().set(STORAGE_KEYS.resultOutbox, outbox)
     return entry
+  })
+}
+
+/**
+ * Remove delivered entries by id in ONE locked pass (task 8.3: the flush
+ * loop clears a whole accepted batch; per-entry calls would re-read the
+ * store 50 times). Returns the ids actually removed, in the given order.
+ */
+export async function removeOutboxEntries(ids: readonly string[]): Promise<string[]> {
+  if (ids.length === 0) return []
+  return withStoreLock(STORAGE_KEYS.resultOutbox, async () => {
+    const outbox = await loadResultOutbox()
+    const drop = new Set(ids)
+    const rest = outbox.filter((entry) => !drop.has(entry.id))
+    if (rest.length !== outbox.length) await getStorageDriver().set(STORAGE_KEYS.resultOutbox, rest)
+    return ids.filter((id) => drop.has(id) && outbox.some((entry) => entry.id === id))
+  })
+}
+
+/** Count one failed delivery attempt for EVERY id in ONE locked pass. */
+export async function markOutboxAttempts(ids: readonly string[]): Promise<void> {
+  if (ids.length === 0) return
+  await withStoreLock(STORAGE_KEYS.resultOutbox, async () => {
+    const outbox = await loadResultOutbox()
+    const drop = new Set(ids)
+    for (const entry of outbox) {
+      if (drop.has(entry.id)) entry.attempts += 1
+    }
+    await getStorageDriver().set(STORAGE_KEYS.resultOutbox, outbox)
   })
 }
 
@@ -739,4 +821,42 @@ export async function updateDevFlags(patch: DevFlags): Promise<DevFlags> {
     await getStorageDriver().set(STORAGE_KEYS.devFlags, next)
     return next
   })
+}
+
+/* ------------------------------------------------------------------ */
+/* Device settings + pairing (task 8.3)                                 */
+/* ------------------------------------------------------------------ */
+
+export interface DeviceSettings {
+  /** Overrides `DEFAULT_BACKEND_URL` when set (tests/e2e point it at their fake). */
+  backendUrl?: string
+  /** The bearer token issued at pairing; the device is PAIRED exactly while this is a non-empty string. */
+  deviceToken?: string
+  /** The backend-assigned device id, shown in the panel once paired. */
+  deviceId?: string
+  /** Pairing STATUS mirror: true after a successful pair, false after a 401 revocation. */
+  paired?: boolean
+  /** The last successful ingest moment (ISO) — the panel's "Last synced". */
+  lastSyncAt?: string
+  /** The last flush failure's honest text; the panel shows it inline. */
+  lastSyncError?: string
+}
+
+export async function loadSettings(): Promise<DeviceSettings> {
+  return (await getStorageDriver().get<DeviceSettings>(STORAGE_KEYS.settings)) ?? {}
+}
+
+/** Shallow-merge a patch into the settings; explicit `undefined` clears a key. */
+export async function updateSettings(patch: Partial<DeviceSettings>): Promise<DeviceSettings> {
+  return withStoreLock(STORAGE_KEYS.settings, async () => {
+    const settings = await loadSettings()
+    const next = { ...settings, ...patch }
+    await getStorageDriver().set(STORAGE_KEYS.settings, next)
+    return next
+  })
+}
+
+/** The device is paired exactly when a device token is stored (the operative credential). */
+export function isPairedSettings(settings: DeviceSettings): boolean {
+  return typeof settings.deviceToken === 'string' && settings.deviceToken !== ''
 }

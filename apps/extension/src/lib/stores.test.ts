@@ -28,6 +28,7 @@ import {
   enqueueOutboxEntry,
   enqueueRun,
   importWorkflow,
+  isPairedSettings,
   isRunResultOutboxEntry,
   loadActiveRun,
   loadDevFlags,
@@ -36,21 +37,26 @@ import {
   loadResultOutbox,
   loadRunHistory,
   loadRunQueue,
+  loadSettings,
   loadSucceededKeys,
   loadWaitingRuns,
   loadWorkflowRecord,
   loadWorkflows,
+  markOutboxAttempts,
   peekRunQueue,
   recordApproval,
   recordDownloadMethod,
   recordOutboxAttempt,
   recordScheduleChange,
+  removeOutboxEntries,
   removeOutboxEntry,
   removeWaitingRun,
   restoreVersion,
   setActiveRun,
   setActiveVersion,
+  setOutboxEnqueuedListener,
   updateDevFlags,
+  updateSettings,
 } from './stores'
 
 /* ------------------------------------------------------------------ */
@@ -85,6 +91,25 @@ function makeDoc(version: number, id?: string): WorkflowDocument {
   const result = validateWorkflow(raw)
   expect(result.ok, `fixture doc must validate: ${JSON.stringify(result.ok ? [] : result.errors)}`).toBe(true)
   return workflowDocumentSchema.parse(raw)
+}
+
+/** A minimal contract-complete run-result entry (task 8.3 bulk-op fixtures). */
+function runResultOutboxEntry(id: string): import('./stores').RunResultOutboxEntry {
+  return {
+    id,
+    runId: `run-${id}`,
+    workflowId: 'wf_test',
+    summary: { status: 'succeeded', endedAt: '2026-11-25T08:05:00.000Z' },
+    attempts: 0,
+    queuedAt: '2026-11-25T08:05:00.000Z',
+    workflowName: 'Download monthly statement',
+    startedAt: '2026-11-25T08:04:30.000Z',
+    finishedAt: '2026-11-25T08:05:00.000Z',
+    scheduledDueTime: null,
+    triggerKind: 'on-demand',
+    noticeWanted: true,
+    log: [],
+  }
 }
 
 function makeQueueEntry(runId: string): {
@@ -419,6 +444,13 @@ describe('result outbox', () => {
       },
       attempts: 0,
       queuedAt: '2026-11-25T08:05:01.000Z',
+      workflowName: 'Download monthly statement',
+      startedAt: '2026-11-25T08:04:30.000Z',
+      finishedAt: '2026-11-25T08:05:00.000Z',
+      scheduledDueTime: '2026-11-25T08:00:00.000Z',
+      triggerKind: 'scheduled',
+      noticeWanted: true,
+      log: [],
     })
     await enqueueOutboxEntry({
       id: 'outbox-2',
@@ -427,6 +459,13 @@ describe('result outbox', () => {
       summary: { status: 'succeeded', endedAt: '2026-11-25T08:06:00.000Z' },
       attempts: 0,
       queuedAt: '2026-11-25T08:06:01.000Z',
+      workflowName: 'Download monthly statement',
+      startedAt: '2026-11-25T08:05:30.000Z',
+      finishedAt: '2026-11-25T08:06:00.000Z',
+      scheduledDueTime: null,
+      triggerKind: 'on-demand',
+      noticeWanted: true,
+      log: [],
     })
 
     const bumped = await recordOutboxAttempt('outbox-1')
@@ -450,6 +489,13 @@ describe('result outbox', () => {
       summary: { status: 'succeeded', endedAt: '2026-11-26T08:00:00.000Z' },
       attempts: 0,
       queuedAt: '2026-11-26T08:00:01.000Z',
+      workflowName: 'Download monthly statement',
+      startedAt: '2026-11-26T07:59:30.000Z',
+      finishedAt: '2026-11-26T08:00:00.000Z',
+      scheduledDueTime: null,
+      triggerKind: 'on-demand',
+      noticeWanted: true,
+      log: [],
     })
     // The sign-in flow's grouped morning email (task 6.2/6.5).
     await enqueueOutboxEntry({
@@ -547,5 +593,76 @@ describe('download-method table (task 7.4)', () => {
   test('the table round-trips JSON (MemoryDriver serialisation)', async () => {
     await recordDownloadMethod('portal.example', 'sig', 'blob-catch')
     expect(await loadDownloadMethods()).toEqual(await loadDownloadMethods())
+  })
+})
+
+/* ------------------------------------------------------------------ */
+/* Device settings + pairing (task 8.3)                                 */
+/* ------------------------------------------------------------------ */
+
+describe('device settings (task 8.3)', () => {
+  test('starts empty, shallow-merges patches, and explicit undefined clears a key', async () => {
+    expect(await loadSettings()).toEqual({})
+
+    const paired = await updateSettings({ deviceToken: 'tok-1', deviceId: 'dev-1', paired: true })
+    expect(paired).toEqual({ deviceToken: 'tok-1', deviceId: 'dev-1', paired: true })
+
+    // A patch keeps untouched keys.
+    const synced = await updateSettings({ lastSyncAt: '2026-11-25T08:05:00.000Z' })
+    expect(synced).toEqual({ deviceToken: 'tok-1', deviceId: 'dev-1', paired: true, lastSyncAt: '2026-11-25T08:05:00.000Z' })
+
+    // A 401 revocation clears the token and flips the status.
+    const revoked = await updateSettings({ deviceToken: undefined, paired: false })
+    expect(revoked.deviceToken).toBeUndefined()
+    expect(revoked.paired).toBe(false)
+    expect(revoked.deviceId).toBe('dev-1') // untouched
+  })
+
+  test('isPairedSettings reads the operative credential', async () => {
+    expect(isPairedSettings(await loadSettings())).toBe(false)
+    await updateSettings({ paired: true }) // a flag without a token is not paired
+    expect(isPairedSettings(await loadSettings())).toBe(false)
+    await updateSettings({ deviceToken: 'tok-1' })
+    expect(isPairedSettings(await loadSettings())).toBe(true)
+  })
+})
+
+describe('bulk outbox ops + the enqueue hook (task 8.3)', () => {
+  test('removeOutboxEntries clears a whole accepted batch in one locked pass', async () => {
+    await enqueueOutboxEntry(runResultOutboxEntry('b1'))
+    await enqueueOutboxEntry(runResultOutboxEntry('b2'))
+    await enqueueOutboxEntry(runResultOutboxEntry('b3'))
+
+    const removed = await removeOutboxEntries(['b1', 'b3', 'missing'])
+    expect(removed).toEqual(['b1', 'b3'])
+    expect((await loadResultOutbox()).map((entry) => entry.id)).toEqual(['b2'])
+    expect(await removeOutboxEntries([])).toEqual([])
+  })
+
+  test('markOutboxAttempts counts one failed attempt per id in one locked pass', async () => {
+    await enqueueOutboxEntry(runResultOutboxEntry('f1'))
+    await enqueueOutboxEntry(runResultOutboxEntry('f2'))
+    await markOutboxAttempts(['f1', 'f2'])
+    await markOutboxAttempts(['f1'])
+    const outbox = await loadResultOutbox()
+    expect(outbox.find((entry) => entry.id === 'f1')?.attempts).toBe(2)
+    expect(outbox.find((entry) => entry.id === 'f2')?.attempts).toBe(1)
+  })
+
+  test('the enqueue hook fires fire-and-forget after the write and survives a throwing listener', async () => {
+    const seen: string[] = []
+    setOutboxEnqueuedListener(() => {
+      seen.push('called')
+    })
+    await enqueueOutboxEntry(runResultOutboxEntry('hooked'))
+    expect(seen).toEqual(['called'])
+    expect((await loadResultOutbox()).map((entry) => entry.id)).toEqual(['hooked'])
+
+    setOutboxEnqueuedListener(() => {
+      throw new Error('listener bug')
+    })
+    await expect(enqueueOutboxEntry(runResultOutboxEntry('hooked-2'))).resolves.toBeUndefined() // the enqueue must not fail
+    expect((await loadResultOutbox()).map((entry) => entry.id)).toEqual(['hooked', 'hooked-2'])
+    setOutboxEnqueuedListener(null)
   })
 })

@@ -1,0 +1,247 @@
+/**
+ * Task 8.1 + 8.2 tests: the per-step run log is recorded COMPLETELY (the
+ * history record carries the full log; nothing drops it) and it carries NO
+ * page content; every recorded state — terminal AND waiting — becomes an
+ * outbox entry carrying the ingest contract's fields (scheduled due time,
+ * notice flag, workflow name, log). Unit over MemoryDriver plus two
+ * host-level runs through the real machine + fake adapter.
+ */
+
+import { beforeEach, describe, expect, test } from 'vitest'
+import { createRunState, type RunState, type StepLogEntry } from '@bwa/interpreter'
+import { MemoryDriver, setStorageDriver } from '../lib/storage'
+import { importWorkflow, isRunResultOutboxEntry, loadResultOutbox, loadRunHistory, loadWaitingRuns } from '../lib/stores'
+import { FakeClock } from '@bwa/interpreter'
+import { buildRunResultEntry, recordRunOutcome, runStartedAt } from './reporting'
+import { makeFetchDoc, makeHarness, makeSignInDoc, portalDomain, type HostHarness } from './fakes'
+import { makeQueueEntry } from './queue'
+
+/* ------------------------------------------------------------------ */
+/* Fixtures + the 8.1 no-page-content assertion                         */
+/* ------------------------------------------------------------------ */
+
+/** The ONLY keys a step log entry may carry — anything else is a leak. */
+const STEP_LOG_KEYS = ['stepId', 'status', 'locatorMatched', 'checkResults', 'warnings', 'startedAt', 'endedAt'] as const
+
+/** The ONLY keys a check result may carry (expected comes from the DOC, never the page). */
+const CHECK_KEYS = ['check', 'passed', 'expected'] as const
+
+/**
+ * Task 8.1's no-leak invariant: log entries name steps, statuses, timings,
+ * matched locators and check outcomes — no HTML, no extracted text, no page
+ * content field of any kind (asserted structurally, not by guessing names).
+ */
+function assertLogCarriesNoPageContent(log: StepLogEntry[]): void {
+  for (const entry of log) {
+    for (const key of Object.keys(entry)) {
+      expect(STEP_LOG_KEYS, `step log entry leaked a "${key}" field`).toContain(key)
+    }
+    for (const check of entry.checkResults ?? []) {
+      for (const key of Object.keys(check)) {
+        expect(CHECK_KEYS, `check result leaked a "${key}" field`).toContain(key)
+      }
+    }
+  }
+}
+
+function stepLog(): StepLogEntry[] {
+  return [
+    {
+      stepId: 's1',
+      status: 'passed',
+      locatorMatched: 'css=#login-button',
+      checkResults: [{ check: 'textVisible', passed: true, expected: 'Statements' }],
+      startedAt: '2026-11-25T08:00:01.000Z',
+      endedAt: '2026-11-25T08:00:02.000Z',
+    },
+    {
+      stepId: 's2',
+      status: 'warned',
+      warnings: ['fallback locator "css=a.next" matched at position 2 of 2'],
+      startedAt: '2026-11-25T08:00:03.000Z',
+      endedAt: '2026-11-25T08:00:04.000Z',
+    },
+  ]
+}
+
+function makeState(status: RunState['status'], opts: { occurrence: { id: string; dueTimeIso: string } | null; log?: StepLogEntry[]; waiting?: RunState['waiting'] }): RunState {
+  const base = createRunState({
+    runId: 'run-rep',
+    workflowId: 'wf_rep',
+    trigger: opts.occurrence === null ? 'on-demand' : 'scheduled',
+    startedAtDueRef: opts.occurrence === null ? 'wf_rep@on-demand:2026-11-25T08:00:00.000Z' : `wf_rep@${opts.occurrence.dueTimeIso}`,
+    ...(opts.occurrence !== null ? { occurrence: opts.occurrence } : {}),
+  })
+  return {
+    ...base,
+    status,
+    ...(opts.waiting !== undefined ? { waiting: opts.waiting } : {}),
+    log: opts.log ?? [],
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* 8.2: the entry builder                                               */
+/* ------------------------------------------------------------------ */
+
+describe('buildRunResultEntry (task 8.2)', () => {
+  const recordedAt = '2026-11-25T08:05:00.000Z'
+  const occurrence = { id: 'wf_rep@2026-11-25T08:00:00.000Z', dueTimeIso: '2026-11-25T08:00:00.000Z' }
+
+  test('a TERMINAL state carries the notice flag, the finished instant, the due time and the full log', () => {
+    const entry = buildRunResultEntry(makeState('succeeded', { occurrence, log: stepLog() }), { workflowName: 'Monthly statement', recordedAt })
+    expect(entry.id).toBe(`run-rep:succeeded:${recordedAt}`)
+    expect(entry.summary.status).toBe('succeeded')
+    expect(entry.summary.endedAt).toBe(recordedAt)
+    expect(entry.finishedAt).toBe(recordedAt)
+    expect(entry.startedAt).toBe('2026-11-25T08:00:01.000Z') // the first step's start
+    expect(entry.scheduledDueTime).toBe(occurrence.dueTimeIso)
+    expect(entry.triggerKind).toBe('scheduled')
+    expect(entry.noticeWanted).toBe(true)
+    expect(entry.workflowName).toBe('Monthly statement')
+    expect(entry.log).toEqual(stepLog())
+  })
+
+  test('a WAITING state is reported, not noticed: finishedAt null, noticeWanted false, due time set', () => {
+    const entry = buildRunResultEntry(makeState('sign-in-requested', { occurrence, log: stepLog(), waiting: { reason: 'sign-in', stepId: 's1', sinceIso: recordedAt } }), {
+      workflowName: 'Monthly statement',
+      recordedAt,
+    })
+    expect(entry.summary.status).toBe('sign-in-requested')
+    expect(entry.summary.endedAt).toBeUndefined() // not an ending
+    expect(entry.finishedAt).toBeNull()
+    expect(entry.noticeWanted).toBe(false) // the sign-in EMAIL entry is separate and exists
+    expect(entry.scheduledDueTime).toBe(occurrence.dueTimeIso)
+    expect(entry.log).toEqual(stepLog())
+  })
+
+  test('an on-demand run has no scheduled due time and maps triggerKind accordingly', () => {
+    const entry = buildRunResultEntry(makeState('succeeded', { occurrence: null, log: stepLog() }), { workflowName: 'Ad hoc', recordedAt })
+    expect(entry.scheduledDueTime).toBeNull()
+    expect(entry.triggerKind).toBe('on-demand')
+  })
+
+  test('a step-less run (pre-start refusal, expired occurrence) starts at the recording moment', () => {
+    const state = makeState('skipped-duplicate', { occurrence })
+    expect(runStartedAt(state, recordedAt)).toBe(recordedAt)
+    const failed = { ...makeState('failed-and-notified', { occurrence: null }), failure: { code: 'check-failed', message: 'x' } }
+    const entry = buildRunResultEntry(failed, { workflowName: 'W', recordedAt })
+    expect(entry.startedAt).toBe(recordedAt)
+    expect(entry.summary.failure).toEqual(failed.failure)
+  })
+})
+
+/* ------------------------------------------------------------------ */
+/* 8.1: history carries the full log; the reporter writes both stores   */
+/* ------------------------------------------------------------------ */
+
+describe('recordRunOutcome (task 8.1 + 8.2 over the stores)', () => {
+  let clock: FakeClock
+
+  beforeEach(() => {
+    setStorageDriver(new MemoryDriver())
+    clock = new FakeClock('2026-11-25T08:05:00.000Z')
+  })
+
+  test('the history record keeps the FULL RunState (the log rides along) and the outbox entry matches it', async () => {
+    const state = makeState('succeeded', { occurrence: null, log: stepLog() })
+    await importWorkflow(makeFetchDoc('wf_rep'))
+    const entry = await recordRunOutcome(state, { now: clock.now() })
+
+    const history = await loadRunHistory()
+    expect(history).toHaveLength(1)
+    const record = history[0]
+    expect(record?.state.log).toEqual(stepLog()) // the terminal record did NOT drop the log
+    assertLogCarriesNoPageContent(record?.state.log ?? [])
+
+    const outbox = await loadResultOutbox()
+    const stored = outbox.find(isRunResultOutboxEntry)
+    expect(stored).toEqual(entry)
+    expect(stored?.log).toEqual(record?.state.log)
+    assertLogCarriesNoPageContent(stored?.log ?? [])
+  })
+
+  test('the workflow name is loaded from the workflow store when the caller has no doc', async () => {
+    await importWorkflow(makeFetchDoc('wf_rep'))
+    await recordRunOutcome(makeState('succeeded', { occurrence: null }), { now: clock.now() })
+    const outbox = await loadResultOutbox()
+    expect(outbox.find(isRunResultOutboxEntry)?.workflowName).toBe('Fetch wf_rep')
+  })
+
+  test('an unknown workflow falls back to the client id — never an empty name', async () => {
+    await recordRunOutcome({ ...makeState('failed-and-notified', { occurrence: null }), workflowId: 'wf_gone' }, { now: clock.now() })
+    const outbox = await loadResultOutbox()
+    expect(outbox.find(isRunResultOutboxEntry)?.workflowName).toBe('wf_gone')
+  })
+})
+
+/* ------------------------------------------------------------------ */
+/* Host-level: the real paths through the runner                        */
+/* ------------------------------------------------------------------ */
+
+describe('the runner records contract-complete entries (host harness)', () => {
+  let h: HostHarness
+
+  beforeEach(async () => {
+    h = await makeHarness()
+  })
+
+  test('a succeeded on-demand run: noticeWanted true, the log in history AND outbox, no page content', async () => {
+    const doc = makeFetchDoc('wf_ok', [
+      { id: 's2', type: 'assert', expect: { textVisible: 'Statements' } },
+    ])
+    await h.activate(doc)
+    const result = await h.host.runOnDemand('wf_ok')
+    expect(result.ok).toBe(true)
+    await h.host.advanceActive({ type: 'step-completed' }) // drive the second step to its terminal state
+
+    const history = await loadRunHistory()
+    const record = history[0]
+    expect(record?.state.status).toBe('succeeded')
+    expect(record?.state.log.length).toBeGreaterThanOrEqual(2)
+    assertLogCarriesNoPageContent(record?.state.log ?? [])
+
+    const entry = (await loadResultOutbox()).find(isRunResultOutboxEntry)
+    expect(entry?.noticeWanted).toBe(true)
+    expect(entry?.finishedAt).toBeTruthy()
+    expect(entry?.startedAt).toBe(record?.state.log[0]?.startedAt)
+    expect(entry?.scheduledDueTime).toBeNull() // on-demand
+    expect(entry?.triggerKind).toBe('on-demand')
+    expect(entry?.workflowName).toBe(doc.name)
+    expect(entry?.log).toEqual(record?.state.log)
+    assertLogCarriesNoPageContent(entry?.log ?? [])
+  })
+
+  test('a sign-in WAIT on a scheduled run: finishedAt null, noticeWanted false, scheduledDueTime from the occurrence', async () => {
+    // The statements page lacks the expected text and shows a sign-in form.
+    const wh = await makeHarness({ pages: [{ urlPrefix: `https://${portalDomain()}/statements`, elements: [], signInSignal: true }] })
+    const doc = makeSignInDoc('wf_wait')
+    await wh.activate(doc)
+    const occurrence = { id: `${doc.id}@2026-11-25T08:00:00.000Z`, dueTimeIso: '2026-11-25T08:00:00.000Z' }
+    await wh.host.enqueue(
+      makeQueueEntry({
+        runId: 'run-wait',
+        workflowId: doc.id,
+        version: doc.version,
+        occurrence,
+        trigger: 'scheduled',
+        resolvedInputs: {},
+        now: wh.clock.now(),
+      }),
+    )
+
+    const waiting = await loadWaitingRuns()
+    expect(waiting.map((run) => run.runId)).toEqual(['run-wait'])
+
+    const entries = (await loadResultOutbox()).filter(isRunResultOutboxEntry)
+    const waitEntry = entries.find((entry) => entry.summary.status === 'sign-in-requested')
+    expect(waitEntry).toBeDefined()
+    expect(waitEntry?.finishedAt).toBeNull()
+    expect(waitEntry?.noticeWanted).toBe(false)
+    expect(waitEntry?.scheduledDueTime).toBe(occurrence.dueTimeIso)
+    expect(waitEntry?.triggerKind).toBe('scheduled')
+    expect(waitEntry?.workflowName).toBe(doc.name)
+    expect(waitEntry?.log.length).toBeGreaterThanOrEqual(1)
+    assertLogCarriesNoPageContent(waitEntry?.log ?? [])
+  })
+})

@@ -71,8 +71,6 @@ import {
   isRunResultOutboxEntry,
   removeSchedule,
   removeScheduleWatermark,
-  enqueueOutboxEntry,
-  appendRunRecord,
   saveSchedule,
   saveScheduleWatermark,
   recordScheduleChange,
@@ -80,8 +78,9 @@ import {
   type WorkflowRecord,
 } from '../lib/stores'
 import { earlyCheckInstantFor } from './localTime'
-import { newOutboxId, newRunId } from './ids'
+import { newRunId } from './ids'
 import { makeQueueEntry } from './queue'
+import { recordRunOutcome } from './reporting'
 import { primarySiteOf } from './siteCap'
 import { createSignInManager, earlyCheckAlarmName, scheduleGroupedEmailSoon } from './signIn'
 import type { AlarmsDep, SignInProbeDep } from './types'
@@ -197,7 +196,9 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
    * run id, `createRunState`-built queued state, then the
    * canTransition-legal terminal jump (`queued → expired-missed` and
    * `queued → failed-and-notified` are both in TRANSITIONS), persisted as
-   * history + outbox exactly like the host's own `recordOutcome`.
+   * history + outbox exactly like the host's own `recordOutcome` — the
+   * shared reporter (task 8.2) fills the ingest contract's fields
+   * (workflow name, scheduled due time, notice flag, log) the same way.
    */
   async function recordTerminalForOccurrence(
     workflowId: string,
@@ -217,17 +218,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
     })
     if (!canTransition(queued.status, status)) throw new Error(`illegal transition ${queued.status} -> ${status}`)
     const state: RunState = failure === undefined ? { ...queued, status } : { ...queued, status, failure }
-    const recordedAt = now.toISOString()
-    await appendRunRecord({ runId, workflowId, occurrenceId: identity, state, recordedAt })
-    await enqueueOutboxEntry({
-      id: newOutboxId(runId, status, recordedAt),
-      runId,
-      workflowId,
-      occurrenceId: identity,
-      summary: { status, endedAt: recordedAt, ...(failure !== undefined ? { failure } : {}) },
-      attempts: 0,
-      queuedAt: recordedAt,
-    })
+    await recordRunOutcome(state, { now })
   }
 
   /**

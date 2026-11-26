@@ -36,9 +36,7 @@ import { computeApprovalRequest } from '../lib/approval'
 import {
   addSucceededKey,
   addWaitingRun,
-  appendRunRecord,
   dequeueRun,
-  enqueueOutboxEntry,
   enqueueRun,
   loadActiveRun,
   loadKillSwitch,
@@ -55,10 +53,11 @@ import {
   setActiveRun,
   type QueueEntry,
 } from '../lib/stores'
-import { newOutboxId, newRunId } from './ids'
+import { newRunId } from './ids'
 import { createKeepAwake, type KeepAwake } from './keepAwake'
 import { engageKillSwitchFlow, releaseKillSwitchFlow } from './killSwitch'
 import { describeMissingPermission, makeQueueEntry, originToDomain, queuedRunState, resolveIdempotencyKey, runDueInstant } from './queue'
+import { recordRunOutcome } from './reporting'
 import { recoverRunsFlow } from './resume'
 import { isSiteAtCap, primarySiteOf, SITE_CAP_WINDOW_MS, SITE_RUNS_PER_HOUR } from './siteCap'
 import {
@@ -172,29 +171,19 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
   /* Bookkeeping: history + outbox (every terminal AND waiting state)  */
   /* ---------------------------------------------------------------- */
 
-  async function recordOutcome(state: RunState): Promise<void> {
-    const recordedAt = deps.now().toISOString()
-    await appendRunRecord({
-      runId: state.runId,
-      workflowId: state.workflowId,
-      occurrenceId: state.occurrence?.id,
-      state,
-      recordedAt,
+  /**
+   * Task 8.2: the shared outcome reporter fills the ingest contract's
+   * fields (workflow name, started/finished, scheduled due time, trigger
+   * kind, notice flag, full per-step log) identically for terminal AND
+   * waiting states. Waiting entries carry `finishedAt: null` +
+   * `noticeWanted: false`; the backend applies results last-write-wins per
+   * (device, runId), so the later terminal entry wins.
+   */
+  async function recordOutcome(state: RunState, doc?: WorkflowDocument): Promise<void> {
+    await recordRunOutcome(state, {
+      now: deps.now(),
+      ...(doc !== undefined ? { workflowName: doc.name } : {}),
     })
-    const entry = {
-      id: newOutboxId(state.runId, state.status, recordedAt),
-      runId: state.runId,
-      workflowId: state.workflowId,
-      occurrenceId: state.occurrence?.id,
-      summary: {
-        status: state.status,
-        ...(isTerminal(state.status) ? { endedAt: recordedAt } : {}),
-        ...(state.failure !== undefined ? { failure: state.failure } : {}),
-      },
-      attempts: 0,
-      queuedAt: recordedAt,
-    }
-    await enqueueOutboxEntry(entry)
   }
 
   async function recomputeBadge(): Promise<void> {
@@ -249,7 +238,7 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
       const key = resolveIdempotencyKey(doc, next.resolvedInputs)
       if (key.kind === 'resolved') await addSucceededKey(key.key)
     }
-    await recordOutcome(next)
+    await recordOutcome(next, doc)
     await clearSignInExpiry(deps.alarms, next.runId)
     resumedOnce.delete(next.runId)
     waveTouched.delete(next.runId)
@@ -271,7 +260,7 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
    */
   async function finalizeWaiting(next: RunState, doc: WorkflowDocument | undefined): Promise<void> {
     await addWaitingRun(next)
-    await recordOutcome(next)
+    await recordOutcome(next, doc)
     if (next.waiting?.reason === 'sign-in' && doc !== undefined) {
       await signIn.raiseOrJoin({
         site: primarySiteOf(doc),
@@ -347,7 +336,7 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
   /* ---------------------------------------------------------------- */
 
   /** A pre-start failure: terminal state recorded, entry dequeued, next entry tried. */
-  async function rejectEntry(entry: QueueEntry, status: RunState['status'], failure: RunState['failure']): Promise<void> {
+  async function rejectEntry(entry: QueueEntry, status: RunState['status'], failure: RunState['failure'], doc?: WorkflowDocument): Promise<void> {
     const state = queuedRunState(entry)
     const rejected: RunState = {
       ...state,
@@ -355,7 +344,7 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
       failure,
     }
     await dequeueRun(entry.runId)
-    await recordOutcome(rejected)
+    await recordOutcome(rejected, doc)
   }
 
   /** The pre-run permission gate (decision 8): check only, NEVER prompt. */
@@ -399,14 +388,14 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
       await rejectEntry(entry, 'failed-and-notified', {
         code: PRE_START_FAILURE.PERMISSION_MISSING,
         message: describeMissingPermission(missing),
-      })
+      }, doc)
       return false
     }
 
     // 2. Interpreter prechecks — unsupported types, read-only, idempotency.
     const key = resolveIdempotencyKey(doc, entry.resolvedInputs)
     if (key.kind === 'error') {
-      await rejectEntry(entry, 'failed-and-notified', { code: PRE_START_FAILURE.IDEMPOTENCY_KEY, message: key.message })
+      await rejectEntry(entry, 'failed-and-notified', { code: PRE_START_FAILURE.IDEMPOTENCY_KEY, message: key.message }, doc)
       return false
     }
     const idempotencyKey = key.kind === 'resolved' ? key.key : undefined
@@ -422,7 +411,7 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
         code: first?.code ?? 'STEP_FAILED',
         ...(first?.stepId !== undefined ? { stepId: first.stepId } : {}),
         message: `The run is refused before its first step: ${gate.refusals.map((refusal) => refusal.message).join(' ')}`,
-      })
+      }, doc)
       return false
     }
     if (gate.kind === 'skipped-duplicate') {
@@ -430,6 +419,7 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
         entry,
         'skipped-duplicate',
         undefined,
+        doc,
       )
       return false
     }

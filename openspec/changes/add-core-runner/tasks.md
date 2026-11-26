@@ -76,10 +76,10 @@
 
 ## 8. Run observability
 
-- [ ] 8.1 Record the per-step run log: status, timing, matched locator, checks passed or failed; no page content
-- [ ] 8.2 Report every terminal and waiting state to the backend with the occurrence's scheduled due time
-- [ ] 8.3 Queue results in the outbox while the backend is unreachable and deliver them on reconnect
-- [ ] 8.4 Send the default run notice (workflow, time, outcome; no content, no attachment) through the backend
+- [x] 8.1 Record the per-step run log: status, timing, matched locator, checks passed or failed; no page content
+- [x] 8.2 Report every terminal and waiting state to the backend with the occurrence's scheduled due time
+- [x] 8.3 Queue results in the outbox while the backend is unreachable and deliver them on reconnect
+- [x] 8.4 Send the default run notice (workflow, time, outcome; no content, no attachment) through the backend
 
 ## 9. Backend and web app
 

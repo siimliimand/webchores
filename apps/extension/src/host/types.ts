@@ -19,6 +19,14 @@ import type { PowerDep } from './keepAwake'
 export interface AlarmsDep {
   create(name: string, info: { when: number }): unknown
   clear(name: string): Promise<boolean> | boolean
+  /**
+   * Look up a PENDING alarm by name (task 8.3's arm-if-absent debounce —
+   * re-creating a pending alarm would reset its fire time and a burst of
+   * enqueues could postpone a flush forever). Optional so existing fakes
+   * keep compiling; absent → callers just create (worst case: a replaced
+   * alarm fires one debounce interval later).
+   */
+  get?(name: string): Promise<{ name: string } | undefined>
 }
 
 /** The `chrome.permissions` slice the pre-run gate uses (decision 8). */

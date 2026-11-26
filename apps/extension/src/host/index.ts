@@ -45,3 +45,15 @@ export {
 export { EARLY_CHECK_HOUR_LOCAL, earlyCheckInstantFor, localDateKeyInTz, wallClockInTzToInstant } from './localTime'
 export { createKeepAwake, type PowerDep, type KeepAwake } from './keepAwake'
 export { isSiteAtCap, primarySiteOf, SITE_RUNS_PER_HOUR, SITE_CAP_WINDOW_MS } from './siteCap'
+export { buildRunResultEntry, recordRunOutcome, runStartedAt, type RecordOutcomeOptions } from './reporting'
+export {
+  createDelivery,
+  OUTBOX_FLUSH_ALARM,
+  OUTBOX_FLUSH_DEBOUNCE_ALARM,
+  OUTBOX_FLUSH_INTERVAL_MS,
+  OUTBOX_FLUSH_DEBOUNCE_MS,
+  OUTBOX_FLUSH_BATCH_SIZE,
+  type Delivery,
+  type DeliveryDeps,
+  type FlushOutcome,
+} from './delivery'

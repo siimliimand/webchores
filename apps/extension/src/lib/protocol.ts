@@ -40,6 +40,12 @@ export type PanelToBackground =
   | { type: 'run-on-demand'; workflowId: string }
   /** Returns everything the side panel renders (see `StatusSnapshot`). */
   | { type: 'get-status' }
+  /** Exchange the web app's one-time pairing code for a device token (task 8.3). */
+  | { type: 'pair-device'; code: string }
+  /** Flush the result outbox immediately (the paired section's "Sync now"). */
+  | { type: 'sync-now' }
+  /** The device's pairing/delivery state for the Account section (task 8.3). */
+  | { type: 'get-delivery-status' }
 
 /* ------------------------------------------------------------------ */
 /* Background → Panel replies (typed per request)                      */
@@ -79,6 +85,29 @@ export interface RunAcceptedReply {
   ok: boolean
   runId?: string
   error?: string
+}
+
+/**
+ * The device's pairing + delivery state, for the panel's Account section
+ * (task 8.3). `paired` mirrors the stored credentials (a device token is
+ * stored and was not revoked); the sync fields carry the flush loop's last
+ * attempt honestly.
+ */
+export interface DeliveryStatus {
+  paired: boolean
+  /** The backend-assigned device id, when paired. */
+  deviceId?: string
+  /** Last successful ingest (ISO); null when nothing was ever delivered. */
+  lastSyncAt: string | null
+  /** The last flush failure's honest text; null when the last attempt was fine. */
+  lastSyncError: string | null
+  /** Outbox entries currently waiting for delivery. */
+  pendingCount: number
+}
+
+export interface DeliveryStatusReply {
+  type: 'delivery-status'
+  status: DeliveryStatus
 }
 
 /** One workflow with its versions, approval state and schedule flags. */
@@ -168,6 +197,9 @@ export interface BackgroundToPanelMap {
   'release-kill-switch': OperationResult
   'run-on-demand': RunAcceptedReply
   'get-status': StatusReply
+  'pair-device': OperationResult
+  'sync-now': OperationResult
+  'get-delivery-status': DeliveryStatusReply
 }
 
 export type BackgroundToPanel = BackgroundToPanelMap[keyof BackgroundToPanelMap] | NotImplementedReply
@@ -298,6 +330,9 @@ const PANEL_MESSAGE_TYPES = [
   'release-kill-switch',
   'run-on-demand',
   'get-status',
+  'pair-device',
+  'sync-now',
+  'get-delivery-status',
 ] as const
 
 const BACKGROUND_TO_CONTENT_TYPES = [
@@ -334,6 +369,7 @@ const BACKGROUND_TO_PANEL_TYPES = [
   'operation-result',
   'run-accepted',
   'status',
+  'delivery-status',
   'not-implemented',
 ] as const
 

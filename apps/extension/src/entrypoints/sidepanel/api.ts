@@ -15,6 +15,8 @@ import { isBackgroundToPanel } from '../../lib/protocol'
 import type {
   ApprovalResultReply,
   BackgroundToPanel,
+  DeliveryStatus,
+  DeliveryStatusReply,
   ImportResultReply,
   OperationResult,
   PanelToBackground,
@@ -116,6 +118,36 @@ export async function bringWindowForward(site?: string): Promise<OperationResult
   const reply = await send({ type: 'bring-window-forward', site })
   const result = replyOf<OperationResult>(reply, 'operation-result')
   return result !== null && result.request === 'bring-window-forward' ? result : null
+}
+
+/* ------------------------------------------------------------------ */
+/* Account / pairing (task 8.3)                                         */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Pair the device with the web app's one-time code. The shared
+ * `operation-result` envelope answers (the `request` field names this
+ * message); a reply for a DIFFERENT request reads as "no answer" so a
+ * stale reply can never pass as success — same rule as bringWindowForward.
+ */
+export async function pairDevice(code: string): Promise<OperationResult | null> {
+  const reply = await send({ type: 'pair-device', code })
+  const result = replyOf<OperationResult>(reply, 'operation-result')
+  return result !== null && result.request === 'pair-device' ? result : null
+}
+
+/** Flush the outbox immediately ("Sync now"). */
+export async function syncNow(): Promise<OperationResult | null> {
+  const reply = await send({ type: 'sync-now' })
+  const result = replyOf<OperationResult>(reply, 'operation-result')
+  return result !== null && result.request === 'sync-now' ? result : null
+}
+
+/** The device's pairing/delivery state for the Account section. */
+export async function getDeliveryStatus(): Promise<DeliveryStatus | null> {
+  const reply = await send({ type: 'get-delivery-status' })
+  const status = replyOf<DeliveryStatusReply>(reply, 'delivery-status')
+  return status === null ? null : status.status
 }
 
 /* ------------------------------------------------------------------ */

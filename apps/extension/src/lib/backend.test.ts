@@ -1,0 +1,297 @@
+/**
+ * Unit tests for the typed backend client (task 8.3) over a FAKE fetch:
+ * the success paths, every honest failure (401/429/5xx/network/malformed),
+ * and the stored→wire mapping — the exact field names the backend wave
+ * must match. Pure Node, no stores runtime.
+ */
+
+import { beforeEach, describe, expect, test } from 'vitest'
+import { BackendError, backendErrorText, createBackendClient, toIngestEntry, toRunResultWireEntry, type FetchLike, type IngestEntry } from './backend'
+import { DEFAULT_BACKEND_URL } from './config'
+import type { OutboxEntry, RunResultOutboxEntry } from './stores'
+
+/* ------------------------------------------------------------------ */
+/* Fake fetch                                                           */
+/* ------------------------------------------------------------------ */
+
+class FakeFetch {
+  readonly calls: Array<{ url: string; init?: RequestInit }> = []
+
+  constructor(private readonly handler: (call: { url: string; init?: RequestInit }) => Response | Promise<Response>) {}
+
+  readonly fetch: FetchLike = async (url, init) => {
+    const call = { url, init }
+    this.calls.push(call)
+    return this.handler(call)
+  }
+
+  get last(): { url: string; init?: RequestInit } | undefined {
+    return this.calls[this.calls.length - 1]
+  }
+}
+
+function jsonResponse(status: number, body: unknown): Response {
+  return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
+}
+
+/* ------------------------------------------------------------------ */
+/* Fixtures                                                             */
+/* ------------------------------------------------------------------ */
+
+function makeWireEntry(id: string): IngestEntry {
+  return {
+    id,
+    runId: 'run-1',
+    workflowClientId: 'wf_monthly',
+    workflowName: 'Download monthly statement',
+    status: 'succeeded',
+    startedAt: '2026-11-25T08:00:01.000Z',
+    finishedAt: '2026-11-25T08:00:05.000Z',
+    scheduledDueTime: '2026-11-25T08:00:00.000Z',
+    triggerKind: 'schedule',
+    noticeWanted: true,
+    log: [{ stepId: 's1', status: 'passed', startedAt: '2026-11-25T08:00:01.000Z', endedAt: '2026-11-25T08:00:02.000Z' }],
+  }
+}
+
+function makeStoredRunResult(overrides: Partial<RunResultOutboxEntry> = {}): RunResultOutboxEntry {
+  return {
+    id: 'entry-1',
+    runId: 'run-1',
+    workflowId: 'wf_monthly',
+    occurrenceId: 'wf_monthly@2026-11-25T08:00:00.000Z',
+    summary: { status: 'succeeded', endedAt: '2026-11-25T08:00:05.000Z' },
+    attempts: 0,
+    queuedAt: '2026-11-25T08:00:05.000Z',
+    workflowName: 'Download monthly statement',
+    startedAt: '2026-11-25T08:00:01.000Z',
+    finishedAt: '2026-11-25T08:00:05.000Z',
+    scheduledDueTime: '2026-11-25T08:00:00.000Z',
+    triggerKind: 'scheduled',
+    noticeWanted: true,
+    log: [{ stepId: 's1', status: 'passed', startedAt: '2026-11-25T08:00:01.000Z', endedAt: '2026-11-25T08:00:02.000Z' }],
+    ...overrides,
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Client: ingest                                                       */
+/* ------------------------------------------------------------------ */
+
+describe('ingest', () => {
+  let fake: FakeFetch
+
+  beforeEach(() => {
+    fake = new FakeFetch(() => jsonResponse(200, { accepted: 2 }))
+  })
+
+  test('posts the batch to /api/v1/ingest with the bearer token and returns the accepted count', async () => {
+    const client = createBackendClient({ backendUrl: 'https://backend.test', token: async () => 'tok-1', fetch: fake.fetch })
+    const entries = [makeWireEntry('a'), { id: 'b', kind: 'sign-in-email' as const, payload: { sites: ['portal.example'], reason: 'run' as const, raisedAt: '2026-11-25T08:00:00.000Z' } }]
+
+    const result = await client.ingest(entries)
+
+    expect(result).toEqual({ accepted: 2 })
+    expect(fake.last?.url).toBe('https://backend.test/api/v1/ingest')
+    expect(fake.last?.init?.method).toBe('POST')
+    const headers = fake.last?.init?.headers as Record<string, string>
+    expect(headers.authorization).toBe('Bearer tok-1')
+    expect(headers['content-type']).toBe('application/json')
+    expect(JSON.parse(String(fake.last?.init?.body))).toEqual({ entries })
+  })
+
+  test('never calls the backend without a token', async () => {
+    const client = createBackendClient({ backendUrl: 'https://backend.test', token: async () => null, fetch: fake.fetch })
+    await expect(client.ingest([makeWireEntry('a')])).rejects.toThrow(/pair/i)
+    expect(fake.calls).toHaveLength(0)
+  })
+
+  test('401 means a revoked token (unauthorized)', async () => {
+    fake = new FakeFetch(() => jsonResponse(401, { error: 'token revoked' }))
+    const client = createBackendClient({ backendUrl: 'https://backend.test', token: async () => 'tok-1', fetch: fake.fetch })
+    const error = await client.ingest([makeWireEntry('a')]).catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(BackendError)
+    expect((error as BackendError).kind).toBe('unauthorized')
+    expect((error as BackendError).status).toBe(401)
+    expect(backendErrorText(error)).toContain('revoked')
+  })
+
+  test('5xx and network errors are retryable failures', async () => {
+    const server = createBackendClient({
+      backendUrl: 'https://backend.test',
+      token: async () => 'tok-1',
+      fetch: new FakeFetch(() => jsonResponse(503, {})).fetch,
+    })
+    const serverError = await server.ingest([]).catch((e: unknown) => e)
+    expect((serverError as BackendError).kind).toBe('server')
+
+    const offline = createBackendClient({
+      backendUrl: 'https://backend.test',
+      token: async () => 'tok-1',
+      fetch: new FakeFetch(() => {
+        throw new TypeError('fetch failed')
+      }).fetch,
+    })
+    const networkError = await offline.ingest([]).catch((e: unknown) => e)
+    expect((networkError as BackendError).kind).toBe('network')
+    expect((networkError as BackendError).status).toBeNull()
+  })
+
+  test('429 and other 4xx map to rate-limited / bad-request', async () => {
+    const limited = createBackendClient({
+      backendUrl: 'https://backend.test',
+      token: async () => 'tok-1',
+      fetch: new FakeFetch(() => jsonResponse(429, { error: 'slow down' })).fetch,
+    })
+    expect(((await limited.ingest([]).catch((e: unknown) => e)) as BackendError).kind).toBe('rate-limited')
+
+    const bad = createBackendClient({
+      backendUrl: 'https://backend.test',
+      token: async () => 'tok-1',
+      fetch: new FakeFetch(() => jsonResponse(422, {})).fetch,
+    })
+    expect(((await bad.ingest([]).catch((e: unknown) => e)) as BackendError).kind).toBe('bad-request')
+  })
+
+  test('defaults to DEFAULT_BACKEND_URL when no override is set', async () => {
+    const client = createBackendClient({ token: async () => 'tok-1', fetch: fake.fetch })
+    await client.ingest([])
+    expect(fake.last?.url).toBe(`${DEFAULT_BACKEND_URL}/api/v1/ingest`)
+  })
+})
+
+/* ------------------------------------------------------------------ */
+/* Client: pair                                                         */
+/* ------------------------------------------------------------------ */
+
+describe('pair', () => {
+  test('exchanges the code for the device token WITHOUT an auth header', async () => {
+    const fake = new FakeFetch(() => jsonResponse(200, { deviceToken: 'tok-9', deviceId: 'dev-42' }))
+    const client = createBackendClient({ backendUrl: 'https://backend.test', fetch: fake.fetch })
+
+    const result = await client.pair('ABCD-1234')
+
+    expect(result).toEqual({ deviceToken: 'tok-9', deviceId: 'dev-42' })
+    expect(fake.last?.url).toBe('https://backend.test/api/v1/devices/pair')
+    expect(fake.last?.init?.method).toBe('POST')
+    const headers = fake.last?.init?.headers as Record<string, string>
+    expect(headers.authorization).toBeUndefined()
+    expect(JSON.parse(String(fake.last?.init?.body))).toEqual({ code: 'ABCD-1234' })
+  })
+
+  test('401 invalid/expired/used and 429 rate-limited map honestly', async () => {
+    const invalid = createBackendClient({
+      backendUrl: 'https://backend.test',
+      fetch: new FakeFetch(() => jsonResponse(401, {})).fetch,
+    })
+    const invalidError = await invalid.pair('XXXX-XXXX').catch((e: unknown) => e)
+    expect((invalidError as BackendError).kind).toBe('unauthorized')
+    expect(backendErrorText(invalidError)).toContain('invalid, expired, or already used')
+
+    const limited = createBackendClient({
+      backendUrl: 'https://backend.test',
+      fetch: new FakeFetch(() => jsonResponse(429, {})).fetch,
+    })
+    const limitedError = await limited.pair('XXXX-XXXX').catch((e: unknown) => e)
+    expect((limitedError as BackendError).kind).toBe('rate-limited')
+    expect(backendErrorText(limitedError)).toContain('rate-limiting')
+  })
+
+  test('a reply without tokens is a server error, not a success', async () => {
+    const fake = new FakeFetch(() => jsonResponse(200, { nope: true }))
+    const client = createBackendClient({ backendUrl: 'https://backend.test', fetch: fake.fetch })
+    const error = await client.pair('ABCD-1234').catch((e: unknown) => e)
+    expect((error as BackendError).kind).toBe('server')
+  })
+})
+
+/* ------------------------------------------------------------------ */
+/* Stored → wire mapping                                                */
+/* ------------------------------------------------------------------ */
+
+describe('toIngestEntry (the contract the backend wave must match)', () => {
+  test('run-result entries serialize the pinned field names', () => {
+    const wire = toIngestEntry(makeStoredRunResult())
+    expect(wire).not.toBeNull()
+    expect(wire).toEqual({
+      id: 'entry-1',
+      runId: 'run-1',
+      workflowClientId: 'wf_monthly',
+      workflowName: 'Download monthly statement',
+      status: 'succeeded',
+      startedAt: '2026-11-25T08:00:01.000Z',
+      finishedAt: '2026-11-25T08:00:05.000Z',
+      scheduledDueTime: '2026-11-25T08:00:00.000Z',
+      triggerKind: 'schedule',
+      noticeWanted: true,
+      log: [{ stepId: 's1', status: 'passed', startedAt: '2026-11-25T08:00:01.000Z', endedAt: '2026-11-25T08:00:02.000Z' }],
+    })
+  })
+
+  test('waiting entries keep finishedAt null and device on-demand maps to triggerKind on-demand', () => {
+    const waiting = toRunResultWireEntry(
+      makeStoredRunResult({
+        id: 'entry-wait',
+        summary: { status: 'sign-in-requested' },
+        finishedAt: null,
+        noticeWanted: false,
+        triggerKind: 'scheduled',
+        log: [],
+      }),
+    )
+    expect(waiting).not.toBeNull()
+    expect(waiting?.finishedAt).toBeNull()
+    expect(waiting?.noticeWanted).toBe(false)
+    expect(waiting?.status).toBe('sign-in-requested')
+
+    const onDemand = toRunResultWireEntry(makeStoredRunResult({ triggerKind: 'on-demand', scheduledDueTime: null }))
+    expect(onDemand?.triggerKind).toBe('on-demand')
+    expect(onDemand?.scheduledDueTime).toBeNull()
+  })
+
+  test('sign-in-email entries ride the union untouched', () => {
+    const stored: OutboxEntry = {
+      kind: 'sign-in-email',
+      id: 'sign-in-email:run:2026-11-25T08:00:00.000Z',
+      attempts: 2,
+      queuedAt: '2026-11-25T08:00:00.000Z',
+      payload: { sites: ['portal.example'], reason: 'run', raisedAt: '2026-11-25T08:00:00.000Z' },
+    }
+    expect(toIngestEntry(stored)).toEqual({
+      id: 'sign-in-email:run:2026-11-25T08:00:00.000Z',
+      kind: 'sign-in-email',
+      payload: { sites: ['portal.example'], reason: 'run', raisedAt: '2026-11-25T08:00:00.000Z' },
+    })
+  })
+
+  test('internal statuses (never recorded) are undeliverable, and pre-8.2 JSON gets honest defaults', () => {
+    expect(toRunResultWireEntry(makeStoredRunResult({ summary: { status: 'running' } }))).toBeNull()
+    expect(toRunResultWireEntry(makeStoredRunResult({ summary: { status: 'queued' } }))).toBeNull()
+
+    // A legacy entry as an older build would have written it (JSON round-trip).
+    const legacy = JSON.parse(
+      JSON.stringify({
+        id: 'legacy-1',
+        runId: 'run-1',
+        workflowId: 'wf_monthly',
+        summary: { status: 'succeeded', endedAt: '2026-11-25T08:00:05.000Z' },
+        attempts: 0,
+        queuedAt: '2026-11-25T08:00:05.000Z',
+      }),
+    ) as RunResultOutboxEntry
+    const wire = toRunResultWireEntry(legacy)
+    expect(wire).toEqual({
+      id: 'legacy-1',
+      runId: 'run-1',
+      workflowClientId: 'wf_monthly',
+      workflowName: 'wf_monthly', // the client id is the honest fallback name
+      status: 'succeeded',
+      startedAt: '2026-11-25T08:00:05.000Z', // falls back to the queue moment
+      finishedAt: '2026-11-25T08:00:05.000Z', // from the terminal summary
+      scheduledDueTime: null,
+      triggerKind: 'on-demand', // unknowable from a legacy entry
+      noticeWanted: true, // terminal default (task 8.4)
+      log: [],
+    })
+  })
+})

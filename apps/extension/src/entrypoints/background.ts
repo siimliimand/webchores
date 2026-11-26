@@ -45,9 +45,19 @@ import { loadDevFlags, loadWorkflowRecord, importWorkflow, recordApproval, recor
 import { getStorageDriver } from '../lib/storage'
 import { computeApprovalRequest } from '../lib/approval'
 import { containsWithRecordedApprovals } from '../lib/e2eGrant'
-import { isExternalToBackground, isPanelToBackground, type BackgroundToExternal, type BackgroundToPanel, type OperationResult, type PanelToBackground } from '../lib/protocol'
+import { isExternalToBackground, isPanelToBackground, type BackgroundToExternal, type BackgroundToPanel, type DeliveryStatusReply, type OperationResult, type PanelToBackground } from '../lib/protocol'
 import type { Scheduler } from '../host/scheduler'
 import { validateWorkflow } from '@bwa/workflow-schema'
+import { createDelivery, OUTBOX_FLUSH_ALARM, OUTBOX_FLUSH_DEBOUNCE_ALARM, type Delivery } from '../host/delivery'
+import { createBackendClient, backendErrorText } from '../lib/backend'
+import { DEFAULT_BACKEND_URL } from '../lib/config'
+import {
+  isPairedSettings,
+  loadResultOutbox,
+  loadSettings,
+  setOutboxEnqueuedListener,
+  updateSettings,
+} from '../lib/stores'
 
 declare const OFFSCREEN_HOST: boolean
 declare const E2E_AUTO_GRANT: boolean
@@ -59,6 +69,11 @@ declare const E2E_AUTO_GRANT: boolean
 const alarms: AlarmsDep = {
   create: (name, info) => browser.alarms.create(name, { when: info.when }),
   clear: (name) => browser.alarms.clear(name),
+  // The delivery loop's arm-if-absent debounce reads pending alarms (task 8.3).
+  get: async (name) => {
+    const found = await browser.alarms.get(name)
+    return found ? { name: found.name } : undefined
+  },
 }
 
 /** chrome.power at the `system` level: prevents sleep on user inactivity, never wakes a sleeping computer (task 5.3). */
@@ -119,6 +134,15 @@ const tabsMessaging: TabsMessagingDep = {
   remove: (tabId) => browser.tabs.remove(tabId),
   sendMessage: (tabId, message, options) => browser.tabs.sendMessage(tabId, message, options),
 }
+
+/**
+ * The delivery flush loop (task 8.3): module-level like the other chrome
+ * deps — every worker revival re-runs this module, which is exactly the
+ * catch-up arming the loop needs. The outbox enqueue hook arms its 30 s
+ * debounce; it is fire-and-forget and NEVER touches the run flow.
+ */
+const delivery: Delivery = createDelivery({ now: () => new Date(), alarms })
+setOutboxEnqueuedListener(() => delivery.onEnqueued())
 
 /**
  * Late registration for the first-navigate gap (see chromeAdapter.ts): the
@@ -183,7 +207,63 @@ async function approveVersion(raw: Extract<PanelToBackground, { type: 'approve-v
   return { type: 'approval-result', workflowId: raw.workflowId, version: raw.version, outcome: 'approved', ok: true }
 }
 
-async function routePanelMessage(host: Host, scheduler: Scheduler, raw: PanelToBackground): Promise<BackgroundToPanel> {
+/**
+ * Pairing (task 8.3): exchange the web app's one-time code for a device
+ * token, store it (+ the backend's device id), then flush everything the
+ * outbox accumulated while unpaired (the pair-then-flush path). Honest
+ * errors for 401 (invalid/expired/used code) and 429 (rate limited) ride
+ * the shared operation-result envelope.
+ */
+async function pairDevice(raw: Extract<PanelToBackground, { type: 'pair-device' }>, delivery: Delivery): Promise<OperationResult> {
+  const code = raw.code.trim().toUpperCase()
+  if (code === '') {
+    return { type: 'operation-result', request: raw.type, ok: false, error: 'Enter the pairing code shown in the web app (format XXXX-XXXX).' }
+  }
+  const settings = await loadSettings()
+  const client = createBackendClient({ backendUrl: settings.backendUrl ?? DEFAULT_BACKEND_URL })
+  try {
+    const { deviceToken, deviceId } = await client.pair(code)
+    await updateSettings({ deviceToken, deviceId, paired: true, lastSyncError: undefined })
+    // The flush result is visible through `get-delivery-status` (its
+    // failure writes `lastSyncError`); the pairing itself succeeded.
+    await delivery.flushNow()
+    return { type: 'operation-result', request: raw.type, ok: true }
+  } catch (error) {
+    return { type: 'operation-result', request: raw.type, ok: false, error: backendErrorText(error) }
+  }
+}
+
+/** The panel's "Sync now": one flush attempt, honestly reported. */
+async function syncNow(delivery: Delivery): Promise<OperationResult> {
+  const outcome = await delivery.flushNow()
+  switch (outcome.outcome) {
+    case 'unpaired':
+      return { type: 'operation-result', request: 'sync-now', ok: false, error: 'This device is not paired — enter a pairing code first.' }
+    case 'unauthorized':
+      return { type: 'operation-result', request: 'sync-now', ok: false, error: 'Device access was revoked — pair this device again.' }
+    case 'failed':
+      return { type: 'operation-result', request: 'sync-now', ok: false, error: outcome.message }
+    default:
+      return { type: 'operation-result', request: 'sync-now', ok: true }
+  }
+}
+
+/** The Account section's data: pairing state + the flush loop's last attempt. */
+async function getDeliveryStatus(): Promise<DeliveryStatusReply> {
+  const [settings, outbox] = await Promise.all([loadSettings(), loadResultOutbox()])
+  return {
+    type: 'delivery-status',
+    status: {
+      paired: isPairedSettings(settings),
+      ...(settings.deviceId !== undefined ? { deviceId: settings.deviceId } : {}),
+      lastSyncAt: settings.lastSyncAt ?? null,
+      lastSyncError: settings.lastSyncError ?? null,
+      pendingCount: outbox.length,
+    },
+  }
+}
+
+async function routePanelMessage(host: Host, scheduler: Scheduler, delivery: Delivery, raw: PanelToBackground): Promise<BackgroundToPanel> {
   switch (raw.type) {
     case 'ping':
       return { type: 'pong', at: new Date().toISOString() }
@@ -253,16 +333,22 @@ async function routePanelMessage(host: Host, scheduler: Scheduler, raw: PanelToB
       await scheduler.unscheduleWorkflow(raw.workflowId, raw.version)
       return { type: 'operation-result', request: raw.type, ok: true }
     }
+    case 'pair-device':
+      return pairDevice(raw, delivery)
+    case 'sync-now':
+      return syncNow(delivery)
+    case 'get-delivery-status':
+      return getDeliveryStatus()
   }
   // The switch covers every PanelToBackground member (raw is `never` here);
   // the tail keeps the promise from resolving undefined.
   throw new Error('unreachable: unhandled panel request')
 }
 
-function handleRuntimeMessage(host: Host, scheduler: Scheduler) {
+function handleRuntimeMessage(host: Host, scheduler: Scheduler, delivery: Delivery) {
   return (raw: unknown, _sender: unknown, sendResponse: (reply: BackgroundToPanel) => void): boolean => {
     if (!isPanelToBackground(raw)) return false // foreign traffic: ignore, no reply
-    void routePanelMessage(host, scheduler, raw).then(sendResponse, (error: unknown) => {
+    void routePanelMessage(host, scheduler, delivery, raw).then(sendResponse, (error: unknown) => {
       const failure: OperationResult = { type: 'operation-result', request: raw.type, ok: false, error: error instanceof Error ? error.message : String(error) }
       sendResponse(failure)
     })
@@ -466,6 +552,7 @@ export default defineBackground(() => {
     void scheduler.rebuildSchedules().catch(logHookFailure('rebuildSchedules'))
     void host.recoverRuns().catch(logHookFailure('recoverRuns'))
     void ensureStartupInpageRegistration().catch(logHookFailure('inpageRegistration'))
+    void delivery.onWorkerStart().catch(logHookFailure('delivery'))
   })
 
   browser.runtime.onInstalled.addListener((details) => {
@@ -473,6 +560,7 @@ export default defineBackground(() => {
     void scheduler.rebuildSchedules().catch(logHookFailure('rebuildSchedules'))
     void host.recoverRuns().catch(logHookFailure('recoverRuns'))
     void ensureStartupInpageRegistration().catch(logHookFailure('inpageRegistration'))
+    void delivery.onWorkerStart().catch(logHookFailure('delivery'))
   })
 
   // Top level: the service worker itself restarted (SW death is invisible to
@@ -480,10 +568,11 @@ export default defineBackground(() => {
   void scheduler.rebuildSchedules().catch(logHookFailure('rebuildSchedules'))
   void host.recoverRuns().catch(logHookFailure('recoverRuns'))
   void ensureStartupInpageRegistration().catch(logHookFailure('inpageRegistration'))
+  void delivery.onWorkerStart().catch(logHookFailure('delivery'))
 
   // Side panel traffic (task 4.1 protocol). Content-script traffic (the
   // adapter's frame registry) has its own listener inside the adapter.
-  browser.runtime.onMessage.addListener(handleRuntimeMessage(host, scheduler))
+  browser.runtime.onMessage.addListener(handleRuntimeMessage(host, scheduler, delivery))
 
   // Alarms (decision 6 + tasks 5.1, 6.4, 6.5): a fired step deadline
   // advances the ACTIVE run; a fired `workflow:<id>` alarm catches up that
@@ -512,6 +601,12 @@ export default defineBackground(() => {
         .sendGroupedEarlyCheckEmail()
         .then(() => host.recomputeBadge())
         .catch(logHookFailure('onAlarm(grouped-email)'))
+      return
+    }
+    // Delivery (task 8.3): the 15-minute cadence and the 30-second enqueue
+    // debounce both flush the outbox and re-arm the cadence afterwards.
+    if (alarm.name === OUTBOX_FLUSH_ALARM || alarm.name === OUTBOX_FLUSH_DEBOUNCE_ALARM) {
+      void delivery.handleFlushAlarm(alarm.name).catch(logHookFailure('onAlarm(outbox-flush)'))
       return
     }
     if (parseStepAlarmName(alarm.name) === null) return

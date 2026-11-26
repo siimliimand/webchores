@@ -494,6 +494,57 @@ ol {
   color: var(--ok);
 }
 
+/* Account / pairing (task 8.3) --------------------------------------- */
+
+.account-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.account-meta {
+  font-size: 11.5px;
+  margin: 0;
+}
+
+.account-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.account-code {
+  font: inherit;
+  width: 12ch;
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--fg);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  font-variant-numeric: tabular-nums;
+}
+
+.account-code:focus {
+  border-color: var(--accent);
+  outline: none;
+}
+
+.account-code:disabled {
+  opacity: 0.5;
+}
+
+.account-feedback {
+  font-size: 11.5px;
+  margin: 0;
+}
+
+.account-feedback--error {
+  color: var(--danger);
+}
+
 /* Import ------------------------------------------------------------ */
 
 .import p {

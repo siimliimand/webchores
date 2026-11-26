@@ -12,10 +12,11 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { WorkflowDocument } from '@bwa/workflow-schema'
 import { loadWorkflowRecord, type DevFlags } from '../../lib/stores'
-import type { OperationResult, StatusSnapshot } from '../../lib/protocol'
+import type { DeliveryStatus, OperationResult, StatusSnapshot } from '../../lib/protocol'
 import * as api from './api'
 import { isImportEnabled, toWorkflowRows } from './view-model'
 import { ApprovalScreen } from './components/ApprovalScreen'
+import { AccountSection } from './components/AccountSection'
 import { BadgeStrip } from './components/BadgeStrip'
 import { ImportControl } from './components/ImportControl'
 import { KillSwitchBanner } from './components/KillSwitchBanner'
@@ -36,15 +37,17 @@ export function App() {
   const [snapshot, setSnapshot] = useState<StatusSnapshot | null>(null)
   const [connected, setConnected] = useState(false)
   const [devFlags, setDevFlags] = useState<DevFlags | null>(null)
+  const [deliveryStatus, setDeliveryStatus] = useState<DeliveryStatus | null>(null)
   const [screen, setScreen] = useState<Screen>({ kind: 'status' })
   const [notice, setNotice] = useState<Notice | null>(null)
   // One shared clock for every relative label of a render pass.
   const [now, setNow] = useState(() => new Date())
 
   const refresh = useCallback(async (): Promise<void> => {
-    const [next, flags] = await Promise.all([api.getStatus(), api.readDevFlags()])
+    const [next, flags, delivery] = await Promise.all([api.getStatus(), api.readDevFlags(), api.getDeliveryStatus()])
     setSnapshot(next)
     setDevFlags(flags)
+    setDeliveryStatus(delivery)
     setNow(new Date())
   }, [])
 
@@ -54,11 +57,12 @@ export function App() {
   useEffect(() => {
     let cancelled = false
     const tick = async (): Promise<void> => {
-      const [alive, next, flags] = await Promise.all([api.ping(), api.getStatus(), api.readDevFlags()])
+      const [alive, next, flags, delivery] = await Promise.all([api.ping(), api.getStatus(), api.readDevFlags(), api.getDeliveryStatus()])
       if (cancelled) return
       setConnected(alive)
       setSnapshot(next)
       setDevFlags(flags)
+      setDeliveryStatus(delivery)
       setNow(new Date())
     }
     void tick()
@@ -201,6 +205,15 @@ export function App() {
           <StatusSections snapshot={snapshot} now={now} onEngageHold={() => void handleEngageHold()} />
         </>
       )}
+
+      {/* Account / pairing (task 8.3): reads its own polled delivery status,
+          independent of the workflow snapshot. */}
+      <AccountSection
+        status={deliveryStatus}
+        now={now}
+        onPair={(code) => api.pairDevice(code)}
+        onSync={() => api.syncNow()}
+      />
 
       {/* Import control gates itself on the dev flag (read straight from
           storage), independent of get-status — the flag read works even while
