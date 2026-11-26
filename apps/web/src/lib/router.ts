@@ -1,0 +1,107 @@
+/**
+ * The app's hand-rolled router (no react-router — the app is small and the
+ * routing surface is pinned by this task). Pure module: `parseRoute` turns
+ * `location.pathname` + `location.search` into a discriminated route object,
+ * so every branch is pin-able in plain-Node vitest (same pattern as
+ * lib/bringForward.ts).
+ *
+ * Routes are real paths (no hash routing) because the deploy wave serves the
+ * dist with an SPA fallback and the sign-in emails link to real paths.
+ */
+
+export type Route =
+  /** `/` — workflow list + devices summary. */
+  | { kind: 'dashboard' }
+  | { kind: 'signin' }
+  | { kind: 'signup' }
+  /** `/verify-email` — landing for the verification link's token. */
+  | { kind: 'verify-email'; token: string | null }
+  /** `/reset-password` — request form; with a token, the set-new-password form. */
+  | { kind: 'reset-password'; token: string | null }
+  /** `/totp` — two-factor enrolment / disable. */
+  | { kind: 'totp' }
+  /** `/pairing` — issue a pairing code for the extension. */
+  | { kind: 'pairing' }
+  /** `/devices` — paired devices + remove. */
+  | { kind: 'devices' }
+  /** `/workflows/:id` — run history of one workflow. */
+  | { kind: 'workflow-runs'; workflowId: string }
+  /** `/runs/:id` — one run with its step log. */
+  | { kind: 'run-detail'; runId: string }
+  /** `/bring-forward` — the email landing page; public, unchanged. */
+  | { kind: 'bring-forward' }
+  | { kind: 'not-found' }
+
+/** Route kinds that require a signed-in session (the session gate in App). */
+const PROTECTED_KINDS: ReadonlySet<Route['kind']> = new Set([
+  'dashboard',
+  'totp',
+  'pairing',
+  'devices',
+  'workflow-runs',
+  'run-detail',
+])
+
+export function isProtectedRoute(route: Route): boolean {
+  return PROTECTED_KINDS.has(route.kind)
+}
+
+/** Blank query values count as absent (same rule as bringForward.ts). */
+function readQuery(search: string, name: string): string | null {
+  const value = new URLSearchParams(search).get(name)?.trim() ?? ''
+  return value === '' ? null : value
+}
+
+/** Drops ONE trailing slash ('/devices/' → '/devices'; '/' stays '/'). */
+function normalizePathname(pathname: string): string {
+  if (pathname.length > 1 && pathname.endsWith('/')) return pathname.slice(0, -1)
+  return pathname
+}
+
+/**
+ * Parses the browser's location into a route. Unknown paths are an honest
+ * `not-found`; empty segment ids (`/workflows/`) are not-found too.
+ */
+export function parseRoute(pathname: string, search: string): Route {
+  const path = normalizePathname(pathname)
+  switch (path) {
+    case '/':
+      return { kind: 'dashboard' }
+    case '/signin':
+      return { kind: 'signin' }
+    case '/signup':
+      return { kind: 'signup' }
+    case '/verify-email':
+      return { kind: 'verify-email', token: readQuery(search, 'token') }
+    case '/reset-password':
+      return { kind: 'reset-password', token: readQuery(search, 'token') }
+    case '/totp':
+      return { kind: 'totp' }
+    case '/pairing':
+      return { kind: 'pairing' }
+    case '/devices':
+      return { kind: 'devices' }
+    case '/bring-forward':
+      return { kind: 'bring-forward' }
+  }
+  const workflowMatch = /^\/workflows\/([^/]+)$/.exec(path)
+  if (workflowMatch !== null) return { kind: 'workflow-runs', workflowId: decodeURIComponent(workflowMatch[1]!) }
+  const runMatch = /^\/runs\/([^/]+)$/.exec(path)
+  if (runMatch !== null) return { kind: 'run-detail', runId: decodeURIComponent(runMatch[1]!) }
+  return { kind: 'not-found' }
+}
+
+/** Link builders — one place so the route contract and links move together. */
+export const href = {
+  dashboard: '/',
+  signin: '/signin',
+  signup: '/signup',
+  verifyEmail: '/verify-email',
+  resetPassword: '/reset-password',
+  totp: '/totp',
+  pairing: '/pairing',
+  devices: '/devices',
+  bringForward: '/bring-forward',
+  workflowRuns: (workflowId: string): string => `/workflows/${encodeURIComponent(workflowId)}`,
+  runDetail: (runId: string): string => `/runs/${encodeURIComponent(runId)}`,
+}

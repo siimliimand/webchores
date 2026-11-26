@@ -1,0 +1,393 @@
+/**
+ * Typed fetch wrappers for the pinned read + device routes (backend contract
+ * rows 2–4 and 9–11) and the response parsers for them. Pure module — the
+ * fetch implementation and base URL arrive as parameters (defaults:
+ * `globalThis.fetch`, same-origin `/api/v1`), so vitest in plain Node drives
+ * every path with a fake fetch and `new Response(...)`.
+ *
+ * Error contract: every backend failure is JSON `{ error: '<code>', details? }`
+ * and is surfaced as an `ApiError` with the code attached. A response whose
+ * body does not match the pinned shape is an honest `invalid-response` error,
+ * never a guessed success.
+ */
+
+/* ------------------------------------------------------------------ */
+/* Wire shapes (mirror the backend's pinned contract — the apps do not */
+/* import each other's sources, so the contract is restated here)      */
+/* ------------------------------------------------------------------ */
+
+export interface LastRunSummary {
+  id: string
+  status: string
+  startedAt: string
+  finishedAt: string | null
+}
+
+/** GET /api/v1/workflows row. */
+export interface WorkflowSummary {
+  id: string
+  clientId: string
+  name: string
+  /** Highest stored version (frozen-schema compromise) — null when none. */
+  activeVersion: number | null
+  lastRun: LastRunSummary | null
+}
+
+export interface StepCheck {
+  name: string
+  passed: boolean
+  expected?: string
+}
+
+export interface StepLog {
+  seq: number
+  stepId: string
+  type: string
+  status: string
+  startedAt: string
+  finishedAt: string | null
+  locatorMatched: string | null
+  checks: StepCheck[]
+  error: string | null
+}
+
+/** GET /api/v1/workflows/:id/runs row and GET /api/v1/runs/:id body. */
+export interface RunWithLogs {
+  id: string
+  clientRunId: string
+  deviceId: string
+  status: string
+  triggerKind: string
+  scheduledDueTime: string | null
+  startedAt: string
+  finishedAt: string | null
+  logs: StepLog[]
+}
+
+/** GET /api/v1/devices row. */
+export interface DeviceSummary {
+  id: string
+  name: string
+  createdAt: string
+  lastSeenAt: string
+  status: string
+}
+
+/** POST /api/v1/devices/pairing-code response. */
+export interface PairingCode {
+  code: string
+  expiresAt: string
+}
+
+/* ------------------------------------------------------------------ */
+/* Errors                                                              */
+/* ------------------------------------------------------------------ */
+
+export class ApiError extends Error {
+  readonly status: number
+  readonly code: string
+  readonly details: unknown
+
+  constructor(message: string, status: number, code: string, details?: unknown) {
+    super(message)
+    this.name = 'ApiError'
+    this.status = status
+    this.code = code
+    this.details = details
+  }
+
+  /** Builds the error from a non-2xx response body (any shape). */
+  static fromResponse(status: number, body: unknown): ApiError {
+    const code =
+      typeof body === 'object' && body !== null && typeof (body as { error?: unknown }).error === 'string'
+        ? (body as { error: string }).error
+        : `http-${status}`
+    const details = typeof body === 'object' && body !== null ? (body as { details?: unknown }).details : undefined
+    return new ApiError(`${code} (HTTP ${status})`, status, code, details)
+  }
+}
+
+/** True for 401 ApiErrors — the caller's cue to send the user to sign-in. */
+export function isAuthError(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 401
+}
+
+/* ------------------------------------------------------------------ */
+/* Defensive field readers                                             */
+/* ------------------------------------------------------------------ */
+
+function asString(value: unknown): string | null {
+  return typeof value === 'string' ? value : null
+}
+
+function asNumberOrNull(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null
+}
+
+function asBool(value: unknown): boolean | null {
+  return typeof value === 'boolean' ? value : null
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : null
+}
+
+/**
+ * Parses the ingest `checks` jsonb (`[{name, passed, expected?}]`) — entries
+ * without a string `name` + boolean `passed` are dropped, `expected` only
+ * when a string. Content-free by design; nothing here is page content.
+ */
+export function parseChecks(value: unknown): StepCheck[] {
+  if (!Array.isArray(value)) return []
+  const checks: StepCheck[] = []
+  for (const entry of value) {
+    const record = asRecord(entry)
+    if (record === null) continue
+    const name = asString(record.name)
+    const passed = asBool(record.passed)
+    if (name === null || passed === null) continue
+    const expected = asString(record.expected)
+    checks.push(expected === null ? { name, passed } : { name, passed, expected })
+  }
+  return checks
+}
+
+function parseLastRun(value: unknown): LastRunSummary | null {
+  if (value === null) return null
+  const record = asRecord(value)
+  if (record === null) return null
+  const id = asString(record.id)
+  const status = asString(record.status)
+  const startedAt = asString(record.startedAt)
+  if (id === null || status === null || startedAt === null) return null
+  return { id, status, startedAt, finishedAt: asString(record.finishedAt) }
+}
+
+/** Parses a step-log row; null when the required fields are unusable. */
+function parseStepLog(value: unknown): StepLog | null {
+  const record = asRecord(value)
+  if (record === null) return null
+  const seq = asNumberOrNull(record.seq)
+  const stepId = asString(record.stepId)
+  const type = asString(record.type)
+  const status = asString(record.status)
+  const startedAt = asString(record.startedAt)
+  if (seq === null || stepId === null || type === null || status === null || startedAt === null) return null
+  return {
+    seq,
+    stepId,
+    type,
+    status,
+    startedAt,
+    finishedAt: asString(record.finishedAt),
+    locatorMatched: asString(record.locatorMatched),
+    checks: parseChecks(record.checks),
+    error: asString(record.error),
+  }
+}
+
+function parseRunWithLogs(value: unknown): RunWithLogs | null {
+  const record = asRecord(value)
+  if (record === null) return null
+  const id = asString(record.id)
+  const clientRunId = asString(record.clientRunId)
+  const deviceId = asString(record.deviceId)
+  const status = asString(record.status)
+  const triggerKind = asString(record.triggerKind)
+  const startedAt = asString(record.startedAt)
+  if (id === null || clientRunId === null || deviceId === null || status === null || triggerKind === null || startedAt === null) {
+    return null
+  }
+  const logs = Array.isArray(record.logs)
+    ? record.logs.map(parseStepLog).filter((log): log is StepLog => log !== null)
+    : []
+  return {
+    id,
+    clientRunId,
+    deviceId,
+    status,
+    triggerKind,
+    scheduledDueTime: asString(record.scheduledDueTime),
+    startedAt,
+    finishedAt: asString(record.finishedAt),
+    logs,
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Envelope parsers (exported for tests)                               */
+/* ------------------------------------------------------------------ */
+
+/** `{ workflows: [...] }` → rows; null when the envelope is unrecognisable. */
+export function parseWorkflows(data: unknown): WorkflowSummary[] | null {
+  const envelope = asRecord(data)
+  if (envelope === null || !Array.isArray(envelope.workflows)) return null
+  const workflows: WorkflowSummary[] = []
+  for (const entry of envelope.workflows) {
+    const record = asRecord(entry)
+    if (record === null) return null
+    const id = asString(record.id)
+    const clientId = asString(record.clientId)
+    const name = asString(record.name)
+    if (id === null || clientId === null || name === null) return null
+    workflows.push({
+      id,
+      clientId,
+      name,
+      activeVersion: asNumberOrNull(record.activeVersion),
+      lastRun: parseLastRun(record.lastRun),
+    })
+  }
+  return workflows
+}
+
+/** `{ runs: [...] }` → rows; null when the envelope is unrecognisable. */
+export function parseRuns(data: unknown): RunWithLogs[] | null {
+  const envelope = asRecord(data)
+  if (envelope === null || !Array.isArray(envelope.runs)) return null
+  const runs: RunWithLogs[] = []
+  for (const entry of envelope.runs) {
+    const run = parseRunWithLogs(entry)
+    if (run === null) return null
+    runs.push(run)
+  }
+  return runs
+}
+
+/** One RunWithLogs body; null when unrecognisable. */
+export function parseRun(data: unknown): RunWithLogs | null {
+  return parseRunWithLogs(data)
+}
+
+/** `{ devices: [...] }` → rows; null when the envelope is unrecognisable. */
+export function parseDevices(data: unknown): DeviceSummary[] | null {
+  const envelope = asRecord(data)
+  if (envelope === null || !Array.isArray(envelope.devices)) return null
+  const devices: DeviceSummary[] = []
+  for (const entry of envelope.devices) {
+    const record = asRecord(entry)
+    if (record === null) return null
+    const id = asString(record.id)
+    const name = asString(record.name)
+    const createdAt = asString(record.createdAt)
+    const lastSeenAt = asString(record.lastSeenAt)
+    const status = asString(record.status)
+    if (id === null || name === null || createdAt === null || lastSeenAt === null || status === null) return null
+    devices.push({ id, name, createdAt, lastSeenAt, status })
+  }
+  return devices
+}
+
+/** `{ code, expiresAt }` → the pairing code; null when unrecognisable. */
+export function parsePairingCode(data: unknown): PairingCode | null {
+  const record = asRecord(data)
+  if (record === null) return null
+  const code = asString(record.code)
+  const expiresAt = asString(record.expiresAt)
+  if (code === null || expiresAt === null) return null
+  return { code, expiresAt }
+}
+
+/** `{ ok: true }` — the DELETE /devices/:id body; null otherwise. */
+export function parseOk(data: unknown): boolean | null {
+  const record = asRecord(data)
+  if (record === null) return null
+  return asBool(record.ok)
+}
+
+/* ------------------------------------------------------------------ */
+/* Client                                                              */
+/* ------------------------------------------------------------------ */
+
+export interface ApiClientDeps {
+  /** Defaults to `globalThis.fetch`; tests inject a fake. */
+  fetchImpl?: typeof fetch
+  /** Defaults to the same-origin `/api/v1` (vite proxy in dev, API host in deploy). */
+  base?: string
+}
+
+export interface ListRunsQuery {
+  limit?: number
+  /** Keyset cursor: the previous page's last `startedAt` (exclusive). */
+  before?: string
+}
+
+export interface ApiClient {
+  listWorkflows(): Promise<WorkflowSummary[]>
+  listWorkflowRuns(workflowId: string, query?: ListRunsQuery): Promise<RunWithLogs[]>
+  getRun(runId: string): Promise<RunWithLogs>
+  listDevices(): Promise<DeviceSummary[]>
+  issuePairingCode(): Promise<PairingCode>
+  removeDevice(deviceId: string): Promise<void>
+}
+
+function buildQuery(query: ListRunsQuery | undefined): string {
+  if (query === undefined) return ''
+  const params = new URLSearchParams()
+  if (query.limit !== undefined) params.set('limit', String(query.limit))
+  if (query.before !== undefined) params.set('before', query.before)
+  const text = params.toString()
+  return text === '' ? '' : `?${text}`
+}
+
+export const DEFAULT_API_BASE = '/api/v1'
+
+/**
+ * The one HTTP client the pages use. Same-origin only: the session cookie is
+ * a host-only cookie on this origin (vite proxies `/api` in dev; deploy
+ * serves the API under the same origin), so no CORS and no token handling.
+ */
+export function createApiClient(deps: ApiClientDeps = {}): ApiClient {
+  const fetchImpl = deps.fetchImpl ?? ((...args: Parameters<typeof fetch>) => globalThis.fetch(...args))
+  const base = deps.base ?? DEFAULT_API_BASE
+
+  async function request(path: string, init: RequestInit, parse: (data: unknown) => unknown | null): Promise<unknown> {
+    let response: Response
+    try {
+      response = await fetchImpl(base + path, { credentials: 'same-origin', ...init })
+    } catch (cause) {
+      throw new ApiError(`Network request failed: ${cause instanceof Error ? cause.message : 'unknown error'}`, 0, 'network-error')
+    }
+    let body: unknown = null
+    const text = await response.text()
+    if (text !== '') {
+      try {
+        body = JSON.parse(text) as unknown
+      } catch {
+        body = null
+      }
+    }
+    if (!response.ok) throw ApiError.fromResponse(response.status, body)
+    if (parse(body) === null) throw new ApiError('The server sent an unexpected response shape.', response.status, 'invalid-response')
+    return body
+  }
+
+  return {
+    async listWorkflows(): Promise<WorkflowSummary[]> {
+      const body = await request('/workflows', { method: 'GET' }, parseWorkflows)
+      return parseWorkflows(body)!
+    },
+    async listWorkflowRuns(workflowId: string, query?: ListRunsQuery): Promise<RunWithLogs[]> {
+      const body = await request(`/workflows/${encodeURIComponent(workflowId)}/runs${buildQuery(query)}`, { method: 'GET' }, parseRuns)
+      return parseRuns(body)!
+    },
+    async getRun(runId: string): Promise<RunWithLogs> {
+      const body = await request(`/runs/${encodeURIComponent(runId)}`, { method: 'GET' }, parseRun)
+      return parseRun(body)!
+    },
+    async listDevices(): Promise<DeviceSummary[]> {
+      const body = await request('/devices', { method: 'GET' }, parseDevices)
+      return parseDevices(body)!
+    },
+    async issuePairingCode(): Promise<PairingCode> {
+      const body = await request('/devices/pairing-code', { method: 'POST' }, parsePairingCode)
+      return parsePairingCode(body)!
+    },
+    async removeDevice(deviceId: string): Promise<void> {
+      await request(`/devices/${encodeURIComponent(deviceId)}`, { method: 'DELETE' }, parseOk)
+    },
+  }
+}
+
+/** The app's singleton client (thin pages call this; tests build their own). */
+export const api = createApiClient()

@@ -92,7 +92,7 @@
 - [x] 9.7 Implement missed-run detection at the late-window end plus a grace period, and the reconciliation job that surfaces expected runs with neither a terminal state nor a sent missed-run notice
 - [x] 9.8 Integrate the transactional email provider behind a mailer interface with SPF and DKIM on the product domain; send run notices and failure, sign-in and missed-run emails; log delivery failures with recipient and reason
 - [x] 9.9 Implement the retention job that deletes run logs older than 30 days
-- [ ] 9.10 Build the minimal web app in React: sign-up and sign-in with TOTP enrolment, pairing code, device list, workflow list with last run, run history, sign-in request landing page
+- [x] 9.10 Build the minimal web app in React: sign-up and sign-in with TOTP enrolment, pairing code, device list, workflow list with last run, run history, sign-in request landing page
 - [x] 9.11 Write backend integration tests (pairing, ingest, schedule registration, missed-run detector, reconciliation) and the scheduled self-check that runs the detector against synthetic runs
 - [ ] 9.12 Deploy to the EU VM with managed Postgres; set up error alerting and database backups; run a restore drill; set the uninstall URL that deregisters a device
 

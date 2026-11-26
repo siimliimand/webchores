@@ -1,67 +1,109 @@
 /**
- * Bring-forward landing page (task 6.3, design.md decision 10) — the page
- * the sign-in email links to. A THIN renderer: every decision lives in
- * lib/bringForward.ts (parse the link, plan the action, send, name the
- * outcome). On load it either messages the extension through
- * `externally_connectable` or shows the honest fallback sentence; no fake
- * successes, no alert().
+ * App root (task 9.10): the hand-rolled router + session gate. Routes come
+ * from lib/router.ts (pure, tested); protected pages mount inside
+ * RequireSession, which checks the Better Auth session once and redirects
+ * anonymous visitors to /signin. The bring-forward landing page stays
+ * PUBLIC and byte-for-byte unchanged in behaviour (see pages/BringForward).
  */
 
-import { useEffect, useState } from 'react'
-import {
-  detectSendMessage,
-  outcomeView,
-  parseSearchParams,
-  planBringForward,
-  sendMessageToExtension,
-  type BringForwardOutcomeView,
-  type BringForwardPlan,
-} from './lib/bringForward'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { href, isProtectedRoute, parseRoute, type Route } from './lib/router'
+import { NavigateProvider, type NavigateFn } from './nav'
+import { RequireSession } from './components/SessionGate'
+import { BringForwardPage } from './pages/BringForward'
+import { SignInPage } from './pages/SignIn'
+import { SignUpPage } from './pages/SignUp'
+import { VerifyEmailPage } from './pages/VerifyEmail'
+import { ResetPasswordPage } from './pages/ResetPassword'
+import { TotpPage } from './pages/Totp'
+import { PairingPage } from './pages/Pairing'
+import { DevicesPage } from './pages/Devices'
+import { DashboardPage } from './pages/Dashboard'
+import { WorkflowRunsPage } from './pages/WorkflowRuns'
+import { RunDetailPage } from './pages/RunDetail'
+import { Link } from './nav'
 
-/** Computed ONCE — the link does not change while the page is open. */
-function useBringForward(): { plan: BringForwardPlan; site: string | null; view: BringForwardOutcomeView } {
-  const [plan] = useState(() =>
-    planBringForward({ params: parseSearchParams(window.location.search), hasSendMessage: detectSendMessage() }),
+function NotFoundPage() {
+  return (
+    <main className="page">
+      <h1>Page not found</h1>
+      <p className="muted">
+        There is nothing at this address. <Link to={href.dashboard}>Go to the dashboard</Link>.
+      </p>
+    </main>
   )
-  const [view, setView] = useState<BringForwardOutcomeView>(() =>
-    outcomeView(plan.kind === 'send' ? { state: 'working' } : { state: 'fallback' }),
-  )
+}
 
-  useEffect(() => {
-    if (plan.kind !== 'send') return
-    let cancelled = false
-    void (async () => {
-      const outcome = await sendMessageToExtension(plan.extId, plan.message)
-      if (cancelled) return
-      if (!outcome.ok) setView(outcomeView({ state: 'error', detail: outcome.error ?? undefined }))
-      else if (!outcome.reply.ok) setView(outcomeView({ state: 'error', detail: outcome.reply.error }))
-      else setView(outcomeView({ state: 'ok' }))
-    })()
-    return () => {
-      cancelled = true
-    }
-  }, [plan])
-
-  return { plan, site: plan.kind === 'send' ? plan.message.site : null, view }
+function RoutePage({ route }: { route: Route }) {
+  switch (route.kind) {
+    case 'signin':
+      return <SignInPage />
+    case 'signup':
+      return <SignUpPage />
+    case 'verify-email':
+      return <VerifyEmailPage route={route} />
+    case 'reset-password':
+      return <ResetPasswordPage route={route} />
+    case 'totp':
+      return <TotpPage />
+    case 'pairing':
+      return <PairingPage />
+    case 'devices':
+      return <DevicesPage />
+    case 'dashboard':
+      return <DashboardPage />
+    case 'workflow-runs':
+      return <WorkflowRunsPage route={route} />
+    case 'run-detail':
+      return <RunDetailPage route={route} />
+    case 'bring-forward':
+      return <BringForwardPage />
+    case 'not-found':
+      return <NotFoundPage />
+  }
 }
 
 export function App() {
-  const { plan, site, view } = useBringForward()
+  const [hrefText, setHrefText] = useState(() => window.location.pathname + window.location.search)
+
+  useEffect(() => {
+    const onPopState = (): void => {
+      setHrefText(window.location.pathname + window.location.search)
+    }
+    window.addEventListener('popstate', onPopState)
+    return () => {
+      window.removeEventListener('popstate', onPopState)
+    }
+  }, [])
+
+  const navigate = useCallback<NavigateFn>((to, opts) => {
+    if (opts?.replace === true) window.history.replaceState(null, '', to)
+    else window.history.pushState(null, '', to)
+    setHrefText(to)
+    window.scrollTo(0, 0)
+  }, [])
+
+  const route = useMemo(
+    () => parseRoute(window.location.pathname, window.location.search),
+    [hrefText],
+  )
+
+  const content = isProtectedRoute(route) ? (
+    <RequireSession>
+      <RoutePage route={route} />
+    </RequireSession>
+  ) : (
+    <RoutePage route={route} />
+  )
+
   return (
-    <main className="page">
-      <h1>Browser Workflow Automation</h1>
-      {site !== null && (
-        <p className="site-line">
-          A site needs you to sign in: <strong>{site}</strong>
-        </p>
+    <NavigateProvider navigate={navigate}>
+      {content}
+      {route.kind !== 'bring-forward' && (
+        <footer className="app-footer">
+          <Link to={href.bringForward}>Bring-forward landing page</Link>
+        </footer>
       )}
-      <p className={`notice notice--${view.status}`} role="status">
-        {view.text}
-      </p>
-      {plan.kind === 'fallback' && plan.reason === 'missing-site' && (
-        <p className="muted">The link you followed was incomplete — use the link from the sign-in email.</p>
-      )}
-      <p className="muted">You can close this tab afterwards.</p>
-    </main>
+    </NavigateProvider>
   )
 }

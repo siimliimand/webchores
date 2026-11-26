@@ -1,0 +1,43 @@
+/**
+ * Status-chip mapping tests: the seven pinned run statuses → colour tone and
+ * label, plus unknown statuses staying visible verbatim.
+ */
+
+import { describe, expect, test } from 'vitest'
+import { deviceStatusView, runStatusView } from './statusChip'
+
+describe('runStatusView', () => {
+  test('succeeded is the only green state', () => {
+    expect(runStatusView('succeeded')).toEqual({ label: 'Succeeded', tone: 'ok' })
+  })
+
+  test('failed-and-notified and expired-missed are red', () => {
+    expect(runStatusView('failed-and-notified').tone).toBe('bad')
+    expect(runStatusView('expired-missed').tone).toBe('bad')
+    expect(runStatusView('failed-and-notified').label).toBe('Failed (notified)')
+    expect(runStatusView('expired-missed').label).toBe('Missed')
+  })
+
+  test('the two waiting states are amber, worded as waiting', () => {
+    expect(runStatusView('sign-in-requested')).toEqual({ label: 'Waiting: sign-in', tone: 'wait' })
+    expect(runStatusView('ask-human')).toEqual({ label: 'Waiting: question', tone: 'wait' })
+  })
+
+  test('skipped-duplicate and stopped-by-user are grey', () => {
+    expect(runStatusView('skipped-duplicate').tone).toBe('neutral')
+    expect(runStatusView('stopped-by-user').tone).toBe('neutral')
+  })
+
+  test('unknown statuses stay visible verbatim, never silently mapped', () => {
+    const view = runStatusView('some-future-status')
+    expect(view).toEqual({ label: 'some-future-status', tone: 'neutral' })
+  })
+})
+
+describe('deviceStatusView', () => {
+  test('active green, removed grey, unknown verbatim', () => {
+    expect(deviceStatusView('active')).toEqual({ label: 'Active', tone: 'ok' })
+    expect(deviceStatusView('removed')).toEqual({ label: 'Removed', tone: 'neutral' })
+    expect(deviceStatusView('?')).toEqual({ label: '?', tone: 'neutral' })
+  })
+})

@@ -84,3 +84,302 @@ body {
 .notice--fallback {
   background: var(--card);
 }
+
+/* ------------------------------------------------------------------ */
+/* App shell (task 9.10) — plain tables, forms, chips. Same neutral    */
+/* palette; no design system.                                          */
+/* ------------------------------------------------------------------ */
+
+.page--wide {
+  max-width: 900px;
+}
+
+.app-footer {
+  max-width: 900px;
+  margin: 0 auto;
+  padding: 16px;
+  font-size: 12px;
+}
+
+.topbar {
+  max-width: 900px;
+  margin: 0 auto;
+  padding: 12px 16px 0;
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+}
+
+.topnav {
+  display: flex;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.topnav a {
+  color: var(--accent);
+  text-decoration: none;
+}
+
+.topnav a:hover {
+  text-decoration: underline;
+}
+
+a {
+  color: var(--accent);
+}
+
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 0;
+}
+
+.stack h2 {
+  font-size: 14px;
+  margin: 8px 0 0;
+}
+
+.row {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.row--items {
+  align-items: flex-start;
+}
+
+label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.check-line {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  color: var(--fg);
+}
+
+input[type='text'],
+input[type='email'],
+input[type='password'] {
+  font: inherit;
+  color: var(--fg);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 7px 10px;
+  min-width: 240px;
+}
+
+.button {
+  font: inherit;
+  background: var(--accent);
+  border: 1px solid var(--accent);
+  color: var(--bg);
+  border-radius: 6px;
+  padding: 7px 14px;
+  cursor: pointer;
+}
+
+.button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.button--ghost {
+  background: transparent;
+  color: var(--accent);
+}
+
+.button--danger {
+  background: transparent;
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.button--big {
+  font-size: 15px;
+  padding: 10px 22px;
+}
+
+.table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 13px;
+}
+
+.table th {
+  text-align: left;
+  color: var(--muted);
+  font-weight: 500;
+  border-bottom: 1px solid var(--border);
+  padding: 6px 10px 6px 0;
+}
+
+.table td {
+  border-bottom: 1px solid var(--border);
+  padding: 7px 10px 7px 0;
+  vertical-align: top;
+}
+
+code {
+  font-size: 12px;
+  background: var(--card);
+  border-radius: 4px;
+  padding: 1px 5px;
+  word-break: break-all;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 2px 9px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.chip-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+
+.chip--ok {
+  border-color: var(--ok);
+  color: var(--ok);
+}
+
+.chip--ok .chip-dot {
+  background: var(--ok);
+}
+
+.chip--bad {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.chip--bad .chip-dot {
+  background: var(--danger);
+}
+
+.chip--wait {
+  border-color: #b06000;
+  color: #b06000;
+}
+
+.chip--wait .chip-dot {
+  background: #b06000;
+}
+
+@media (prefers-color-scheme: dark) {
+  .chip--wait {
+    border-color: #fdd663;
+    color: #fdd663;
+  }
+
+  .chip--wait .chip-dot {
+    background: #fdd663;
+  }
+}
+
+.chip--neutral .chip-dot {
+  background: var(--muted);
+}
+
+.pairing-card {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: 420px;
+}
+
+.pairing-code {
+  font-size: 34px;
+  letter-spacing: 0.12em;
+  font-weight: 600;
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.countdown {
+  margin: 0;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.qr {
+  align-self: flex-start;
+}
+
+.qr svg {
+  width: 200px;
+  height: 200px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.secret {
+  display: inline-block;
+  font-size: 14px;
+  letter-spacing: 0.08em;
+  padding: 6px 10px;
+}
+
+.backup-codes {
+  columns: 2;
+  max-width: 380px;
+  margin: 0;
+  padding-left: 18px;
+  font-size: 13px;
+}
+
+.checks {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.check--pass {
+  color: var(--ok);
+}
+
+.check--fail {
+  color: var(--danger);
+}
+
+.error-text {
+  color: var(--danger);
+  white-space: pre-wrap;
+}
+
+.run-summary {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 4px 18px;
+  margin: 0;
+}
+
+.run-summary dt {
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.run-summary dd {
+  margin: 0;
+}

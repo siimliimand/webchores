@@ -1,0 +1,51 @@
+/**
+ * Run-status → chip view (the dashboard's and run pages' status colouring,
+ * per the run-observability spec's seven states). Pure module: plain data in,
+ * `{label, tone}` out — the component only renders.
+ *
+ *   succeeded              → green (ok)
+ *   failed-and-notified    → red   (the user was emailed)
+ *   expired-missed         → red   (the run never happened)
+ *   sign-in-requested      → amber (waiting)
+ *   ask-human              → amber (waiting)
+ *   skipped-duplicate      → grey  (neutral)
+ *   stopped-by-user        → grey  (neutral)
+ *
+ * Unknown statuses stay visible verbatim (neutral) — never silently mapped.
+ */
+
+export type ChipTone = 'ok' | 'bad' | 'wait' | 'neutral'
+
+export interface StatusChipView {
+  label: string
+  tone: ChipTone
+}
+
+const VIEWS: Record<string, StatusChipView> = {
+  succeeded: { label: 'Succeeded', tone: 'ok' },
+  'failed-and-notified': { label: 'Failed (notified)', tone: 'bad' },
+  'expired-missed': { label: 'Missed', tone: 'bad' },
+  'sign-in-requested': { label: 'Waiting: sign-in', tone: 'wait' },
+  'ask-human': { label: 'Waiting: question', tone: 'wait' },
+  'skipped-duplicate': { label: 'Skipped (duplicate)', tone: 'neutral' },
+  'stopped-by-user': { label: 'Stopped by user', tone: 'neutral' },
+}
+
+/** Maps a run status string (as stored by ingest) to its chip view. */
+export function runStatusView(status: string): StatusChipView {
+  const known = VIEWS[status]
+  if (known !== undefined) return known
+  return { label: status, tone: 'neutral' }
+}
+
+/** Device status ('active' | 'removed' from the devices table). */
+export function deviceStatusView(status: string): StatusChipView {
+  switch (status) {
+    case 'active':
+      return { label: 'Active', tone: 'ok' }
+    case 'removed':
+      return { label: 'Removed', tone: 'neutral' }
+    default:
+      return { label: status, tone: 'neutral' }
+  }
+}
