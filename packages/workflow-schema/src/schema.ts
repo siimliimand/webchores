@@ -84,6 +84,10 @@ export type InputType = (typeof INPUT_TYPES)[number]
 export const OUTPUT_KINDS = ['local_file', 'email_notice'] as const
 export type OutputKind = (typeof OUTPUT_KINDS)[number]
 
+/** What `save_page` serializes: the styled snapshot, or plain text (task 7.7). Defaults to `html`. */
+export const SAVE_PAGE_KINDS = ['html', 'text'] as const
+export type SavePageKind = (typeof SAVE_PAGE_KINDS)[number]
+
 export const FAILURE_THENS = ['pause_and_notify', 'stop'] as const
 export type FailureThen = (typeof FAILURE_THENS)[number]
 
@@ -291,6 +295,8 @@ const downloadStepSchema = z.strictObject({
 const savePageStepSchema = z.strictObject({
   id: stepIdSchema,
   type: z.literal('save_page'),
+  /** `html` (styled snapshot) or `text` (plain text); absent means `html`. */
+  kind: z.enum(SAVE_PAGE_KINDS).optional(),
   target: targetSchema.optional(),
   saveAs: saveAsSchema,
   expect: expectSchema,

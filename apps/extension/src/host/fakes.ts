@@ -291,7 +291,7 @@ export function makeDownloadDoc(id: string): WorkflowDocument {
   })
 }
 
-/** Document with a `save_page` step: schema-valid, but this build does not implement it (task group 7). */
+/** Document with a `save_page` step: rides the downloads stack (decision 11), so it needs the optional `downloads` permission AND real download hooks. */
 export function makeSavePageDoc(id: string): WorkflowDocument {
   return makeDoc({
     id,
@@ -305,6 +305,7 @@ export function makeSavePageDoc(id: string): WorkflowDocument {
       {
         id: 'save_it',
         type: 'save_page',
+        kind: 'html',
         saveAs: 'page.html',
         expect: { textVisible: 'Statements' },
       },

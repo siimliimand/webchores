@@ -103,5 +103,6 @@ Greenfield: no users, no data to migrate. The database starts on Drizzle migrati
 - Managed Postgres vendor: Neon (EU region) vs Ubicloud on Hetzner, decided at M2.1.
 - Does the offscreen host ship? Spike 5's matrix decides; the flag exists either way.
 - Exact soak sites: chosen from the demand-test poll answers (Final Plan 2.16).
-- Late-run windows shorter than a day: the plan's example uses `lateRunDays`; a daily job wants hours. Settle the trigger's window unit in task 2.1.
+
+(The late-run window unit question is settled: decision-log entry 002 — `lateRunDays` XOR `lateRunHours`, default 2 days.)
 - How long a `stopped-by-user` hold may last before the side panel reminds the user.

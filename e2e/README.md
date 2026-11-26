@@ -11,10 +11,12 @@ The suite covers all three layers that live here: the harness itself
 kill switch hold, and the queue surviving a Chrome restart — plus the
 sign-in flow (`tests/extension-signin.spec.ts`): pause → one request →
 resume, expiry, the broken-page rule and the early check (task group 6.6),
-and the download step (`tests/extension-downloads.spec.ts`): each of the
+the download step (`tests/extension-downloads.spec.ts`): each of the
 three methods end to end, the MIME assertion failure on the fixture's
 `broken.pdf`, the interrupted download, and the overwrite-on-conflict
-restart (task 7.8).
+restart (task 7.8), and the save_page step
+(`tests/extension-savepage.spec.ts`): the html and text page snapshots end
+to end plus the mime/minBytes assertion failures (task 7.7).
 
 ## Run
 
@@ -195,6 +197,40 @@ session, so the fixtures' statements page carries an "Integrity check files"
 section linking `/files/broken.pdf` and `/files/interrupted.bin` — giving
 the download-validation targets reachable step targets (see
 fixtures/README.md). The interrupted route itself was added for this suite.
+
+## The save_page specs: what they pin
+
+`tests/extension-savepage.spec.ts` — the task-7.7 scenarios, against the
+fixture portal and the REAL capture path (the serializer runs in the run
+tab's top frame in the ISOLATED world; the bytes are delivered through the
+same offscreen blob bridge + `chrome.downloads` pipeline as the download
+hooks, `conflictAction: overwrite`).
+
+Every document follows the download specs' shape (pre-authenticated profile,
+straight to `/statements`, no idempotencyKey, import → approve → run on
+demand, terminal state polled from `runHistory`). Files are asserted through
+`chrome.downloads.search` IN THE SERVICE WORKER — never the filesystem.
+Blob-URL downloads report no `mimeType` in `downloads.search`, so the mime
+verdict lives in the step log's check results (the extension's own
+adapter-reported type) and `downloads.search` pins the NAME, the completion
+and the byte size.
+
+- **html kind** — the styled snapshot lands complete at
+  `BrowserWorkflowAutomation/statement-page.html`; the step log names the
+  save (`page saved: statement-page.html`) and records the passing `mime`
+  check (`text/html`); `totalBytes` clears the declared `minBytes: 200`.
+- **text kind** — the plain-text snapshot lands at
+  `BrowserWorkflowAutomation/statement-page.txt`, `mime` (`text/plain`)
+  passes.
+- **mime mismatch** — the step declares `application/pdf` for an html
+  snapshot; the run ends `failed-and-notified` with `EXPECT_MISMATCH` naming
+  `mime`, the step log shows the failed check, and the run never reports
+  success (the snapshot was saved BEFORE the check — the log names the save
+  either way).
+- **minBytes mismatch** — the cheapest honest tiny-body fixture: NO new
+  portal route. The ordinary statements page serializes to a few KB, so an
+  absurdly high `minBytes: 10_000_000` exercises the size-check failure path
+  on a REAL snapshot; the failure names `minBytes` with the expected value.
 
 ### The e2e `downloads` permission
 

@@ -606,6 +606,13 @@
               "type": "string",
               "const": "save_page"
             },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "html",
+                "text"
+              ]
+            },
             "target": {
               "$ref": "#/$defs/__schema6"
             },

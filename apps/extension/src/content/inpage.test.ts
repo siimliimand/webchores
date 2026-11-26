@@ -1,16 +1,17 @@
 // @vitest-environment jsdom
 /**
- * The content script's download-command surface (task group 7): the four
- * additive commands answered before the frozen protocol guard — target
- * resolution, the page fetch (reply channel held open), the blob-catch
- * forwarder arm/disarm (MAIN-world CustomEvents forwarded to the background
- * tagged with the arm id), and disarm on teardown.
+ * The content script's download-command surface (task group 7) and the
+ * save_page command (task 7.7): the additive commands answered before the
+ * frozen protocol guard — target resolution, the page fetch (reply channel
+ * held open), the blob-catch forwarder arm/disarm (MAIN-world CustomEvents
+ * forwarded to the background tagged with the arm id), disarm on teardown,
+ * and the save-page serialization reply.
  */
 
 import { describe, expect, test } from 'vitest'
 import { armBlobCatchForwarder, startInpage, type InpageRuntime } from './inpage'
 import { BLOB_CAPTURE_EVENT, type BlobCaptureDetail } from './blobCatch'
-import type { DownloadCommand } from './inpageCore'
+import type { DownloadCommand, SavePageCommand } from './inpageCore'
 
 class FakeRuntime implements InpageRuntime {
   readonly listeners: Array<(message: unknown, sender: unknown, sendResponse: (reply?: unknown) => void) => boolean | void> = []
@@ -143,5 +144,52 @@ describe('download commands in startInpage', () => {
     window.dispatchEvent(new CustomEvent(BLOB_CAPTURE_EVENT, { detail }))
     await new Promise((resolve) => setTimeout(resolve, 5))
     expect(runtime.sent).toEqual([])
+  })
+})
+
+describe('the save-page command in startInpage (task 7.7)', () => {
+  test('save-page answers asynchronously (the channel stays open) with the serialized html', async () => {
+    const runtime = new FakeRuntime()
+    const doc = document.implementation.createHTMLDocument('Statements')
+    doc.body.innerHTML = '<h1>Snapshot</h1><script>alert(1)</script>'
+    const originalFetch = globalThis.fetch
+    globalThis.fetch = (async () => new Response('body{}', { status: 200, headers: { 'content-type': 'text/css' } })) as typeof fetch
+    try {
+      startInpage(runtime, doc)
+      const holder: { reply?: unknown } = {}
+      let keepOpen = false
+      const saveCommand: SavePageCommand = { type: 'save-page', runId: 'run-1', stepId: 'archive', kind: 'html' }
+      for (const listener of [...runtime.listeners]) {
+        const result = listener(saveCommand, {}, (reply?: unknown) => {
+          holder.reply = reply
+        })
+        if (result === true) keepOpen = true
+      }
+      expect(keepOpen).toBe(true) // the serialization is async
+      await new Promise((resolve) => setTimeout(resolve, 5))
+      expect(holder.reply).toMatchObject({ type: 'save-page-result', ok: true, kind: 'html', mime: 'text/html' })
+      const reply = holder.reply as { html?: string; stats?: { scriptsRemoved?: number } }
+      expect(reply.html).toContain('<h1>Snapshot</h1>')
+      expect(reply.html).not.toContain('<script')
+      expect(reply.stats?.scriptsRemoved).toBe(1)
+    } finally {
+      globalThis.fetch = originalFetch
+    }
+  })
+
+  test('the text kind answers with the plain text serialization', async () => {
+    const runtime = new FakeRuntime()
+    const doc = document.implementation.createHTMLDocument('Statements')
+    doc.body.innerHTML = '<p>Month   Amount</p>'
+    startInpage(runtime, doc)
+    const holder: { reply?: unknown } = {}
+    const saveCommand: SavePageCommand = { type: 'save-page', runId: 'run-1', stepId: 'archive', kind: 'text' }
+    for (const listener of [...runtime.listeners]) {
+      listener(saveCommand, {}, (reply?: unknown) => {
+        holder.reply = reply
+      })
+    }
+    await new Promise((resolve) => setTimeout(resolve, 5)) // the async reply
+    expect(holder.reply).toEqual({ type: 'save-page-result', ok: true, kind: 'text', text: 'Statements\n\nMonth Amount', mime: 'text/plain' })
   })
 })

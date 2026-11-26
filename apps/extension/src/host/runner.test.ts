@@ -385,11 +385,13 @@ describe('pre-run permission gate', () => {
 /* Workflows the build cannot execute are refused before they start    */
 /* ------------------------------------------------------------------ */
 
-describe('precheck refusal', () => {
-  test('an unimplemented step type is refused before start and recorded', async () => {
-    // save_page needs the optional `downloads` permission (its approval
-    // request includes it) — granted here so the PERMISSION gate passes and
-    // the STEP-TYPE precheck is what refuses.
+describe('downloads-stack availability', () => {
+  test('a save_page run without real download hooks fails DOWNLOADS_UNAVAILABLE and is recorded', async () => {
+    // save_page rides the downloads stack (decision 11): the recorded
+    // `downloads` grant satisfies the pre-run permission gate, but the fake
+    // adapter exposes no download hooks — the in-step defence refuses the
+    // save naming the permission. (The precheck STEP_TYPE_REJECTED pin moved
+    // to the engine: `compare` is the sole refused type since task 7.7.)
     const harness = await makeHarness({ grantedPermissions: ['downloads'] })
     const doc = makeSavePageDoc('wf_savepage')
     await harness.activate(doc)
@@ -397,11 +399,12 @@ describe('precheck refusal', () => {
 
     expect(await loadActiveRun()).toBeNull()
     expect(await loadRunQueue()).toHaveLength(0) // dequeued
-    expect(harness.adapter.openedUrls).toHaveLength(0) // never started, never run partially
+    expect(harness.adapter.openedUrls).toHaveLength(0) // never touched a page
 
     const refused = (await loadRunHistory()).find((record) => record.runId === 'run-SP')
     expect(refused?.state.status).toBe('failed-and-notified')
-    expect(refused?.state.failure?.code).toBe('STEP_TYPE_REJECTED')
+    expect(refused?.state.failure?.code).toBe('DOWNLOADS_UNAVAILABLE')
+    expect(refused?.state.failure?.message).toContain('"downloads"')
     expect(refused?.state.failure?.message).toContain('save_it')
     expect((await loadResultOutbox()).some((entry) => isRunResultOutboxEntry(entry) && entry.runId === 'run-SP')).toBe(true)
   })

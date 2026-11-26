@@ -163,7 +163,9 @@ function renderStep(step: WorkflowStep, doc: WorkflowDocument): string {
         step.saveAs === undefined ? '' : ` and save it as "${renderValue(step.saveAs, doc)}"`
       }${expectText === '' ? '' : `; expect ${expectText}`}.`
     case 'save_page':
-      return `Save the current page${step.saveAs === undefined ? '' : ` as "${renderValue(step.saveAs, doc)}"`}.`
+      return `Save the current page${step.kind === 'text' ? ' as plain text' : ''}${
+        step.saveAs === undefined ? '' : ` as "${renderValue(step.saveAs, doc)}"`
+      }.`
     case 'compare':
       return 'Compare two saved results side by side (not available in this build).'
     case 'output':

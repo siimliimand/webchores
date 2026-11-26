@@ -70,7 +70,7 @@ import { bytesMatchMime, mimeMatchesDeclared } from './downloadChecks'
 import { prechecks } from './precheck'
 import { runTransform } from './transforms'
 import { type LoopFrame, type RunOutput, canTransition, isTerminal, isWaiting, type CheckResult, type RunState, type WaitingReason } from './runState'
-import type { DownloadArmOptions, DownloadMethod, DownloadOutcome, PageAdapter, PageSession, PlainEvent, ReadResult, SignInSignal } from './adapter'
+import type { DownloadArmOptions, DownloadMethod, PageAdapter, PageCaptureKind, PageSession, PlainEvent, ReadResult, SignInSignal } from './adapter'
 
 /** Events the host delivers; each one steps the machine forward. */
 export type MachineEvent =
@@ -639,7 +639,7 @@ registerExecutor('wait_for', waitForExecutor)
 //
 // Registration is what un-refuses `download` documents: `implementedStepTypes()`
 // gains 'download' and prechecks stop refusing them automatically. `save_page`
-// and `compare` stay refused.
+// lands with task 7.7; `compare` stays refused.
 // ---------------------------------------------------------------------------
 
 /** The allowed preference order the executor hands the hook (the hook narrows). */
@@ -659,16 +659,17 @@ function downloadSiteKey(url: string, domains: readonly string[]): string {
 }
 
 /**
- * The download assertions of task 7.6, through the SAME check path as the
- * page expectations: every declared check is recorded (so the run log shows
- * all of them) and the first failure is returned for the EXPECT_MISMATCH
- * message. MIME: header comparison for every method, plus a content check on
- * captured bytes when a signature is known (`/files/broken.pdf`). Sizes:
- * bytes for the capturing methods, metadata bytes for watch.
+ * The download/save_page assertions of tasks 7.6/7.7, through the SAME check
+ * path as the page expectations: every declared check is recorded (so the run
+ * log shows all of them) and the first failure is returned for the
+ * EXPECT_MISMATCH message. MIME: header comparison for every method, plus a
+ * content check on captured bytes when a signature is known
+ * (`/files/broken.pdf`). Sizes: bytes for the capturing methods, metadata
+ * bytes for watch and for page captures (the engine never holds page bytes).
  */
-function checkDownloadAssertions(
+function checkCaptureAssertions(
   expect: Expectations | undefined,
-  outcome: Extract<DownloadOutcome, { ok: true }>,
+  capture: { bytes?: Uint8Array; metadata?: { mimeType?: string; bytes?: number } },
   logger: StepLogger,
 ): CheckResult | null {
   let failed: CheckResult | null = null
@@ -679,13 +680,13 @@ function checkDownloadAssertions(
   }
 
   if (expect?.mime !== undefined) {
-    const headerOk = mimeMatchesDeclared(outcome.metadata?.mimeType, expect.mime)
+    const headerOk = mimeMatchesDeclared(capture.metadata?.mimeType, expect.mime)
     // Captured bytes get the content-level verdict too (a lying header alone
-    // must not pass); metadata-only (watch) stands on the header.
-    const passed = headerOk && (outcome.bytes === undefined || bytesMatchMime(outcome.bytes, expect.mime))
+    // must not pass); metadata-only (watch / save_page) stands on the header.
+    const passed = headerOk && (capture.bytes === undefined || bytesMatchMime(capture.bytes, expect.mime))
     record('mime', passed, expect.mime)
   }
-  const byteCount = outcome.bytes?.length ?? outcome.metadata?.bytes
+  const byteCount = capture.bytes?.length ?? capture.metadata?.bytes
   if (expect?.minBytes !== undefined) {
     record('minBytes', byteCount !== undefined && byteCount >= expect.minBytes, String(expect.minBytes))
   }
@@ -790,7 +791,7 @@ async function downloadExecutor(ctx: StepContext): Promise<StepOutcome> {
 
   // The download-specific assertions (mime / minBytes / maxBytes).
   if (step.expect !== undefined) {
-    const assertion = checkDownloadAssertions(step.expect, outcome, ctx.logger)
+    const assertion = checkCaptureAssertions(step.expect, outcome, ctx.logger)
     if (assertion !== null) {
       return {
         kind: 'failed',
@@ -803,6 +804,149 @@ async function downloadExecutor(ctx: StepContext): Promise<StepOutcome> {
 }
 
 registerExecutor('download', downloadExecutor)
+
+// ---------------------------------------------------------------------------
+// save_page step (task 7.7, design.md decision 11)
+//
+// The page IS the capture: the executor resolves the optional target (the
+// schema's page-anchor locator — an honest ranked-locator presence check
+// whose match is logged like on the acting steps), runs the declared
+// page-level expectations, then asks the SESSION to capture the page. The
+// adapter owns capture AND delivery to disk (the same chrome.downloads stack
+// as the download hooks): a resolved outcome reports a file already on disk
+// and the engine never sees the bytes. The snapshot kind comes from the
+// step's additive `kind` knob (`html` default, `text` for plain text); mime /
+// minBytes / maxBytes run through the same assertion path as the download
+// step, naming the failed check.
+//
+// Registration is what un-refuses `save_page` documents: implementedStepTypes()
+// gains 'save_page' and prechecks stop refusing them automatically. `compare`
+// remains the sole refused type.
+// ---------------------------------------------------------------------------
+
+/** The kind-appropriate extension of the derived default name. */
+const SAVE_PAGE_EXTENSIONS: Record<PageCaptureKind, string> = { html: 'html', text: 'txt' }
+
+/**
+ * The default save name when the step declares no `saveAs` (task 7.7):
+ * the page URL's basename — its last non-empty path segment, sanitized to a
+ * safe file segment — else the constant `page`; plus the kind-appropriate
+ * extension (html → `.html`, text → `.txt`). The page TITLE is deliberately
+ * NOT consulted: the port exposes no title reader, so the URL basename is
+ * the only honest engine-side derivation.
+ */
+async function deriveSavePageName(session: PageSession, kind: PageCaptureKind): Promise<string> {
+  let basename = ''
+  try {
+    const url = new URL(await session.currentUrl())
+    basename = url.pathname.split('/').filter((segment) => segment !== '').pop() ?? ''
+  } catch {
+    basename = '' // unparseable URL: the constant default below
+  }
+  const cleaned = basename.replace(/[^A-Za-z0-9._-]+/g, '_').slice(0, 80)
+  const stem = cleaned === '' || /^[._]+$/.test(cleaned) ? 'page' : cleaned
+  return `${stem}.${SAVE_PAGE_EXTENSIONS[kind]}`
+}
+
+/**
+ * save_page: downloads hook present → site boundary → optional target
+ * resolution → saveAs interpolation (or documented derivation) → page-level
+ * expectations → capturePage → mime/minBytes/maxBytes. An unavailable hook
+ * (no optional `downloads` permission — the save primitive rides the
+ * downloads stack, decision 11) fails the step with DOWNLOADS_UNAVAILABLE
+ * naming the permission; interrupted/cancelled/deadline captures never
+ * report a file (task 7.6's philosophy).
+ */
+async function savePageExecutor(ctx: StepContext): Promise<StepOutcome> {
+  const step = ctx.step
+  if (step.type !== 'save_page') {
+    return { kind: 'failed', code: FAILURE_CODES.STEP_FAILED, message: `save_page executor invoked for step "${step.id}" of type "${step.type}"` }
+  }
+  if (ctx.adapter.downloads === null) {
+    return {
+      kind: 'failed',
+      code: FAILURE_CODES.DOWNLOADS_UNAVAILABLE,
+      message: `Step "${step.id}" needs the optional "downloads" permission to save the page snapshot, but the page adapter exposes no download hooks; approve the workflow again to request it.`,
+    }
+  }
+  const session = ctx.session
+  if (session === null) return noSessionOutcome(step.id, step.type)
+
+  const offSite = await assertOnSite(ctx, session)
+  if (offSite !== null) return offSite
+
+  // The optional target marks WHICH page anchor anchors the snapshot; it is
+  // resolved with the ranked-locator machinery (match logged, fallback
+  // warned) but nothing is acted on — the capture stays page-level.
+  if (step.target !== undefined) {
+    const resolution = await resolveTarget(ctx, session)
+    if (!resolution.ok) return resolution.outcome
+  }
+
+  const kind: PageCaptureKind = step.kind ?? 'html'
+
+  // Task 7.5's interpolation shape: the EXECUTOR interpolates saveAs with
+  // the run's vars+inputs; absent → the documented URL-basename derivation.
+  let filename: string
+  if (step.saveAs !== undefined) {
+    const resolved = interpolateOr(step.saveAs, ctx.values)
+    if (!resolved.ok) {
+      return {
+        kind: 'failed',
+        code: resolved.error.code,
+        message: `Step "${step.id}" has an unresolvable placeholder in its saveAs: ${resolved.error.message}`,
+      }
+    }
+    filename = resolved.value
+  } else {
+    filename = await deriveSavePageName(session, kind)
+    ctx.logger.note(`saveAs absent; derived the name "${filename}" from the page URL and the ${kind} kind`)
+  }
+
+  // The declared page-level expectations must hold BEFORE the snapshot: a
+  // wrong page must fail the step instead of archiving the wrong content.
+  if (step.expect !== undefined) {
+    const pageFailed = await checkDeclaredExpectations(ctx, session, step.expect)
+    if (pageFailed !== null) return pageFailed
+  }
+
+  const outcome = await session.capturePage({ kind, filename, deadline: ctx.deadline })
+  if (!outcome.ok) {
+    // deadline / interrupted / cancelled NEVER report a file (task 7.6's rule).
+    if (outcome.reason === 'deadline') {
+      return {
+        kind: 'failed',
+        code: FAILURE_CODES.STEP_DEADLINE,
+        message: `Step "${step.id}" did not produce its page snapshot within the step's time limit; no file is reported.`,
+      }
+    }
+    return {
+      kind: 'failed',
+      code: FAILURE_CODES.STEP_FAILED,
+      message: `Step "${step.id}" page capture was ${outcome.reason}${outcome.message !== undefined ? `: ${outcome.message}` : ''}; no file is reported.`,
+    }
+  }
+
+  // The save itself, in the step log (log-safe: the declared name, not the
+  // absolute path Chrome reports).
+  ctx.logger.note(`page saved: ${filename}`)
+
+  // The save-specific assertions (mime / minBytes / maxBytes) against the
+  // adapter-reported metadata.
+  if (step.expect !== undefined) {
+    const assertion = checkCaptureAssertions(step.expect, outcome, ctx.logger)
+    if (assertion !== null) {
+      return {
+        kind: 'failed',
+        code: FAILURE_CODES.EXPECT_MISMATCH,
+        message: `Step "${step.id}" save_page check failed: ${describeFailedCheck(assertion)}`,
+      }
+    }
+  }
+  return { kind: 'passed' }
+}
+
+registerExecutor('save_page', savePageExecutor)
 
 // ---------------------------------------------------------------------------
 // Bundled executors: control flow, output, questions (tasks 3.6, 3.7)

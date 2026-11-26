@@ -55,7 +55,10 @@ import { parseStepAlarmName } from '../host/watchdog'
 import type { BackgroundToContent, ContentToBackground } from '../lib/protocol'
 import type { SignInProbeCommand, SignInProbeReply } from '../content/inpageCore'
 import type { DownloadCommand, DownloadReply } from '../content/inpageCore'
-import type { DownloadHooks } from '@bwa/interpreter'
+import type { SavePageCommand, SavePageReply } from '../content/inpageCore'
+import { DOWNLOAD_SUBFOLDER } from './downloadsHooks'
+import type { SavedFile } from './downloadsSaver'
+import type { DownloadHooks, PageCaptureOutcome, PageCaptureRequest } from '@bwa/interpreter'
 
 /* ------------------------------------------------------------------ */
 /* Typed outcomes                                                      */
@@ -218,7 +221,18 @@ export type ChromePageAdapter = PageAdapter & {
   currentTabId(): Promise<number | null>
   /** One-time wiring of the DownloadHooks implementation (task 7, background). */
   attachDownloads(hooks: DownloadHooks): void
+  /** One-time wiring of the save_page file saver (task 7.7, background). */
+  attachPageCaptureSaver(save: PageCaptureSaver): void
 }
+
+/**
+ * Delivers captured page bytes to disk (task 7.7). The background wires the
+ * offscreen blob bridge + `chrome.downloads` (`saveCapturedFile`) into this
+ * seam; the adapter stays chrome-agnostic. The name is the save name WITHOUT
+ * the subfolder — the adapter adds the constant one (same discipline as the
+ * download hooks' `fullName`).
+ */
+export type PageCaptureSaver = (name: string, bytes: Uint8Array, mime: string) => Promise<SavedFile>
 
 export function createChromePageAdapter(deps: ChromePageAdapterDeps): ChromePageAdapter {
   const capabilities: PageAdapterCapabilities = {
@@ -274,9 +288,9 @@ export function createChromePageAdapter(deps: ChromePageAdapterDeps): ChromePage
 
   /* ---------------- command plumbing ---------------- */
 
-  /** The frozen adapter command set plus the additive probes (sign-in, download — tasks 6.1/7). */
-  type AdapterCommand = BackgroundToContent | SignInProbeCommand | DownloadCommand
-  type AdapterReply = ContentToBackground | SignInProbeReply | DownloadReply
+  /** The frozen adapter command set plus the additive probes (sign-in, download, save_page — tasks 6.1/7/7.7). */
+  type AdapterCommand = BackgroundToContent | SignInProbeCommand | DownloadCommand | SavePageCommand
+  type AdapterReply = ContentToBackground | SignInProbeReply | DownloadReply | SavePageReply
 
   async function sendCommand(
     tabId: number,
@@ -514,6 +528,60 @@ export function createChromePageAdapter(deps: ChromePageAdapterDeps): ChromePage
       notifiedTabs.delete(this.tabId)
       if (this.runId !== '') await deps.automation.forgetRun(this.runId)
     }
+
+    /**
+     * save_page (task 7.7): serialize the TOP frame in its ISOLATED world,
+     * then deliver the bytes to disk through the attached saver (the
+     * offscreen blob bridge + chrome.downloads, conflictAction overwrite) —
+     * a resolved outcome reports a file already on disk, mirroring the
+     * download hooks' philosophy. Deadline handling mirrors the download
+     * hooks: the capture must finish inside the step's time limit (with a
+     * command floor so a huge page can still serialize); a timeout answers
+     * `deadline`, saver failures map interrupted (Chrome-side) / cancelled
+     * (everything else), and NO failure ever resolves as ok.
+     */
+    async capturePage(opts: PageCaptureRequest): Promise<PageCaptureOutcome> {
+      const save = captureSaverRef.value
+      if (save === null) {
+        return { ok: false, reason: 'cancelled', message: 'no page-capture saver is attached (the downloads permission is absent or the background wiring is missing)' }
+      }
+      const corr = await correlation()
+      // The serialization budget: the step's remaining time, floored so a
+      // large page can always serialize past the command backstop.
+      const remaining = opts.deadline !== undefined ? opts.deadline.getTime() - deps.now().getTime() : commandTimeout()
+      const budgetMs = Math.max(remaining, MIN_COMMAND_TIMEOUT_MS)
+      let reply: AdapterReply | undefined
+      try {
+        reply = await sendCommand(
+          this.tabId,
+          { type: 'save-page', runId: corr.runId, stepId: corr.stepId, kind: opts.kind } satisfies SavePageCommand,
+          { frameId: 0, timeoutMs: budgetMs },
+        )
+      } catch (error) {
+        if (error instanceof AdapterTimeoutError && opts.deadline !== undefined) {
+          return { ok: false, reason: 'deadline', message: `the page serialization got no reply within the step's time limit (${budgetMs}ms)` }
+        }
+        return { ok: false, reason: 'interrupted', message: `the page serialization failed: ${error instanceof Error ? error.message : String(error)}` }
+      }
+      if (reply?.type !== 'save-page-result') {
+        return { ok: false, reason: 'interrupted', message: 'no reply from the page serializer' }
+      }
+      if (!reply.ok) {
+        return { ok: false, reason: 'interrupted', message: reply.error }
+      }
+
+      const mime = opts.kind === 'html' ? 'text/html;charset=utf-8' : 'text/plain;charset=utf-8'
+      const text = reply.kind === 'html' ? reply.html : reply.text
+      const bytes = new TextEncoder().encode(text)
+      try {
+        const saved = await save(`${DOWNLOAD_SUBFOLDER}/${opts.filename}`, bytes, mime)
+        return { ok: true, metadata: { filename: saved.filename, mimeType: mime, bytes: bytes.length } }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        const interrupted = error instanceof Error && 'code' in error && (error as { code?: string }).code === 'download-interrupted'
+        return { ok: false, reason: interrupted ? 'interrupted' : 'cancelled', message: `saving the captured page failed: ${message}` }
+      }
+    }
   }
 
   /* ---------------- the adapter port ---------------- */
@@ -522,6 +590,9 @@ export function createChromePageAdapter(deps: ChromePageAdapterDeps): ChromePage
 
   /** The download hooks (task group 7): wired by the background AFTER construction (`attachDownloads`). */
   const downloadHooksRef: { value: DownloadHooks | null } = { value: null }
+
+  /** The save_page file saver (task 7.7): wired by the background AFTER construction (`attachPageCaptureSaver`). */
+  const captureSaverRef: { value: PageCaptureSaver | null } = { value: null }
 
   /**
    * Sends one download command into the run's current tab, fanning out
@@ -772,6 +843,9 @@ export function createChromePageAdapter(deps: ChromePageAdapterDeps): ChromePage
     },
     attachDownloads(hooks: DownloadHooks): void {
       downloadHooksRef.value = hooks
+    },
+    attachPageCaptureSaver(save: PageCaptureSaver): void {
+      captureSaverRef.value = save
     },
   })
 }

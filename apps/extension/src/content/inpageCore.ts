@@ -532,6 +532,193 @@ export async function fetchUrlInPage(url: string, doFetch: FetchLike = globalThi
 }
 
 /* ------------------------------------------------------------------ */
+/* save_page serialization (task 7.7)                                  */
+/*                                                                     */
+/* Wire shapes + the pure serializer for the save_page step. Like the  */
+/* sign-in probe and the download commands, the command types live     */
+/* here (additive, outside the frozen adapter command set); the        */
+/* chrome adapter adds them to its internal command union and the      */
+/* content script answers them below the protocol guard.               */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Images at or under this many bytes are inlined as data URIs (documented
+ * constant, task 7.7); BIGGER images keep their original src and are counted
+ * as skipped — a snapshot that base64-inlines multi-megabyte screenshots
+ * would balloon past what messaging and the downloads stack tolerate.
+ */
+export const INLINE_IMAGE_MAX_BYTES = 256 * 1024
+
+/** Counters for the run log (log-safe: numbers only, never page content). */
+export interface PageCaptureStats {
+  /** Same-origin stylesheets replaced by an inline `<style>`. */
+  stylesheetsInlined: number
+  /** Stylesheets left as links: cross-origin or unparseable href. */
+  stylesheetsKept: number
+  /** Same-origin stylesheet fetches that failed (link kept). */
+  stylesheetsFailed: number
+  /** `@import` rules inside fetched CSS — best-effort skipped, counted. */
+  importsSkipped: number
+  /** Images inlined as data URIs (same-origin, at or under the cap). */
+  imagesInlined: number
+  /** Images left as-is: over the cap, cross-origin, or a failed fetch. */
+  imagesSkipped: number
+  /** `<script>` elements removed (v1 runs are read-only snapshots). */
+  scriptsRemoved: number
+}
+
+export type SerializePageResult =
+  | { ok: true; kind: 'html'; html: string; mime: string; stats: PageCaptureStats }
+  | { ok: true; kind: 'text'; text: string; mime: string }
+  | { ok: false; error: string }
+
+export type SavePageCommand = { type: 'save-page'; runId: string; stepId: string; kind: 'html' | 'text' }
+
+export type SavePageReply =
+  | { type: 'save-page-result'; ok: true; kind: 'html'; html: string; mime: string; stats: PageCaptureStats }
+  | { type: 'save-page-result'; ok: true; kind: 'text'; text: string; mime: string }
+  | { type: 'save-page-result'; ok: false; error: string }
+
+export function isSavePageCommand(value: unknown): value is SavePageCommand {
+  if (typeof value !== 'object' || value === null) return false
+  return (value as { type?: unknown }).type === 'save-page'
+}
+
+export interface SerializePageOptions {
+  /** Injectable fetch (same shape as `fetchUrlInPage`'s); jsdom tests inject a fake. */
+  fetch?: FetchLike
+  /** Inline-image cap override (tests shrink the documented constant). */
+  imageCapBytes?: number
+}
+
+/**
+ * Same-origin check against the page's own origin (jsdom-created docs have
+ * no defaultView; baseURI works in both worlds). `undefined` = no origin
+ * (about:blank-style) → nothing is inlined, everything is counted honestly.
+ */
+function isSameOrigin(absolute: URL, pageOrigin: string | undefined): boolean {
+  return pageOrigin !== undefined && absolute.origin === pageOrigin
+}
+
+/**
+ * The save_page serializer (task 7.7, CLEAN-ROOM: written for this project,
+ * no third-party page-downloader code). Runs in the page's ISOLATED world on
+ * a CLONE of the live document — the page itself is never mutated.
+ *
+ * - `html`: a styled single-file snapshot. Every same-origin
+ *   `<link rel="stylesheet">` is fetched (credentials included) and replaced
+ *   by an inline `<style>`; `@import` rules inside fetched CSS are
+ *   best-effort SKIPPED and counted (resolving them recursively is not worth
+ *   the round-trips). `<img src>` is inlined as a data URI only at or under
+ *   INLINE_IMAGE_MAX_BYTES — bigger images keep their original src (counted
+ *   as skipped), as do cross-origin and unfetchable images. `<script>`
+ *   elements are REMOVED: v1 runs are read-only snapshots, and a saved page
+ *   must not execute code when reopened. Everything else stays intact.
+ * - `text`: the document title plus the body's textContent with whitespace
+ *   runs collapsed. jsdom's innerText is approximate, and visibility-aware
+ *   text extraction is not worth a second implementation here — the engine
+ *   documents this as textContent semantics, NOT rendered innerText (hidden
+ *   elements' text IS included).
+ */
+export async function serializePageInDocument(doc: Document, kind: 'html' | 'text', opts: SerializePageOptions = {}): Promise<SerializePageResult> {
+  const doFetch = opts.fetch ?? globalThis.fetch.bind(globalThis)
+  const cap = opts.imageCapBytes ?? INLINE_IMAGE_MAX_BYTES
+
+  if (kind === 'text') {
+    const title = (doc.title ?? '').trim()
+    const body = (doc.body?.textContent ?? '').replace(/\s+/g, ' ').trim()
+    return { ok: true, kind: 'text', text: title === '' ? body : `${title}\n\n${body}`, mime: 'text/plain' }
+  }
+
+  const pageOrigin = originOfBase(doc)
+  const stats: PageCaptureStats = {
+    stylesheetsInlined: 0,
+    stylesheetsKept: 0,
+    stylesheetsFailed: 0,
+    importsSkipped: 0,
+    imagesInlined: 0,
+    imagesSkipped: 0,
+    scriptsRemoved: 0,
+  }
+  try {
+    const root = doc.documentElement.cloneNode(true) as HTMLElement
+
+    // Scripts off: a saved snapshot must not run code when reopened.
+    for (const script of Array.from(root.querySelectorAll('script'))) {
+      script.remove()
+      stats.scriptsRemoved++
+    }
+
+    // Stylesheets: same-origin links become inline <style> blocks.
+    for (const link of Array.from(root.querySelectorAll('link[rel~="stylesheet"][href]'))) {
+      let absolute: URL | null = null
+      try {
+        absolute = new URL(link.getAttribute('href') ?? '', doc.baseURI)
+      } catch {
+        absolute = null
+      }
+      if (absolute === null || !isSameOrigin(absolute, pageOrigin)) {
+        stats.stylesheetsKept++
+        continue
+      }
+      try {
+        const response = await doFetch(absolute.href, { credentials: 'include', redirect: 'follow' })
+        if (!response.ok) {
+          stats.stylesheetsFailed++
+          continue
+        }
+        const css = await response.text()
+        stats.importsSkipped += (css.match(/@import\b/g) ?? []).length
+        const style = doc.createElement('style')
+        style.textContent = css
+        link.replaceWith(style)
+        stats.stylesheetsInlined++
+      } catch {
+        stats.stylesheetsFailed++
+      }
+    }
+
+    // Images: same-origin and at or under the cap become data URIs.
+    for (const img of Array.from(root.querySelectorAll('img[src]'))) {
+      let absolute: URL | null = null
+      try {
+        absolute = new URL(img.getAttribute('src') ?? '', doc.baseURI)
+      } catch {
+        absolute = null
+      }
+      // Already self-contained srcs (data:) stay untouched, uncounted.
+      if (absolute === null || absolute.protocol === 'data:') continue
+      if (!isSameOrigin(absolute, pageOrigin)) {
+        stats.imagesSkipped++
+        continue
+      }
+      try {
+        const response = await doFetch(absolute.href, { credentials: 'include', redirect: 'follow' })
+        if (!response.ok) {
+          stats.imagesSkipped++
+          continue
+        }
+        const bytes = new Uint8Array(await response.arrayBuffer())
+        if (bytes.length > cap) {
+          stats.imagesSkipped++
+          continue
+        }
+        const mime = response.headers.get('content-type') ?? 'application/octet-stream'
+        img.setAttribute('src', `data:${mime};base64,${bytesToBase64(bytes)}`)
+        stats.imagesInlined++
+      } catch {
+        stats.imagesSkipped++
+      }
+    }
+
+    const doctype = doc.doctype !== null ? `<!DOCTYPE html>\n` : ''
+    return { ok: true, kind: 'html', html: `${doctype}${root.outerHTML}`, mime: 'text/html', stats }
+  } catch (error) {
+    return { ok: false, error: `serializing the page failed: ${error instanceof Error ? error.message : String(error)}` }
+  }
+}
+
+/* ------------------------------------------------------------------ */
 /* Download-target classification (task 7.4)                           */
 /* ------------------------------------------------------------------ */
 

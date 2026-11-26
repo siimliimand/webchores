@@ -18,15 +18,17 @@ import { describe, expect, test, vi } from 'vitest'
 import type { AlarmsDep } from '../host/types'
 import type { BackgroundToContent, ContentToBackground } from '../lib/protocol'
 import type { SignInProbeCommand, SignInProbeReply } from '../content/inpageCore'
+import type { SavePageCommand, SavePageReply } from '../content/inpageCore'
+import { DOWNLOAD_SUBFOLDER } from './downloadsHooks'
 import { createChromePageAdapter, createObservedAlarms, AdapterTimeoutError, type ActiveRunSnapshot, type RuntimeEventSlice, type TabsMessagingDep } from './chromeAdapter'
 
 /* ------------------------------------------------------------------ */
 /* Fakes                                                               */
 /* ------------------------------------------------------------------ */
 
-/** The frozen command set plus the additive sign-in probe (task 6.1). */
-type AdapterCommand = BackgroundToContent | SignInProbeCommand
-type AdapterReply = ContentToBackground | SignInProbeReply
+/** The frozen command set plus the additive sign-in probe (task 6.1) and the save_page command (task 7.7). */
+type AdapterCommand = BackgroundToContent | SignInProbeCommand | SavePageCommand
+type AdapterReply = ContentToBackground | SignInProbeReply | SavePageReply
 
 type Responder = (message: AdapterCommand) => AdapterReply | Promise<AdapterReply> | undefined
 
@@ -691,5 +693,133 @@ describe('the step pump', () => {
     // The user signs in → resume → the resumed step settles → its arm wakes the pump.
     h.observed.alarms.create('step:run-2:s3', { when: 2 })
     await vi.waitFor(() => expect(h.onStepCompleted).toHaveBeenCalledTimes(2))
+  })
+})
+
+/* ------------------------------------------------------------------ */
+/* capturePage (save_page, task 7.7)                                   */
+/* ------------------------------------------------------------------ */
+
+describe('capturePage', () => {
+  /** A frame answering ONLY the save-page command with a scripted reply. */
+  function savePageFrame(frameId: number, url: string, reply: SavePageReply | undefined): FakeFrame {
+    return new FakeFrame(frameId, url, (message) => {
+      if (message.type === 'save-page') return reply
+      return { type: 'page-ready-result', ready: true, url }
+    })
+  }
+
+  async function sessionWith(reply: SavePageReply | undefined) {
+    const h = makeHarness()
+    const pending = h.adapter.openPage('https://portal.example/statements')
+    h.runtime.notify(100, 0, 'https://portal.example/statements')
+    const session = await pending
+    h.bus.addFrame(100, savePageFrame(0, 'https://portal.example/statements', reply))
+    return { h, session }
+  }
+
+  test('serializes the TOP frame and delivers the bytes to the attached saver', async () => {
+    const html = '<html><body><h1>Snapshot</h1></body></html>'
+    const { h, session } = await sessionWith({
+      type: 'save-page-result',
+      ok: true,
+      kind: 'html',
+      html,
+      mime: 'text/html',
+      stats: { stylesheetsInlined: 1, stylesheetsKept: 0, stylesheetsFailed: 0, importsSkipped: 0, imagesInlined: 2, imagesSkipped: 1, scriptsRemoved: 3 },
+    })
+    const saved: Array<{ name: string; text: string; mime: string }> = []
+    h.adapter.attachPageCaptureSaver(async (name, bytes, mime) => {
+      saved.push({ name, text: new TextDecoder().decode(bytes), mime })
+      return { filename: `/home/u/Downloads/${name}`, downloadId: 7 }
+    })
+
+    const outcome = await session.capturePage({ kind: 'html', filename: 'statement.html' })
+
+    // The serializer ran in the TOP frame only (ISOLATED world; no fan-out).
+    expect(h.bus.sentOf('save-page').map((entry) => entry.frameId)).toEqual([0])
+    // The adapter owns the subfolder (same discipline as the download hooks).
+    expect(saved).toEqual([{ name: `${DOWNLOAD_SUBFOLDER}/statement.html`, text: html, mime: 'text/html;charset=utf-8' }])
+    // A resolved outcome reports a file already on disk (decision 11).
+    expect(outcome).toEqual({
+      ok: true,
+      metadata: { filename: `/home/u/Downloads/${DOWNLOAD_SUBFOLDER}/statement.html`, mimeType: 'text/html;charset=utf-8', bytes: new TextEncoder().encode(html).length },
+    })
+  })
+
+  test('the text kind saves with the text/plain mime and the serialized text', async () => {
+    const { h, session } = await sessionWith({ type: 'save-page-result', ok: true, kind: 'text', text: 'Statements\n\nMonth Amount', mime: 'text/plain' })
+    const saved: Array<{ name: string; mime: string }> = []
+    h.adapter.attachPageCaptureSaver(async (name, _bytes, mime) => {
+      saved.push({ name, mime })
+      return { filename: name, downloadId: 1 }
+    })
+    const outcome = await session.capturePage({ kind: 'text', filename: 'statement.txt' })
+    expect(saved).toEqual([{ name: `${DOWNLOAD_SUBFOLDER}/statement.txt`, mime: 'text/plain;charset=utf-8' }])
+    expect(outcome).toMatchObject({ ok: true })
+  })
+
+  test('no saver attached → cancelled before anything reaches the page', async () => {
+    const { h, session } = await sessionWith({ type: 'save-page-result', ok: true, kind: 'text', text: 'x', mime: 'text/plain' })
+    const outcome = await session.capturePage({ kind: 'text', filename: 'page.txt' })
+    expect(outcome).toMatchObject({ ok: false, reason: 'cancelled' })
+    expect(h.bus.sentOf('save-page')).toEqual([])
+  })
+
+  test('a serializer error reply → interrupted naming the page-side error', async () => {
+    const { h, session } = await sessionWith({ type: 'save-page-result', ok: false, error: 'serializing the page failed: boom' })
+    h.adapter.attachPageCaptureSaver(async (name) => ({ filename: name, downloadId: 1 }))
+    const outcome = await session.capturePage({ kind: 'html', filename: 'page.html' })
+    expect(outcome).toMatchObject({ ok: false, reason: 'interrupted', message: expect.stringContaining('boom') })
+  })
+
+  test('no reply at all → interrupted at the command backstop (no deadline declared)', async () => {
+    vi.useFakeTimers()
+    try {
+      const { h, session } = await sessionWith(undefined)
+      h.adapter.attachPageCaptureSaver(async (name) => ({ filename: name, downloadId: 1 }))
+      const outcomePromise = session.capturePage({ kind: 'html', filename: 'page.html' })
+      const assertion = expect(outcomePromise).resolves.toMatchObject({ ok: false, reason: 'interrupted' })
+      await vi.advanceTimersByTimeAsync(15_000)
+      await assertion
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  test('a step deadline the serialization misses → reason deadline', async () => {
+    vi.useFakeTimers()
+    try {
+      const { h, session } = await sessionWith(undefined)
+      h.adapter.attachPageCaptureSaver(async (name) => ({ filename: name, downloadId: 1 }))
+      const outcomePromise = session.capturePage({ kind: 'html', filename: 'page.html', deadline: new Date(Date.now() + 5_000) })
+      const assertion = expect(outcomePromise).resolves.toMatchObject({ ok: false, reason: 'deadline' })
+      await vi.advanceTimersByTimeAsync(15_000)
+      await assertion
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  test('saver failures map by code: Chrome-side interruptions vs everything else', async () => {
+    const h = makeHarness()
+    const pending = h.adapter.openPage('https://portal.example/statements')
+    h.runtime.notify(100, 0, 'https://portal.example/statements')
+    const session = await pending
+    h.bus.addFrame(100, savePageFrame(0, 'https://portal.example/statements', { type: 'save-page-result', ok: true, kind: 'html', html: '<html></html>', mime: 'text/html', stats: { stylesheetsInlined: 0, stylesheetsKept: 0, stylesheetsFailed: 0, importsSkipped: 0, imagesInlined: 0, imagesSkipped: 0, scriptsRemoved: 0 } }))
+
+    const interruptedError = new Error('download 3 was interrupted')
+    ;(interruptedError as Error & { code?: string }).code = 'download-interrupted'
+    h.adapter.attachPageCaptureSaver(async () => {
+      throw interruptedError
+    })
+    expect(await session.capturePage({ kind: 'html', filename: 'a.html' })).toMatchObject({ ok: false, reason: 'interrupted' })
+
+    const otherError = new Error('the optional "downloads" permission is not granted')
+    ;(otherError as Error & { code?: string }).code = 'permission-missing'
+    h.adapter.attachPageCaptureSaver(async () => {
+      throw otherError
+    })
+    expect(await session.capturePage({ kind: 'html', filename: 'b.html' })).toMatchObject({ ok: false, reason: 'cancelled' })
   })
 })

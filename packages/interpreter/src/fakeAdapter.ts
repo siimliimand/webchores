@@ -41,6 +41,8 @@ import type {
   OpenPageOptions,
   PageAdapter,
   PageAdapterCapabilities,
+  PageCaptureOutcome,
+  PageCaptureRequest,
   PageSession,
   PlainEvent,
   ReadResult,
@@ -140,6 +142,12 @@ export interface FakePageScript {
   fieldValue?: string
   /** The named call never resolves until `releaseStalls()`; true stalls everything. */
   stall?: StallPoint | true
+  /**
+   * Canned `capturePage` outcome for save_page steps (task 7.7). Absent → the
+   * adapter-wide arming (`armCaptureOutcome`) applies, else the happy
+   * default (the requested file saved, mime derived from the kind).
+   */
+  capturePage?: PageCaptureOutcome
 }
 
 /** Convenience: a page where every locator fails (the matchesNothing injection). */
@@ -288,6 +296,28 @@ class FakePageSession implements PageSession {
     return { present: false }
   }
 
+  /**
+   * The save_page capture (task 7.7): records the request, then the
+   * adapter-wide arming wins, then the page script's canned outcome, then
+   * the happy default (the requested file saved; mime derived from the
+   * kind, 1 KiB of bytes — the fake never holds the real serialization).
+   */
+  async capturePage(opts: PageCaptureRequest): Promise<PageCaptureOutcome> {
+    this.adapter.captureRequests.push({ kind: opts.kind, filename: opts.filename })
+    const armed = this.adapter.armedCapture
+    if (armed !== undefined) return armed
+    const scripted = this.state.script.capturePage
+    if (scripted !== undefined) return scripted
+    return {
+      ok: true,
+      metadata: {
+        filename: opts.filename,
+        mimeType: opts.kind === 'html' ? 'text/html;charset=utf-8' : 'text/plain;charset=utf-8',
+        bytes: 1024,
+      },
+    }
+  }
+
   async close(): Promise<void> {
     this.state.closed = true
   }
@@ -319,6 +349,17 @@ export class FakePageAdapter implements PageAdapter {
   armedReader(): string | undefined {
     return this.armedSignal?.detail
   }
+  /**
+   * Adapter-wide capture arming for save_page tests (see `armCaptureOutcome`);
+   * undefined = the per-script declarations / the happy default apply.
+   */
+  private armedCaptureOutcome?: PageCaptureOutcome
+  /** The sessions read the capture arming through this accessor. */
+  get armedCapture(): PageCaptureOutcome | undefined {
+    return this.armedCaptureOutcome
+  }
+  /** Every `capturePage` request the engine made, in order (test assertions). */
+  readonly captureRequests: PageCaptureRequest[] = []
   private readonly sessions: LiveSessionState[] = []
   private readonly tickWaiters: Array<() => void> = []
   private pendingStalls: Array<() => void> = []
@@ -354,6 +395,20 @@ export class FakePageAdapter implements PageAdapter {
 
   disarmSignInSignal(): void {
     this.armedSignal = undefined
+  }
+
+  /**
+   * Arm the capture outcome for EVERY session (existing and future) — the
+   * test helper for save_page failure paths (task 7.7), mirroring
+   * `armSignInSignal`. `disarmCaptureOutcome` returns to the per-script
+   * declarations / the happy default.
+   */
+  armCaptureOutcome(outcome: PageCaptureOutcome): void {
+    this.armedCaptureOutcome = outcome
+  }
+
+  disarmCaptureOutcome(): void {
+    this.armedCaptureOutcome = undefined
   }
 
   async openPage(url: string, opts?: OpenPageOptions): Promise<PageSession> {

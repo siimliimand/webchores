@@ -164,6 +164,27 @@ describe('semantic-only rules are absent from the structural schema', () => {
   })
 })
 
+describe('save_page kind (task 7.7)', () => {
+  const savePageBase = { id: 'sp', type: 'save_page', saveAs: 'page.html', expect: {} }
+
+  test('accepts both kinds, and kind stays optional (absent = html)', () => {
+    expect(workflowDocumentSchema.safeParse(makeDocWithStep({ ...savePageBase, kind: 'html' })).success).toBe(true)
+    expect(workflowDocumentSchema.safeParse(makeDocWithStep({ ...savePageBase, kind: 'text' })).success).toBe(true)
+    expect(workflowDocumentSchema.safeParse(makeDocWithStep(savePageBase)).success).toBe(true)
+  })
+
+  test('rejects a kind outside the vocabulary (forward-compat strictness intact)', () => {
+    expect(workflowDocumentSchema.safeParse(makeDocWithStep({ ...savePageBase, kind: 'pdf' })).success).toBe(false)
+    expect(workflowDocumentSchema.safeParse(makeDocWithStep({ ...savePageBase, kind: 'mhtml' })).success).toBe(false)
+  })
+
+  test('stays strict about unknown save_page properties', () => {
+    expect(
+      workflowDocumentSchema.safeParse(makeDocWithStep({ ...savePageBase, kind: 'html', mhtml: true })).success,
+    ).toBe(false)
+  })
+})
+
 describe('locators', () => {
   test('parses every locator class with its contractual rank', () => {
     expect(parseLocator('role=button[name=Search]')).toEqual({ kind: 'role', rank: 0 })

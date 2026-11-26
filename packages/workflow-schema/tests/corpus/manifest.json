@@ -6,6 +6,7 @@
     { "file": "valid-minimal-on-demand.json", "expect": "accept" },
     { "file": "valid-loop-branch.json", "expect": "accept" },
     { "file": "valid-many-step-types.json", "expect": "accept" },
+    { "file": "valid-save-page-kinds.json", "expect": "accept" },
 
     { "file": "invalid-schema-version.json", "expect": "reject", "code": "SCHEMA_VERSION_UNSUPPORTED" },
     { "file": "invalid-writes-true.json", "expect": "reject", "code": "WRITES_FORBIDDEN" },
@@ -21,6 +22,7 @@
     { "file": "invalid-domain-mismatch.json", "expect": "reject", "code": "DOMAIN_MISMATCH", "semanticOnly": true },
     { "file": "invalid-placeholder-unknown.json", "expect": "reject", "code": "PLACEHOLDER_UNKNOWN", "semanticOnly": true },
     { "file": "invalid-compare.json", "expect": "reject", "code": "STEP_TYPE_REJECTED", "semanticOnly": true },
+    { "file": "invalid-save-page-kind.json", "expect": "reject", "code": "ZOD_INVALID_VALUE" },
     { "file": "invalid-duplicate-step-id.json", "expect": "reject", "code": "DUPLICATE_STEP_ID", "semanticOnly": true },
     { "file": "invalid-missing-name.json", "expect": "reject", "code": "ZOD_INVALID_TYPE" }
   ]

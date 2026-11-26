@@ -1,0 +1,19 @@
+{
+  "id": "wf_save_page_kinds",
+  "schema": "1.0",
+  "version": 1,
+  "name": "Save the page in both kinds",
+  "kind": "fetch",
+  "permissions": { "domains": ["archive.example"], "writes": false },
+  "inputs": { "tag": { "type": "text", "default": "2026" } },
+  "steps": [
+    { "id": "g1", "type": "navigate", "url": "https://archive.example/forms",
+      "expect": { "textVisible": "Archive" } },
+    { "id": "g2", "type": "save_page", "kind": "html", "saveAs": "Archive/forms-{{tag}}.html",
+      "expect": { "textVisible": "Results", "mime": "text/html" } },
+    { "id": "g3", "type": "save_page", "kind": "text", "saveAs": "Archive/forms-{{tag}}.txt",
+      "expect": { "mime": "text/plain", "minBytes": 1 } },
+    { "id": "g4", "type": "save_page", "saveAs": "Archive/forms-default.html",
+      "expect": {} }
+  ]
+}

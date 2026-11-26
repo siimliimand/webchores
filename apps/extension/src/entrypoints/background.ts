@@ -38,6 +38,7 @@ import { createChromePageAdapter, createObservedAlarms } from '../adapter/chrome
 import type { TabsMessagingDep } from '../adapter/chromeAdapter'
 import { addApprovedInpageOrigins, reensureInpageRegistration, type ScriptingRegistrator } from '../adapter/registerInpage'
 import { createChromeDownloadHooks, type DownloadsApiSlice } from '../adapter/downloadsHooks'
+import { saveCapturedFile, type DownloadsSaverDeps } from '../adapter/downloadsSaver'
 import { readActiveRunSnapshot, readRunCorrelation } from '../adapter/runReaders'
 import { ensureOffscreenDocument } from '../offscreen/ensure'
 import { loadDevFlags, loadWorkflowRecord, importWorkflow, recordApproval, recordDecline, recordScheduleChange, setActiveVersion } from '../lib/stores'
@@ -359,6 +360,22 @@ export default defineBackground(() => {
         now: () => new Date(),
       }),
     )
+
+    // PAGE CAPTURE SAVER (task 7.7): save_page's captured bytes ride the
+    // SAME offscreen blob bridge + chrome.downloads pipeline as the download
+    // hooks (decision 11). The executor refuses save_page steps already when
+    // the hooks are absent (adapter.downloads null above), so the saver is
+    // wired under the same guard.
+    pageAdapter.attachPageCaptureSaver((name, bytes, mime) => {
+      const saverDeps: DownloadsSaverDeps = {
+        permissions,
+        downloads: downloadsSlice as unknown as DownloadsSaverDeps['downloads'],
+        ensureOffscreenDocument: () => ensureOffscreenDocument({ chrome: saverChrome }),
+        sendMessage: (message) => browser.runtime.sendMessage(message),
+        now: () => new Date(),
+      }
+      return saveCapturedFile(saverDeps, name, bytes, mime)
+    })
   }
 
   const host = createHost({

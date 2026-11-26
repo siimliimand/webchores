@@ -313,21 +313,20 @@ describe('pre-run gates through startRun', () => {
   })
 
   test('a step type this build does not implement is refused, naming the step', async () => {
-    // `save_page` is what the fixture uses here: schema-valid, validator-
-    // accepted, still without an executor (task 7.7 lands it later) — exactly
-    // the runtime gate this test pins. `download` HAS an executor since task
-    // group 7; `compare` is refused by SUPPORTED_STEP_TYPES_V1 outright.
-    expect(SUPPORTED_STEP_TYPES_V1).toContain('save_page')
-    expect(implementedStepTypes()).not.toContain('save_page')
+    // `compare` is the SOLE refused type now: schema-valid, but rejected by
+    // the one validator outright (STEP_TYPE_REJECTED, task 3.8). Every other
+    // v1 type has an executor since task 7.7, so the startRun refusal for an
+    // unimplemented type is pinned through compare — the refusal names the
+    // offending step and nothing is opened.
+    expect(SUPPORTED_STEP_TYPES_V1).not.toContain('compare')
+    expect(implementedStepTypes()).not.toContain('compare')
     const base = makeDoc()
     const doc: WorkflowDocument = {
       ...base,
       steps: [
         {
           id: 'pull',
-          type: 'save_page',
-          saveAs: 'statement.html',
-          expect: { textVisible: 'Statements' },
+          type: 'compare',
         },
       ],
     }
@@ -335,7 +334,7 @@ describe('pre-run gates through startRun', () => {
     const state = await startRun(doc, OK_INPUTS, makeState(), opts(adapter))
     expect(state.status).toBe('failed-and-notified')
     expect(state.failure?.code).toBe('STEP_TYPE_REJECTED')
-    expect(state.failure?.stepId).toBe('pull')
+    expect(state.failure?.message).toContain('"pull"')
     expect(adapter.openedUrls).toEqual([])
     expect(state.log).toEqual([])
   })
@@ -526,8 +525,8 @@ describe('transform failures', () => {
 
 describe('executor registry (extension point)', () => {
   test('the bundled executors of tasks 3.5–3.7 + 7 are registered', () => {
-    // 14 of the 16-step vocabulary execute; `compare` is refused by design,
-    // `save_page` lands with the extension's page saver (task 7.7).
+    // 15 of the 16-step vocabulary execute (save_page since task 7.7);
+    // `compare` is refused by design and stays unregistered.
     const registered = implementedStepTypes()
     for (const type of [
       'navigate',
@@ -544,46 +543,46 @@ describe('executor registry (extension point)', () => {
       'ask_human',
       'wait_for',
       'download',
+      'save_page',
     ]) {
       expect(registered, type).toContain(type)
     }
     expect(registered).not.toContain('compare')
-    expect(registered).not.toContain('save_page')
   })
 
   test('executors register by step type and prechecks follow', async () => {
     expect(getExecutor('navigate')).toBeTypeOf('function')
     expect(getExecutor('transform')).toBeTypeOf('function')
+    expect(getExecutor('save_page')).toBeTypeOf('function') // task 7.7
     expect(implementedStepTypes()).toEqual(expect.arrayContaining(['navigate', 'transform']))
 
     // The extension point overwrites per type — demonstrated with
-    // `save_page` (unimplemented until group 7), NOT with a bundled type
-    // like `click`, whose real executor the other tests in this file need.
+    // `output`, which no other test in this file exercises (the real
+    // save_page executor is pinned by savePage.test.ts's own module).
     const calls: string[] = []
-    registerExecutor('save_page', async () => {
-      calls.push('saved')
+    registerExecutor('output', async () => {
+      calls.push('recorded')
       return { kind: 'passed' }
     })
-    expect(getExecutor('save_page')).toBeTypeOf('function')
-    expect(implementedStepTypes()).toContain('save_page')
+    expect(getExecutor('output')).toBeTypeOf('function')
+    expect(implementedStepTypes()).toContain('output')
 
-    // A save_page step is now prechecked as executable and dispatched to
-    // the registered executor.
+    // An output step is now dispatched to the OVERWRITING executor.
     const base = makeDoc()
     const doc: WorkflowDocument = {
       ...base,
       steps: [
         {
           id: 'archive',
-          type: 'save_page',
-          saveAs: 'statement.html',
-          expect: { textVisible: 'Statements' },
+          type: 'output',
+          kind: 'local_file',
+          path: 'Archive/result.txt',
         },
       ],
     }
     const { adapter } = makeAdapter([PORTAL_PAGE])
     const state = await startRun(doc, OK_INPUTS, makeState(), opts(adapter))
-    expect(calls).toEqual(['saved'])
+    expect(calls).toEqual(['recorded'])
     expect(state.status).toBe('succeeded')
   })
 })

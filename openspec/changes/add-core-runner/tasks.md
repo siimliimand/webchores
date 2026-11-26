@@ -71,7 +71,7 @@
 - [x] 7.4 Implement method selection per step (fetch for plain links, otherwise blob catcher and watcher armed together) and record the method that worked in the step log and in the per-site table
 - [x] 7.5 Implement saving under `saveAs` in a Downloads subfolder with interpolated names and overwrite on conflict
 - [x] 7.6 Implement the MIME and size assertions, naming the failed check; interrupted, cancelled or unfinished downloads fail the step and no partial file is reported
-- [ ] 7.7 Implement `save_page` as HTML or text, using the page-saving code copied from Web Page Downloader
+- [x] 7.7 Implement `save_page` as HTML or text, using the page-saving code copied from Web Page Downloader
 - [x] 7.8 Add end-to-end tests against the fixture portal: each of the three methods, error page served as a PDF, interrupted download, restarted run leaves one file
 
 ## 8. Run observability

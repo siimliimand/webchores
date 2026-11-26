@@ -17,6 +17,7 @@ import {
   isCaptchaPresentInDocument,
   resolveDownloadTargetInDocument,
   resolveInDocument,
+  serializePageInDocument,
   waitForInDocument,
   type InpageTimer,
 } from './inpageCore'
@@ -457,5 +458,136 @@ describe('resolveDownloadTargetInDocument', () => {
   test('nothing matching is a miss', () => {
     const doc = docAt('<p>Nothing</p>')
     expect(resolveDownloadTargetInDocument(doc, ['css=#nowhere']).matched).toBe(false)
+  })
+})
+
+/* ------------------------------------------------------------------ */
+/* serializePageInDocument (save_page, task 7.7)                       */
+/* ------------------------------------------------------------------ */
+
+describe('serializePageInDocument', () => {
+  /** A doc anchored at the fixture portal origin (same trick as fetchUrlInPage's). */
+  function docAt(html: string, title = 'Statements'): Document {
+    const doc = docWith(html)
+    const base = doc.createElement('base')
+    base.setAttribute('href', 'https://portal.example/statements')
+    doc.head.appendChild(base)
+    doc.title = title
+    return doc
+  }
+
+  const PAGE_ORIGIN = 'https://portal.example'
+
+  function fakeFetch(responses: Record<string, { body: string; mime?: string; status?: number }>, seen: Array<{ input: string; credentials?: string }> = []) {
+    return async (input: string, init?: { credentials?: RequestCredentials }): Promise<Response> => {
+      seen.push({ input, credentials: init?.credentials })
+      const response = responses[input]
+      if (response === undefined) return new Response('gone', { status: 404 })
+      return new Response(response.body, {
+        status: response.status ?? 200,
+        headers: response.mime !== undefined ? { 'content-type': response.mime } : {},
+      })
+    }
+  }
+
+  test('text kind: title plus whitespace-normalized body text', async () => {
+    const doc = docAt('<main><h1>Statement</h1>  <p>Amount   100</p>\t<p>Next</p></main>')
+    const result = await serializePageInDocument(doc, 'text')
+    expect(result.ok).toBe(true)
+    if (!result.ok || result.kind !== 'text') return
+    expect(result.text).toBe('Statements\n\nStatement Amount 100 Next')
+    expect(result.mime).toBe('text/plain')
+  })
+
+  test('html kind: same-origin stylesheets become inline styles; @import is skipped and counted', async () => {
+    const doc = docAt(
+      '<head><link rel="stylesheet" href="/assets/site.css"></head><body><h1>x</h1></body>',
+    )
+    const seen: Array<{ input: string; credentials?: string }> = []
+    const result = await serializePageInDocument(doc, 'html', {
+      fetch: fakeFetch({ [`${PAGE_ORIGIN}/assets/site.css`]: { body: 'body { color: red }\n@import url("more.css")' } }, seen),
+    })
+    expect(result.ok).toBe(true)
+    if (!result.ok || result.kind !== 'html') return
+    expect(doc.querySelector('link')).not.toBeNull() // the LIVE document is untouched
+    expect(result.html).toContain('<style>body { color: red }')
+    expect(result.html).not.toContain('link rel')
+    expect(result.stats).toMatchObject({ stylesheetsInlined: 1, stylesheetsKept: 0, stylesheetsFailed: 0, importsSkipped: 1 })
+    expect(seen[0]?.credentials).toBe('include') // rides the page's session
+    expect(seen[0]?.input).toBe(`${PAGE_ORIGIN}/assets/site.css`)
+  })
+
+  test('html kind: cross-origin stylesheets keep their links; failed fetches are counted', async () => {
+    const doc = docAt(
+      '<head><link rel="stylesheet" href="https://cdn.example/x.css"><link rel="stylesheet" href="/assets/broken.css"></head><body></body>',
+    )
+    let fetched = 0
+    const result = await serializePageInDocument(doc, 'html', {
+      fetch: async (input) => {
+        if (input === `${PAGE_ORIGIN}/assets/broken.css`) {
+          fetched += 1
+          return new Response('no', { status: 500 })
+        }
+        return new Response('no', { status: 200 })
+      },
+    })
+    expect(result.ok).toBe(true)
+    if (!result.ok || result.kind !== 'html') return
+    expect(result.stats).toMatchObject({ stylesheetsKept: 1, stylesheetsFailed: 1, stylesheetsInlined: 0 })
+    expect(result.html).toContain('https://cdn.example/x.css')
+    expect(fetched).toBe(1) // the cross-origin link was never fetched
+  })
+
+  test('html kind: small same-origin images inline as data URIs; bigger ones keep their src (the cap)', async () => {
+    const tiny = 'a'.repeat(64)
+    const big = 'b'.repeat(300)
+    const doc = docAt(
+      `<body><img src="/img/tiny.png"><img src="/img/big.png"><img src="https://cdn.example/remote.png"></body>`,
+    )
+    const result = await serializePageInDocument(doc, 'html', {
+      imageCapBytes: 128, // shrink the documented 256 KiB cap for the test
+      fetch: async (input) => {
+        const body = input === `${PAGE_ORIGIN}/img/tiny.png` ? tiny : input === `${PAGE_ORIGIN}/img/big.png` ? big : 'remote-asset'
+        return new Response(body, { status: 200, headers: { 'content-type': 'image/png' } })
+      },
+    })
+    expect(result.ok).toBe(true)
+    if (!result.ok || result.kind !== 'html') return
+    expect(result.stats).toMatchObject({ imagesInlined: 1, imagesSkipped: 2 })
+    expect(result.html).toContain('data:image/png;base64,')
+    expect(result.html).toContain('/img/big.png') // over the cap: original src kept
+    expect(result.html).toContain('https://cdn.example/remote.png') // cross-origin: never inlined
+  })
+
+  test('html kind: scripts are removed and counted; the document stays intact otherwise', async () => {
+    const doc = docAt(
+      '<body><h1>Heading</h1><script>alert(1)</script><script src="/app.js"></script><p>Body</p></body>',
+    )
+    const result = await serializePageInDocument(doc, 'html')
+    expect(result.ok).toBe(true)
+    if (!result.ok || result.kind !== 'html') return
+    expect(result.html).not.toContain('<script')
+    expect(result.html).toContain('<h1>Heading</h1>')
+    expect(result.html).toContain('<p>Body</p>')
+    expect(result.stats).toMatchObject({ scriptsRemoved: 2 })
+    expect(doc.querySelector('script')).not.toBeNull() // the clone was serialized, not the page
+    expect(result.html).toMatch(/^<!DOCTYPE html>/)
+    expect(result.mime).toBe('text/html')
+  })
+
+  test('already-inlined data: image srcs are left untouched and uncounted', async () => {
+    const doc = docAt('<body><img src="data:image/gif;base64,R0lGOD"></body>')
+    let called = 0
+    const result = await serializePageInDocument(doc, 'html', {
+      fetch: async () => {
+        called += 1
+        return new Response('x', { status: 200 })
+      },
+    })
+    expect(result.ok).toBe(true)
+    if (!result.ok || result.kind !== 'html') return
+    expect(called).toBe(0)
+    expect(result.stats).toMatchObject({ imagesInlined: 0, imagesSkipped: 0 })
+    expect(result.html).toContain('data:image/gif;base64,R0lGOD')
   })
 })

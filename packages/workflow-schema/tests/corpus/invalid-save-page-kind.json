@@ -1,0 +1,15 @@
+{
+  "id": "wf_save_page_bad_kind",
+  "schema": "1.0",
+  "version": 1,
+  "name": "save_page with a kind outside the vocabulary",
+  "kind": "fetch",
+  "permissions": { "domains": ["archive.example"], "writes": false },
+  "inputs": {},
+  "steps": [
+    { "id": "g1", "type": "navigate", "url": "https://archive.example/forms",
+      "expect": { "textVisible": "Archive" } },
+    { "id": "g2", "type": "save_page", "kind": "pdf", "saveAs": "Archive/forms.pdf",
+      "expect": {} }
+  ]
+}

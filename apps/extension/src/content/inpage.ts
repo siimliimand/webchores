@@ -22,9 +22,11 @@ import {
   hasSignInSignalInDocument,
   isCaptchaPresentInDocument,
   isDownloadCommand,
+  isSavePageCommand,
   isSignInProbeCommand,
   resolveDownloadTargetInDocument,
   resolveInDocument,
+  serializePageInDocument,
   waitForInDocument,
   type DownloadCommand,
 } from './inpageCore'
@@ -110,6 +112,21 @@ export function startInpage(runtime: InpageRuntime, doc: Document = document): (
     }
     if (isDownloadCommand(raw)) {
       return handleDownloadCommand(raw, sendResponse)
+    }
+    if (isSavePageCommand(raw)) {
+      // The save_page serializer (task 7.7): the reply channel stays open
+      // until the stylesheet/image fetches settle. ISOLATED world — no
+      // main-world script is involved in a page capture.
+      void serializePageInDocument(doc, raw.kind).then((result) => {
+        if (!result.ok) {
+          sendResponse({ type: 'save-page-result', ok: false, error: result.error })
+        } else if (result.kind === 'html') {
+          sendResponse({ type: 'save-page-result', ok: true, kind: 'html', html: result.html, mime: result.mime, stats: result.stats })
+        } else {
+          sendResponse({ type: 'save-page-result', ok: true, kind: 'text', text: result.text, mime: result.mime })
+        }
+      })
+      return true
     }
     if (!isBackgroundToContent(raw)) return false
     const command = raw as BackgroundToContent

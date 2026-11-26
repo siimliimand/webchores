@@ -115,6 +115,15 @@ export interface PageSession {
    * not here.
    */
   hasSignInSignal(): Promise<SignInSignal>
+  /**
+   * Serialize the current page and put it on disk (save_page, task 7.7).
+   * The adapter owns capture AND delivery: the serialization runs in the
+   * page (ISOLATED world), the bytes are saved through the same
+   * `chrome.downloads` stack as the download hooks, and the outcome resolves
+   * only once the file is settled on disk — a resolved ok outcome never
+   * reports a missing or partial file. The engine never sees the bytes.
+   */
+  capturePage(opts: PageCaptureRequest): Promise<PageCaptureOutcome>
   close(): Promise<void>
 }
 
@@ -197,6 +206,36 @@ export interface DownloadHooks {
   armDownload(methods: readonly DownloadMethod[], opts?: DownloadArmOptions): Promise<ArmToken>
   awaitDownload(token: ArmToken, deadline: Date): Promise<DownloadOutcome>
 }
+
+/* ------------------------------------------------------------------ */
+/* Page capture (save_page, task 7.7)                                  */
+/* ------------------------------------------------------------------ */
+
+/** What `save_page` serializes: `html` (styled snapshot) or `text` (plain text). Schema default: `html`. */
+export type PageCaptureKind = 'html' | 'text'
+
+/**
+ * One save_page request. `filename` is the FINAL save name WITHOUT the
+ * Downloads subfolder (the executor interpolates/derives it; the adapter
+ * owns the constant subfolder, mirroring `DownloadArmOptions.saveName`).
+ * `deadline` is the step's time limit — the adapter mirrors the download
+ * hooks' deadline handling and answers `reason: 'deadline'` when the
+ * capture + save cannot finish inside it.
+ */
+export interface PageCaptureRequest {
+  kind: PageCaptureKind
+  filename: string
+  deadline?: Date
+}
+
+/**
+ * What a page capture produced. The download outcome's philosophy (decision
+ * 11): a resolved ok outcome reports a file ALREADY ON DISK — the adapter
+ * owns capture AND delivery to disk, and the engine never sees the bytes.
+ */
+export type PageCaptureOutcome =
+  | { ok: true; metadata: { filename: string; mimeType: string; bytes: number } }
+  | { ok: false; reason: 'deadline' | 'interrupted' | 'cancelled'; message?: string }
 
 /**
  * Capability flags an adapter reports about itself. The core refuses an

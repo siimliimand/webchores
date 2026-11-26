@@ -342,3 +342,32 @@ describe('named semantic errors', () => {
     ).toBe(true)
   })
 })
+
+describe('save_page kinds (task 7.7)', () => {
+  const nav = { id: 's1', type: 'navigate', url: 'https://portal.supplier.example/', expect: {} }
+
+  test('html, text and the absent (default) kind all validate', () => {
+    const step = (kind: unknown) => ({
+      id: 's2',
+      type: 'save_page',
+      ...(kind !== undefined ? { kind } : {}),
+      saveAs: 'Archive/page.html',
+      expect: {},
+    })
+    expect(validateWorkflow(baseDoc({ steps: [nav, step('html')] })).ok).toBe(true)
+    expect(validateWorkflow(baseDoc({ steps: [nav, step('text')] })).ok).toBe(true)
+    expect(validateWorkflow(baseDoc({ steps: [nav, step(undefined)] })).ok).toBe(true)
+  })
+
+  test('a kind outside the vocabulary is a structural error naming the type constraint', () => {
+    const errors = expectReject(
+      baseDoc({
+        steps: [
+          nav,
+          { id: 's2', type: 'save_page', kind: 'pdf', saveAs: 'Archive/page.pdf', expect: {} },
+        ],
+      }),
+    )
+    expect(errors.map((issue) => issue.code)).toContain('ZOD_INVALID_VALUE')
+  })
+})
