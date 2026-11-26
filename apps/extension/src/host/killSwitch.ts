@@ -24,6 +24,8 @@ export interface KillSwitchHost {
   advanceActive(event: MachineEvent): Promise<void>
   recomputeBadge(): Promise<void>
   maybeStartNext(reason: MaybeStartReason): Promise<void>
+  /** Idempotent release of the run keep-awake (task 5.3; engage = nothing runs). */
+  releaseKeepAwake(): void
 }
 
 export async function engageKillSwitchFlow(host: KillSwitchHost): Promise<void> {
@@ -34,6 +36,10 @@ export async function engageKillSwitchFlow(host: KillSwitchHost): Promise<void> 
   if (active !== null && !isTerminal(active.status)) {
     await host.advanceActive({ type: 'stop-request' })
   }
+  // The stop path above releases through finalizeTerminal; the explicit
+  // release covers every other path (kill switch engages → nothing runs →
+  // the machine may sleep).
+  host.releaseKeepAwake()
   await host.recomputeBadge()
 }
 

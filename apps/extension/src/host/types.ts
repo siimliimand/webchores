@@ -13,6 +13,7 @@
 
 import type { PageAdapter } from '@bwa/interpreter'
 import type { BadgeApplier } from '../lib/badge'
+import type { PowerDep } from './keepAwake'
 
 /** The `chrome.alarms` slice the watchdog uses (injected for tests). */
 export interface AlarmsDep {
@@ -55,6 +56,8 @@ export interface HostDeps {
   tabs: TabsDep
   /** `chrome.action` in the background; recording fake in tests. Absent → badge derivation still happens for the snapshot, nothing is applied. */
   badge?: BadgeApplier
+  /** `chrome.power` (task 5.3, `system` level) in the background; fake in tests. Absent → keep-awake calls are no-ops. */
+  power?: PowerDep
 }
 
 /** Why `maybeStartNext` was invoked (the reason rides along for logs). */

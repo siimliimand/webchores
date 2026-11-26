@@ -10,9 +10,9 @@ import {
   loadKillSwitch,
   loadRunHistory,
   loadRunQueue,
+  loadSchedules,
   loadWaitingRuns,
   loadWorkflows,
-  type ChangeLogEntry,
   type WorkflowRecord,
   type WorkflowStore,
 } from '../lib/stores'
@@ -20,21 +20,16 @@ import { deriveBadge } from '../lib/badge'
 import type { StatusSnapshot, WorkflowStatusEntry } from '../lib/protocol'
 
 /**
- * The schedule flags are derived from the append-only change log until the
- * scheduling host (task group 5) owns a dedicated schedule store: the last
- * `scheduled`/`unscheduled` entry for a version decides.
+ * The schedule flags read the dedicated schedule store (task 5.1) — the same
+ * source of truth the alarms are rebuilt from, so the panel shows exactly
+ * what will fire. The change-log `scheduled`/`unscheduled` entries still
+ * flow (audit trail); they no longer decide the flag.
  */
-function isScheduled(changeLog: ChangeLogEntry[], version: number): boolean {
-  for (let index = changeLog.length - 1; index >= 0; index--) {
-    const entry = changeLog[index]
-    if (entry?.version === version && (entry.kind === 'scheduled' || entry.kind === 'unscheduled')) {
-      return entry.kind === 'scheduled'
-    }
-  }
-  return false
+function isScheduled(schedules: Record<string, { version: number }>, record: WorkflowRecord, version: number): boolean {
+  return schedules[record.id]?.version === version
 }
 
-function workflowEntry(record: WorkflowRecord): WorkflowStatusEntry {
+function workflowEntry(record: WorkflowRecord, schedules: Record<string, { version: number }>): WorkflowStatusEntry {
   const versions = Object.keys(record.versions)
     .map(Number)
     .sort((a, b) => a - b)
@@ -48,7 +43,7 @@ function workflowEntry(record: WorkflowRecord): WorkflowStatusEntry {
         approvedAt: approval?.approvedAt,
         requestedOrigins: approval?.requestedOrigins ?? [],
         requestedOptionalPermissions: approval?.requestedOptionalPermissions ?? [],
-        scheduled: isScheduled(record.changeLog, version),
+        scheduled: isScheduled(schedules, record, version),
         active: record.activeVersion === version,
       }
     })
@@ -68,17 +63,18 @@ export function lastRunPerWorkflow(history: RunRecord[]): Record<string, RunReco
 }
 
 export async function buildStatusSnapshot(): Promise<StatusSnapshot> {
-  const [workflows, activeRun, waitingRuns, queuedRuns, killSwitch, history] = await Promise.all([
+  const [workflows, activeRun, waitingRuns, queuedRuns, killSwitch, history, schedules] = await Promise.all([
     loadWorkflows() as Promise<WorkflowStore>,
     loadActiveRun(),
     loadWaitingRuns(),
     loadRunQueue(),
     loadKillSwitch(),
     loadRunHistory(),
+    loadSchedules(),
   ])
   const held = killSwitch !== null
   return {
-    workflows: Object.values(workflows).map(workflowEntry),
+    workflows: Object.values(workflows).map((record) => workflowEntry(record, schedules)),
     activeRun,
     waitingRuns,
     queuedRuns,

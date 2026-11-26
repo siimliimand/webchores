@@ -41,18 +41,22 @@ import {
   enqueueRun,
   loadActiveRun,
   loadKillSwitch,
+  loadRunHistory,
+  loadRunQueue,
   loadSucceededKeys,
   loadWaitingRuns,
+  loadWorkflows,
   loadWorkflowRecord,
-  peekRunQueue,
   removeWaitingRun,
   setActiveRun,
   type QueueEntry,
 } from '../lib/stores'
 import { newOutboxId, newRunId } from './ids'
+import { createKeepAwake, type KeepAwake } from './keepAwake'
 import { engageKillSwitchFlow, releaseKillSwitchFlow } from './killSwitch'
 import { describeMissingPermission, makeQueueEntry, originToDomain, queuedRunState, resolveIdempotencyKey } from './queue'
 import { recoverRunsFlow } from './resume'
+import { isSiteAtCap, primarySiteOf, SITE_CAP_WINDOW_MS, SITE_RUNS_PER_HOUR } from './siteCap'
 import { buildStatusSnapshot } from './status'
 import type { Host, HostDeps, MaybeStartReason, OnDemandResult } from './types'
 import { clearStepDeadline, armStepDeadline, parseStepAlarmName } from './watchdog'
@@ -67,6 +71,8 @@ const PRE_START_FAILURE = {
 
 export function createHost(deps: HostDeps): Host & { automation: AutomationWindowManager } {
   const automation: AutomationWindowManager = createWindowManager(deps)
+  /** Keep-awake while a run occupies the slot (task 5.3); no-op without a power dep. */
+  const keepAwake: KeepAwake = createKeepAwake(deps.power)
 
   /** Read-through cache of the doc each active run was started with (survives via the workflow store on restart). */
   const docCache = new Map<string, WorkflowDocument>()
@@ -173,7 +179,10 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
     return a.status === b.status && a.stepIndex === b.stepIndex && a.log.length === b.log.length && a.restartCount === b.restartCount
   }
 
-  /** Terminal: idempotency key, history + outbox, tab registry, slot freed. */
+  /**
+   * Terminal: idempotency key, history + outbox, tab registry, slot freed.
+   * The slot frees → the keep-awake releases (task 5.3).
+   */
   async function finalizeTerminal(next: RunState, doc: WorkflowDocument | undefined): Promise<void> {
     if (next.status === 'succeeded' && doc !== undefined) {
       const key = resolveIdempotencyKey(doc, next.resolvedInputs)
@@ -182,14 +191,20 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
     await recordOutcome(next)
     await automation.forgetRun(next.runId)
     await setActiveRun(null)
+    keepAwake.release()
     await recomputeBadge()
   }
 
-  /** Waiting: the run releases the slot but KEEPS its tab (registry entry stays). */
+  /**
+   * Waiting: the run releases the slot but KEEPS its tab (registry entry
+   * stays). Waiting runs do not keep the machine awake — the keep-awake
+   * releases with the slot; the resumed run re-acquires it.
+   */
   async function finalizeWaiting(next: RunState): Promise<void> {
     await addWaitingRun(next)
     await recordOutcome(next)
     await setActiveRun(null)
+    keepAwake.release()
     await recomputeBadge()
   }
 
@@ -207,6 +222,7 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
       return 'freed'
     }
     await setActiveRun(next)
+    keepAwake.acquire() // a run is ACTIVE: the machine stays awake until the slot frees
     armWatchdog(next, doc)
     await recomputeBadge()
     return 'occupied'
@@ -352,6 +368,53 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
     return outcome === 'occupied'
   }
 
+  /** The entry's site (its workflow's primary domain); null when the doc is gone (tryStart reports that). */
+  async function siteOfEntry(entry: QueueEntry): Promise<string | null> {
+    const doc = await loadDocFor(entry.workflowId, entry.version)
+    return doc === undefined ? null : primarySiteOf(doc)
+  }
+
+  /** workflowId → primary site, for the cap count. */
+  async function siteMap(): Promise<Record<string, string>> {
+    const workflows = await loadWorkflows()
+    const sites: Record<string, string> = {}
+    for (const record of Object.values(workflows)) {
+      const newest = Math.max(...Object.keys(record.versions).map(Number))
+      const doc = record.versions[newest]?.doc
+      if (doc !== undefined) sites[record.id] = primarySiteOf(doc)
+    }
+    return sites
+  }
+
+  /**
+   * The first queue entry whose site is NOT at its hourly cap (task 5.4).
+   * Per-site blocking rule: when an entry's site is at cap, every entry for
+   * THAT site is skipped (stays pending, visibly, in arrival order) — but a
+   * later entry for a DIFFERENT site may start, so one busy site never
+   * starves the others. Returns undefined when the queue is empty or every
+   * remaining entry's site is capped.
+   */
+  async function nextStartableEntry(): Promise<QueueEntry | undefined> {
+    const queue = await loadRunQueue()
+    if (queue.length === 0) return undefined
+    const history = await loadRunHistory()
+    const sites = await siteMap()
+    const cappedSites = new Set<string>()
+    for (const entry of queue) {
+      const site = await siteOfEntry(entry)
+      if (site !== null && cappedSites.has(site)) continue
+      if (
+        site !== null &&
+        isSiteAtCap({ site, history, siteByWorkflow: sites, now: deps.now(), cap: SITE_RUNS_PER_HOUR, windowMs: SITE_CAP_WINDOW_MS })
+      ) {
+        cappedSites.add(site)
+        continue
+      }
+      return entry
+    }
+    return undefined
+  }
+
   async function maybeStartNext(reason: MaybeStartReason): Promise<void> {
     void reason // rides along for logs/debugging; behaviour is identical for every trigger
     if (starting) return // a concurrent trigger is already draining
@@ -360,8 +423,8 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
       if (await isHeld()) return // kill switch: queued runs are held, not dropped
       for (;;) {
         if ((await loadActiveRun()) !== null) return // one run at a time
-        const entry = await peekRunQueue()
-        if (entry === undefined) return
+        const entry = await nextStartableEntry()
+        if (entry === undefined) return // empty queue, or every entry's site is at cap (held, not dropped)
         const started = await tryStart(entry)
         if (started) return // slot occupied; further progress via advance events
         // Rejected: recorded + dequeued — retry with the next entry.
@@ -433,6 +496,10 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
     async clearActiveRun(): Promise<void> {
       await setActiveRun(null)
     },
+    /** Belt-and-braces for the kill switch: a released slot must not keep the machine awake. */
+    releaseKeepAwake(): void {
+      keepAwake.release()
+    },
     async tabAlive(runId: string): Promise<boolean> {
       return automation.tabAlive(runId)
     },
@@ -487,6 +554,7 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
         return false
       }
       await setActiveRun(state)
+      keepAwake.acquire() // the resumed run occupies the slot again
       await advanceActive({ type: 'resume' })
       return true
     },

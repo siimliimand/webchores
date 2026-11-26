@@ -18,4 +18,14 @@ export { makeQueueEntry, queuedRunState, resolveIdempotencyKey, originToDomain, 
 export { newRunId, dueRef, newOutboxId } from './ids'
 export { recoverRunsFlow } from './resume'
 export { engageKillSwitchFlow, releaseKillSwitchFlow } from './killSwitch'
-export { rebuildSchedules } from './schedules'
+export {
+  createScheduler,
+  workflowAlarmName,
+  parseWorkflowAlarmName,
+  ALARM_EARLY_SKEW_MS,
+  type Scheduler,
+  type SchedulerDeps,
+  type SchedulerHostSlice,
+} from './scheduler'
+export { createKeepAwake, type PowerDep, type KeepAwake } from './keepAwake'
+export { isSiteAtCap, primarySiteOf, SITE_RUNS_PER_HOUR, SITE_CAP_WINDOW_MS } from './siteCap'

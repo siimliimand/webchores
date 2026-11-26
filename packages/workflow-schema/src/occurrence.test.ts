@@ -3,6 +3,7 @@ import {
   classifyMissed,
   computeOccurrences,
   lateWindowEnd,
+  nextOccurrence,
   occurrenceIdentity,
   type Occurrence,
 } from './occurrence'
@@ -143,6 +144,68 @@ describe('occurrenceIdentity', () => {
     const identities = occs.map((o) => occurrenceIdentity(o.workflowId, o.dueTimeIso))
     expect(new Set(identities).size).toBe(identities.length)
     expect(identities[0]).toBe('wf_ids@2026-01-01T00:00:00.000Z')
+  })
+})
+
+describe('nextOccurrence', () => {
+  test('hourly: the first instant strictly after `after`', () => {
+    const trigger = daily({ cron: '0 * * * *' })
+    expect(nextOccurrence(trigger, 'wf_next', new Date('2026-01-01T00:30:00Z'))?.dueTimeIso).toBe(
+      '2026-01-01T01:00:00.000Z',
+    )
+    // from == due is excluded: after exactly 01:00 the next is 02:00
+    expect(nextOccurrence(trigger, 'wf_next', new Date('2026-01-01T01:00:00Z'))?.dueTimeIso).toBe(
+      '2026-01-01T02:00:00.000Z',
+    )
+  })
+
+  test('daily 08:00 Europe/Berlin shifts its UTC instant across the DST boundary', () => {
+    const trigger = daily({ timezone: 'Europe/Berlin' })
+    // before the spring-forward weekend: next is 27th, 07:00Z (CET)
+    expect(nextOccurrence(trigger, 'wf_berlin', new Date('2026-03-26T12:00:00Z'))?.dueTimeIso).toBe(
+      '2026-03-27T07:00:00.000Z',
+    )
+    // after the 29th's 06:00Z due: next is the 30th, 06:00Z (CEST)
+    expect(nextOccurrence(trigger, 'wf_berlin', new Date('2026-03-29T06:00:00Z'))?.dueTimeIso).toBe(
+      '2026-03-30T06:00:00.000Z',
+    )
+  })
+
+  test('spring-forward gap: the one post-gap occurrence is returned', () => {
+    const trigger = daily({ cron: '30 2 * * *', timezone: 'Europe/Berlin' })
+    // 2026-03-29 has no local 02:30; the day's occurrence is 03:30 CEST = 01:30Z
+    expect(nextOccurrence(trigger, 'wf_dst', new Date('2026-03-28T12:00:00Z'))?.dueTimeIso).toBe(
+      '2026-03-29T01:30:00.000Z',
+    )
+  })
+
+  test('fall-back repeat: never returns the second twin of an instant equal to `after`', () => {
+    const trigger = daily({ cron: '30 2 * * *', timezone: 'Europe/Berlin' })
+    // 2026-10-25 02:30 local happens twice (00:30Z first, 01:30Z second).
+    // `after` is the FIRST instant; croner's next candidate is the 01:30Z
+    // twin, which normalization collapses back onto `after` — the next
+    // occurrence must be the FOLLOWING day's 02:30 CET (= 01:30Z), not a
+    // duplicate of `after`.
+    expect(nextOccurrence(trigger, 'wf_dst', new Date('2026-10-25T00:30:00Z'))?.dueTimeIso).toBe(
+      '2026-10-26T01:30:00.000Z',
+    )
+    // from before the day: the occurrence is the first instant, once
+    expect(nextOccurrence(trigger, 'wf_dst', new Date('2026-10-24T12:00:00Z'))?.dueTimeIso).toBe(
+      '2026-10-25T00:30:00.000Z',
+    )
+  })
+
+  test('agrees with computeOccurrences for a whole expansion', () => {
+    const trigger = daily({ cron: '0 */3 * * *' })
+    const from = new Date('2026-06-01T05:17:00Z')
+    const occs = computeOccurrences(trigger, 'wf_agree', from, new Date('2026-06-02T00:00:00Z'))
+    let cursor = from
+    for (const occ of occs) {
+      expect(nextOccurrence(trigger, 'wf_agree', cursor)).toEqual(occ)
+      cursor = occ.dueTime
+    }
+    // past the last one the next day starts the schedule anew
+    expect(nextOccurrence(trigger, 'wf_agree', cursor)?.dueTimeIso).toBe('2026-06-02T00:00:00.000Z')
   })
 })
 

@@ -47,12 +47,12 @@
 
 ## 5. Scheduler
 
-- [ ] 5.1 Create alarms from the shared occurrence computation; rebuild them from stored schedules on every service worker start, on `onStartup` and on `onInstalled`
-- [ ] 5.2 Implement late runs and catch-up: each missed occurrence inside its window runs once, oldest first, with inputs resolved against its due time; occurrences outside the window are recorded as `expired-missed`
-- [ ] 5.3 Hold `chrome.power` keep-awake during a run and release it afterwards
-- [ ] 5.4 Enforce the per-site hourly run cap, with excess runs held visibly in the queue
-- [ ] 5.5 Implement on-demand runs from the side panel under the same checks and reporting
-- [ ] 5.6 Write scheduler tests with a fake clock: computer off for several days, extension update inside a late window, month boundary, DST change
+- [x] 5.1 Create alarms from the shared occurrence computation; rebuild them from stored schedules on every service worker start, on `onStartup` and on `onInstalled`
+- [x] 5.2 Implement late runs and catch-up: each missed occurrence inside its window runs once, oldest first, with inputs resolved against its due time; occurrences outside the window are recorded as `expired-missed`
+- [x] 5.3 Hold `chrome.power` keep-awake during a run and release it afterwards
+- [x] 5.4 Enforce the per-site hourly run cap, with excess runs held visibly in the queue
+- [x] 5.5 Implement on-demand runs from the side panel under the same checks and reporting
+- [x] 5.6 Write scheduler tests with a fake clock: computer off for several days, extension update inside a late window, month boundary, DST change
 
 ## 6. Sign-in flow
 

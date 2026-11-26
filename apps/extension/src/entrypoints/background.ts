@@ -22,8 +22,9 @@ import { browser, defineBackground } from '#imports'
 import {
   buildStatusSnapshot,
   createHost,
+  createScheduler,
   parseStepAlarmName,
-  rebuildSchedules,
+  parseWorkflowAlarmName,
   type AlarmsDep,
   type Host,
   type PermissionsDep,
@@ -39,6 +40,7 @@ import { getStorageDriver } from '../lib/storage'
 import { computeApprovalRequest } from '../lib/approval'
 import { containsWithRecordedApprovals } from '../lib/e2eGrant'
 import { isExternalToBackground, isPanelToBackground, type BackgroundToExternal, type BackgroundToPanel, type OperationResult, type PanelToBackground } from '../lib/protocol'
+import type { Scheduler } from '../host/scheduler'
 import { validateWorkflow } from '@bwa/workflow-schema'
 
 declare const OFFSCREEN_HOST: boolean
@@ -50,6 +52,12 @@ declare const OFFSCREEN_HOST: boolean
 const alarms: AlarmsDep = {
   create: (name, info) => browser.alarms.create(name, { when: info.when }),
   clear: (name) => browser.alarms.clear(name),
+}
+
+/** chrome.power at the `system` level: prevents sleep on user inactivity, never wakes a sleeping computer (task 5.3). */
+const power = {
+  requestKeepAwake: () => browser.power.requestKeepAwake('system'),
+  releaseKeepAwake: () => browser.power.releaseKeepAwake(),
 }
 
 const permissions: PermissionsDep = {
@@ -135,8 +143,8 @@ async function approveVersion(raw: Extract<PanelToBackground, { type: 'approve-v
   // The PERMISSION REQUEST ITSELF happened in the side panel's approve click
   // (browser.permissions.request needs the user gesture, decision 8) — the
   // panel sends this message only after the request resolved. Here the grant
-  // is recorded and the version activated; the alarm schedule itself lands
-  // with the scheduling host (task group 5).
+  // is recorded and the version activated; the ALARM itself lands with the
+  // scheduler when the panel follows up with `schedule-version`.
   const record = await loadWorkflowRecord(raw.workflowId)
   const doc = record?.versions[raw.version]?.doc
   if (doc === undefined) {
@@ -148,7 +156,7 @@ async function approveVersion(raw: Extract<PanelToBackground, { type: 'approve-v
     requestedOptionalPermissions: request.optionalPermissions,
   })
   await setActiveVersion(raw.workflowId, raw.version)
-  await recordScheduleChange(raw.workflowId, raw.version, true, 'approval recorded; alarm creation lands with the scheduler (task group 5)')
+  await recordScheduleChange(raw.workflowId, raw.version, true, 'approval recorded; the schedule lands via schedule-version')
   // Task 4.7: approve = the user granted site access → the in-page script
   // may inject into exactly these origins (decision 9). The set accumulates
   // across approvals; a failure here must not fail the approval itself —
@@ -161,7 +169,7 @@ async function approveVersion(raw: Extract<PanelToBackground, { type: 'approve-v
   return { type: 'approval-result', workflowId: raw.workflowId, version: raw.version, outcome: 'approved', ok: true }
 }
 
-async function routePanelMessage(host: Host, raw: PanelToBackground): Promise<BackgroundToPanel> {
+async function routePanelMessage(host: Host, scheduler: Scheduler, raw: PanelToBackground): Promise<BackgroundToPanel> {
   switch (raw.type) {
     case 'ping':
       return { type: 'pong', at: new Date().toISOString() }
@@ -202,22 +210,37 @@ async function routePanelMessage(host: Host, raw: PanelToBackground): Promise<Ba
       const record = await importWorkflow(raw.doc)
       return { type: 'import-result', ok: true, workflowId: record.id, version: raw.doc.version }
     }
-    case 'schedule-version':
-      await recordScheduleChange(raw.workflowId, raw.version, true)
+    case 'schedule-version': {
+      // The schedule store + alarm are the scheduler's (task 5.1); only an
+      // APPROVED, ACTIVE version may be scheduled.
+      const record = await loadWorkflowRecord(raw.workflowId)
+      const approved = record?.approvals[raw.version] !== undefined
+      const active = record?.activeVersion === raw.version
+      if (!approved || !active) {
+        return {
+          type: 'operation-result',
+          request: raw.type,
+          ok: false,
+          error: 'Only an approved, active version can be scheduled; approve it first.',
+        }
+      }
+      await scheduler.scheduleWorkflow(raw.workflowId, raw.version)
       return { type: 'operation-result', request: raw.type, ok: true }
-    case 'unschedule-version':
-      await recordScheduleChange(raw.workflowId, raw.version, false)
+    }
+    case 'unschedule-version': {
+      await scheduler.unscheduleWorkflow(raw.workflowId, raw.version)
       return { type: 'operation-result', request: raw.type, ok: true }
+    }
   }
   // The switch covers every PanelToBackground member (raw is `never` here);
   // the tail keeps the promise from resolving undefined.
   throw new Error('unreachable: unhandled panel request')
 }
 
-function handleRuntimeMessage(host: Host) {
+function handleRuntimeMessage(host: Host, scheduler: Scheduler) {
   return (raw: unknown, _sender: unknown, sendResponse: (reply: BackgroundToPanel) => void): boolean => {
     if (!isPanelToBackground(raw)) return false // foreign traffic: ignore, no reply
-    void routePanelMessage(host, raw).then(sendResponse, (error: unknown) => {
+    void routePanelMessage(host, scheduler, raw).then(sendResponse, (error: unknown) => {
       const failure: OperationResult = { type: 'operation-result', request: raw.type, ok: false, error: error instanceof Error ? error.message : String(error) }
       sendResponse(failure)
     })
@@ -281,7 +304,12 @@ export default defineBackground(() => {
     windows,
     tabs,
     badge: browser.action,
+    power,
   })
+
+  // The scheduling host (tasks 5.1–5.2): alarms + catch-up over the SAME
+  // deps as the runner host, draining the queue through host.enqueue.
+  const scheduler = createScheduler({ now: () => new Date(), alarms, host })
 
   // OFFSCREEN_HOST build flag (decision 5): start the bridge worker (the
   // offscreen host's executor) and make sure the offscreen document exists.
@@ -328,29 +356,37 @@ export default defineBackground(() => {
   // makes this a no-op in the common case).
   browser.runtime.onStartup.addListener(() => {
     console.info('[bwa] browser startup: rebuilding schedules, recovering runs')
-    void rebuildSchedules().catch(logHookFailure('rebuildSchedules'))
+    void scheduler.rebuildSchedules().catch(logHookFailure('rebuildSchedules'))
     void host.recoverRuns().catch(logHookFailure('recoverRuns'))
     void ensureStartupInpageRegistration().catch(logHookFailure('inpageRegistration'))
   })
 
   browser.runtime.onInstalled.addListener((details) => {
     console.info(`[bwa] installed/updated (${details.reason}): rebuilding schedules, recovering runs`)
-    void rebuildSchedules().catch(logHookFailure('rebuildSchedules'))
+    void scheduler.rebuildSchedules().catch(logHookFailure('rebuildSchedules'))
     void host.recoverRuns().catch(logHookFailure('recoverRuns'))
     void ensureStartupInpageRegistration().catch(logHookFailure('inpageRegistration'))
   })
 
   // Top level: the service worker itself restarted (SW death is invisible to
   // the lifecycle hooks) — recover from the persisted state.
+  void scheduler.rebuildSchedules().catch(logHookFailure('rebuildSchedules'))
   void host.recoverRuns().catch(logHookFailure('recoverRuns'))
   void ensureStartupInpageRegistration().catch(logHookFailure('inpageRegistration'))
 
   // Side panel traffic (task 4.1 protocol). Content-script traffic (the
   // adapter's frame registry) has its own listener inside the adapter.
-  browser.runtime.onMessage.addListener(handleRuntimeMessage(host))
+  browser.runtime.onMessage.addListener(handleRuntimeMessage(host, scheduler))
 
-  // Watchdog: a fired step deadline advances the active run (decision 6).
+  // Alarms (decision 6 + task 5.1): a fired step deadline advances the
+  // ACTIVE run; a fired `workflow:<id>` alarm catches up that workflow's
+  // schedule and re-arms its next occurrence.
   browser.alarms.onAlarm.addListener((alarm) => {
+    const workflowId = parseWorkflowAlarmName(alarm.name)
+    if (workflowId !== null) {
+      void scheduler.handleWorkflowAlarm(workflowId).catch(logHookFailure('onAlarm(workflow)'))
+      return
+    }
     if (parseStepAlarmName(alarm.name) === null) return
     void host.handleAlarm(alarm.name).catch(logHookFailure('onAlarm'))
   })

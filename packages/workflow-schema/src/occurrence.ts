@@ -165,6 +165,34 @@ export function computeOccurrences(
   return normalizeOccurrences(trigger, workflowId, instants)
 }
 
+/**
+ * The first due instant STRICTLY after `after` — the instant an alarm is
+ * armed for. Implemented on the same expansion + normalization as
+ * `computeOccurrences`, so the DST rules (one occurrence per day, fall-back
+ * keeps the first instant) hold here too. In particular, when `after` IS the
+ * fall-back day's first instant, croner's next candidate is that instant's
+ * second twin, which normalization collapses back onto `after` — the loop
+ * advances past it instead of returning a not-strictly-after occurrence.
+ */
+export function nextOccurrence(
+  trigger: ScheduleTrigger,
+  workflowId: string,
+  after: Date,
+): Occurrence | null {
+  const cron = new Cron(trigger.cron, { timezone: trigger.timezone })
+  let cursor = after
+  for (;;) {
+    // nextRun(prev) is strictly after prev — the same primitive
+    // computeOccurrences steps with.
+    const next = cron.nextRun(cursor)
+    if (next === null) return null
+    if (next.getTime() <= cursor.getTime()) return null // defensive: no progress
+    const [occ] = normalizeOccurrences(trigger, workflowId, [next])
+    if (occ !== undefined && occ.dueTime.getTime() > after.getTime()) return occ
+    cursor = next
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Late runs
 // ---------------------------------------------------------------------------

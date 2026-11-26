@@ -12,6 +12,8 @@ import {
   importWorkflow,
   recordApproval,
   recordScheduleChange,
+  removeSchedule,
+  saveSchedule,
   setActiveRun,
   setActiveVersion,
 } from '../lib/stores'
@@ -29,7 +31,7 @@ describe('buildStatusSnapshot', () => {
     await importWorkflow(doc)
     await recordApproval('wf_snap', 1, { requestedOrigins: [portalOrigin()], requestedOptionalPermissions: [] })
     await setActiveVersion('wf_snap', 1)
-    await recordScheduleChange('wf_snap', 1, true)
+    await saveSchedule('wf_snap', { version: 1 })
 
     const active = createRunState({ runId: 'run-1', workflowId: 'wf_snap', trigger: 'on-demand', startedAtDueRef: 'ref' })
     const running = { ...active, status: 'running' as const, stepIndex: 1 }
@@ -52,26 +54,35 @@ describe('buildStatusSnapshot', () => {
     expect(version?.version).toBe(1)
     expect(version?.approved).toBe(true)
     expect(version?.requestedOrigins).toEqual([`*://*.${portalDomain()}/*`])
-    expect(version?.scheduled).toBe(true) // derived from the change log
+    expect(version?.scheduled).toBe(true) // read from the schedules store — the alarms' source of truth
     expect(version?.active).toBe(true)
 
     expect(snapshot.lastRunPerWorkflow['wf_snap']?.runId).toBe('run-1') // most recent wins
   })
 
-  test('a declined schedule change flips the derived scheduled flag; the hold flag turns the badge red', async () => {
+  test('the scheduled flag reads the schedule store, not the change log; the hold flag turns the badge red', async () => {
     const doc = makeFetchDoc('wf_flags')
     await importWorkflow(doc)
     await setActiveVersion('wf_flags', 1)
-    await recordScheduleChange('wf_flags', 1, true)
-    await recordScheduleChange('wf_flags', 1, false)
     await engageKillSwitch()
 
-    const snapshot = await h.host.buildStatusSnapshot()
+    // Change-log entries alone do NOT flip the flag any more — the store does.
+    await recordScheduleChange('wf_flags', 1, true)
+    let snapshot = await h.host.buildStatusSnapshot()
+    expect(snapshot.workflows[0]?.versions[0]?.scheduled).toBe(false)
+    expect(snapshot.workflows[0]?.versions[0]?.approved).toBe(false)
+
+    // Scheduled → the flag is on; unscheduled → off again.
+    await saveSchedule('wf_flags', { version: 1 })
+    snapshot = await h.host.buildStatusSnapshot()
+    expect(snapshot.workflows[0]?.versions[0]?.scheduled).toBe(true)
+    await removeSchedule('wf_flags')
+    snapshot = await h.host.buildStatusSnapshot()
+    expect(snapshot.workflows[0]?.versions[0]?.scheduled).toBe(false)
+
     expect(snapshot.held).toBe(true)
     expect(snapshot.badge.text).toBe('!')
     expect(snapshot.badge.color).toBe('#d93025') // needs-attention
-    expect(snapshot.workflows[0]?.versions[0]?.scheduled).toBe(false)
-    expect(snapshot.workflows[0]?.versions[0]?.approved).toBe(false)
   })
 
   test('queued runs ride along in arrival order', async () => {

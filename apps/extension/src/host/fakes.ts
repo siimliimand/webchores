@@ -138,9 +138,31 @@ export class FakeWindowsTabs {
 }
 
 /* ------------------------------------------------------------------ */
-/* Badge applier                                                       */
+/* Power (keep-awake, task 5.3)                                        */
 /* ------------------------------------------------------------------ */
 
+/** Records the chrome.power request/release call sequence, in order. */
+export class FakePower {
+  readonly calls: Array<'request' | 'release'> = []
+
+  readonly dep = {
+    requestKeepAwake: (): void => {
+      this.calls.push('request')
+    },
+    releaseKeepAwake: (): void => {
+      this.calls.push('release')
+    },
+  }
+
+  /** The sequence, for `expect(...).toEqual(['request', 'release', …])`. */
+  get sequence(): string[] {
+    return this.calls
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Badge applier                                                       */
+/* ------------------------------------------------------------------ */
 export class FakeBadge implements BadgeApplier {
   /** The badge as the LAST applyBadge left it. */
   current: BadgeState = { text: null, color: null, title: null }
@@ -307,6 +329,8 @@ export interface HostHarness {
   browser: FakeWindowsTabs
   badge: FakeBadge
   permissions: FakePermissions
+  /** Keep-awake recorder; the host only holds requests when `opts.power` was passed. */
+  power: FakePower
   /** The persisted-storage view (MemoryDriver) for restart simulations. */
   driver: MemoryDriver
   /** The page scripts the adapter matches against (mutable mid-test). */
@@ -323,6 +347,8 @@ export async function makeHarness(opts: {
   grantedOrigins?: string[]
   grantedPermissions?: string[]
   withBadge?: boolean
+  /** Wire the keep-awake seam (task 5.3 tests assert the call sequence). */
+  power?: boolean
   /** Reuse the SAME storage (simulated worker restart over persisted state). */
   storage?: MemoryDriver
   /** Reuse the SAME windows/tabs (the browser did not restart). */
@@ -337,6 +363,7 @@ export async function makeHarness(opts: {
   const browser = opts.browser ?? new FakeWindowsTabs()
   const badge = new FakeBadge()
   const permissions = new FakePermissions(opts.grantedOrigins ?? [portalOrigin()], opts.grantedPermissions ?? [])
+  const power = new FakePower()
   const host = createHost({
     adapter,
     now: () => clock.now(),
@@ -345,6 +372,7 @@ export async function makeHarness(opts: {
     windows: browser.windowsDep,
     tabs: browser.tabsDep,
     ...(opts.withBadge === false ? {} : { badge }),
+    ...(opts.power ? { power: power.dep } : {}),
   })
 
   return {
@@ -354,6 +382,7 @@ export async function makeHarness(opts: {
     browser,
     badge,
     permissions,
+    power,
     driver,
     pages,
     clock,

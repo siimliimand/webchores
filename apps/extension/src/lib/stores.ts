@@ -38,6 +38,8 @@ export const STORAGE_KEYS = {
   resultOutbox: 'resultOutbox',
   killSwitch: 'killSwitch',
   devFlags: 'devFlags',
+  schedules: 'schedules',
+  scheduleWatermarks: 'scheduleWatermarks',
 } as const
 
 /* ------------------------------------------------------------------ */
@@ -140,6 +142,32 @@ export interface KillSwitchState {
 export interface DevFlags {
   importWorkflowFile?: boolean
 }
+
+/* ------------------------------------------------------------------ */
+/* Schedules (task 5.1)                                                */
+/* ------------------------------------------------------------------ */
+
+/**
+ * The user's schedule intent per workflow — the source of truth every
+ * `chrome.alarms` entry is REBUILT FROM (delta: schedules survive restarts
+ * and extension updates). `{ version }` is the approved+active version whose
+ * trigger owns the alarms; written by the `schedule-version` handler,
+ * removed by `unschedule-version`.
+ */
+export interface ScheduleEntry {
+  version: number
+}
+
+/** workflowId → schedule entry. */
+export type ScheduleStore = Record<string, ScheduleEntry>
+
+/**
+ * workflowId → the last scheduled due instant the scheduling host HANDLED
+ * (runnable ones enqueued, expired ones recorded `expired-missed`). The
+ * catch-up window is always `(watermark, now]`, which is what makes an
+ * occurrence un-runnable twice. Advances monotonically (forward only).
+ */
+export type ScheduleWatermarks = Record<string, string>
 
 /* ------------------------------------------------------------------ */
 /* Mutex                                                               */
@@ -464,6 +492,57 @@ export async function removeOutboxEntry(id: string): Promise<OutboxEntry | undef
     const [entry] = outbox.splice(index, 1)
     await getStorageDriver().set(STORAGE_KEYS.resultOutbox, outbox)
     return entry
+  })
+}
+
+/* ------------------------------------------------------------------ */
+/* Schedules + watermarks                                              */
+/* ------------------------------------------------------------------ */
+
+export async function loadSchedules(): Promise<ScheduleStore> {
+  return (await getStorageDriver().get<ScheduleStore>(STORAGE_KEYS.schedules)) ?? {}
+}
+
+export async function saveSchedule(id: string, entry: ScheduleEntry): Promise<void> {
+  await withStoreLock(STORAGE_KEYS.schedules, async () => {
+    const schedules = await loadSchedules()
+    schedules[id] = entry
+    await getStorageDriver().set(STORAGE_KEYS.schedules, schedules)
+  })
+}
+
+export async function removeSchedule(id: string): Promise<void> {
+  await withStoreLock(STORAGE_KEYS.schedules, async () => {
+    const schedules = await loadSchedules()
+    delete schedules[id]
+    await getStorageDriver().set(STORAGE_KEYS.schedules, schedules)
+  })
+}
+
+export async function loadScheduleWatermarks(): Promise<ScheduleWatermarks> {
+  return (await getStorageDriver().get<ScheduleWatermarks>(STORAGE_KEYS.scheduleWatermarks)) ?? {}
+}
+
+/**
+ * Advance the watermark for `id` to `dueTimeIso`. Forward-only: an earlier
+ * (stale) write can never rewind the catch-up window — that would re-enqueue
+ * an already-handled occurrence.
+ */
+export async function saveScheduleWatermark(id: string, dueTimeIso: string): Promise<void> {
+  await withStoreLock(STORAGE_KEYS.scheduleWatermarks, async () => {
+    const watermarks = await loadScheduleWatermarks()
+    const stored = watermarks[id]
+    if (stored !== undefined && Date.parse(stored) >= Date.parse(dueTimeIso)) return
+    watermarks[id] = dueTimeIso
+    await getStorageDriver().set(STORAGE_KEYS.scheduleWatermarks, watermarks)
+  })
+}
+
+export async function removeScheduleWatermark(id: string): Promise<void> {
+  await withStoreLock(STORAGE_KEYS.scheduleWatermarks, async () => {
+    const watermarks = await loadScheduleWatermarks()
+    delete watermarks[id]
+    await getStorageDriver().set(STORAGE_KEYS.scheduleWatermarks, watermarks)
   })
 }
 
