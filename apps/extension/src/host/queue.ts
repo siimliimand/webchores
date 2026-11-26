@@ -42,6 +42,24 @@ export function queuedRunState(entry: QueueEntry): RunState {
   })
 }
 
+/**
+ * The due instant a run's late-run window measures from (task 6.4): the
+ * scheduled occurrence's due time, or — for on-demand runs — the enqueue
+ * moment embedded in `startedAtDueRef` (`<workflowId>@on-demand:<iso>`, see
+ * `dueRef`). Null when neither is parseable; the caller skips the arming.
+ */
+export function runDueInstant(state: RunState): Date | null {
+  if (state.occurrence !== null) {
+    const fromOccurrence = new Date(Date.parse(state.occurrence.dueTimeIso))
+    return Number.isNaN(fromOccurrence.getTime()) ? null : fromOccurrence
+  }
+  const marker = '@on-demand:'
+  const index = state.startedAtDueRef.indexOf(marker)
+  if (index === -1) return null
+  const fromRef = new Date(Date.parse(state.startedAtDueRef.slice(index + marker.length)))
+  return Number.isNaN(fromRef.getTime()) ? null : fromRef
+}
+
 export type ResolvedIdempotencyKey =
   | { kind: 'none' }
   | { kind: 'resolved'; key: string }

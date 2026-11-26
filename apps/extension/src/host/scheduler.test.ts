@@ -11,7 +11,7 @@
  */
 
 import { beforeEach, describe, expect, test } from 'vitest'
-import { loadActiveRun, loadResultOutbox, loadRunHistory, loadRunQueue, loadScheduleWatermarks, loadSchedules } from '../lib/stores'
+import { loadActiveRun, loadResultOutbox, loadRunHistory, loadRunQueue, loadScheduleWatermarks, loadSchedules, loadWaitingRuns, isRunResultOutboxEntry } from '../lib/stores'
 import { FakeAlarms, makeDoc, makeHarness, portalDomain, type HostHarness } from './fakes'
 import { createScheduler, parseWorkflowAlarmName, workflowAlarmName, type Scheduler } from './scheduler'
 import type { ScheduleTrigger, WorkflowDocument } from '@bwa/workflow-schema'
@@ -75,22 +75,25 @@ describe('schedule store + alarm creation (task 5.1)', () => {
     expect(await loadSchedules()).toEqual({ wf_sched: { version: 1 } })
     const watermarks = await loadScheduleWatermarks()
     expect(Date.parse(watermarks['wf_sched'] ?? '')).toBe(Date.parse('2026-04-28T12:00:00Z'))
-    // One alarm, named workflow:<id>, at the next 08:00 due instant.
-    expect([...h.alarms.created.keys()]).toEqual(['workflow:wf_sched'])
+    // Two alarms: the occurrence (`workflow:<id>`, next 08:00 due instant)
+    // and the morning session check (`early-check:<id>`, 08:00 the same due
+    // day — task 6.5).
+    expect([...h.alarms.created.keys()].sort()).toEqual(['early-check:wf_sched', 'workflow:wf_sched'].sort())
     expect(h.alarms.created.get('workflow:wf_sched')?.when).toBe(Date.parse('2026-04-29T08:00:00Z'))
+    expect(h.alarms.created.get('early-check:wf_sched')?.when).toBe(Date.parse('2026-04-29T08:00:00Z'))
   })
 
-  test('unscheduleWorkflow removes the alarm, the schedule entry and the watermark', async () => {
+  test('unscheduleWorkflow removes the alarms, the schedule entry and the watermark', async () => {
     const doc = makeScheduledDoc('wf_uns', daily())
     await h.activate(doc)
     await scheduler.scheduleWorkflow('wf_uns', 1)
-    expect([...h.alarms.created.keys()]).toEqual(['workflow:wf_uns'])
+    expect([...h.alarms.created.keys()].sort()).toEqual(['early-check:wf_uns', 'workflow:wf_uns'].sort())
 
     await scheduler.unscheduleWorkflow('wf_uns', 1)
 
     expect(await loadSchedules()).toEqual({})
     expect(await loadScheduleWatermarks()).toEqual({})
-    expect(h.alarms.cleared).toEqual(['workflow:wf_uns'])
+    expect(h.alarms.cleared.sort()).toEqual(['early-check:wf_uns', 'workflow:wf_uns'].sort())
   })
 
   test('rebuild recreates the future alarm WITHOUT user action (fake alarms store the `when`)', async () => {
@@ -137,7 +140,7 @@ describe('computer off for several days (task 5.6)', () => {
       'wf_off@2026-04-30T08:00:00.000Z',
       'wf_off@2026-05-01T08:00:00.000Z',
     ])
-    const outbox = await loadResultOutbox()
+    const outbox = (await loadResultOutbox()).filter(isRunResultOutboxEntry)
     expect(outbox.filter((entry) => entry.summary.status === 'expired-missed')).toHaveLength(3)
     // The watermark advanced past EVERYTHING handled (runnable AND expired).
     const watermarks = await loadScheduleWatermarks()
@@ -293,5 +296,201 @@ describe('watermark correctness (task 5.6)', () => {
     expect(await loadRunQueue()).toEqual(queueAfterCatchUp)
     expect(await loadRunHistory()).toEqual(historyAfterCatchUp)
     expect((await loadActiveRun())?.runId).toBe(activeAfterCatchUp?.runId)
+  })
+})
+
+/* ------------------------------------------------------------------ */
+/* Early check (task 6.5)                                               */
+/* ------------------------------------------------------------------ */
+
+import { loadSignInRequests } from '../lib/stores'
+import { earlyCheckAlarmName, GROUPED_EMAIL_ALARM } from './signIn'
+import type { SignInProbeDep } from './types'
+
+/** A recording probe fake: every probe answers with the SAME scripted page. */
+function makeProbe(page: { signal: boolean; url?: string; textVisible?: boolean }): { dep: SignInProbeDep; calls: Array<{ url: string; expected?: string }>; closedTabs: number[] } {
+  const calls: Array<{ url: string; expected?: string }> = []
+  const closedTabs: number[] = []
+  let nextTabId = 500
+  const dep: SignInProbeDep = {
+    probe: async (url, expectedTextVisible) => {
+      calls.push({ url, ...(expectedTextVisible !== undefined ? { expected: expectedTextVisible } : {}) })
+      return {
+        tabId: nextTabId++,
+        url: page.url ?? url,
+        signal: { present: page.signal, ...(page.signal ? { detail: 'visible input[type=password]' } : {}) },
+        expectedTextVisible: expectedTextVisible === undefined ? null : (page.textVisible ?? false),
+      }
+    },
+    close: async (tabId) => {
+      closedTabs.push(tabId)
+    },
+  }
+  return { dep, calls, closedTabs }
+}
+
+describe('early check (task 6.5): alarm placement', () => {
+  test('a non-UTC trigger arms the check at 08:00 of the due DAY in that timezone', async () => {
+    const schedulerWithProbe = scheduler
+    void schedulerWithProbe
+    const doc = makeScheduledDoc('wf_tz', daily({ cron: '30 2 * * *', timezone: 'Europe/Berlin' }))
+    h.clock.set('2026-10-24T12:00:00Z')
+    await h.activate(doc)
+    await scheduler.scheduleWorkflow('wf_tz', 1)
+
+    // The next occurrence is 02:30 Berlin on Oct 25 (fall-back day); the
+    // early check is 08:00 BERLIN on Oct 25 = 07:00Z (the day is placed by
+    // the occurrence, the hour by the trigger's timezone).
+    expect(h.alarms.created.get(earlyCheckAlarmName('wf_tz'))?.when).toBe(Date.parse('2026-10-25T07:00:00Z'))
+  })
+
+  test('a rebuild recreates the early-check alarm without user action', async () => {
+    const doc = makeScheduledDoc('wf_e_re', daily({ cron: '0 8 30 * *' }))
+    h.clock.set('2026-04-15T12:00:00Z')
+    await h.activate(doc)
+    await scheduler.scheduleWorkflow('wf_e_re', 1)
+
+    const alarmsAfterRestart = new FakeAlarms()
+    const schedulerAfterRestart = createScheduler({ now: () => h.clock.now(), alarms: alarmsAfterRestart, host: h.host })
+    await schedulerAfterRestart.rebuildSchedules()
+
+    expect(alarmsAfterRestart.created.get(earlyCheckAlarmName('wf_e_re'))?.when).toBe(Date.parse('2026-04-30T08:00:00Z'))
+  })
+})
+
+describe('early check (task 6.5): the probe + the grouped email', () => {
+  test('a signed-out probe raises the early-check request and schedules the grouped email; the probe tab is closed', async () => {
+    const probe = makeProbe({ signal: true })
+    const scheduled = createScheduler({ now: () => h.clock.now(), alarms: h.alarms, host: h.host, probe: probe.dep })
+    const doc = makeScheduledDoc('wf_ec', daily())
+    h.clock.set('2026-04-28T12:00:00Z')
+    await h.activate(doc)
+    await scheduled.scheduleWorkflow('wf_ec', 1)
+
+    // The check fires (its inputs resolve against NOW, on the probe).
+    await scheduled.handleEarlyCheck('wf_ec')
+
+    expect(probe.calls).toEqual([{ url: `https://${portalDomain()}/statements`, expected: 'Statements' }])
+    expect(probe.closedTabs).toHaveLength(1) // the throwaway probe tab was closed
+    const requests = await loadSignInRequests()
+    expect(requests).toHaveLength(1)
+    expect(requests[0]).toMatchObject({ site: portalDomain(), source: 'early-check', joinedRunIds: [] })
+    // The debounce alarm is armed; no email was sent per-raise.
+    expect(h.alarms.created.get(GROUPED_EMAIL_ALARM)?.when).toBe(Date.parse('2026-04-28T12:01:00Z'))
+    expect((await loadResultOutbox()).filter((entry) => entry.kind === 'sign-in-email')).toHaveLength(0)
+    // Re-armed for the NEXT due day.
+    expect(h.alarms.created.get(earlyCheckAlarmName('wf_ec'))?.when).toBe(Date.parse('2026-04-29T08:00:00Z'))
+  })
+
+  test('a signed-in probe does nothing; a broken page (no signal, no expected text) does not raise either', async () => {
+    const signedIn = makeProbe({ signal: true, textVisible: true })
+    const scheduled = createScheduler({ now: () => h.clock.now(), alarms: h.alarms, host: h.host, probe: signedIn.dep })
+    const doc = makeScheduledDoc('wf_ec_ok', daily())
+    await h.activate(doc)
+    await scheduler.scheduleWorkflow('wf_ec_ok', 1)
+
+    await scheduled.handleEarlyCheck('wf_ec_ok')
+
+    expect(await loadSignInRequests()).toHaveLength(0) // page fine → nothing
+    expect((await loadResultOutbox()).filter((entry) => entry.kind === 'sign-in-email')).toHaveLength(0)
+
+    // A DOWN page: no signal, no expected text — broken, not signed out; the
+    // scheduled run will report it (task 6.1), the check raises nothing.
+    const broken = makeProbe({ signal: false })
+    const withBroken = createScheduler({ now: () => h.clock.now(), alarms: h.alarms, host: h.host, probe: broken.dep })
+    await withBroken.handleEarlyCheck('wf_ec_ok')
+    expect(await loadSignInRequests()).toHaveLength(0)
+  })
+
+  test('two SITES signed out the same morning → ONE grouped email listing both; the scheduled run later JOINS (no second email)', async () => {
+    // A signed-out portal so the scheduled run's first navigate fails into a
+    // sign-in wait and JOINS the early-check request.
+    const otherDomain = 'other.portal.example'
+    const pages = [
+      { urlPrefix: `https://${portalDomain()}/`, elements: [] as Array<Record<string, unknown>>, signInSignal: true },
+      { urlPrefix: `https://${otherDomain}/`, elements: [] as Array<Record<string, unknown>>, signInSignal: true },
+    ]
+    const flowHarness = await makeHarness({ pages, grantedOrigins: [`*://*.${portalDomain()}/*`, '*://*.other.portal.example/*'] })
+    const probe = makeProbe({ signal: true })
+    const scheduled = createScheduler({ now: () => flowHarness.clock.now(), alarms: flowHarness.alarms, host: flowHarness.host, probe: probe.dep })
+    const docA = makeDoc({
+      id: 'wf_g_a',
+      schema: '1.0',
+      version: 1,
+      name: 'Sched wf_g_a',
+      kind: 'fetch',
+      trigger: daily(),
+      permissions: { domains: [portalDomain()], writes: false },
+      inputs: {},
+      steps: [
+        { id: 's1', type: 'navigate', url: `https://${portalDomain()}/statements`, expect: { textVisible: 'Statements' }, onFail: 'request_sign_in' },
+        { id: 's2', type: 'assert', expect: { textVisible: 'Statements' } },
+      ],
+    })
+    const docB = makeDoc({
+      id: 'wf_g_b',
+      schema: '1.0',
+      version: 1,
+      name: 'Sched wf_g_b',
+      kind: 'fetch',
+      trigger: daily(),
+      permissions: { domains: [otherDomain], writes: false },
+      inputs: {},
+      steps: [
+        { id: 's1', type: 'navigate', url: `https://${otherDomain}/statements`, expect: { textVisible: 'Statements' }, onFail: 'stop' },
+        { id: 's2', type: 'assert', expect: { textVisible: 'Statements' } },
+      ],
+    })
+    await flowHarness.activate(docA)
+    await flowHarness.activate(docB)
+    await scheduled.scheduleWorkflow('wf_g_a', 1)
+    await scheduled.scheduleWorkflow('wf_g_b', 1)
+
+    // Both morning checks fire (they raise, no per-raise email).
+    await scheduled.handleEarlyCheck('wf_g_a')
+    await scheduled.handleEarlyCheck('wf_g_b')
+    const openRequests = await loadSignInRequests()
+    expect(openRequests).toHaveLength(2)
+    expect(openRequests.map((request) => request.site).sort()).toEqual([otherDomain, portalDomain()].sort())
+
+    // The debounce alarm fires → ONE email listing BOTH sites.
+    const covered = await scheduled.sendGroupedEarlyCheckEmail()
+    expect(covered.sort()).toEqual([otherDomain, portalDomain()].sort())
+    const emails = (await loadResultOutbox()).filter((entry) => entry.kind === 'sign-in-email')
+    expect(emails).toHaveLength(1)
+    const payload = emails[0]?.kind === 'sign-in-email' ? emails[0].payload : undefined
+    expect(payload?.reason).toBe('early-check')
+    expect(payload?.sites.sort()).toEqual([otherDomain, portalDomain()].sort())
+
+    // Re-firing the grouped alarm the SAME morning sends nothing more.
+    expect(await scheduled.sendGroupedEarlyCheckEmail()).toEqual([])
+    expect((await loadResultOutbox()).filter((entry) => entry.kind === 'sign-in-email')).toHaveLength(1)
+
+    // The scheduled run starts the next morning, finds the portal still
+    // signed out, and JOINS the open request — the join never emails.
+    flowHarness.clock.set('2026-11-26T08:05:00Z')
+    await scheduled.handleWorkflowAlarm('wf_g_a')
+    expect((await loadWaitingRuns()).length).toBe(1)
+    expect((await loadResultOutbox()).filter((entry) => entry.kind === 'sign-in-email')).toHaveLength(1)
+  })
+
+  test('an early-check alarm for an unscheduled workflow is a silent no-op', async () => {
+    const probe = makeProbe({ signal: true })
+    const scheduled = createScheduler({ now: () => h.clock.now(), alarms: h.alarms, host: h.host, probe: probe.dep })
+    await scheduled.handleEarlyCheck('wf_never_scheduled')
+    expect(probe.calls).toHaveLength(0)
+    expect(await loadSignInRequests()).toHaveLength(0)
+  })
+
+  test('without a probe dep wired, the check re-arms and does nothing else', async () => {
+    const doc = makeScheduledDoc('wf_noprobe', daily())
+    await h.activate(doc)
+    await scheduler.scheduleWorkflow('wf_noprobe', 1)
+    h.alarms.created.clear()
+
+    await scheduler.handleEarlyCheck('wf_noprobe')
+
+    expect(await loadSignInRequests()).toHaveLength(0)
+    expect(h.alarms.created.get(earlyCheckAlarmName('wf_noprobe'))?.when).toBe(Date.parse('2026-11-26T08:00:00Z'))
   })
 })

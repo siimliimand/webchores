@@ -12,6 +12,7 @@
 import { describe, expect, test } from 'vitest'
 import {
   applyEvent,
+  hasSignInSignalInDocument,
   isCaptchaPresentInDocument,
   resolveInDocument,
   waitForInDocument,
@@ -279,5 +280,58 @@ describe('isCaptchaPresentInDocument', () => {
   test('a clean page is honest about absence', () => {
     const doc = docWith('<p>Statements</p><button>Download</button>')
     expect(isCaptchaPresentInDocument(doc)).toEqual({ present: false, matched: [] })
+  })
+})
+
+/* ------------------------------------------------------------------ */
+/* hasSignInSignalInDocument (task 6.1)                                */
+/* ------------------------------------------------------------------ */
+
+describe('hasSignInSignalInDocument', () => {
+  test('a visible password input is the signal', () => {
+    const doc = docWith('<form><input type="password" name="pw"/></form>')
+    const probe = hasSignInSignalInDocument(doc)
+    expect(probe.present).toBe(true)
+    expect(probe.detail).toContain('password')
+  })
+
+  test('a hidden password input is NOT the signal (the honest probe only counts what renders)', () => {
+    // Visibility needs a view: attach to the live jsdom document.
+    const host = document.createElement('div')
+    host.innerHTML = '<input type="password" style="display:none"/>'
+    document.body.appendChild(host)
+    try {
+      expect(hasSignInSignalInDocument(document).present).toBe(false)
+      host.innerHTML = '<input type="password"/>'
+      expect(hasSignInSignalInDocument(document).present).toBe(true)
+    } finally {
+      host.remove()
+    }
+  })
+
+  test('a username/email field with a sign-in autocomplete hint counts', () => {
+    const doc = docWith('<form><input type="text" autocomplete="username"/><input type="text" autocomplete="email"/></form>')
+    const probe = hasSignInSignalInDocument(doc)
+    expect(probe.present).toBe(true)
+    expect(probe.detail).toContain('autocomplete')
+  })
+
+  test('autocomplete="off" is not a hint', () => {
+    const doc = docWith('<form><input type="text" autocomplete="off"/></form>')
+    expect(hasSignInSignalInDocument(doc).present).toBe(false)
+  })
+
+  test('a form whose action/id/name suggests sign-in counts', () => {
+    expect(hasSignInSignalInDocument(docWith('<form action="/login"><input type="text"/></form>')).present).toBe(true)
+    expect(hasSignInSignalInDocument(docWith('<form id="signin-form"><input/></form>')).present).toBe(true)
+    expect(hasSignInSignalInDocument(docWith('<form name="auth"><input/></form>')).present).toBe(true)
+    const hit = hasSignInSignalInDocument(docWith('<form action="/sign-in"><input/></form>'))
+    expect(hit.present).toBe(true)
+    expect(hit.detail).toContain('action')
+  })
+
+  test('a clean statements page is honest about absence', () => {
+    const doc = docWith('<h1>Statements</h1><form action="/download"><input type="text"/></form>')
+    expect(hasSignInSignalInDocument(doc)).toEqual({ present: false })
   })
 })

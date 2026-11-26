@@ -45,12 +45,14 @@ import type {
   PageSession,
   PlainEvent,
   ReadResult,
+  SignInSignal,
   WaitCheck,
   WaitOutcome,
 } from '@bwa/interpreter'
 import type { AlarmsDep } from '../host/types'
 import { parseStepAlarmName } from '../host/watchdog'
 import type { BackgroundToContent, ContentToBackground } from '../lib/protocol'
+import type { SignInProbeCommand, SignInProbeReply } from '../content/inpageCore'
 
 /* ------------------------------------------------------------------ */
 /* Typed outcomes                                                      */
@@ -120,6 +122,13 @@ export interface ChromePageAdapterDeps {
   readActiveRun(): Promise<ActiveRunSnapshot | null>
   /** runId + in-flight stepId for content-command correlation (null pre-persist). */
   readRunCorrelation(): Promise<{ runId: string; stepId: string } | null>
+  /**
+   * Observes every content-script `page-ready-notify` (task 6.4): the
+   * sign-in flow maps the announcing tab to WAITING runs of the sign-in
+   * flow and resolves their site when the page is back inside the
+   * workflow's sites. Optional so plain adapter tests stay silent.
+   */
+  onPageReady?(tabId: number, url: string): void
   now(): Date
   /** Per-command backstop when the deadline-free calls hang (floor 1000). */
   commandTimeoutMs?: number
@@ -190,7 +199,19 @@ function defaultDelay(ms: number): Promise<void> {
   })
 }
 
-export function createChromePageAdapter(deps: ChromePageAdapterDeps): PageAdapter {
+/** The full adapter surface: the PageAdapter port plus the sign-in probe surfaces (tasks 6.1/6.5). */
+export type ChromePageAdapter = PageAdapter & {
+  /** The early check's throwaway-tab probe (task 6.5). */
+  probeSignIn(url: string, expectedTextVisible?: string): Promise<{
+    tabId: number
+    url: string
+    signal: SignInSignal
+    expectedTextVisible: boolean | null
+  }>
+  closeProbe(tabId: number): Promise<void>
+}
+
+export function createChromePageAdapter(deps: ChromePageAdapterDeps): ChromePageAdapter {
   const capabilities: PageAdapterCapabilities = {
     // Plain DOM events only — there is no trusted-input channel (decision 2).
     trustedEventsOnly: false,
@@ -223,6 +244,14 @@ export function createChromePageAdapter(deps: ChromePageAdapterDeps): PageAdapte
     else existing.url = frameUrl
     frames.set(tabId, list)
     notifiedTabs.add(tabId)
+    // The sign-in flow observes page loads of WAITING runs through this same
+    // spontaneous path (task 6.4). Fire-and-forget: the observer's failures
+    // must never break frame registration.
+    try {
+      deps.onPageReady?.(tabId, frameUrl)
+    } catch (error) {
+      console.error('[bwa] page-ready observer failed', error)
+    }
   })
 
   function registeredFrames(tabId: number): RegisteredFrame[] {
@@ -236,11 +265,15 @@ export function createChromePageAdapter(deps: ChromePageAdapterDeps): PageAdapte
 
   /* ---------------- command plumbing ---------------- */
 
+  /** The frozen adapter command set plus the sign-in probe (task 6.1, additive). */
+  type AdapterCommand = BackgroundToContent | SignInProbeCommand
+  type AdapterReply = ContentToBackground | SignInProbeReply
+
   async function sendCommand(
     tabId: number,
-    command: BackgroundToContent,
+    command: AdapterCommand,
     opts: { frameId?: number; timeoutMs: number },
-  ): Promise<ContentToBackground | undefined> {
+  ): Promise<AdapterReply | undefined> {
     let timer: ReturnType<typeof globalThis.setTimeout> | undefined
     const timeout = new Promise<never>((_, reject) => {
       timer = globalThis.setTimeout(() => reject(new AdapterTimeoutError(`command ${command.type}`, opts.timeoutMs)), opts.timeoutMs)
@@ -248,7 +281,7 @@ export function createChromePageAdapter(deps: ChromePageAdapterDeps): PageAdapte
     try {
       const reply = (await Promise.race([deps.tabs.sendMessage(tabId, command, opts.frameId !== undefined ? { frameId: opts.frameId } : undefined), timeout])) as unknown
       if (typeof reply !== 'object' || reply === null) return undefined
-      return reply as ContentToBackground
+      return reply as AdapterReply
     } finally {
       if (timer !== undefined) globalThis.clearTimeout(timer)
     }
@@ -261,16 +294,16 @@ export function createChromePageAdapter(deps: ChromePageAdapterDeps): PageAdapte
   /** Fan a command to every registered frame; replies come back with their frame ids. */
   async function fanOut(
     tabId: number,
-    command: BackgroundToContent,
+    command: AdapterCommand,
     timeoutMs: number,
-  ): Promise<Array<{ frame: RegisteredFrame | undefined; reply: ContentToBackground }>> {
+  ): Promise<Array<{ frame: RegisteredFrame | undefined; reply: AdapterReply }>> {
     const list = registeredFrames(tabId)
     const targets: Array<{ frameId: number | undefined; frame: RegisteredFrame | undefined }> =
       list.length > 0 ? list.map((frame) => ({ frameId: frame.frameId, frame })) : [{ frameId: undefined, frame: undefined }]
     const settled = await Promise.allSettled(
       targets.map((target) => sendCommand(tabId, command, { frameId: target.frameId, timeoutMs })),
     )
-    const replies: Array<{ frame: RegisteredFrame | undefined; reply: ContentToBackground }> = []
+    const replies: Array<{ frame: RegisteredFrame | undefined; reply: AdapterReply }> = []
     settled.forEach((outcome, index) => {
       if (outcome.status === 'fulfilled' && outcome.value !== undefined) {
         replies.push({ frame: targets[index]?.frame, reply: outcome.value })
@@ -280,7 +313,7 @@ export function createChromePageAdapter(deps: ChromePageAdapterDeps): PageAdapte
   }
 
   /** Best reply across frames: the top frame's match first, else the first frame that matched. */
-  function pickReply(replies: Array<{ frame: RegisteredFrame | undefined; reply: ContentToBackground }>, matched: (reply: ContentToBackground) => boolean): ContentToBackground | undefined {
+  function pickReply(replies: Array<{ frame: RegisteredFrame | undefined; reply: AdapterReply }>, matched: (reply: AdapterReply) => boolean): AdapterReply | undefined {
     const top = replies.find((entry) => entry.frame?.frameId === 0 && matched(entry.reply))
     if (top !== undefined) return top.reply
     return replies.find((entry) => matched(entry.reply))?.reply
@@ -435,6 +468,32 @@ export function createChromePageAdapter(deps: ChromePageAdapterDeps): PageAdapte
       return replies.some((entry) => entry.reply.type === 'captcha-present-result' && entry.reply.present)
     }
 
+    async hasSignInSignal(): Promise<SignInSignal> {
+      // Probed like resolve: EVERY frame answers (a sign-in form in any
+      // frame counts); the top frame's signal wins when several match so the
+      // detail names what the user most plausibly sees.
+      const corr = await correlation()
+      const replies = await fanOut(
+        this.tabId,
+        { type: 'has-sign-in-signal', runId: corr.runId, stepId: corr.stepId } satisfies SignInProbeCommand,
+        commandTimeout(),
+      )
+      const signals = replies
+        .map((entry) => entry.reply)
+        .filter((reply): reply is SignInProbeReply => reply.type === 'sign-in-signal-result')
+      // Top frame first (what the user most plausibly sees), else any frame.
+      const present =
+        signals.find((reply) => reply.present && frameIdForUrl(this.tabId, reply.url) === 0) ??
+        signals.find((reply) => reply.present)
+      if (present !== undefined) {
+        return { present: true, ...(present.detail !== undefined ? { detail: present.detail } : {}) }
+      }
+      // Every frame answered absent: report absent, with the reason when one
+      // was given (probe failures land here too — log-safe detail).
+      const withDetail = signals.find((reply) => reply.detail !== undefined)
+      return { present: false, ...(withDetail?.detail !== undefined ? { detail: withDetail.detail } : {}) }
+    }
+
     async close(): Promise<void> {
       try {
         await deps.tabs.remove(this.tabId)
@@ -515,6 +574,77 @@ export function createChromePageAdapter(deps: ChromePageAdapterDeps): PageAdapte
     },
   }
 
+  /**
+   * The EARLY-CHECK page probe (task 6.5): opens a THROWAWAY tab in the
+   * automation window — deliberately NOT registered as a run tab (probe
+   * tabs are not run tabs, so the registry stays honest and a closed probe
+   * never interrupts a run) — and reports the page's sign-in signal plus,
+   * when the caller passes an expected text, whether that text is visible
+   * right now (an instant check, no wait). The caller closes the tab via
+   * `closeProbe`.
+   */
+  async function probeSignIn(
+    url: string,
+    expectedTextVisible?: string,
+  ): Promise<{ tabId: number; url: string; signal: SignInSignal; expectedTextVisible: boolean | null }> {
+    const windowId = await deps.automation.ensureAutomationWindow()
+    const created = await deps.tabs.create({ windowId, url, active: false })
+    if (created.id === undefined) throw new Error('chrome.tabs.create returned no id')
+    const tabId = created.id
+    try {
+      await waitForPageReady(tabId)
+    } catch (error) {
+      // The probe never got a page: close the throwaway tab before failing —
+      // a dead probe must not leak tabs in the automation window.
+      await closeProbe(tabId)
+      throw error
+    }
+
+    const corr = await correlation() // likely empty outside a run — the probe commands carry no run identity
+    const replies = await fanOut(
+      tabId,
+      { type: 'has-sign-in-signal', runId: corr.runId, stepId: corr.stepId } satisfies SignInProbeCommand,
+      commandTimeout(),
+    )
+    const signals = replies
+      .map((entry) => entry.reply)
+      .filter((reply): reply is SignInProbeReply => reply.type === 'sign-in-signal-result')
+    const present = signals.find((reply) => reply.present && frameIdForUrl(tabId, reply.url) === 0) ?? signals.find((reply) => reply.present)
+    const signal: SignInSignal =
+      present !== undefined
+        ? { present: true, ...(present.detail !== undefined ? { detail: present.detail } : {}) }
+        : { present: false }
+
+    let expected: boolean | null = null
+    if (expectedTextVisible !== undefined) {
+      // Instant check: a non-positive deadline evaluates once and answers.
+      const textReplies = await fanOut(
+        tabId,
+        { type: 'wait-for', runId: corr.runId, stepId: corr.stepId, check: { textVisible: expectedTextVisible }, deadlineIso: new Date(deps.now().getTime() - 1).toISOString() },
+        commandTimeout(),
+      )
+      const met = textReplies.some((entry) => entry.reply.type === 'wait-for-result' && entry.reply.result.met)
+      expected = met
+    }
+
+    // The final URL: the top frame's reply when it answered, else any.
+    const urls = signals.map((reply) => reply.url).filter((value) => value !== '')
+    const topUrl = signals.find((reply) => frameIdForUrl(tabId, reply.url) === 0)?.url
+    const finalUrl = topUrl ?? urls[0] ?? url
+
+    return { tabId, url: finalUrl, signal, expectedTextVisible: expected }
+  }
+
+  async function closeProbe(tabId: number): Promise<void> {
+    try {
+      await deps.tabs.remove(tabId)
+    } catch {
+      // Already gone — nothing to clean up beyond the frame registry.
+    }
+    frames.delete(tabId)
+    notifiedTabs.delete(tabId)
+  }
+
   async function waitForPageReady(tabId: number): Promise<void> {
     const timeoutMs = deps.pageReadyTimeoutMs ?? DEFAULT_PAGE_READY_TIMEOUT_MS
     const deadline = deps.now().getTime() + timeoutMs
@@ -549,5 +679,8 @@ export function createChromePageAdapter(deps: ChromePageAdapterDeps): PageAdapte
     })
   }
 
-  return adapter
+  // The PageAdapter port plus the sign-in flow's additive surfaces (task
+  // 6.1/6.5): the session probe rides the frozen command set's plumbing, the
+  // early-check probe and closer are consumed by the background's wiring.
+  return Object.assign(adapter, { probeSignIn, closeProbe })
 }

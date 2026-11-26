@@ -41,6 +41,8 @@ export const STORAGE_KEYS = {
   schedules: 'schedules',
   scheduleWatermarks: 'scheduleWatermarks',
   signInRequests: 'signInRequests',
+  /** Sites whose sign-in was observed resolved and whose waiting runs still owe a resume (task 6.4). */
+  signInResolvedSites: 'signInResolvedSites',
 } as const
 
 /* ------------------------------------------------------------------ */
@@ -119,8 +121,16 @@ export const RUN_HISTORY_LIMIT = 100
 /**
  * Undelivered run results; delivery to the backend is task 8.x — only the
  * store exists now. `attempts` counts failed delivery tries.
+ *
+ * Outbox union (task 6.2, additive): `kind` discriminates the entry kinds.
+ * `run-result` is the ORIGINAL shape — its `kind` is OPTIONAL and every
+ * existing writer keeps writing it without the field (a missing `kind`
+ * reads as `run-result`). `sign-in-email` entries are appended by the
+ * sign-in flow; group 8 delivers them. Nothing sends them today.
  */
-export interface OutboxEntry {
+export interface RunResultOutboxEntry {
+  /** Absent on legacy entries; treat undefined as `run-result`. */
+  kind?: 'run-result'
   id: string
   runId: string
   workflowId: string
@@ -132,6 +142,29 @@ export interface OutboxEntry {
   }
   attempts: number
   queuedAt: string
+}
+
+/** One pending "these sites need you to sign in" email (task 6.2). */
+export interface SignInEmailOutboxEntry {
+  kind: 'sign-in-email'
+  id: string
+  attempts: number
+  queuedAt: string
+  payload: {
+    /** The site keys (registrable domains) this email covers. */
+    sites: string[]
+    /** What raised the requests: a waiting run or the morning early check. */
+    reason: 'run' | 'early-check'
+    /** When the email entry was raised (ISO). */
+    raisedAt: string
+  }
+}
+
+export type OutboxEntry = RunResultOutboxEntry | SignInEmailOutboxEntry
+
+/** Narrows an outbox entry to the legacy run-result shape (kind absent counts). */
+export function isRunResultOutboxEntry(entry: OutboxEntry): entry is RunResultOutboxEntry {
+  return entry.kind !== 'sign-in-email'
 }
 
 /** Kill switch: `{ engagedAt }` while engaged, null otherwise. */
@@ -541,6 +574,12 @@ export interface SignInRequestRecord {
   source: 'run' | 'early-check'
   /** Run ids of waiting runs joined to this request. */
   joinedRunIds: string[]
+  /**
+   * The local device date ('YYYY-MM-DD') the request was last covered by —
+   * the early check's grouped email marks it (task 6.5), so a request is
+   * emailed at most once per day no matter how many checks raised/joined it.
+   */
+  lastGroupedEmailDate?: string
 }
 
 export async function loadSignInRequests(): Promise<SignInRequestRecord[]> {
@@ -549,6 +588,45 @@ export async function loadSignInRequests(): Promise<SignInRequestRecord[]> {
 
 export async function saveSignInRequests(requests: SignInRequestRecord[]): Promise<void> {
   await getStorageDriver().set(STORAGE_KEYS.signInRequests, requests)
+}
+
+/* ------------------------------------------------------------------ */
+/* Sign-in resolved sites (task 6.4)                                    */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Sites whose sign-in was OBSERVED resolved (a waiting run's tab reported a
+ * page inside the workflow's sites) and whose joined waiting runs still owe
+ * a resume. Resolution order = array order (oldest first), which is the
+ * order the resume chain drains in. Entries are consumed (removed) once no
+ * waiting run of the site remains.
+ */
+export async function loadSignInResolvedSites(): Promise<string[]> {
+  return (await getStorageDriver().get<string[]>(STORAGE_KEYS.signInResolvedSites)) ?? []
+}
+
+/** Append sites that are not already pending (a duplicate is not a new wave). */
+export async function addSignInResolvedSites(sites: string[]): Promise<void> {
+  await withStoreLock(STORAGE_KEYS.signInResolvedSites, async () => {
+    const pending = await loadSignInResolvedSites()
+    let changed = false
+    for (const site of sites) {
+      if (!pending.includes(site)) {
+        pending.push(site)
+        changed = true
+      }
+    }
+    if (changed) await getStorageDriver().set(STORAGE_KEYS.signInResolvedSites, pending)
+  })
+}
+
+/** Consume (remove) the given sites once their resume wave finished. */
+export async function removeSignInResolvedSites(sites: string[]): Promise<void> {
+  await withStoreLock(STORAGE_KEYS.signInResolvedSites, async () => {
+    const pending = await loadSignInResolvedSites()
+    const rest = pending.filter((site) => !sites.includes(site))
+    if (rest.length !== pending.length) await getStorageDriver().set(STORAGE_KEYS.signInResolvedSites, rest)
+  })
 }
 
 

@@ -26,6 +26,18 @@
  * After handling, the watermark equals the last handled due instant and the
  * alarm is re-created for the next future occurrence.
  *
+ * EARLY CHECK (task 6.5): every scheduled workflow also arms an
+ * `early-check:<id>` alarm at 08:00 in the trigger's timezone on the day of
+ * its next occurrence (`EARLY_CHECK_HOUR_LOCAL`, soak-tunable; the due DAY
+ * comes from `nextOccurrence(...).dueTime`, the morning hour is placed on it
+ * by `localTime.earlyCheckInstantFor`). The check opens the site ONCE via a
+ * throwaway probe tab (never a run tab), inputs resolved against NOW (the
+ * probe resolves time-relative placeholders at check time — documented), and
+ * raises-or-joins the site's sign-in request when the page shows a sign-in
+ * signal without the expected page. Several checks firing the same morning
+ * coalesce into ONE grouped `sign-in-email` outbox entry (the debounce alarm
+ * + the daily guard in the sign-in manager).
+ *
  * EARLY-FIRE SKEW: Chrome may deliver an alarm a few seconds before its
  * `when`. The catch-up horizon is therefore `now + ALARM_EARLY_SKEW_MS`, so
  * an occurrence due within that skew counts as due (and the watermark moves
@@ -39,6 +51,7 @@
 
 import { canTransition, createRunState, type RunState } from '@bwa/interpreter'
 import {
+  interpolate,
   nextOccurrence,
   occurrenceIdentity,
   resolveInputs,
@@ -55,6 +68,7 @@ import {
   loadScheduleWatermarks,
   loadSchedules,
   loadWorkflowRecord,
+  isRunResultOutboxEntry,
   removeSchedule,
   removeScheduleWatermark,
   enqueueOutboxEntry,
@@ -65,9 +79,12 @@ import {
   type QueueEntry,
   type WorkflowRecord,
 } from '../lib/stores'
+import { earlyCheckInstantFor } from './localTime'
 import { newOutboxId, newRunId } from './ids'
 import { makeQueueEntry } from './queue'
-import type { AlarmsDep } from './types'
+import { primarySiteOf } from './siteCap'
+import { createSignInManager, earlyCheckAlarmName, scheduleGroupedEmailSoon } from './signIn'
+import type { AlarmsDep, SignInProbeDep } from './types'
 
 /** Alarm-name namespace: `workflow:<id>` (the watchdog owns `step:…`). */
 const WORKFLOW_ALARM_PREFIX = 'workflow:'
@@ -92,6 +109,8 @@ export const ALARM_EARLY_SKEW_MS = 60_000
 export interface SchedulerHostSlice {
   /** Persist one queue entry and try to start it (host.enqueue). */
   enqueue(entry: QueueEntry): Promise<void>
+  /** Badge recompute after early-check request mutations (host.recomputeBadge). */
+  recomputeBadge?(): Promise<void>
 }
 
 export interface SchedulerDeps {
@@ -99,6 +118,12 @@ export interface SchedulerDeps {
   now(): Date
   alarms: AlarmsDep
   host: SchedulerHostSlice
+  /**
+   * The early check's page probe (task 6.5) — the chrome adapter's
+   * throwaway probe tab. Absent → early-check alarms are no-ops (tests that
+   * don't exercise the check).
+   */
+  probe?: SignInProbeDep
 }
 
 export interface Scheduler {
@@ -120,9 +145,24 @@ export interface Scheduler {
   rebuildSchedules(): Promise<number>
   /** `chrome.alarms.onAlarm` handler for `workflow:<id>` alarms. */
   handleWorkflowAlarm(workflowId: string): Promise<void>
+  /**
+   * `chrome.alarms.onAlarm` handler for `early-check:<id>` alarms (task
+   * 6.5): probe the site once, raise-or-join the sign-in request when the
+   * session is signed out, re-arm for the next due day.
+   */
+  handleEarlyCheck(workflowId: string): Promise<void>
+  /**
+   * `chrome.alarms.onAlarm` handler for the grouped-email alarm (task 6.5):
+   * ONE `sign-in-email` outbox entry covering every open early-check request
+   * not already emailed today. @returns the covered sites.
+   */
+  sendGroupedEarlyCheckEmail(): Promise<string[]>
 }
 
 export function createScheduler(deps: SchedulerDeps): Scheduler {
+  /** The sign-in manager slice the early check needs (shares the locked stores). */
+  const signIn = createSignInManager({ now: deps.now, onChanged: () => deps.host.recomputeBadge?.() ?? Promise.resolve() })
+
   /** The doc + trigger a schedule entry's version points at. */
   async function loadTrigger(
     workflowId: string,
@@ -222,7 +262,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
       if (entry.occurrenceId !== undefined) known.add(entry.occurrenceId)
     }
     for (const entry of await loadResultOutbox()) {
-      if (entry.occurrenceId !== undefined) known.add(entry.occurrenceId)
+      if (isRunResultOutboxEntry(entry) && entry.occurrenceId !== undefined) known.add(entry.occurrenceId)
     }
 
     // Both partitions advance the watermark to the LAST handled due
@@ -288,6 +328,21 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
     const next = nextOccurrence(loaded.trigger, workflowId, after)
     if (next === null) return
     deps.alarms.create(workflowAlarmName(workflowId), { when: next.dueTime.getTime() })
+    await armEarlyCheck(workflowId, version)
+  }
+
+  /**
+   * Arm the morning session check (task 6.5): 08:00 in the trigger's
+   * timezone on the day of the workflow's next occurrence. Idempotent —
+   * re-armed after every fire (handleEarlyCheck) and on every rebuild.
+   */
+  async function armEarlyCheck(workflowId: string, version: number): Promise<void> {
+    const loaded = await loadTrigger(workflowId, version)
+    if (loaded === null) return
+    const next = nextOccurrence(loaded.trigger, workflowId, deps.now())
+    if (next === null) return
+    const at = earlyCheckInstantFor(loaded.trigger, next.dueTime)
+    deps.alarms.create(earlyCheckAlarmName(workflowId), { when: at.getTime() })
   }
 
   return {
@@ -314,6 +369,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
       // alarm and store entries. Idempotent for already-unscheduled ids.
       await recordScheduleChange(workflowId, version, false)
       await deps.alarms.clear(workflowAlarmName(workflowId))
+      await deps.alarms.clear(earlyCheckAlarmName(workflowId))
       await removeSchedule(workflowId)
       await removeScheduleWatermark(workflowId)
     },
@@ -345,6 +401,60 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
       }
       await catchUp(workflowId, entry.version)
       await armAlarm(workflowId, entry.version)
+    },
+
+    /**
+     * Task 6.5: probe the site ONCE via a throwaway automation-window tab
+     * (never a run tab). The probe's inputs resolve against NOW (time-
+     * relative placeholders reflect check time — documented). Decision rule:
+     * a sign-in signal WITHOUT the expected page means signed out →
+     * raise-or-join the request (no per-raise email; the debounce alarm
+     * schedules the ONE grouped morning email). A fine page or a broken page
+     * does nothing here — a broken page is the scheduled run's business (it
+     * reports BROKEN_PAGE per task 6.1). The alarm re-arms for the next due
+     * day either way.
+     */
+    async handleEarlyCheck(workflowId: string): Promise<void> {
+      const entry = (await loadSchedules())[workflowId]
+      if (entry === undefined) return // unscheduled: stale alarm
+      const loaded = await loadTrigger(workflowId, entry.version)
+      if (loaded === null) return // no trigger (or version gone)
+      const { doc } = loaded
+      // Re-arm FIRST (idempotent): the next morning's check is armed even if
+      // an early-fire re-entry or a probe error interrupts this one.
+      await armEarlyCheck(workflowId, entry.version)
+
+      const nav = doc.steps.find((step) => step.type === 'navigate')
+      if (nav === undefined || nav.type !== 'navigate') return // nothing to probe
+      const expectedText = nav.expect?.textVisible
+      const resolved = resolveInputs(doc, {}, deps.now())
+      if (!resolved.ok) return // time-relative inputs cannot resolve now; the run reports its own later
+      let url: string
+      try {
+        url = interpolate(nav.url, resolved.values)
+      } catch {
+        return // unresolvable URL: the scheduled run reports it loudly
+      }
+
+      const probe = deps.probe
+      if (probe === undefined) return // no probe wired (early-check tests that don't probe)
+      try {
+        const result = await probe.probe(url, expectedText)
+        const expectedPageOk = expectedText !== undefined && result.expectedTextVisible === true
+        if (result.signal.present && !expectedPageOk) {
+          // Keyed by the WORKFLOW's site (the cap's keys) even when the probe
+          // was redirected off-site — that is the SSO-redirect case itself.
+          await signIn.raiseOrJoin({ site: primarySiteOf(doc), source: 'early-check' })
+          scheduleGroupedEmailSoon(deps.alarms, deps.now())
+        }
+        await probe.close(result.tabId)
+      } catch (error) {
+        console.error(`[bwa] early-check probe failed for ${workflowId}`, error)
+      }
+    },
+
+    async sendGroupedEarlyCheckEmail(): Promise<string[]> {
+      return signIn.sendGroupedEarlyCheckEmail()
     },
   }
 }

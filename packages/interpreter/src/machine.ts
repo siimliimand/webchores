@@ -37,9 +37,12 @@
  * expect mismatch — the in-page wait timeout included) re-runs within the
  * same run, once per policy retry, each attempt logging its own entry.
  * Once retries are spent, the step's `onFail` hook applies:
- * `request_sign_in` → status `sign-in-requested`, `ask_human` → `ask-human`
- * (both waiting; the queue ignores waiting runs), `stop`/absent →
- * `failed-and-notified` naming the step and the failed check.
+ * `request_sign_in` → `sign-in-requested` ONLY when a sign-in signal is
+ * present (task 6.1: a sign-in form, or the tab having left the workflow's
+ * sites); without a signal the run ends `failed-and-notified` with
+ * `BROKEN_PAGE`. `ask_human` → `ask-human` (both waiting; the queue ignores
+ * waiting runs), `stop`/absent → `failed-and-notified` naming the step and
+ * the failed check.
  *
  * Control flow (tasks 3.5/3.6): the flat machine knows ONE next step
  * (`stepIndex`). `branch` jumps via a `{kind:'jump'}` outcome the advance
@@ -66,7 +69,7 @@ import { assertWithinSites, checkUrlAllowed } from './boundary'
 import { prechecks } from './precheck'
 import { runTransform } from './transforms'
 import { type LoopFrame, type RunOutput, canTransition, isTerminal, isWaiting, type CheckResult, type RunState, type WaitingReason } from './runState'
-import type { PageAdapter, PageSession, PlainEvent, ReadResult } from './adapter'
+import type { PageAdapter, PageSession, PlainEvent, ReadResult, SignInSignal } from './adapter'
 
 /** Events the host delivers; each one steps the machine forward. */
 export type MachineEvent =
@@ -94,6 +97,12 @@ export const FAILURE_CODES = {
   ADAPTER_REJECTED: 'ADAPTER_REJECTED',
   /** None of a target's locators matched anything on the page (task 3.4). */
   LOCATOR_MISS: 'LOCATOR_MISS',
+  /**
+   * The expected page was missing AND the page showed no sign-in signal
+   * (task 6.1): a broken-page report ends the run instead of a sign-in
+   * request for a site that is merely down.
+   */
+  BROKEN_PAGE: 'BROKEN_PAGE',
   /** A `loop` step wanted another iteration beyond its `maxIterations` cap (task 3.6). */
   ITERATION_CAP: 'ITERATION_CAP',
   /** Branch jumps ping-ponged with no step executing in between (cycle guard). */
@@ -923,18 +932,95 @@ function currentStep(doc: WorkflowDocument, state: RunState): WorkflowStep | und
 }
 
 /**
+ * Appends a warning to the run log's LAST entry (the failed step) without
+ * changing its `failed` status — the check did fail. Used to record the
+ * sign-in signal that justified a waiting transition (task 6.1).
+ */
+function appendLogWarning(state: RunState, message: string): RunState {
+  if (state.log.length === 0) return state
+  const log = [...state.log]
+  const last = log[log.length - 1]
+  if (last === undefined) return state
+  log[log.length - 1] = { ...last, warnings: [...(last.warnings ?? []), message] }
+  return { ...state, log }
+}
+
+/**
+ * The sign-in signal of the failed step's page (task 6.1, design.md
+ * decision 10). Two signals count:
+ *
+ * 1. THE TAB LEFT THE WORKFLOW'S SITES (computed here, engine-side): the
+ *    failed check's current URL sits outside the doc's declared domains —
+ *    the SSO-redirect case. The signal is present even without a form,
+ *    naming the left-to host. Reuses the boundary helpers (no host matching
+ *    re-implemented). An unparseable URL is NOT treated as left-sites (it is
+ *    a broken situation, reported as such), and a probe failure reports
+ *    absent — the honest answer when nothing could be observed.
+ * 2. THE FORM SIGNAL: the session's own probe (password field, autocomplete
+ *    hints — adapters implement the heuristic; soak-tunable).
+ */
+async function detectSignInSignal(ctx: StepContext, doc: WorkflowDocument): Promise<SignInSignal> {
+  // The session may not be handed to the executor (navigate opens its own):
+  // the just-opened session is the adapter's live one either way.
+  let session = ctx.session
+  if (session === null) {
+    try {
+      session = await ctx.adapter.currentSession()
+    } catch {
+      session = null
+    }
+  }
+  if (session === null) return { present: false, detail: 'no open page to probe' }
+  try {
+    const url = await session.currentUrl()
+    const allowed = checkUrlAllowed(url, doc.permissions.domains)
+    if (!allowed.allowed && allowed.host !== '') {
+      return { present: true, detail: `the tab left the workflow's sites for "${allowed.host}"` }
+    }
+  } catch {
+    return { present: false, detail: 'the page URL could not be read' }
+  }
+  try {
+    return await session.hasSignInSignal()
+  } catch {
+    return { present: false, detail: 'the sign-in signal probe failed' }
+  }
+}
+
+/**
  * Applies a step failure through the `onFail` hook. `request_sign_in` and
  * `ask_human` turn the failure into a waiting state (the sign-in flow, task
  * group 6, or a side-panel question takes over); everything else ends the
  * run as failed-and-notified naming the step. Called only when the retry
  * policy (see `retryEligible`) is spent or not applicable.
+ *
+ * The sign-in branch is SIGNAL-GATED (task 6.1): a present sign-in signal
+ * (form on the page, or the tab having left the workflow's sites) pauses the
+ * run as `sign-in-requested` with the signal recorded in the log; WITHOUT a
+ * signal the run ends `failed-and-notified` with `BROKEN_PAGE` — a broken
+ * page must not raise a sign-in request.
  */
-function applyFailure(state: RunState, doc: WorkflowDocument, outcome: { code: string; message: string }, now: () => Date): RunState {
+async function applyFailure(
+  state: RunState,
+  doc: WorkflowDocument,
+  outcome: { code: string; message: string },
+  now: () => Date,
+  ctx: StepContext,
+): Promise<RunState> {
   const step = currentStep(doc, state)
   const onFail = step !== undefined && 'onFail' in step ? step.onFail : undefined
   const stepId = step?.id
   if (onFail === 'request_sign_in') {
-    return waitForUser(state, 'sign-in', stepId ?? '', now)
+    const signal = await detectSignInSignal(ctx, doc)
+    if (signal.present) {
+      const waited = waitForUser(state, 'sign-in', stepId ?? '', now)
+      return appendLogWarning(waited, `sign-in signal detected: ${signal.detail ?? 'a sign-in form'}`)
+    }
+    return failRun(state, {
+      code: FAILURE_CODES.BROKEN_PAGE,
+      stepId,
+      message: `${outcome.message}; the page shows no sign-in form either, so the run reports a broken page instead of asking the user to sign in.`,
+    })
   }
   if (onFail === 'ask_human') {
     return waitForUser(state, 'question', stepId ?? '', now, outcome.message)
@@ -1130,18 +1216,18 @@ async function runCurrentStep(state: RunState, doc: WorkflowDocument, adapter: P
     const target = stepIndexById(doc, outcome.stepId)
     if (target === undefined) {
       entry.status = 'failed'
-      return applyFailure({ ...state, log: [...state.log, entry] }, doc, {
+      return await applyFailure({ ...state, log: [...state.log, entry] }, doc, {
         code: FAILURE_CODES.STEP_FAILED,
         message: `Step "${step.id}" jumped to unknown step "${outcome.stepId}".`,
-      }, now)
+      }, now, ctx)
     }
     const jumps = (state.jumpCount ?? 0) + 1
     if (jumps > MAX_CONSECUTIVE_JUMPS) {
       entry.status = 'failed'
-      return applyFailure({ ...state, log: [...state.log, entry] }, doc, {
+      return await applyFailure({ ...state, log: [...state.log, entry] }, doc, {
         code: FAILURE_CODES.BRANCH_CYCLE,
         message: `${MAX_CONSECUTIVE_JUMPS} consecutive jumps passed without a step executing; the run stops instead of cycling forever.`,
-      }, now)
+      }, now, ctx)
     }
     assertTransition(state.status, 'running', `step "${step.id}" jumped`)
     // Frame bookkeeping for the jump: an explicit frame wins; otherwise a
@@ -1178,7 +1264,7 @@ async function runCurrentStep(state: RunState, doc: WorkflowDocument, adapter: P
     const attempts = (failedState.stepRetry?.stepId === step.id ? failedState.stepRetry.attempt : 0) + 1
     return runCurrentStep({ ...failedState, stepRetry: { stepId: step.id, attempt: attempts } }, doc, adapter, now)
   }
-  return applyFailure(failedState, doc, outcome, now)
+  return await applyFailure(failedState, doc, outcome, now, ctx)
 }
 
 // ---------------------------------------------------------------------------

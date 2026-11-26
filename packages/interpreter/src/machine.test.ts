@@ -425,8 +425,10 @@ describe('onFail policies', () => {
     return { ...base, steps: [{ ...go, expect: { textVisible: 'Totally Absent Heading' }, onFail }] }
   }
 
-  test('request_sign_in turns the failure into a sign-in request, not a failure', async () => {
-    const { adapter } = makeAdapter([PORTAL_PAGE])
+  test('request_sign_in turns the failure into a sign-in request, not a failure (signal present)', async () => {
+    // Task 6.1: the sign-in branch is signal-gated. The fixture page carries
+    // a sign-in form (the signed-out portal case), so the request is raised.
+    const { adapter } = makeAdapter([{ ...PORTAL_PAGE, signInSignal: true }])
     const state = await startRun(docWithOnFail('request_sign_in'), OK_INPUTS, makeState(), opts(adapter))
 
     expect(state.status).toBe('sign-in-requested')
@@ -437,6 +439,39 @@ describe('onFail policies', () => {
     const entry = state.log[0]
     expect(entry?.status).toBe('failed')
     expect(entry?.checkResults?.some((c) => c.check === 'textVisible' && !c.passed)).toBe(true)
+    // The signal that justified the wait is recorded on the failed entry.
+    expect(entry?.warnings?.some((w) => w.includes('sign-in signal detected'))).toBe(true)
+  })
+
+  test('request_sign_in WITHOUT a signal ends failed-and-notified with a broken-page report (task 6.1)', async () => {
+    // The page is missing its expected content and shows no sign-in form:
+    // the site is down, not signed out — no request is raised.
+    const { adapter } = makeAdapter([PORTAL_PAGE]) // default: signal absent
+    const state = await startRun(docWithOnFail('request_sign_in'), OK_INPUTS, makeState(), opts(adapter))
+
+    expect(state.status).toBe('failed-and-notified')
+    expect(state.failure?.code).toBe(FAILURE_CODES.BROKEN_PAGE)
+    expect(state.failure?.stepId).toBe('go')
+    // The report names the step, the failed check and the absent sign-in form.
+    expect(state.failure?.message).toContain('"go"')
+    expect(state.failure?.message).toContain('textVisible')
+    expect(state.failure?.message).toContain('no sign-in form')
+    expect(state.waiting).toBeUndefined()
+    expect(state.log[0]?.warnings?.some((w) => w.includes('sign-in signal detected')) ?? false).toBe(false)
+  })
+
+  test('the tab leaving the workflow sites counts as the signal even with no form (SSO redirect)', async () => {
+    const { adapter } = makeAdapter([
+      { urlPrefix: LIST_URL, redirectsTo: 'https://login.provider.example/signin' },
+    ])
+    const state = await startRun(docWithOnFail('request_sign_in'), OK_INPUTS, makeState(), opts(adapter))
+
+    // No form was detected (absent signal), but the redirect OUTSIDE the
+    // declared sites is itself the sign-in signal (design decision 10).
+    expect(state.status).toBe('sign-in-requested')
+    expect(state.failure).toBeUndefined()
+    expect(state.waiting?.reason).toBe('sign-in')
+    expect(state.log[0]?.warnings?.some((w) => w.includes('login.provider.example'))).toBe(true)
   })
 
   test('ask_human pauses the run for the side panel', async () => {

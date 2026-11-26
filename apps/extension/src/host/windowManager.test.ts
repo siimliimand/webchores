@@ -106,4 +106,24 @@ describe('the tab registry', () => {
     expect(await wm.raiseWindow()).toBe(true)
     expect(browser.updates).toEqual([{ windowId, updateInfo: { focused: true, state: 'normal' } }])
   })
+
+  test('runIdsForTab maps a registered tab back to its run(s) (sign-in observation, task 6.4)', async () => {
+    const wm = manager()
+    const tabId = await wm.openTab('https://portal.supplier.example/a', 'run-wait')
+    expect(await wm.runIdsForTab(tabId)).toEqual(['run-wait'])
+    expect(await wm.runIdsForTab(9999)).toEqual([]) // unknown tab
+    await wm.forgetRun('run-wait')
+    expect(await wm.runIdsForTab(tabId)).toEqual([])
+  })
+
+  test('closeRunTab forgets the entry BEFORE closing (tabs.onRemoved reads no run) and closes the tab', async () => {
+    const wm = manager()
+    const tabId = await wm.openTab('https://portal.supplier.example/a', 'run-exp')
+    expect(await wm.closeRunTab('run-exp')).toBe(true)
+    expect(await wm.runIdsForTab(tabId)).toEqual([]) // forgotten first
+    expect(browser.tabs.has(tabId)).toBe(false) // the tab itself closed
+    // A second close (or a close for an unknown run) is an honest false.
+    expect(await wm.closeRunTab('run-exp')).toBe(false)
+    expect(await wm.closeRunTab('run-unknown')).toBe(false)
+  })
 })

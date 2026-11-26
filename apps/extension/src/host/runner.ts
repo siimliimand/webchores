@@ -21,6 +21,7 @@
 
 import {
   advance,
+  canTransition,
   implementedStepTypes,
   isTerminal,
   isWaiting,
@@ -29,7 +30,7 @@ import {
   type MachineEvent,
   type RunState,
 } from '@bwa/interpreter'
-import { defaultTimeoutMs, resolveInputs, type WorkflowDocument, type WorkflowStep } from '@bwa/workflow-schema'
+import { defaultTimeoutMs, lateWindowMs, resolveInputs, type WorkflowDocument, type WorkflowStep } from '@bwa/workflow-schema'
 import { applyBadge, deriveBadge } from '../lib/badge'
 import { computeApprovalRequest } from '../lib/approval'
 import {
@@ -44,10 +45,12 @@ import {
   loadRunHistory,
   loadRunQueue,
   loadSignInRequests,
+  loadSignInResolvedSites,
   loadSucceededKeys,
   loadWaitingRuns,
   loadWorkflows,
   loadWorkflowRecord,
+  removeSignInResolvedSites,
   removeWaitingRun,
   setActiveRun,
   type QueueEntry,
@@ -55,9 +58,16 @@ import {
 import { newOutboxId, newRunId } from './ids'
 import { createKeepAwake, type KeepAwake } from './keepAwake'
 import { engageKillSwitchFlow, releaseKillSwitchFlow } from './killSwitch'
-import { describeMissingPermission, makeQueueEntry, originToDomain, queuedRunState, resolveIdempotencyKey } from './queue'
+import { describeMissingPermission, makeQueueEntry, originToDomain, queuedRunState, resolveIdempotencyKey, runDueInstant } from './queue'
 import { recoverRunsFlow } from './resume'
 import { isSiteAtCap, primarySiteOf, SITE_CAP_WINDOW_MS, SITE_RUNS_PER_HOUR } from './siteCap'
+import {
+  armSignInExpiry,
+  clearSignInExpiry,
+  createSignInManager,
+  scheduleGroupedEmailSoon,
+  siteKeyFor,
+} from './signIn'
 import { buildStatusSnapshot } from './status'
 import type { Host, HostDeps, MaybeStartReason, OnDemandResult } from './types'
 import { clearStepDeadline, armStepDeadline, parseStepAlarmName } from './watchdog'
@@ -74,6 +84,28 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
   const automation: AutomationWindowManager = createWindowManager(deps)
   /** Keep-awake while a run occupies the slot (task 5.3); no-op without a power dep. */
   const keepAwake: KeepAwake = createKeepAwake(deps.power)
+
+  /**
+   * The sign-in request lifecycle (task 6.2/6.4). Stateless over the stores
+   * (a second instance in the scheduler shares the same locked keys).
+   */
+  const signIn = createSignInManager({ now: deps.now, onChanged: () => recomputeBadge() })
+
+  /**
+   * Runs resumed at least once since their last terminal state: when such a
+   * run waits AGAIN (still signed out), it re-raises/joins WITHOUT a second
+   * email (delta: "the run joins the open request and no second email").
+   * In-memory on purpose: a worker restart can cost one extra email in a
+   * rare resume-then-rewait race, never a missed one.
+   */
+  const resumedOnce = new Set<string>()
+
+  /**
+   * Runs already resumed during the CURRENT resolved-sites wave (cleared on
+   * every NEW site resolution): the wave never re-resumes a run that just
+   * bounced back to waiting, so the self-correcting chain stays bounded.
+   */
+  const waveTouched = new Set<string>()
 
   /** Read-through cache of the doc each active run was started with (survives via the workflow store on restart). */
   const docCache = new Map<string, WorkflowDocument>()
@@ -182,6 +214,23 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
     await applyBadge(deps.badge, state)
   }
 
+  /**
+   * Re-arm every waiting sign-in run's late-window expiry (task 6.4, the
+   * service-worker restart path): alarms are wiped on extension updates, so
+   * the window ends are rebuilt from the waiting runs' occurrence due times
+   * + the workflow's declared window (decision 002: days XOR hours, default
+   * 2 days). Idempotent — chrome.alarms replaces same-named alarms.
+   */
+  async function rearmWaitingExpiryAlarms(): Promise<void> {
+    for (const run of await loadWaitingRuns()) {
+      if (run.status !== 'sign-in-requested') continue
+      const due = runDueInstant(run)
+      if (due === null) continue
+      const doc = await loadRunDoc(run.workflowId)
+      armSignInExpiry(deps.alarms, run.runId, due.getTime() + lateWindowMs(doc?.trigger ?? {}))
+    }
+  }
+
   /* ---------------------------------------------------------------- */
   /* Result persistence                                               */
   /* ---------------------------------------------------------------- */
@@ -192,7 +241,8 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
 
   /**
    * Terminal: idempotency key, history + outbox, tab registry, slot freed.
-   * The slot frees → the keep-awake releases (task 5.3).
+   * The slot frees → the keep-awake releases (task 5.3). A stale sign-in
+   * expiry alarm is cleared defensively; the run leaves the resume bookkeeping.
    */
   async function finalizeTerminal(next: RunState, doc: WorkflowDocument | undefined): Promise<void> {
     if (next.status === 'succeeded' && doc !== undefined) {
@@ -200,6 +250,9 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
       if (key.kind === 'resolved') await addSucceededKey(key.key)
     }
     await recordOutcome(next)
+    await clearSignInExpiry(deps.alarms, next.runId)
+    resumedOnce.delete(next.runId)
+    waveTouched.delete(next.runId)
     await automation.forgetRun(next.runId)
     await setActiveRun(null)
     keepAwake.release()
@@ -210,10 +263,27 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
    * Waiting: the run releases the slot but KEEPS its tab (registry entry
    * stays). Waiting runs do not keep the machine awake — the keep-awake
    * releases with the slot; the resumed run re-acquires it.
+   *
+   * Sign-in waits (task 6.2/6.4): raise-or-join the site's request (a
+   * resumed run that waits again joins/re-raises WITHOUT a second email),
+   * and arm the late-window expiry at the occurrence's window end — the
+   * resume path clears the alarm, and a wait re-arms it.
    */
-  async function finalizeWaiting(next: RunState): Promise<void> {
+  async function finalizeWaiting(next: RunState, doc: WorkflowDocument | undefined): Promise<void> {
     await addWaitingRun(next)
     await recordOutcome(next)
+    if (next.waiting?.reason === 'sign-in' && doc !== undefined) {
+      await signIn.raiseOrJoin({
+        site: primarySiteOf(doc),
+        source: 'run',
+        runId: next.runId,
+        notify: !resumedOnce.has(next.runId),
+      })
+      const due = runDueInstant(next)
+      if (due !== null) {
+        armSignInExpiry(deps.alarms, next.runId, due.getTime() + lateWindowMs(doc.trigger ?? {}))
+      }
+    }
     await setActiveRun(null)
     keepAwake.release()
     await recomputeBadge()
@@ -229,7 +299,7 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
       return 'freed'
     }
     if (isWaiting(next.status)) {
-      await finalizeWaiting(next)
+      await finalizeWaiting(next, doc)
       return 'freed'
     }
     await setActiveRun(next)
@@ -262,7 +332,7 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
       return 'finalized'
     }
     if (isWaiting(next.status)) {
-      await finalizeWaiting(next)
+      await finalizeWaiting(next, doc)
       await maybeStartNext('slot-freed')
       return 'finalized'
     }
@@ -426,6 +496,61 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
     return undefined
   }
 
+  /**
+   * The site a WAITING run belongs to (its workflow's primary domain) — the
+   * key the sign-in requests and the resolved-sites tail use. Null when the
+   * doc is gone (nothing left to resume the run into).
+   */
+  async function siteOfRun(run: Pick<RunState, 'workflowId'>): Promise<string | null> {
+    const doc = await loadRunDoc(run.workflowId)
+    return doc === undefined ? null : primarySiteOf(doc)
+  }
+
+  /**
+   * The resolved-sites wave (task 6.4). PRIORITY RULE: waiting work is
+   * OLDER than anything in the queue — it paused for a sign-in that has now
+   * been observed — so `maybeStartNext` tries this wave BEFORE dequeuing new
+   * runs, oldest resolution first, oldest waiting run first within a site.
+   *
+   * One resume per call: the resumed run occupies the slot and the chain
+   * continues through the normal slot-freed event. `waveTouched` keeps runs
+   * that just bounced back to waiting (still signed out) out of the current
+   * wave, so the self-correcting re-wait cannot ping-pong; the wave consumes
+   * a site once none of its eligible waiting runs remain, and a NEW site
+   * resolution starts a fresh wave.
+   *
+   * @returns true when a waiting run was resumed (the slot is occupied now).
+   */
+  async function maybeResumeResolvedWaiting(): Promise<boolean> {
+    const resolved = await loadSignInResolvedSites()
+    if (resolved.length === 0) return false
+    const waiting = await loadWaitingRuns()
+    const consumed: string[] = []
+    try {
+      for (const site of resolved) {
+        const candidates: RunState[] = []
+        for (const run of waiting) {
+          if (waveTouched.has(run.runId)) continue
+          if ((await siteOfRun(run)) === site) candidates.push(run)
+        }
+        if (candidates.length === 0) {
+          consumed.push(site) // wave done for this site
+          continue
+        }
+        const oldest = candidates[0]
+        if (oldest === undefined) continue // unreachable; narrowed for TS
+        waveTouched.add(oldest.runId)
+        if (await resumeWaitingById(oldest.runId)) return true
+        // Held or the slot filled meanwhile: keep everything, retry later.
+        waveTouched.delete(oldest.runId)
+        return false
+      }
+    } finally {
+      if (consumed.length > 0) await removeSignInResolvedSites(consumed)
+    }
+    return false
+  }
+
   async function maybeStartNext(reason: MaybeStartReason): Promise<void> {
     void reason // rides along for logs/debugging; behaviour is identical for every trigger
     if (starting) return // a concurrent trigger is already draining
@@ -434,6 +559,11 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
       if (await isHeld()) return // kill switch: queued runs are held, not dropped
       for (;;) {
         if ((await loadActiveRun()) !== null) return // one run at a time
+        // Waiting runs of an observed-signed-in site resume FIRST (they are
+        // older than the queue — see maybeResumeResolvedWaiting). A resumed
+        // run that already finished or re-waited within the call leaves the
+        // slot free, so the loop continues with the next wave candidate.
+        if (await maybeResumeResolvedWaiting()) continue
         const entry = await nextStartableEntry()
         if (entry === undefined) return // empty queue, or every entry's site is at cap (held, not dropped)
         const started = await tryStart(entry)
@@ -490,6 +620,52 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
       await automation.ensureAutomationWindow()
       await advanceActive({ type: 'resume' })
     }
+  }
+
+  /**
+   * The sign-in observation for one site (both entry points: the content
+   * script's page-ready and a user-driven resume). A resolution for a site
+   * NOT already pending is a genuinely NEW observation — the previous wave's
+   * guard is lifted so runs that once bounced back to waiting (still signed
+   * out) get a fresh chance; the store's dedupe keeps duplicate observations
+   * of the same pending site from resetting an in-flight wave.
+   */
+  async function observeSignInForSite(site: string): Promise<void> {
+    if (!(await loadSignInResolvedSites()).includes(site)) waveTouched.clear()
+    await signIn.observeSignIn(site)
+  }
+
+  /**
+   * The shared resume primitive (the public `resumeWaiting` and the wave
+   * both go through it): held/device-busy runs stay waiting; a successful
+   * resume disarms the late-window expiry (the re-wait re-arms it) and
+   * marks the run as resumed-once so its next wait raises/joins WITHOUT a
+   * second email.
+   */
+  async function resumeWaitingById(runId: string): Promise<boolean> {
+    if (await isHeld()) return false // held runs resume when released and their signal arrives
+    if ((await loadActiveRun()) !== null) return false // waiting runs resume only when the device is free
+    const state = await removeWaitingRun(runId)
+    if (state === undefined) return false
+    // Re-check: another trigger may have started a run meanwhile.
+    if ((await loadActiveRun()) !== null) {
+      await addWaitingRun(state)
+      return false
+    }
+    // The late-window expiry is disarmed the moment the run leaves the
+    // waiting set; if it waits again the waiting path re-arms it (6.4).
+    await clearSignInExpiry(deps.alarms, runId)
+    resumedOnce.add(runId)
+    // Resuming IS the sign-in observation when the resume came from the user
+    // (the panel's answer): the site's request resolves and the site enters
+    // the resume tail, so sibling waiting runs of the site follow. The
+    // observation path (handlePageReady) has already done this — deduped.
+    const doc = await loadRunDoc(state.workflowId)
+    if (doc !== undefined) await observeSignInForSite(primarySiteOf(doc))
+    await setActiveRun(state)
+    keepAwake.acquire() // the resumed run occupies the slot again
+    await advanceActive({ type: 'resume' })
+    return true
   }
 
   /* ---------------------------------------------------------------- */
@@ -555,19 +731,7 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
     advanceActive,
 
     async resumeWaiting(runId: string): Promise<boolean> {
-      if (await isHeld()) return false // held runs resume when released and their signal arrives
-      if ((await loadActiveRun()) !== null) return false // waiting runs resume only when the device is free
-      const state = await removeWaitingRun(runId)
-      if (state === undefined) return false
-      // Re-check: another trigger may have started a run meanwhile.
-      if ((await loadActiveRun()) !== null) {
-        await addWaitingRun(state)
-        return false
-      }
-      await setActiveRun(state)
-      keepAwake.acquire() // the resumed run occupies the slot again
-      await advanceActive({ type: 'resume' })
-      return true
+      return resumeWaitingById(runId)
     },
 
     async engageKillSwitch(): Promise<void> {
@@ -579,7 +743,19 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
     },
 
     async recoverRuns(): Promise<number> {
-      return recoverRunsFlow(internals)
+      const resumed = await recoverRunsFlow(internals)
+      // Task 6.4: alarms are wiped when the extension updates — re-arm every
+      // waiting sign-in run's late-window expiry from the persisted waiting
+      // runs + their occurrence due times (idempotent, like rebuildSchedules).
+      await rearmWaitingExpiryAlarms()
+      // Task 6.5: an undelivered grouped morning email must survive the
+      // restart too (the send itself is date-guarded, so an extra fire is
+      // harmless).
+      const requests = await loadSignInRequests()
+      if (requests.some((request) => request.source === 'early-check')) {
+        scheduleGroupedEmailSoon(deps.alarms, deps.now())
+      }
+      return resumed
     },
 
     async handleAlarm(name: string): Promise<void> {
@@ -589,6 +765,58 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
       // Only the ACTIVE run's watchdog matters; everything else is stale.
       if (active === null || active.runId !== parsed.runId) return
       await advanceActive({ type: 'deadline', stepId: parsed.stepId })
+    },
+
+    /**
+     * Task 6.4: a sign-in wait whose late-run window ended. The transition
+     * to `expired-missed` happens OUTSIDE the machine slot — the same
+     * canTransition-legal shape the scheduler's catch-up uses — and is
+     * recorded to history + outbox with the occurrence identity. Stale
+     * alarms (run resumed or finished meanwhile) are no-ops.
+     */
+    async handleSignInExpiry(runId: string): Promise<void> {
+      await clearSignInExpiry(deps.alarms, runId) // defensive; the firing alarm may linger
+      const waiting = await loadWaitingRuns()
+      const run = waiting.find((candidate) => candidate.runId === runId)
+      if (run === undefined) return // resumed/finished/expired meanwhile
+      if (run.status !== 'sign-in-requested') return // an ask-human re-wait is not a sign-in expiry
+      if (!canTransition(run.status, 'expired-missed')) return // never, but stay honest
+      const expired: RunState = { ...run, status: 'expired-missed', waiting: undefined }
+      await removeWaitingRun(runId)
+      await recordOutcome(expired)
+      resumedOnce.delete(runId)
+      waveTouched.delete(runId)
+      // Close the tab + forget the registry entry in ONE step (closeRunTab
+      // forgets BEFORE closing, so tabs.onRemoved reads no interruption).
+      await automation.closeRunTab(runId)
+      await signIn.detachRun(runId) // the request closes when no joined runs remain
+      await recomputeBadge()
+    },
+
+    /**
+     * Task 6.4: a content script announced a page load. When the tab belongs
+     * to a WAITING sign-in run and the page is INSIDE that workflow's sites,
+     * the sign-in is observed for the site: the request resolves, the site
+     * enters the resume tail, and the drain resumes the joined waiting runs
+     * oldest first. Active-run tabs are skipped (their adapter drives them).
+     */
+    async handlePageReady(tabId: number, url: string): Promise<void> {
+      const runIds = await automation.runIdsForTab(tabId)
+      if (runIds.length === 0) return
+      const active = await loadActiveRun()
+      const waiting = await loadWaitingRuns()
+      for (const runId of runIds) {
+        if (active?.runId === runId) continue // an active run's own navigation is not an observation
+        const run = waiting.find((candidate) => candidate.runId === runId)
+        if (run === undefined || run.waiting?.reason !== 'sign-in') continue
+        const doc = await loadRunDoc(run.workflowId)
+        if (doc === undefined) continue
+        const site = siteKeyFor(url, doc.permissions.domains)
+        if (site === null) continue // still outside the workflow's sites (e.g. the SSO provider)
+        await observeSignInForSite(site)
+        await maybeStartNext('wait-resolved')
+        return
+      }
     },
 
     async handleTabRemoved(tabId: number): Promise<void> {

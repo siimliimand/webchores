@@ -50,6 +50,14 @@ export interface AutomationWindowManager {
   removeTab(tabId: number): Promise<string | null>
   /** Focus + restore the automation window; false when it does not exist. */
   raiseWindow(): Promise<boolean>
+  /** The run ids whose registered tab is this one (sign-in observation, task 6.4). */
+  runIdsForTab(tabId: number): Promise<string[]>
+  /**
+   * Close a run's registered tab and forget the entry (task 6.4: a waiting
+   * run whose late window expired). Needs `deps.tabs.remove`; without it the
+   * entry is forgotten but the tab stays open (the host reports that).
+   */
+  closeRunTab(runId: string): Promise<boolean>
 }
 
 export interface WindowManagerDeps {
@@ -172,5 +180,36 @@ export function createWindowManager(deps: WindowManagerDeps): AutomationWindowMa
     }
   }
 
-  return { ensureAutomationWindow, openTab, tabAlive, forgetRun, removeTab, raiseWindow }
+  async function runIdsForTab(tabId: number): Promise<string[]> {
+    const registry = await loadRegistry()
+    const ids: string[] = []
+    for (const entry of registry) {
+      if (entry.tabId === tabId && !ids.includes(entry.runId)) ids.push(entry.runId)
+    }
+    return ids
+  }
+
+  async function closeRunTab(runId: string): Promise<boolean> {
+    const registry = await loadRegistry()
+    const entries = registry.filter((entry) => entry.runId === runId)
+    if (entries.length === 0) return false
+    await withRegistryLock(async () => {
+      const current = await loadRegistry()
+      await saveRegistry(current.filter((entry) => entry.runId !== runId))
+    })
+    // Forgotten FIRST, so the tabs.onRemoved interrupt path finds no registry
+    // entry: closing a waiting run's tab must not fire a tab-gone restart.
+    if (deps.tabs.remove !== undefined) {
+      for (const entry of entries) {
+        try {
+          await deps.tabs.remove(entry.tabId)
+        } catch {
+          // Already gone — the registry cleanup above is what matters.
+        }
+      }
+    }
+    return true
+  }
+
+  return { ensureAutomationWindow, openTab, tabAlive, forgetRun, removeTab, raiseWindow, runIdsForTab, closeRunTab }
 }

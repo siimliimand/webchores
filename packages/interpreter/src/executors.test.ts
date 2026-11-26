@@ -245,7 +245,11 @@ describe('page steps: acting executors (task 3.5)', () => {
   })
 
   test('each onFail policy is honoured end-to-end for an acting step', async () => {
-    const signIn = await runAll(makeState(), clickDoc('request_sign_in'), new FakePageAdapter({ clock: new FakeClock(), pages: CLICK_PAGE }))
+    // Task 6.1: the sign-in branch needs the signal armed (the fixture page
+    // stands in for a signed-out portal with its sign-in form).
+    const signInAdapter = new FakePageAdapter({ clock: new FakeClock(), pages: CLICK_PAGE })
+    signInAdapter.armSignInSignal()
+    const signIn = await runAll(makeState(), clickDoc('request_sign_in'), signInAdapter)
     expect(signIn.status).toBe('sign-in-requested')
     expect(signIn.waiting?.reason).toBe('sign-in')
     expect(signIn.waiting?.stepId).toBe('press')

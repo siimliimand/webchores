@@ -218,4 +218,32 @@ describe('FakePageAdapter', () => {
     adapter.clock.advance(60_000) // far past the deadline, condition never held
     expect((await missed).met).toBe(false)
   })
+
+  test('the sign-in signal defaults to absent, and script or adapter arming turns it on', async () => {
+    // Task 6.1 test support: default is the honest `{ present: false }`.
+    const plain = new FakePageAdapter({ clock: new FakeClock() })
+    const plainSession = await plain.openPage('https://portal.example.com/list')
+    expect(await plainSession.hasSignInSignal()).toEqual({ present: false })
+
+    // Script-level: this page has the form, others stay absent.
+    const scripted = new FakePageAdapter({
+      clock: new FakeClock(),
+      pages: [
+        { urlPrefix: 'https://portal.example.com/signin', signInSignal: true },
+        { urlPrefix: 'https://portal.example.com/list', signInSignal: 'username field with autocomplete=current-password' },
+      ],
+    })
+    expect((await (await scripted.openPage('https://portal.example.com/signin')).hasSignInSignal()).present).toBe(true)
+    const listSignal = await (await scripted.openPage('https://portal.example.com/list')).hasSignInSignal()
+    expect(listSignal).toEqual({ present: true, detail: 'username field with autocomplete=current-password' })
+
+    // Adapter-wide arming overrides every script; disarming restores.
+    scripted.armSignInSignal('armed for the gate test')
+    expect(await (await scripted.openPage('https://portal.example.com/other')).hasSignInSignal()).toEqual({
+      present: true,
+      detail: 'armed for the gate test',
+    })
+    scripted.disarmSignInSignal()
+    expect(await (await scripted.openPage('https://portal.example.com/other')).hasSignInSignal()).toEqual({ present: false })
+  })
 })

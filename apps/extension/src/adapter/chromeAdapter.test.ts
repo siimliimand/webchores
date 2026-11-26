@@ -17,13 +17,18 @@
 import { describe, expect, test, vi } from 'vitest'
 import type { AlarmsDep } from '../host/types'
 import type { BackgroundToContent, ContentToBackground } from '../lib/protocol'
+import type { SignInProbeCommand, SignInProbeReply } from '../content/inpageCore'
 import { createChromePageAdapter, createObservedAlarms, AdapterTimeoutError, type ActiveRunSnapshot, type RuntimeEventSlice, type TabsMessagingDep } from './chromeAdapter'
 
 /* ------------------------------------------------------------------ */
 /* Fakes                                                               */
 /* ------------------------------------------------------------------ */
 
-type Responder = (message: BackgroundToContent) => ContentToBackground | Promise<ContentToBackground> | undefined
+/** The frozen command set plus the additive sign-in probe (task 6.1). */
+type AdapterCommand = BackgroundToContent | SignInProbeCommand
+type AdapterReply = ContentToBackground | SignInProbeReply
+
+type Responder = (message: AdapterCommand) => AdapterReply | Promise<AdapterReply> | undefined
 
 class FakeFrame {
   constructor(
@@ -46,12 +51,16 @@ class FakeTabBus implements TabsMessagingDep {
   openTab(): number {
     const id = this.nextTabId++
     this.liveTabs.add(id)
-    this.tabs.set(id, new Map())
+    // A tab's frame registrations survive the create (the content script
+    // registers when the page loads) — never wipe a prepared tab.
+    if (!this.tabs.has(id)) this.tabs.set(id, new Map())
     return id
   }
 
   addFrame(tabId: number, frame: FakeFrame): void {
-    this.tabs.get(tabId)?.set(frame.frameId, frame)
+    const list = this.tabs.get(tabId) ?? new Map()
+    list.set(frame.frameId, frame)
+    this.tabs.set(tabId, list)
   }
 
   async create(createData: { windowId?: number; url?: string; active?: boolean }): Promise<{ id: number }> {
@@ -198,6 +207,16 @@ function matchingFrame(frameId: number, url: string, text: string): FakeFrame {
       default:
         return undefined
     }
+  })
+}
+
+/** A frame answering ONLY the sign-in signal probe with a scripted outcome. */
+function signalFrame(frameId: number, url: string, present: boolean, detail?: string): FakeFrame {
+  return new FakeFrame(frameId, url, (message) => {
+    if (message.type === 'has-sign-in-signal') {
+      return { type: 'sign-in-signal-result', present, ...(present && detail !== undefined ? { detail } : {}), url }
+    }
+    return { type: 'page-ready-result', ready: true, url }
   })
 }
 
@@ -508,6 +527,110 @@ describe('close', () => {
     // The tab is gone: no session, and a fresh openPage against the dead tab
     // context times out instead of hanging.
     await expect(h.adapter.currentSession()).resolves.toBeNull()
+  })
+})
+
+/* ------------------------------------------------------------------ */
+/* The sign-in signal probe (task 6.1) + the early-check probe (6.5)   */
+/* ------------------------------------------------------------------ */
+
+describe('the sign-in signal probe', () => {
+  test('the session probe fans out to ALL frames; a signal in ANY frame counts, top frame preferred', async () => {
+    const h = makeHarness()
+    const pending = h.adapter.openPage('https://portal.example/statements')
+    h.runtime.notify(100, 0, 'https://portal.example/statements')
+    h.runtime.notify(100, 1, 'https://portal.example/iframe')
+    const session = await pending
+
+    // Only the CHILD frame shows the form (an embedded sign-in iframe).
+    h.bus.addFrame(100, signalFrame(0, 'https://portal.example/statements', false))
+    h.bus.addFrame(100, signalFrame(1, 'https://portal.example/iframe', true, 'form iframe autocomplete="current-password"'))
+    expect(await session.hasSignInSignal()).toEqual({ present: true, detail: 'form iframe autocomplete="current-password"' })
+
+    // Both frames show a form: the TOP frame's signal wins.
+    h.bus.addFrame(100, signalFrame(0, 'https://portal.example/statements', true, 'visible input[type=password]'))
+    expect(await session.hasSignInSignal()).toEqual({ present: true, detail: 'visible input[type=password]' })
+
+    // No frame shows one: honest absence.
+    h.bus.addFrame(100, signalFrame(0, 'https://portal.example/statements', false))
+    h.bus.addFrame(100, signalFrame(1, 'https://portal.example/iframe', false))
+    expect(await session.hasSignInSignal()).toEqual({ present: false })
+  })
+
+  test('probeSignIn opens a THROWAWAY tab (no run registry), reports signal + expected text, and closeProbe removes it', async () => {
+    const bus = new FakeTabBus()
+    bus.openTab() // occupy the first id; tabs.create below hands out the next one
+    const probeTab = 101
+    bus.addFrame(
+      probeTab,
+      new FakeFrame(0, 'https://portal.example/signin', (message) => {
+        if (message.type === 'has-sign-in-signal') {
+          return { type: 'sign-in-signal-result', present: true, detail: 'visible input[type=password]', url: 'https://portal.example/signin' }
+        }
+        if (message.type === 'wait-for') {
+          return { type: 'wait-for-result', result: { met: false } }
+        }
+        return { type: 'page-ready-result', ready: true, url: 'https://portal.example/signin' }
+      }),
+    )
+    const runtime = new FakeRuntime()
+    const probed = createChromePageAdapter({
+      tabs: bus,
+      runtime,
+      automation: {
+        openTab: async () => bus.openTab(),
+        forgetRun: async () => {},
+        ensureAutomationWindow: async () => 5,
+        raiseWindow: async () => true,
+      },
+      onStepCompleted: async () => {},
+      readActiveRun: async () => null,
+      readRunCorrelation: async () => null,
+      now: () => new Date(),
+      delay: async () => {},
+    }) as never as {
+      probeSignIn(url: string, expected?: string): Promise<{ tabId: number; url: string; signal: { present: boolean; detail?: string }; expectedTextVisible: boolean | null }>
+      closeProbe(tabId: number): Promise<void>
+    }
+
+    const result = await probed.probeSignIn('https://portal.example/signin', 'Sign in')
+    expect(result.tabId).toBe(probeTab) // the raw tab create() handed out
+    expect(result.signal).toEqual({ present: true, detail: 'visible input[type=password]' })
+    expect(result.url).toBe('https://portal.example/signin')
+    expect(result.expectedTextVisible).toBe(false) // the frame answers unmet
+    // The probe tab is opened RAW in the automation window (tabs.create) —
+    // never registered as a run tab (automation.openTab untouched).
+    expect(bus.created).toEqual([{ windowId: 5, url: 'https://portal.example/signin', active: false }])
+
+    await probed.closeProbe(result.tabId)
+    expect(bus.removed).toEqual([probeTab])
+  })
+
+  test('onPageReady observes every content-script announce (the sign-in flow hooks in)', async () => {
+    const seen: Array<{ tabId: number; url: string }> = []
+    const h = makeHarness()
+    // makeHarness wires its own adapter; a second one with the observer:
+    const runtime = new FakeRuntime()
+    createChromePageAdapter({
+      tabs: h.bus,
+      runtime,
+      automation: {
+        openTab: async () => h.bus.openTab(),
+        forgetRun: async () => {},
+        ensureAutomationWindow: async () => 5,
+        raiseWindow: async () => true,
+      },
+      onStepCompleted: async () => {},
+      readActiveRun: async () => null,
+      readRunCorrelation: async () => null,
+      onPageReady: (tabId, url) => {
+        seen.push({ tabId, url })
+      },
+      now: () => new Date(),
+      delay: async () => {},
+    })
+    runtime.notify(42, 0, 'https://portal.example/statements')
+    expect(seen).toEqual([{ tabId: 42, url: 'https://portal.example/statements' }])
   })
 })
 

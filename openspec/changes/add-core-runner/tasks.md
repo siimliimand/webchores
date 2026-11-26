@@ -56,11 +56,11 @@
 
 ## 6. Sign-in flow
 
-- [ ] 6.1 Implement the session check at run start and sign-in detection (sign-in form present, or tab left the workflow's sites); a missing expected page without a sign-in signal fails with a broken-page report
-- [ ] 6.2 Implement the sign-in request keyed by site: badge state, side panel entry, email through the backend; later runs and checks for the same site join the open request
-- [ ] 6.3 Implement the bring-window-forward action: button in the side panel, and the web-app landing page that messages the extension through `externally_connectable`
-- [ ] 6.4 Implement resume from the paused step when the expected page appears, for every run waiting on that site, and expiry to `expired-missed` at the end of the late-run window
-- [ ] 6.5 Implement the early check at the start of each due day, with signed-out sites grouped into one list
+- [x] 6.1 Implement the session check at run start and sign-in detection (sign-in form present, or tab left the workflow's sites); a missing expected page without a sign-in signal fails with a broken-page report
+- [x] 6.2 Implement the sign-in request keyed by site: badge state, side panel entry, email through the backend; later runs and checks for the same site join the open request
+- [x] 6.3 Implement the bring-window-forward action: button in the side panel, and the web-app landing page that messages the extension through `externally_connectable`
+- [x] 6.4 Implement resume from the paused step when the expected page appears, for every run waiting on that site, and expiry to `expired-missed` at the end of the late-run window
+- [x] 6.5 Implement the early check at the start of each due day, with signed-out sites grouped into one list
 - [ ] 6.6 Add end-to-end tests against the fixture portal: pause → sign in → resume; expiry; error page instead of sign-in page; early check followed by the run produces one request
 
 ## 7. Download and save_page steps

@@ -55,6 +55,19 @@ export type PlainEvent =
   | { kind: 'change'; value: string }
   | { kind: 'submit' }
 
+/**
+ * Whether the page currently shows a sign-in signal (task 6.1, design.md
+ * decision 10): a sign-in form (password field, or a username field with
+ * sign-in autocomplete hints), tuned on the soak sites. JSON-friendly so it
+ * can ride messages and logs; `detail` is log-safe (what matched, never
+ * page content).
+ */
+export interface SignInSignal {
+  present: boolean
+  /** What matched, or why the probe answered absent (log-safe). */
+  detail?: string
+}
+
 /** What `read` learned about a target, for ranked-locator logging (task 3.4). */
 export interface ReadResult {
   matched: boolean
@@ -92,6 +105,16 @@ export interface PageSession {
   waitFor(check: WaitCheck, deadline: Date): Promise<WaitOutcome>
   /** Captcha probe (task 3.10): true means the run must pause for the user. */
   isCaptchaPresent(): Promise<boolean>
+  /**
+   * Sign-in signal probe (task 6.1, design.md decision 10): does the page
+   * show a sign-in form? An honest heuristic (password field, username field
+   * with sign-in autocomplete hints, sign-in-shaped form); the ENGINE gates
+   * `onFail: request_sign_in` on it — absent signal + expected page missing
+   * means a broken page report, not a sign-in request. The "tab left the
+   * workflow's sites" signal is computed ENGINE-side from `currentUrl()`,
+   * not here.
+   */
+  hasSignInSignal(): Promise<SignInSignal>
   close(): Promise<void>
 }
 

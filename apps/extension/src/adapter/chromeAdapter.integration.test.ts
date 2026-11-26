@@ -13,13 +13,14 @@
  */
 
 import { describe, expect, test } from 'vitest'
-import { loadActiveRun, loadRunHistory, importWorkflow, setActiveVersion } from '../lib/stores'
+import { isRunResultOutboxEntry, loadActiveRun, loadResultOutbox, loadRunHistory, importWorkflow, setActiveVersion } from '../lib/stores'
 import { MemoryDriver, setStorageDriver } from '../lib/storage'
 import { FakeAlarms, FakeBadge, FakePermissions, FakeWindowsTabs, makeFetchDoc, makeDoc, portalOrigin, assertStep } from '../host/fakes'
 import { createHost } from '../host'
 import { createChromePageAdapter, createObservedAlarms, type RuntimeEventSlice, type TabsMessagingDep } from './chromeAdapter'
 import { readActiveRunSnapshot, readRunCorrelation } from './runReaders'
 import type { BackgroundToContent, ContentToBackground } from '../lib/protocol'
+import type { SignInProbeCommand, SignInProbeReply } from '../content/inpageCore'
 
 /* ------------------------------------------------------------------ */
 /* One shared fake browser: window manager + adapter messaging          */
@@ -29,7 +30,7 @@ class FakeFrame {
   constructor(
     readonly frameId: number,
     readonly url: string,
-    readonly responder: (message: BackgroundToContent) => Promise<ContentToBackground>,
+    readonly responder: (message: BackgroundToContent | SignInProbeCommand) => Promise<ContentToBackground | SignInProbeReply>,
   ) {}
 }
 
@@ -212,7 +213,8 @@ describe('the real adapter drives a full run through the host (no manual deliver
     await importWorkflow(doc)
     await setActiveVersion(doc.id, doc.version)
 
-    // A frame whose waits NEVER meet: the navigate fails → sign-in-requested.
+    // A frame whose waits NEVER meet but which DOES show a sign-in form:
+    // the navigate fails → the signal gate passes → sign-in-requested.
     tabs.addFrame(
       tabs.firstTabId(),
       new FakeFrame(0, PORTAL_PAGE, async (message) => {
@@ -223,6 +225,8 @@ describe('the real adapter drives a full run through the host (no manual deliver
             return { type: 'wait-for-result', result: { met: false } }
           case 'is-captcha-present':
             return { type: 'captcha-present-result', present: false }
+          case 'has-sign-in-signal':
+            return { type: 'sign-in-signal-result', present: true, detail: 'visible input[type=password]', url: PORTAL_PAGE }
           default:
             return { type: 'read-page-result', result: { matched: false, locatorIndex: null, matchedLocator: null, text: '' } }
         }
@@ -235,5 +239,61 @@ describe('the real adapter drives a full run through the host (no manual deliver
     const record = (await loadRunHistory()).find((entry) => entry.runId === runId)
     expect(record?.state.status).toBe('sign-in-requested')
     expect(await loadActiveRun()).toBeNull() // the wait released the slot
+  })
+
+  test('a MISSING sign-in signal ends the run BROKEN-PAGE failed-and-notified (task 6.1, end to end)', async () => {
+    const { host, tabs, runtime } = await makeWiredHost()
+    const doc = makeDoc({
+      id: 'wf_pump_broken',
+      schema: '1.0',
+      version: 1,
+      name: 'Broken pump',
+      kind: 'fetch',
+      permissions: { domains: ['portal.supplier.example'], writes: false },
+      inputs: {},
+      steps: [
+        {
+          id: 's1',
+          type: 'navigate',
+          url: 'https://portal.supplier.example/statements',
+          expect: { textVisible: 'Statements' },
+          onFail: 'request_sign_in',
+        },
+      ],
+    })
+    await importWorkflow(doc)
+    await setActiveVersion(doc.id, doc.version)
+
+    // Same unmet waits, but the probe answers ABSENT — the site is down, not
+    // signed out: no sign-in request, a broken-page report instead.
+    tabs.addFrame(
+      tabs.firstTabId(),
+      new FakeFrame(0, PORTAL_PAGE, async (message) => {
+        switch (message.type) {
+          case 'page-ready':
+            return { type: 'page-ready-result', ready: true, url: PORTAL_PAGE }
+          case 'wait-for':
+            return { type: 'wait-for-result', result: { met: false } }
+          case 'is-captcha-present':
+            return { type: 'captcha-present-result', present: false }
+          case 'has-sign-in-signal':
+            return { type: 'sign-in-signal-result', present: false, url: PORTAL_PAGE }
+          default:
+            return { type: 'read-page-result', result: { matched: false, locatorIndex: null, matchedLocator: null, text: '' } }
+        }
+      }),
+    )
+    runtime.notify(tabs.firstTabId(), 0, PORTAL_PAGE)
+
+    const result = await host.runOnDemand(doc.id)
+    const runId = result.ok ? result.runId : ''
+    const record = (await loadRunHistory()).find((entry) => entry.runId === runId)
+    expect(record?.state.status).toBe('failed-and-notified')
+    expect(record?.state.failure?.code).toBe('BROKEN_PAGE')
+    expect(record?.state.failure?.message).toContain('no sign-in form')
+    expect(await loadActiveRun()).toBeNull()
+    // The broken-page report is recorded to the outbox like every terminal.
+    const outbox = await loadResultOutbox()
+    expect(outbox.some((entry) => isRunResultOutboxEntry(entry) && entry.runId === runId && entry.summary.status === 'failed-and-notified')).toBe(true)
   })
 })

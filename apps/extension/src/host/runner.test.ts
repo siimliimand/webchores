@@ -14,6 +14,7 @@ import { beforeEach, describe, expect, test } from 'vitest'
 import {
   engageKillSwitch,
   enqueueRun,
+  isRunResultOutboxEntry,
   loadActiveRun,
   loadResultOutbox,
   loadRunHistory,
@@ -109,10 +110,11 @@ function makeDashboardDoc(id: string, extraSteps: Array<Record<string, unknown>>
   })
 }
 
-/** The statements page (empty) + the dashboard page (text), matched by longest URL prefix. */
+/** The statements page (empty but showing a sign-in form — the signed-out
+ * portal) + the dashboard page (text), matched by longest URL prefix. */
 function twoPages() {
   return [
-    { urlPrefix: `https://${portalDomain()}/statements`, elements: [] as Array<Record<string, unknown>> },
+    { urlPrefix: `https://${portalDomain()}/statements`, elements: [] as Array<Record<string, unknown>>, signInSignal: true },
     { urlPrefix: `https://${portalDomain()}/dashboard`, elements: [{ text: 'Dashboard' }] },
     { urlPrefix: `https://${portalDomain()}/`, elements: [] },
   ]
@@ -139,7 +141,7 @@ describe('on-demand run end-to-end', () => {
     expect(history[0]?.state.status).toBe('succeeded')
     expect(history[0]?.workflowId).toBe('wf_e2e')
 
-    const outbox = await loadResultOutbox()
+    const outbox = (await loadResultOutbox()).filter(isRunResultOutboxEntry)
     expect(outbox).toHaveLength(1)
     expect(outbox[0]?.summary.status).toBe('succeeded')
     expect(outbox[0]?.summary.endedAt).toBeDefined()
@@ -265,7 +267,7 @@ describe('waiting runs', () => {
     expect(await loadActiveRun()).toBeNull() // the wait does NOT hold the slot
     expect((await loadWaitingRuns()).map((run) => run.runId)).toEqual([waitRun])
     expect((await loadRunHistory()).at(-1)?.state.status).toBe('sign-in-requested')
-    expect((await loadResultOutbox()).at(-1)?.summary.status).toBe('sign-in-requested')
+    expect((await loadResultOutbox()).filter(isRunResultOutboxEntry).at(-1)?.summary.status).toBe('sign-in-requested')
 
     // The waiting run KEEPS its automation tab: register one (as the adapter
     // would have) and confirm the registry entry survives the wait.
@@ -362,7 +364,7 @@ describe('pre-run permission gate', () => {
     expect(rejected?.state.status).toBe('failed-and-notified')
     expect(rejected?.state.failure?.code).toBe('PERMISSION_MISSING')
     expect(rejected?.state.failure?.message).toContain('other.site.example')
-    expect((await loadResultOutbox()).some((entry) => entry.runId === 'run-B1')).toBe(true)
+    expect((await loadResultOutbox()).some((entry) => isRunResultOutboxEntry(entry) && entry.runId === 'run-B1')).toBe(true)
   })
 
   test('a missing downloads permission is named', async () => {
@@ -401,7 +403,7 @@ describe('precheck refusal', () => {
     expect(refused?.state.status).toBe('failed-and-notified')
     expect(refused?.state.failure?.code).toBe('STEP_TYPE_REJECTED')
     expect(refused?.state.failure?.message).toContain('save_it')
-    expect((await loadResultOutbox()).some((entry) => entry.runId === 'run-SP')).toBe(true)
+    expect((await loadResultOutbox()).some((entry) => isRunResultOutboxEntry(entry) && entry.runId === 'run-SP')).toBe(true)
   })
 })
 
@@ -422,7 +424,7 @@ describe('idempotency', () => {
     expect(h.adapter.openedUrls).toHaveLength(1) // no second execution
 
     expect((await loadRunHistory()).at(-1)?.state.status).toBe('skipped-duplicate')
-    expect((await loadResultOutbox()).at(-1)?.summary.status).toBe('skipped-duplicate')
+    expect((await loadResultOutbox()).filter(isRunResultOutboxEntry).at(-1)?.summary.status).toBe('skipped-duplicate')
     expect(await loadActiveRun()).toBeNull()
   })
 })
@@ -442,7 +444,7 @@ describe('kill switch', () => {
 
     await h.host.engageKillSwitch()
     expect((await loadRunHistory()).find((record) => record.runId === 'run-L')?.state.status).toBe('stopped-by-user')
-    expect((await loadResultOutbox()).find((entry) => entry.runId === 'run-L')?.summary.status).toBe('stopped-by-user')
+    expect((await loadResultOutbox()).filter(isRunResultOutboxEntry).find((entry) => entry.runId === 'run-L')?.summary.status).toBe('stopped-by-user')
     expect(await loadActiveRun()).toBeNull()
     expect((await loadRunQueue()).map((entry) => entry.runId)).toEqual(['run-Q']) // HELD, not dropped
     expect(h.badge.current.title).toBe('Runs are on hold') // needs-attention

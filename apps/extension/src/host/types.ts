@@ -43,6 +43,38 @@ export interface TabsDep {
    * come from the adapter's content-script messages.
    */
   get(tabId: number): Promise<{ id: number; windowId: number }>
+  /**
+   * Close a tab — used ONLY by the sign-in flow to close a waiting run's
+   * tab when its late window expires (task 6.4). Optional so existing test
+   * fakes keep compiling; absent → the registry entry is forgotten but the
+   * tab itself stays open (reported in the run's expiry record).
+   */
+  remove?(tabId: number): Promise<void>
+}
+
+/**
+ * One early-check page probe result (task 6.5): what the throwaway probe
+ * tab landed on, whether it shows a sign-in signal, and (when the workflow's
+ * first navigate declares an expected text) whether that text is visible.
+ */
+export interface SignInProbeResult {
+  tabId: number
+  /** The probe page's final URL (top frame). */
+  url: string
+  /** The page's sign-in signal (a form in ANY frame counts). */
+  signal: { present: boolean; detail?: string }
+  /** Expected text visible right now; null when the step declares none. */
+  expectedTextVisible: boolean | null
+}
+
+/**
+ * The early check's page probe (task 6.5) — implemented by the chrome
+ * adapter (`probeSignIn`/`closeProbe`); fakes in tests. Probe tabs are NOT
+ * run tabs: the dep owns their whole lifecycle.
+ */
+export interface SignInProbeDep {
+  probe(url: string, expectedTextVisible?: string): Promise<SignInProbeResult>
+  close(tabId: number): Promise<void>
 }
 
 export interface HostDeps {
@@ -89,6 +121,19 @@ export interface Host {
   recoverRuns(): Promise<number>
   /** `chrome.alarms.onAlarm` handler: watchdog deadline for the active run. */
   handleAlarm(name: string): Promise<void>
+  /**
+   * `signin-expire:<runId>` alarm handler (task 6.4): a sign-in wait whose
+   * late-run window ended ends `expired-missed` — recorded, tab closed,
+   * request detached, badge recomputed. Stale alarms are no-ops.
+   */
+  handleSignInExpiry(runId: string): Promise<void>
+  /**
+   * Content-script `page-ready-notify` observer (task 6.4): when a WAITING
+   * sign-in run's tab reports a page INSIDE the workflow's sites, the
+   * sign-in is observed for that site — the request resolves and the
+   * joined waiting runs resume, oldest first.
+   */
+  handlePageReady(tabId: number, url: string): Promise<void>
   /** `chrome.tabs.onRemoved` handler: interrupt the active run when its tab closed. */
   handleTabRemoved(tabId: number): Promise<void>
   /** Bring-forward action (decision 10); exposed, never called from the run flow. */

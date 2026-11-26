@@ -23,8 +23,11 @@ import {
   buildStatusSnapshot,
   createHost,
   createScheduler,
+  parseEarlyCheckAlarmName,
+  parseSignInExpireAlarmName,
   parseStepAlarmName,
   parseWorkflowAlarmName,
+  GROUPED_EMAIL_ALARM,
   type AlarmsDep,
   type Host,
   type PermissionsDep,
@@ -96,6 +99,10 @@ const tabs: TabsDep = {
     const found = await browser.tabs.get(tabId)
     return { id: found.id ?? tabId, windowId: found.windowId }
   },
+  // The sign-in flow closes a waiting run's tab when its late window expires
+  // (task 6.4); the automation-tab registry entry is forgotten BEFORE the
+  // close, so tabs.onRemoved never reads it as a tab-gone interruption.
+  remove: (tabId) => browser.tabs.remove(tabId),
 }
 
 /** The wider tabs slice the chrome PageAdapter acts through. */
@@ -189,6 +196,14 @@ async function routePanelMessage(host: Host, scheduler: Scheduler, raw: PanelToB
     case 'release-kill-switch':
       await host.releaseKillSwitch()
       return { type: 'operation-result', request: raw.type, ok: true }
+    case 'bring-window-forward':
+      // Bring the automation window forward (decision 10, task 6.3). The
+      // `site` refinement is the sign-in flow's business; the whole window
+      // is raised for now.
+      {
+        const ok = await host.raiseWindow()
+        return { type: 'operation-result', request: raw.type, ok, ...(ok ? {} : { error: 'No automation window exists yet.' }) }
+      }
     case 'approve-version':
       return approveVersion(raw)
     case 'decline-version': {
@@ -293,6 +308,11 @@ export default defineBackground(() => {
     onStepCompleted: () => host.advanceActive({ type: 'step-completed' }),
     readActiveRun: readActiveRunSnapshot,
     readRunCorrelation: readRunCorrelation,
+    // Task 6.4: content-script page loads of WAITING sign-in runs drive the
+    // observation → resolve → resume chain.
+    onPageReady: (tabId, url) => {
+      void host.handlePageReady(tabId, url).catch(logHookFailure('onPageReady'))
+    },
     now: () => new Date(),
   })
 
@@ -308,8 +328,18 @@ export default defineBackground(() => {
   })
 
   // The scheduling host (tasks 5.1–5.2): alarms + catch-up over the SAME
-  // deps as the runner host, draining the queue through host.enqueue.
-  const scheduler = createScheduler({ now: () => new Date(), alarms, host })
+  // deps as the runner host, draining the queue through host.enqueue. The
+  // early check (6.5) probes pages through the adapter's throwaway probe
+  // tab surface.
+  const scheduler = createScheduler({
+    now: () => new Date(),
+    alarms,
+    host,
+    probe: {
+      probe: (url, expectedTextVisible) => pageAdapter.probeSignIn(url, expectedTextVisible),
+      close: (tabId) => pageAdapter.closeProbe(tabId),
+    },
+  })
 
   // OFFSCREEN_HOST build flag (decision 5): start the bridge worker (the
   // offscreen host's executor) and make sure the offscreen document exists.
@@ -378,13 +408,33 @@ export default defineBackground(() => {
   // adapter's frame registry) has its own listener inside the adapter.
   browser.runtime.onMessage.addListener(handleRuntimeMessage(host, scheduler))
 
-  // Alarms (decision 6 + task 5.1): a fired step deadline advances the
-  // ACTIVE run; a fired `workflow:<id>` alarm catches up that workflow's
-  // schedule and re-arms its next occurrence.
+  // Alarms (decision 6 + tasks 5.1, 6.4, 6.5): a fired step deadline
+  // advances the ACTIVE run; a fired `workflow:<id>` alarm catches up that
+  // workflow's schedule and re-arms its next occurrence; a fired
+  // `early-check:<id>` alarm probes that workflow's site; a fired
+  // `signin-expire:<runId>` alarm ends the waiting run expired-missed; the
+  // grouped-email alarm flushes the morning's early-check requests.
   browser.alarms.onAlarm.addListener((alarm) => {
     const workflowId = parseWorkflowAlarmName(alarm.name)
     if (workflowId !== null) {
       void scheduler.handleWorkflowAlarm(workflowId).catch(logHookFailure('onAlarm(workflow)'))
+      return
+    }
+    const earlyCheckId = parseEarlyCheckAlarmName(alarm.name)
+    if (earlyCheckId !== null) {
+      void scheduler.handleEarlyCheck(earlyCheckId).catch(logHookFailure('onAlarm(early-check)'))
+      return
+    }
+    const expiredRunId = parseSignInExpireAlarmName(alarm.name)
+    if (expiredRunId !== null) {
+      void host.handleSignInExpiry(expiredRunId).catch(logHookFailure('onAlarm(signin-expire)'))
+      return
+    }
+    if (alarm.name === GROUPED_EMAIL_ALARM) {
+      void scheduler
+        .sendGroupedEarlyCheckEmail()
+        .then(() => host.recomputeBadge())
+        .catch(logHookFailure('onAlarm(grouped-email)'))
       return
     }
     if (parseStepAlarmName(alarm.name) === null) return

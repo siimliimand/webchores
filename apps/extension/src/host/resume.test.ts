@@ -5,7 +5,7 @@
  */
 
 import { beforeEach, describe, expect, test } from 'vitest'
-import { loadActiveRun, loadResultOutbox, loadRunHistory, loadWaitingRuns, setActiveRun } from '../lib/stores'
+import { loadActiveRun, loadResultOutbox, loadRunHistory, loadWaitingRuns, isRunResultOutboxEntry, setActiveRun } from '../lib/stores'
 import { makeFetchDoc, makeHarness, makeSignInDoc, navigateStep, portalDomain, type HostHarness } from './fakes'
 
 let h: HostHarness
@@ -62,7 +62,9 @@ describe('recoverRuns (service-worker restart)', () => {
   })
 
   test('a waiting run stays waiting through recovery', async () => {
-    const pages = [{ urlPrefix: `https://${portalDomain()}/`, elements: [] }]
+    // The page shows a sign-in form (the signed-out portal): the request_sign_in
+    // step raises a sign-in request (task 6.1's signal gate is satisfied).
+    const pages = [{ urlPrefix: `https://${portalDomain()}/`, elements: [], signInSignal: true as const }]
     const wh = await makeHarness({ pages })
     await wh.activate(makeSignInDoc('wf_waitrecover'))
     const started = await wh.host.runOnDemand('wf_waitrecover')
@@ -119,7 +121,7 @@ describe('interruptions via tab removal (machine budget)', () => {
     const recorded = (await loadRunHistory()).at(-1)?.state
     expect(recorded?.status).toBe('failed-and-notified')
     expect(recorded?.failure?.code).toBe('RESTART_BUDGET_EXHAUSTED')
-    expect((await loadResultOutbox()).at(-1)?.summary.failure?.code).toBe('RESTART_BUDGET_EXHAUSTED')
+    expect((await loadResultOutbox()).filter(isRunResultOutboxEntry).at(-1)?.summary.failure?.code).toBe('RESTART_BUDGET_EXHAUSTED')
   })
 
   test('a tab that is not the active run is forgotten without touching the run', async () => {

@@ -44,6 +44,7 @@ import type {
   PageSession,
   PlainEvent,
   ReadResult,
+  SignInSignal,
   WaitCheck,
   WaitOutcome,
 } from './adapter'
@@ -128,6 +129,13 @@ export interface FakePageScript {
   redirectsTo?: string
   /** Canned `waitFor` outcome; when omitted the fake derives it from elements. */
   waitFor?: { met: boolean; observed?: string }
+  /**
+   * The page shows a sign-in form (task 6.1): `true` → present with the
+   * default detail; a string → present with that detail. Absent → the
+   * default `{ present: false }`. `FakePageAdapter.armSignInSignal`
+   * overrides every script (the "arm it" test helper).
+   */
+  signInSignal?: boolean | string
   /** Page-level field value used by `fieldEquals` when no element declares one. */
   fieldValue?: string
   /** The named call never resolves until `releaseStalls()`; true stalls everything. */
@@ -267,6 +275,19 @@ class FakePageSession implements PageSession {
     return this.state.captcha
   }
 
+  /**
+   * The sign-in signal probe (task 6.1): the adapter-wide arming wins, then
+   * the page script's declaration, then the default `{ present: false }`.
+   */
+  async hasSignInSignal(): Promise<SignInSignal> {
+    const armed = this.adapter.armedReader()
+    if (armed !== undefined) return { present: true, detail: armed }
+    const scripted = this.state.script.signInSignal
+    if (scripted === true) return { present: true, detail: 'sign-in form present' }
+    if (typeof scripted === 'string') return { present: true, detail: scripted }
+    return { present: false }
+  }
+
   async close(): Promise<void> {
     this.state.closed = true
   }
@@ -292,6 +313,12 @@ export class FakePageAdapter implements PageAdapter {
   readonly openedUrls: string[] = []
   automationWindowOpened = false
   windowStateFallbackCalled = false
+  /** Adapter-wide sign-in signal arming (see `armSignInSignal`); undefined = off. */
+  private armedSignal?: { detail: string }
+  /** The sessions read the arming through this accessor (private field). */
+  armedReader(): string | undefined {
+    return this.armedSignal?.detail
+  }
   private readonly sessions: LiveSessionState[] = []
   private readonly tickWaiters: Array<() => void> = []
   private pendingStalls: Array<() => void> = []
@@ -314,6 +341,19 @@ export class FakePageAdapter implements PageAdapter {
   /** Add or replace a page script mid-test (e.g. captcha solved, page drifted). */
   addPage(script: FakePageScript): void {
     this.pages.push(script)
+  }
+
+  /**
+   * Arm the sign-in signal for EVERY session (existing and future) — the
+   * test helper for the sign-in gate (task 6.1). `disarmSignInSignal`
+   * returns to the per-script declarations / the absent default.
+   */
+  armSignInSignal(detail = 'sign-in form present'): void {
+    this.armedSignal = { detail }
+  }
+
+  disarmSignInSignal(): void {
+    this.armedSignal = undefined
   }
 
   async openPage(url: string, opts?: OpenPageOptions): Promise<PageSession> {

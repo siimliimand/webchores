@@ -27,5 +27,21 @@ export {
   type SchedulerDeps,
   type SchedulerHostSlice,
 } from './scheduler'
+export {
+  createSignInManager,
+  siteKeyFor,
+  signInExpireAlarmName,
+  parseSignInExpireAlarmName,
+  earlyCheckAlarmName,
+  parseEarlyCheckAlarmName,
+  armSignInExpiry,
+  clearSignInExpiry,
+  scheduleGroupedEmailSoon,
+  GROUPED_EMAIL_ALARM,
+  EARLY_CHECK_EMAIL_DEBOUNCE_MS,
+  type SignInManager,
+  type SignInManagerDeps,
+} from './signIn'
+export { EARLY_CHECK_HOUR_LOCAL, earlyCheckInstantFor, localDateKeyInTz, wallClockInTzToInstant } from './localTime'
 export { createKeepAwake, type PowerDep, type KeepAwake } from './keepAwake'
 export { isSiteAtCap, primarySiteOf, SITE_RUNS_PER_HOUR, SITE_CAP_WINDOW_MS } from './siteCap'

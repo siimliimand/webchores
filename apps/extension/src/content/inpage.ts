@@ -16,7 +16,7 @@
 
 import { resolveLocator } from '@bwa/interpreter'
 import { isBackgroundToContent, type BackgroundToContent, type ContentToBackground } from '../lib/protocol'
-import { applyEvent, isCaptchaPresentInDocument, resolveInDocument, waitForInDocument } from './inpageCore'
+import { applyEvent, hasSignInSignalInDocument, isCaptchaPresentInDocument, isSignInProbeCommand, resolveInDocument, waitForInDocument } from './inpageCore'
 
 /** The `chrome.runtime` slice a content script may use. */
 export interface InpageRuntime {
@@ -41,6 +41,18 @@ export function startInpage(runtime: InpageRuntime, doc: Document = document): (
     .catch(() => {})
 
   const listener = (raw: unknown, _sender: unknown, sendResponse: (reply?: unknown) => void): boolean => {
+    // The sign-in signal probe (task 6.1) is an ADDITIVE command outside the
+    // frozen BackgroundToContent set; answer it before the protocol guard.
+    if (isSignInProbeCommand(raw)) {
+      const probe = hasSignInSignalInDocument(doc)
+      sendResponse({
+        type: 'sign-in-signal-result',
+        present: probe.present,
+        ...(probe.detail !== undefined ? { detail: probe.detail } : {}),
+        url: doc.defaultView?.location.href ?? '',
+      })
+      return false
+    }
     if (!isBackgroundToContent(raw)) return false
     const command = raw as BackgroundToContent
     switch (command.type) {

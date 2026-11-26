@@ -253,6 +253,90 @@ export function waitForInDocument(
 }
 
 /* ------------------------------------------------------------------ */
+/* Sign-in signal heuristic (task 6.1)                                 */
+/* ------------------------------------------------------------------ */
+
+/**
+ * The wire shapes for the sign-in signal probe. They live here (not in
+ * lib/protocol.ts) because the probe is an ADDITIVE command of the sign-in
+ * flow, not part of the frozen adapter command set; the chrome adapter and
+ * the content script import the types from this module.
+ */
+export interface SignInSignalProbe {
+  present: boolean
+  /** What matched (selectors/attributes — log-safe, never page content). */
+  detail?: string
+}
+
+export type SignInProbeCommand = { type: 'has-sign-in-signal'; runId: string; stepId: string }
+
+export type SignInProbeReply = {
+  type: 'sign-in-signal-result'
+  /** The replying frame's own URL (the adapter prefers the top frame's). */
+  url: string
+} & SignInSignalProbe
+
+export function isSignInProbeCommand(value: unknown): value is SignInProbeCommand {
+  if (typeof value !== 'object' || value === null) return false
+  return (value as { type?: unknown }).type === 'has-sign-in-signal'
+}
+
+/** A visible password input is the strongest sign-in-form signal. */
+function visiblePasswordField(doc: Document): Element | null {
+  for (const el of deepQueryAll(doc, 'input[type="password"]')) {
+    if (isElementVisible(el)) return el
+  }
+  return null
+}
+
+const SIGN_IN_AUTOCOMPLETE_HINTS = ['current-password', 'username', 'email'] as const
+const SIGN_IN_FORM_NAME_RE = /login|signin|sign-in|log-in|logon|auth/i
+
+/**
+ * Does a form on the page LOOK like a sign-in form? Honest heuristic:
+ * - a visible `input[type=password]`, or
+ * - a visible username/email-ish field with a sign-in `autocomplete` hint
+ *   (`current-password`, `username`, `email`), or
+ * - any form whose action/id/name suggests sign-in (`login|signin|sign-in|auth`).
+ *
+ * Deliberately coarse — the design tunes it on the soak sites (decision 10).
+ * A false signal costs one needless sign-in request; a missed signal fails
+ * the run loudly with a broken-page report, so the bias is towards matching.
+ */
+export function hasSignInSignalInDocument(doc: Document): SignInSignalProbe {
+  const password = visiblePasswordField(doc)
+  if (password !== null) {
+    return { present: true, detail: 'visible input[type=password]' }
+  }
+
+  for (const el of deepQueryAll(doc, 'input, textarea')) {
+    if (!isElementVisible(el)) continue
+    const autocomplete = (el.getAttribute('autocomplete') ?? '').toLowerCase()
+    if (autocomplete === '' || autocomplete === 'off') continue
+    if ((SIGN_IN_AUTOCOMPLETE_HINTS as readonly string[]).some((hint) => autocomplete.includes(hint))) {
+      return { present: true, detail: `field with autocomplete="${autocomplete}"` }
+    }
+  }
+
+  for (const form of deepQueryAll(doc, 'form')) {
+    const action = form.getAttribute('action') ?? ''
+    const id = form.getAttribute('id') ?? ''
+    const name = form.getAttribute('name') ?? ''
+    for (const [attr, value] of [
+      ['action', action],
+      ['id', id],
+      ['name', name],
+    ] as const) {
+      if (value !== '' && SIGN_IN_FORM_NAME_RE.test(value)) {
+        return { present: true, detail: `form ${attr} suggests sign-in` }
+      }
+    }
+  }
+
+  return { present: false }
+}
+
+/* ------------------------------------------------------------------ */
 /* Captcha heuristic                                                   */
 /* ------------------------------------------------------------------ */
 

@@ -124,6 +124,11 @@ export class FakeWindowsTabs {
       if (found === undefined) throw new Error(`No tab with id: ${tabId}.`)
       return { id: found.id, windowId: found.windowId }
     },
+    // The sign-in flow closes a waiting run's tab when its late window
+    // expires (task 6.4).
+    remove: async (tabId) => {
+      this.tabs.delete(tabId)
+    },
   }
 
   /** Test helper: the user/browser closed a tab (chrome removes it, then fires onRemoved). */

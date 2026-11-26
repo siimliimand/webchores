@@ -11,6 +11,11 @@ import { beforeEach, describe, expect, test } from 'vitest'
 import { StoreError } from './errors'
 import { MemoryDriver, setStorageDriver } from './storage'
 import {
+  addSignInResolvedSites,
+  loadSignInResolvedSites,
+  removeSignInResolvedSites,
+} from './stores'
+import {
   RUN_HISTORY_LIMIT,
   addSucceededKey,
   addWaitingRun,
@@ -22,6 +27,7 @@ import {
   enqueueOutboxEntry,
   enqueueRun,
   importWorkflow,
+  isRunResultOutboxEntry,
   loadActiveRun,
   loadDevFlags,
   loadKillSwitch,
@@ -427,8 +433,55 @@ describe('result outbox', () => {
     expect(await recordOutboxAttempt('outbox-missing')).toBeUndefined()
 
     const removed = await removeOutboxEntry('outbox-1')
-    expect(removed?.summary.status).toBe('failed-and-notified')
+    expect(removed !== undefined && isRunResultOutboxEntry(removed)).toBe(true)
+    expect(removed !== undefined && isRunResultOutboxEntry(removed) ? removed.summary.status : undefined).toBe('failed-and-notified')
     expect((await loadResultOutbox()).map((entry) => entry.id)).toEqual(['outbox-2'])
+  })
+
+  test('the outbox union holds run-result entries (kind optional) and sign-in-email entries side by side', async () => {
+    // A legacy writer's shape: no kind at all.
+    await enqueueOutboxEntry({
+      id: 'legacy-1',
+      runId: 'run-1',
+      workflowId: 'wf_test',
+      summary: { status: 'succeeded', endedAt: '2026-11-26T08:00:00.000Z' },
+      attempts: 0,
+      queuedAt: '2026-11-26T08:00:01.000Z',
+    })
+    // The sign-in flow's grouped morning email (task 6.2/6.5).
+    await enqueueOutboxEntry({
+      kind: 'sign-in-email',
+      id: 'sign-in-email:early-check:2026-11-26T08:01:00.000Z',
+      attempts: 0,
+      queuedAt: '2026-11-26T08:01:00.000Z',
+      payload: { sites: ['portal.example.com', 'other.example.com'], reason: 'early-check', raisedAt: '2026-11-26T08:01:00.000Z' },
+    })
+
+    const outbox = await loadResultOutbox()
+    expect(outbox).toHaveLength(2)
+    // Kind-absent entries narrow as run-result.
+    const first = outbox[0]
+    expect(first !== undefined && isRunResultOutboxEntry(first)).toBe(true)
+    const email = outbox[1]
+    expect(email?.kind).toBe('sign-in-email')
+    expect(email?.kind === 'sign-in-email' ? email.payload.sites : []).toEqual(['portal.example.com', 'other.example.com'])
+    // JSON round-trip through the driver keeps both shapes.
+    expect(JSON.parse(JSON.stringify(outbox))).toEqual(outbox)
+  })
+})
+
+/* ------------------------------------------------------------------ */
+/* Sign-in resolved sites (task 6.4)                                    */
+/* ------------------------------------------------------------------ */
+
+describe('sign-in resolved sites', () => {
+  test('append dedupes, load is order-preserving, remove consumes', async () => {
+    expect(await loadSignInResolvedSites()).toEqual([])
+    await addSignInResolvedSites(['portal.example.com', 'other.example.com'])
+    await addSignInResolvedSites(['portal.example.com']) // duplicate: not a new wave
+    expect(await loadSignInResolvedSites()).toEqual(['portal.example.com', 'other.example.com'])
+    await removeSignInResolvedSites(['portal.example.com'])
+    expect(await loadSignInResolvedSites()).toEqual(['other.example.com'])
   })
 })
 

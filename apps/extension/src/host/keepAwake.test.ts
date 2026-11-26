@@ -88,7 +88,9 @@ describe('keep-awake across the run lifecycle (the host wiring)', () => {
       power: true,
       pages: [
         { urlPrefix: `https://${portal}/statements`, elements: [{ text: 'Statements' }] },
-        { urlPrefix: `https://${portal}/locked`, elements: [] },
+        // The locked page shows a sign-in form: the request_sign_in step
+        // raises a sign-in request (task 6.1's signal gate is satisfied).
+        { urlPrefix: `https://${portal}/locked`, elements: [], signInSignal: true as const },
       ],
     })
     const doc = makeDoc({
