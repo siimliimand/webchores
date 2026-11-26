@@ -95,10 +95,10 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
    * Runs resumed at least once since their last terminal state: when such a
    * run waits AGAIN (still signed out), it re-raises/joins WITHOUT a second
    * email (delta: "the run joins the open request and no second email").
-   * In-memory on purpose: a worker restart can cost one extra email in a
-   * rare resume-then-rewait race, never a missed one.
+   * The flag is PERSISTED on the waiting-run entry itself (`resumedOnce`,
+   * task 9.13/B1) — an in-memory set would lose it on a service-worker
+   * restart and cost a second email across a resume → re-wait race.
    */
-  const resumedOnce = new Set<string>()
 
   /**
    * Runs already resumed during the CURRENT resolved-sites wave (cleared on
@@ -187,6 +187,15 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
     })
   }
 
+  /**
+   * Strips the resume bookkeeping flag from a state destined for history or
+   * the outbox — the flag is the waiting store's business, never a report
+   * field.
+   */
+  function clearResumedOnce(state: RunState): RunState {
+    return state.resumedOnce === undefined ? state : { ...state, resumedOnce: undefined }
+  }
+
   async function recomputeBadge(): Promise<void> {
     if (deps.badge === undefined) return
     const [activeRun, waitingRuns, killSwitch, signInRequests] = await Promise.all([
@@ -239,9 +248,8 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
       const key = resolveIdempotencyKey(doc, next.resolvedInputs)
       if (key.kind === 'resolved') await addSucceededKey(key.key)
     }
-    await recordOutcome(next, doc)
+    await recordOutcome(clearResumedOnce(next), doc)
     await clearSignInExpiry(deps.alarms, next.runId)
-    resumedOnce.delete(next.runId)
     waveTouched.delete(next.runId)
     await automation.forgetRun(next.runId)
     await setActiveRun(null)
@@ -261,13 +269,16 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
    */
   async function finalizeWaiting(next: RunState, doc: WorkflowDocument | undefined): Promise<void> {
     await addWaitingRun(next)
-    await recordOutcome(next, doc)
+    await recordOutcome(clearResumedOnce(next), doc)
     if (next.waiting?.reason === 'sign-in' && doc !== undefined) {
       await signIn.raiseOrJoin({
         site: primarySiteOf(doc),
         source: 'run',
         runId: next.runId,
-        notify: !resumedOnce.has(next.runId),
+        // The persisted `resumedOnce` flag (task 9.13/B1): a resumed run
+        // that waits again joins/re-raises WITHOUT a second email — across
+        // service-worker restarts too, the flag rides the stored entry.
+        notify: next.resumedOnce !== true,
       })
       const due = runDueInstant(next)
       if (due !== null) {
@@ -603,6 +614,22 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
       return
     }
 
+    // Task 9.13/B2 report fidelity: the machine's restart budget is
+    // reason-agnostic, so the budget-exhausted failure names no reason.
+    // The host KNOWS the reason it delivered — append it so the failure
+    // report says whether the browser restarted or the tab was closed.
+    if (
+      event.type === 'interrupted' &&
+      event.reason !== 'worker-restart' &&
+      next.status === 'failed-and-notified' &&
+      next.failure?.code === 'RESTART_BUDGET_EXHAUSTED'
+    ) {
+      next = {
+        ...next,
+        failure: { ...next.failure, message: `${next.failure.message} The final interruption reason: ${event.reason}.` },
+      }
+    }
+
     const outcome = await applyAdvanceResult(next, doc, stored)
 
     // An interruption restart only did bookkeeping: re-open the automation
@@ -646,14 +673,16 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
     // The late-window expiry is disarmed the moment the run leaves the
     // waiting set; if it waits again the waiting path re-arms it (6.4).
     await clearSignInExpiry(deps.alarms, runId)
-    resumedOnce.add(runId)
     // Resuming IS the sign-in observation when the resume came from the user
     // (the panel's answer): the site's request resolves and the site enters
     // the resume tail, so sibling waiting runs of the site follow. The
     // observation path (handlePageReady) has already done this — deduped.
     const doc = await loadRunDoc(state.workflowId)
     if (doc !== undefined) await observeSignInForSite(primarySiteOf(doc))
-    await setActiveRun(state)
+    // Task 9.13/B1: mark the run resumed-once ON the persisted state — the
+    // flag survives a worker restart, so a resume → re-wait across a
+    // restart still joins silently instead of costing a second email.
+    await setActiveRun({ ...state, resumedOnce: true })
     keepAwake.acquire() // the resumed run occupies the slot again
     await advanceActive({ type: 'resume' })
     return true
@@ -733,8 +762,11 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
       await releaseKillSwitchFlow(internals)
     },
 
-    async recoverRuns(): Promise<number> {
-      const resumed = await recoverRunsFlow(internals)
+    async recoverRuns(opts?: { interruptionReason?: 'tab-gone' | 'chrome-restart' }): Promise<number> {
+      // Task 9.13/B2: the recovery's interruption reason is threaded through
+      // — browser startup recovers with `chrome-restart`, other paths keep
+      // `tab-gone` — so the failure report names what actually happened.
+      const resumed = await recoverRunsFlow(internals, { interruptionReason: opts?.interruptionReason ?? 'tab-gone' })
       // Task 6.4: alarms are wiped when the extension updates — re-arm every
       // waiting sign-in run's late-window expiry from the persisted waiting
       // runs + their occurrence due times (idempotent, like rebuildSchedules).
@@ -774,8 +806,7 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
       if (!canTransition(run.status, 'expired-missed')) return // never, but stay honest
       const expired: RunState = { ...run, status: 'expired-missed', waiting: undefined }
       await removeWaitingRun(runId)
-      await recordOutcome(expired)
-      resumedOnce.delete(runId)
+      await recordOutcome(clearResumedOnce(expired))
       waveTouched.delete(runId)
       // Close the tab + forget the registry entry in ONE step (closeRunTab
       // forgets BEFORE closing, so tabs.onRemoved reads no interruption).

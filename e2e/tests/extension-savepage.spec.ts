@@ -120,14 +120,14 @@ test.describe('extension save_page', () => {
     ).toContain('downloads')
   }
 
-  async function runToTerminal(extension: { context: BrowserContext }, panel: Page, docId: string): Promise<RunHistoryRecord> {
+  async function runToTerminal(extension: { context: BrowserContext }, panel: Page, docId: string, minimum = 1): Promise<RunHistoryRecord> {
     const reply = await panelRequest<{ ok?: boolean; error?: string }>(panel, { type: 'run-on-demand', workflowId: docId })
     expect(reply?.ok, reply?.error).toBe(true)
     const isTerminalRecord = (r: RunHistoryRecord): boolean => r.workflowId === docId && r.state.status !== 'queued' && r.state.status !== 'running'
     const history = await pollFor<RunHistoryRecord[]>(
       `a terminal history entry for ${docId}`,
       async () => (await readStorage<RunHistoryRecord[]>(panel, 'runHistory')) ?? [],
-      (records) => records.filter(isTerminalRecord).length >= 1,
+      (records) => records.filter(isTerminalRecord).length >= minimum,
     )
     const terminal = history.filter(isTerminalRecord)
     return terminal[terminal.length - 1] as RunHistoryRecord
@@ -268,5 +268,51 @@ test.describe('extension save_page', () => {
     expect(record.state.failure?.message).toContain('minBytes')
     const saveLog = record.state.log.find((entry) => entry.stepId === 'save_it')
     expect(saveLog?.checkResults).toContainEqual({ check: 'minBytes', passed: false, expected: '10000000' })
+  })
+
+  test('a second run overwrites the declared saveAs: exactly ONE distinct final path, no " (1)" sibling', async ({
+    runnerExtension: extension,
+    portal,
+  }) => {
+    // Task 9.13/B4: save_page overwrite correctness — the saver's identity
+    // (declared saveAs under the constant subfolder) must keep a re-run
+    // OVERWRITING the same path (chrome conflictAction 'overwrite' family),
+    // never uniquifying into `page (1).html`. Pattern:
+    // extension-downloads.spec.ts "restarted run overwrites".
+    portalOrigin = portalUrl(portal)
+    await signInPortal(extension.context)
+    await restoreRealDownloadBehavior(extension.context)
+    const doc = validateWorkflowAgainstSchema(
+      savePageWorkflowDoc({
+        id: 'e2e_save_overwrite',
+        name: 'Save page: overwrite on conflict',
+        saveAs: 'statement-page.html',
+        kind: 'html',
+        expect: { textVisible: 'Month', minBytes: 200 },
+      }),
+    )
+
+    const panel = await openSidePanel(extension.context, extension.extensionId)
+    await enableImportDevFlag(panel)
+    await importAndApprove(panel, doc)
+
+    // No idempotencyKey on the document: BOTH runs execute (no skip).
+    const first = await runToTerminal(extension, panel, doc.id, 1)
+    expect(first.state.status, JSON.stringify(first.state.failure)).toBe('succeeded')
+    const second = await runToTerminal(extension, panel, doc.id, 2)
+    expect(second.state.status, JSON.stringify(second.state.failure)).toBe('succeeded')
+    expect(second.runId).not.toBe(first.runId)
+
+    const items = await searchDownloads(extension.context)
+    const atTarget = items.filter((item) => (item.filename ?? '').endsWith('BrowserWorkflowAutomation/statement-page.html'))
+    // The search HISTORY may keep one entry per run, but both point at the
+    // SAME overwritten path — one file on disk, no "(1)" uniquify suffix.
+    const distinctPaths = new Set(atTarget.map((item) => item.filename))
+    expect(distinctPaths.size, JSON.stringify(items.map((item) => ({ f: item.filename, s: item.state })))).toBe(1)
+    expect(atTarget.length).toBeGreaterThanOrEqual(1)
+    expect(atTarget.every((item) => item.state === 'complete')).toBe(true)
+    // No uniquified siblings of the declared saveAs.
+    const suffixes = items.filter((item) => /statement-page \(\d+\)\.html$/.test(item.filename ?? ''))
+    expect(suffixes, JSON.stringify(items.map((item) => item.filename))).toHaveLength(0)
   })
 })

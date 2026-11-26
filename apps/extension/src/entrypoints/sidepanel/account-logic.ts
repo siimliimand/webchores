@@ -22,7 +22,7 @@ export type AccountState =
   | { phase: 'unpaired'; error: string | null }
   /** A pair request is in flight; the input is disabled and the button says so. */
   | { phase: 'pairing'; code: string }
-  /** Paired: device id, last sync, pending count; `syncing` is the optimistic in-flight flag. */
+  /** Paired: device id, last sync, pending count, the sync loops' errors and the restore state; `syncing`/`restoring` are the optimistic in-flight flags. */
   | {
       phase: 'paired'
       /** null until a delivery-status reply names it (the optimistic pair-success moment). */
@@ -31,6 +31,14 @@ export type AccountState =
       lastSyncError: string | null
       pendingCount: number
       syncing: boolean
+      /** The schedule-registration sync's last failure (task 9.13); null when fine. */
+      schedulesSyncError: string | null
+      /** The account-backup push's last failure (task 9.13); null when fine. */
+      backupSyncError: string | null
+      /** A restore-from-backup request is in flight. */
+      restoring: boolean
+      /** The last restore's honest summary line ("restored N workflows as drafts — approve to schedule"). */
+      restoreSummary: string | null
     }
 
 export function initialAccountState(): AccountState {
@@ -54,10 +62,32 @@ export type AccountEvent =
   | { type: 'sync-started' }
   /** The sync reply arrived (`error` when not ok). */
   | { type: 'sync-finished'; ok: boolean; error?: string }
+  /** A restore-from-backup request went out (task 9.13). */
+  | { type: 'restore-started' }
+  /** The restore reply arrived: `summary` is the honest result line (`error` when not ok). */
+  | { type: 'restore-finished'; ok: boolean; summary?: string; error?: string }
 
 /** The backend's truth: paired with a device id, or not. */
 function isStatusPaired(status: DeliveryStatus): boolean {
   return status.paired && typeof status.deviceId === 'string' && status.deviceId !== ''
+}
+
+/** Local restore state survives the 2 s polls (a poll never cancels a restore). */
+function pairedFromStatus(status: DeliveryStatus, previous: AccountState | { phase: 'pairing'; code: string } | { phase: 'unpaired'; error: string | null }) {
+  const wasPaired = previous.phase === 'paired'
+  return {
+    phase: 'paired' as const,
+    deviceId: status.deviceId ?? null,
+    lastSyncAt: status.lastSyncAt,
+    lastSyncError: status.lastSyncError,
+    pendingCount: status.pendingCount,
+    // The in-flight flags are local: a poll never cancels a visible sync/restore.
+    syncing: wasPaired ? previous.syncing : false,
+    schedulesSyncError: status.schedulesSyncError,
+    backupSyncError: status.backupSyncError,
+    restoring: wasPaired ? previous.restoring : false,
+    restoreSummary: wasPaired ? previous.restoreSummary : null,
+  }
 }
 
 /**
@@ -72,15 +102,7 @@ export function reduceAccount(state: AccountState, event: AccountEvent): Account
       if (event.status === null) return state // no answer: keep whatever the local state says
       const status = event.status
       if (isStatusPaired(status)) {
-        return {
-          phase: 'paired',
-          deviceId: status.deviceId ?? null,
-          lastSyncAt: status.lastSyncAt,
-          lastSyncError: status.lastSyncError,
-          pendingCount: status.pendingCount,
-          // The in-flight flag is local: a poll never cancels a visible sync.
-          syncing: state.phase === 'paired' ? state.syncing : false,
-        }
+        return pairedFromStatus(status, state)
       }
       // Unpaired per the backend. A pairing in flight decides its own fate;
       // an unpaired phase STAYS (its inline error — a failed pair attempt or
@@ -102,7 +124,18 @@ export function reduceAccount(state: AccountState, event: AccountEvent): Account
     case 'pair-succeeded':
       if (state.phase !== 'pairing') return state
       // Optimistic: the next status poll fills id/sync fields in seconds.
-      return { phase: 'paired', deviceId: null, lastSyncAt: null, lastSyncError: null, pendingCount: 0, syncing: true }
+      return {
+        phase: 'paired',
+        deviceId: null,
+        lastSyncAt: null,
+        lastSyncError: null,
+        pendingCount: 0,
+        syncing: true,
+        schedulesSyncError: null,
+        backupSyncError: null,
+        restoring: false,
+        restoreSummary: null,
+      }
     case 'pair-failed':
       if (state.phase !== 'pairing') return state
       return { phase: 'unpaired', error: event.message }
@@ -113,6 +146,21 @@ export function reduceAccount(state: AccountState, event: AccountEvent): Account
       if (state.phase !== 'paired') return state
       if (event.ok) return { ...state, syncing: false, lastSyncError: null }
       return { ...state, syncing: false, ...(event.error !== undefined ? { lastSyncError: event.error } : {}) }
+    }
+    case 'restore-started':
+      if (state.phase !== 'paired') return state
+      return { ...state, restoring: true, restoreSummary: null }
+    case 'restore-finished': {
+      if (state.phase !== 'paired') return state
+      if (event.ok) {
+        return { ...state, restoring: false, ...(event.summary !== undefined ? { restoreSummary: event.summary } : {}) }
+      }
+      return {
+        ...state,
+        restoring: false,
+        // The honest inline error rides the same field the sync failures use.
+        ...(event.error !== undefined ? { lastSyncError: event.error } : {}),
+      }
     }
   }
 }
@@ -133,18 +181,26 @@ export interface AccountView {
   lastSyncLabel: string | null
   /** "2 results waiting to sync" — null when the outbox is empty. */
   pendingLabel: string | null
-  /** The honest inline error (pairing failure, revocation, failed sync). */
+  /** The honest inline error (pairing failure, revocation, failed sync or restore). */
   error: string | null
   /** A sync-now request is in flight. */
   syncing: boolean
+  /** The schedule-registration sync's last failure (task 9.13); null when fine. */
+  schedulesSyncError: string | null
+  /** The account-backup push's last failure (task 9.13); null when fine. */
+  backupSyncError: string | null
+  /** A restore-from-backup request is in flight. */
+  restoring: boolean
+  /** The last restore's honest summary line; null before the first restore. */
+  restoreSummary: string | null
 }
 
 export function toAccountView(state: AccountState, now: Date): AccountView {
   if (state.phase === 'unpaired') {
-    return { phase: 'unpaired', pairing: false, inputDisabled: false, deviceId: null, lastSyncLabel: null, pendingLabel: null, error: state.error, syncing: false }
+    return { phase: 'unpaired', pairing: false, inputDisabled: false, deviceId: null, lastSyncLabel: null, pendingLabel: null, error: state.error, syncing: false, schedulesSyncError: null, backupSyncError: null, restoring: false, restoreSummary: null }
   }
   if (state.phase === 'pairing') {
-    return { phase: 'pairing', pairing: true, inputDisabled: true, deviceId: null, lastSyncLabel: null, pendingLabel: null, error: null, syncing: false }
+    return { phase: 'pairing', pairing: true, inputDisabled: true, deviceId: null, lastSyncLabel: null, pendingLabel: null, error: null, syncing: false, schedulesSyncError: null, backupSyncError: null, restoring: false, restoreSummary: null }
   }
   return {
     phase: 'paired',
@@ -155,5 +211,9 @@ export function toAccountView(state: AccountState, now: Date): AccountView {
     pendingLabel: state.pendingCount === 0 ? null : `${state.pendingCount} ${state.pendingCount === 1 ? 'result' : 'results'} waiting to sync`,
     error: state.lastSyncError,
     syncing: state.syncing,
+    schedulesSyncError: state.schedulesSyncError,
+    backupSyncError: state.backupSyncError,
+    restoring: state.restoring,
+    restoreSummary: state.restoreSummary,
   }
 }

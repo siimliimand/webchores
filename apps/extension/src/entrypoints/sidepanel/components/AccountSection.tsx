@@ -8,7 +8,7 @@
  */
 
 import { useEffect, useReducer, useState } from 'react'
-import type { DeliveryStatus, OperationResult } from '../../../lib/protocol'
+import type { DeliveryStatus, OperationResult, RestoreResultReply } from '../../../lib/protocol'
 import { PAIRING_CODE_HINT, initialAccountState, reduceAccount, toAccountView } from '../account-logic'
 
 export interface AccountSectionProps {
@@ -19,9 +19,11 @@ export interface AccountSectionProps {
   onPair: (code: string) => Promise<OperationResult | null>
   /** Sends `sync-now`; resolves with the reply, null when it did not answer. */
   onSync: () => Promise<OperationResult | null>
+  /** Sends `restore-from-backup`; resolves with the reply, null when it did not answer (task 9.13). */
+  onRestore: () => Promise<RestoreResultReply | null>
 }
 
-export function AccountSection({ status, now, onPair, onSync }: AccountSectionProps) {
+export function AccountSection({ status, now, onPair, onSync, onRestore }: AccountSectionProps) {
   const [state, dispatch] = useReducer(reduceAccount, undefined, initialAccountState)
   const [code, setCode] = useState('')
 
@@ -63,6 +65,20 @@ export function AccountSection({ status, now, onPair, onSync }: AccountSectionPr
     })()
   }
 
+  const handleRestore = (): void => {
+    dispatch({ type: 'restore-started' })
+    void (async () => {
+      const reply = await onRestore()
+      if (reply === null) {
+        dispatch({ type: 'restore-finished', ok: false, error: 'The background did not answer — nothing was restored.' })
+      } else if (reply.ok) {
+        dispatch({ type: 'restore-finished', ok: true, summary: reply.messages?.[0] ?? 'Restore finished.' })
+      } else {
+        dispatch({ type: 'restore-finished', ok: false, error: reply.error ?? 'The restore failed — try again.' })
+      }
+    })()
+  }
+
   return (
     <section className="section" aria-label="Account">
       <h2 className="section-title">Account</h2>
@@ -75,10 +91,34 @@ export function AccountSection({ status, now, onPair, onSync }: AccountSectionPr
               {view.pendingLabel !== null ? ` ${view.pendingLabel}.` : ''}
             </p>
             <span className="account-actions">
-              <button type="button" className="btn btn--small" disabled={view.syncing} onClick={handleSync} title="Send every queued run result to the backend now">
+              <button type="button" className="btn btn--small" disabled={view.syncing || view.restoring} onClick={handleSync} title="Send every queued run result to the backend now">
                 {view.syncing ? 'Syncing…' : 'Sync now'}
               </button>
+              <button
+                type="button"
+                className="btn btn--small"
+                disabled={view.restoring || view.syncing}
+                onClick={handleRestore}
+                title="Import every backed-up workflow from your account as unapproved drafts"
+              >
+                {view.restoring ? 'Restoring…' : 'Restore from backup'}
+              </button>
             </span>
+            {view.restoreSummary !== null && (
+              <p className="muted account-meta" role="status">
+                {view.restoreSummary}
+              </p>
+            )}
+            {view.schedulesSyncError !== null && (
+              <p className="account-feedback account-feedback--error" role="alert">
+                Schedule sync failed: {view.schedulesSyncError}
+              </p>
+            )}
+            {view.backupSyncError !== null && (
+              <p className="account-feedback account-feedback--error" role="alert">
+                Backup sync failed: {view.backupSyncError}
+              </p>
+            )}
           </>
         ) : (
           <>

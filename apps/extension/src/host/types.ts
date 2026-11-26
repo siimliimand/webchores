@@ -125,8 +125,8 @@ export interface Host {
   engageKillSwitch(): Promise<void>
   /** Release the hold; queued runs may start again. */
   releaseKillSwitch(): Promise<void>
-  /** Service-worker/browser restart recovery (task 4.8). Returns resumed count. */
-  recoverRuns(): Promise<number>
+  /** Service-worker/browser restart recovery (task 4.8). Returns resumed count. The interruption reason hint feeds the failure report (task 9.13/B2). */
+  recoverRuns(opts?: { interruptionReason?: 'tab-gone' | 'chrome-restart' }): Promise<number>
   /** `chrome.alarms.onAlarm` handler: watchdog deadline for the active run. */
   handleAlarm(name: string): Promise<void>
   /**

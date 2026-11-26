@@ -6,7 +6,7 @@
  */
 
 import { beforeEach, describe, expect, test } from 'vitest'
-import { BackendError, backendErrorText, createBackendClient, toIngestEntry, toRunResultWireEntry, type FetchLike, type IngestEntry } from './backend'
+import { BackendError, backendErrorText, createBackendClient, toIngestEntry, toRunResultWireEntry, type FetchLike, type IngestEntry, type SyncBackupWirePayload } from './backend'
 import { DEFAULT_BACKEND_URL } from './config'
 import type { OutboxEntry, RunResultOutboxEntry } from './stores'
 
@@ -73,6 +73,84 @@ function makeStoredRunResult(overrides: Partial<RunResultOutboxEntry> = {}): Run
     ...overrides,
   }
 }
+
+/* ------------------------------------------------------------------ */
+/* Client: sync + backup (task 9.13/A1)                                 */
+/* ------------------------------------------------------------------ */
+
+describe('registerSchedules / pushBackup / fetchBackup', () => {
+  test('registerSchedules POSTs the full-state payload with the bearer token', async () => {
+    const fake = new FakeFetch(() => jsonResponse(200, { ok: true }))
+    const client = createBackendClient({ backendUrl: 'https://backend.test', token: async () => 'tok-1', fetch: fake.fetch })
+    const payload = {
+      schedules: [
+        { workflowClientId: 'wf_daily', workflowName: 'Daily fetch', trigger: { type: 'schedule', cron: '0 8 * * *', timezone: 'UTC', lateRunDays: 2 } as const, workflowVersion: 1 },
+      ],
+      withdrawn: [],
+    }
+
+    const result = await client.registerSchedules(payload)
+
+    expect(result).toEqual({ ok: true })
+    expect(fake.last?.url).toBe('https://backend.test/api/v1/sync/schedules')
+    expect(fake.last?.init?.method).toBe('POST')
+    expect((fake.last?.init?.headers as Record<string, string>).authorization).toBe('Bearer tok-1')
+    expect(JSON.parse(String(fake.last?.init?.body))).toEqual(payload)
+  })
+
+  test('pushBackup POSTs the account-level payload with the bearer token', async () => {
+    const fake = new FakeFetch(() => jsonResponse(200, { ok: true }))
+    const client = createBackendClient({ backendUrl: 'https://backend.test', token: async () => 'tok-1', fetch: fake.fetch })
+    const payload: SyncBackupWirePayload = {
+      workflows: [
+        { clientId: 'wf_1', name: 'Fetch', versions: { '1': { id: 'wf_1' } }, activeVersion: 1, approvals: { '1': { approvedAt: '2026-01-01T00:00:00.000Z' } }, testCases: [] },
+      ],
+    }
+
+    const result = await client.pushBackup(payload)
+
+    expect(result).toEqual({ ok: true })
+    expect(fake.last?.url).toBe('https://backend.test/api/v1/sync/backup')
+    expect(fake.last?.init?.method).toBe('POST')
+    expect(JSON.parse(String(fake.last?.init?.body))).toEqual(payload)
+  })
+
+  test('fetchBackup GETs the restore payload (approvals are metadata in the reply)', async () => {
+    const wire = {
+      workflows: [
+        { clientId: 'wf_1', name: 'Fetch', versions: { '1': { id: 'wf_1' } }, activeVersion: null, approvals: { '1': { approvedAt: '2026-01-01T00:00:00.000Z' } }, testCases: [] },
+      ],
+    }
+    const fake = new FakeFetch(() => jsonResponse(200, wire))
+    const client = createBackendClient({ backendUrl: 'https://backend.test', token: async () => 'tok-1', fetch: fake.fetch })
+
+    const result = await client.fetchBackup()
+
+    expect(result).toEqual(wire)
+    expect(fake.last?.url).toBe('https://backend.test/api/v1/sync/backup')
+    expect(fake.last?.init?.method).toBe('GET')
+    expect((fake.last?.init?.headers as Record<string, string>).authorization).toBe('Bearer tok-1')
+  })
+
+  test('every sync call refuses without a token and maps failures through the typed taxonomy', async () => {
+    const unpaired = createBackendClient({ backendUrl: 'https://backend.test', token: async () => null, fetch: new FakeFetch(() => jsonResponse(200, { ok: true })).fetch })
+    await expect(unpaired.registerSchedules({ schedules: [], withdrawn: [] })).rejects.toThrow(/pair/i)
+    await expect(unpaired.pushBackup({ workflows: [] })).rejects.toThrow(/pair/i)
+    await expect(unpaired.fetchBackup()).rejects.toThrow(/pair/i)
+
+    const fake = new FakeFetch(() => jsonResponse(503, {}))
+    const client = createBackendClient({ backendUrl: 'https://backend.test', token: async () => 'tok-1', fetch: fake.fetch })
+    const error = await client.registerSchedules({ schedules: [], withdrawn: [] }).catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(BackendError)
+    expect((error as BackendError).kind).toBe('server')
+
+    const badReply = new FakeFetch(() => jsonResponse(200, { unexpected: true }))
+    const lying = createBackendClient({ backendUrl: 'https://backend.test', token: async () => 'tok-1', fetch: badReply.fetch })
+    await expect(lying.registerSchedules({ schedules: [], withdrawn: [] })).rejects.toThrow(/ok: true/)
+    await expect(lying.pushBackup({ workflows: [] })).rejects.toThrow(/ok: true/)
+    await expect(lying.fetchBackup()).rejects.toThrow(/workflows/)
+  })
+})
 
 /* ------------------------------------------------------------------ */
 /* Client: ingest                                                       */

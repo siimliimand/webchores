@@ -6,7 +6,7 @@
 
 import { beforeEach, describe, expect, test } from 'vitest'
 import { loadActiveRun, loadResultOutbox, loadRunHistory, loadWaitingRuns, isRunResultOutboxEntry, setActiveRun } from '../lib/stores'
-import { makeFetchDoc, makeHarness, makeSignInDoc, navigateStep, portalDomain, type HostHarness } from './fakes'
+import { FakeWindowsTabs, makeFetchDoc, makeHarness, makeSignInDoc, navigateStep, portalDomain, type HostHarness } from './fakes'
 
 let h: HostHarness
 
@@ -122,6 +122,36 @@ describe('interruptions via tab removal (machine budget)', () => {
     expect(recorded?.status).toBe('failed-and-notified')
     expect(recorded?.failure?.code).toBe('RESTART_BUDGET_EXHAUSTED')
     expect((await loadResultOutbox()).filter(isRunResultOutboxEntry).at(-1)?.summary.failure?.code).toBe('RESTART_BUDGET_EXHAUSTED')
+  })
+
+  test('a browser restart reports chrome-restart (not tab-gone) when the budget is spent (task 9.13/B2)', async () => {
+    await h.activate(twoNavigateDoc('wf_chrome_restart'))
+    const started = await h.host.runOnDemand('wf_chrome_restart')
+    const runId = started.ok ? started.runId : ''
+
+    // Interruptions 1 + 2 while the browser lived on (tab closed each time).
+    let tabId = await h.host.automation.openTab(`https://${portalDomain()}/statements`, runId)
+    h.browser.closeTab(tabId)
+    await h.host.handleTabRemoved(tabId)
+    tabId = await h.host.automation.openTab(`https://${portalDomain()}/statements`, runId)
+    h.browser.closeTab(tabId)
+    await h.host.handleTabRemoved(tabId)
+    expect((await loadActiveRun())?.restartCount).toBe(2)
+
+    // --- the whole BROWSER restarts: tabs AND windows are gone, storage is kept ---
+    const revived = await makeHarness({ storage: h.driver, browser: new FakeWindowsTabs(), pages: h.pages })
+    const resumed = await revived.host.recoverRuns({ interruptionReason: 'chrome-restart' })
+    expect(resumed).toBe(1) // the recovery RESTARTED the run (budget spent) → terminal
+
+    // The failure REPORT names the real interruption reason (report fidelity
+    // only — the machine's budget is reason-agnostic).
+    const recorded = (await loadRunHistory()).at(-1)?.state
+    expect(recorded?.status).toBe('failed-and-notified')
+    expect(recorded?.failure?.code).toBe('RESTART_BUDGET_EXHAUSTED')
+    expect(recorded?.failure?.message).toContain('chrome-restart')
+    const outboxEntry = (await loadResultOutbox()).filter(isRunResultOutboxEntry).at(-1)
+    expect(outboxEntry?.summary.status).toBe('failed-and-notified')
+    expect(outboxEntry?.summary.failure?.message).toContain('chrome-restart')
   })
 
   test('a tab that is not the active run is forgotten without touching the run', async () => {

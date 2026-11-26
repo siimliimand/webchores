@@ -19,15 +19,40 @@ import {
 const NOW = new Date('2026-11-25T08:10:00.000Z')
 
 function pairedStatus(overrides: Partial<DeliveryStatus> = {}): DeliveryStatus {
-  return { paired: true, deviceId: 'dev-42', lastSyncAt: '2026-11-25T08:09:30.000Z', lastSyncError: null, pendingCount: 0, ...overrides }
+  return {
+    paired: true,
+    deviceId: 'dev-42',
+    lastSyncAt: '2026-11-25T08:09:30.000Z',
+    lastSyncError: null,
+    pendingCount: 0,
+    schedulesSyncError: null,
+    backupSyncError: null,
+    ...overrides,
+  }
 }
 
 function unpairedStatus(overrides: Partial<DeliveryStatus> = {}): DeliveryStatus {
-  return { paired: false, lastSyncAt: null, lastSyncError: null, pendingCount: 0, ...overrides }
+  return { paired: false, lastSyncAt: null, lastSyncError: null, pendingCount: 0, schedulesSyncError: null, backupSyncError: null, ...overrides }
 }
 
 function drive(events: AccountEvent[]): AccountState {
   return events.reduce(reduceAccount, initialAccountState())
+}
+
+function pairedState(overrides: Partial<Extract<AccountState, { phase: 'paired' }>> = {}): AccountState {
+  return {
+    phase: 'paired',
+    deviceId: 'dev-42',
+    lastSyncAt: null,
+    lastSyncError: null,
+    pendingCount: 0,
+    syncing: false,
+    schedulesSyncError: null,
+    backupSyncError: null,
+    restoring: false,
+    restoreSummary: null,
+    ...overrides,
+  }
 }
 
 describe('the unpaired → pairing → paired machine', () => {
@@ -44,10 +69,32 @@ describe('the unpaired → pairing → paired machine', () => {
       { type: 'pair-submitted', code: 'ABCD-1234' },
       { type: 'pair-succeeded' },
     ])
-    expect(state).toEqual({ phase: 'paired', deviceId: null, lastSyncAt: null, lastSyncError: null, pendingCount: 0, syncing: true })
+    expect(state).toEqual({
+      phase: 'paired',
+      deviceId: null,
+      lastSyncAt: null,
+      lastSyncError: null,
+      pendingCount: 0,
+      syncing: true,
+      schedulesSyncError: null,
+      backupSyncError: null,
+      restoring: false,
+      restoreSummary: null,
+    })
 
     const settled = reduceAccount(state, { type: 'status', status: pairedStatus({ pendingCount: 3 }) })
-    expect(settled).toEqual({ phase: 'paired', deviceId: 'dev-42', lastSyncAt: '2026-11-25T08:09:30.000Z', lastSyncError: null, pendingCount: 3, syncing: true })
+    expect(settled).toEqual({
+      phase: 'paired',
+      deviceId: 'dev-42',
+      lastSyncAt: '2026-11-25T08:09:30.000Z',
+      lastSyncError: null,
+      pendingCount: 3,
+      syncing: true,
+      schedulesSyncError: null,
+      backupSyncError: null,
+      restoring: false,
+      restoreSummary: null,
+    })
   })
 
   test('a pair failure returns to unpaired with the honest error text', () => {
@@ -108,6 +155,88 @@ describe('the unpaired → pairing → paired machine', () => {
   })
 })
 
+describe('the task-9.13 sync-error + restore states', () => {
+  test('a status reply carries the schedule/backup sync errors into the paired state', () => {
+    const state = drive([
+      { type: 'pair-submitted', code: 'ABCD-1234' },
+      { type: 'pair-succeeded' },
+      {
+        type: 'status',
+        status: pairedStatus({
+          schedulesSyncError: 'The backend could not be reached. It will retry automatically.',
+          backupSyncError: 'The backend rejected the request as malformed.',
+        }),
+      },
+    ])
+    expect(state).toMatchObject({
+      phase: 'paired',
+      schedulesSyncError: 'The backend could not be reached. It will retry automatically.',
+      backupSyncError: 'The backend rejected the request as malformed.',
+    })
+  })
+
+  test('a cleared error on the next poll clears the state (success clears the flag)', () => {
+    const errored = pairedState({ schedulesSyncError: 'The backend could not be reached.' })
+    const cleared = reduceAccount(errored, { type: 'status', status: pairedStatus() })
+    expect(cleared.phase === 'paired' && cleared.schedulesSyncError).toBeNull()
+  })
+
+  test('restore-started flips the in-flight flag (and clears a stale summary); polls keep it', () => {
+    const restoring = reduceAccount(pairedState(), { type: 'restore-started' })
+    expect(restoring.phase === 'paired' && restoring.restoring).toBe(true)
+    expect(restoring.phase === 'paired' && restoring.restoreSummary).toBeNull()
+
+    const polled = reduceAccount(restoring, { type: 'status', status: pairedStatus() })
+    expect(polled.phase === 'paired' && polled.restoring).toBe(true) // a poll never cancels a restore
+  })
+
+  test('restore-finished ok shows the honest summary; another poll keeps it', () => {
+    const restoring = reduceAccount(pairedState(), { type: 'restore-started' })
+    const done = reduceAccount(restoring, {
+      type: 'restore-finished',
+      ok: true,
+      summary: 'Restored 2 workflows (3 versions) as unapproved drafts — approve to schedule.',
+    })
+    expect(done.phase === 'paired' && done.restoring).toBe(false)
+    expect(done.phase === 'paired' && done.restoreSummary).toBe('Restored 2 workflows (3 versions) as unapproved drafts — approve to schedule.')
+
+    const polled = reduceAccount(done, { type: 'status', status: pairedStatus() })
+    expect(polled.phase === 'paired' && polled.restoreSummary).toBe('Restored 2 workflows (3 versions) as unapproved drafts — approve to schedule.')
+  })
+
+  test('a restore failure surfaces the error inline (lastSyncError) and resets the flag', () => {
+    const restoring = reduceAccount(pairedState(), { type: 'restore-started' })
+    const failed = reduceAccount(restoring, { type: 'restore-finished', ok: false, error: 'The backend could not be reached.' })
+    expect(failed.phase === 'paired' && failed.restoring).toBe(false)
+    expect(failed.phase === 'paired' && failed.lastSyncError).toBe('The backend could not be reached.')
+    expect(failed.phase === 'paired' && failed.restoreSummary).toBeNull()
+  })
+
+  test('restore events outside the paired phase are ignored', () => {
+    expect(reduceAccount(initialAccountState(), { type: 'restore-started' })).toEqual(initialAccountState())
+  })
+
+  test('the view exposes the sync errors, the restoring flag and the summary', () => {
+    const view = toAccountView(
+      pairedState({
+        schedulesSyncError: 'Too many requests — the backend is rate-limiting (429).',
+        backupSyncError: null,
+        restoring: true,
+        restoreSummary: null,
+      }),
+      NOW,
+    )
+    expect(view.schedulesSyncError).toBe('Too many requests — the backend is rate-limiting (429).')
+    expect(view.backupSyncError).toBeNull()
+    expect(view.restoring).toBe(true)
+  })
+
+  test('the view renders the restore summary line', () => {
+    const view = toAccountView(pairedState({ restoreSummary: 'The backup is empty — nothing to restore.' }), NOW)
+    expect(view.restoreSummary).toBe('The backup is empty — nothing to restore.')
+  })
+})
+
 describe('toAccountView', () => {
   test('unpaired renders the input with the honest error', () => {
     const view = toAccountView({ phase: 'unpaired', error: 'Too many requests — wait a minute and try again.' }, NOW)
@@ -120,18 +249,12 @@ describe('toAccountView', () => {
   })
 
   test('paired renders the device id, the relative last sync and the pending count', () => {
-    const view = toAccountView(
-      { phase: 'paired', deviceId: 'dev-42', lastSyncAt: '2026-11-25T08:09:30.000Z', lastSyncError: null, pendingCount: 2, syncing: false },
-      NOW,
-    )
+    const view = toAccountView(pairedState({ deviceId: 'dev-42', lastSyncAt: '2026-11-25T08:09:30.000Z', pendingCount: 2 }), NOW)
     expect(view).toMatchObject({ phase: 'paired', deviceId: 'dev-42', lastSyncLabel: 'just now', pendingLabel: '2 results waiting to sync', syncing: false })
   })
 
   test('never-synced and empty pending render honestly', () => {
-    const view = toAccountView(
-      { phase: 'paired', deviceId: 'dev-42', lastSyncAt: null, lastSyncError: null, pendingCount: 0, syncing: false },
-      NOW,
-    )
+    const view = toAccountView(pairedState({ deviceId: 'dev-42', lastSyncAt: null, pendingCount: 0 }), NOW)
     expect(view.lastSyncLabel).toBeNull()
     expect(view.pendingLabel).toBeNull()
   })

@@ -1,0 +1,196 @@
+/**
+ * The account backup push (task 9.13): the workflow store → backend backup.
+ *
+ * SEMANTICS (mirroring `apps/backend/src/sync/backup.ts`): POST is a
+ * FULL-STATE replace at the ACCOUNT level — workflows are upserted by
+ * (account, clientId) with ALL their versions (versions absent from the
+ * payload are deleted server-side), and account workflows the payload does
+ * NOT mention are soft-deleted. So the payload is built from the ENTIRE
+ * workflow store: every record, every version's doc verbatim, the device-
+ * reported activeVersion, the per-version approval records keyed by version
+ * (metadata; the backend aggregates across devices on GET) and testCases
+ * (the v1 store holds none → `[]`). Full-state replace makes retries
+ * idempotent.
+ *
+ * TRIGGERS: workflow mutations that change backed-up state — import and
+ * version approval (approval state changed) — mark a PERSISTED dirty flag
+ * and arm the 30 s debounce (arm-if-absent, mirroring outbox-flush-soon);
+ * pairing pushes the initial full state; failures retry on the 15-minute
+ * cadence and persist `backupSyncError` for the panel's delivery-status
+ * reply. Success clears dirty + error. Unpaired → skip (like delivery).
+ *
+ * ALARMS: `backup-sync` every 15 MINUTES (re-armed after every attempt) and
+ * `backup-sync-soon` 30 SECONDS after a mutation — the delivery.ts shape.
+ */
+
+import { createBackendClient, BackendError, backendErrorText, isUnauthorizedError, type SyncBackupWirePayload, type BackupWorkflowWire } from '../lib/backend'
+import { DEFAULT_BACKEND_URL } from '../lib/config'
+import { isPairedSettings, loadSettings, loadWorkflows, updateSettings, type WorkflowStore } from '../lib/stores'
+import type { AlarmsDep } from './types'
+
+/* ------------------------------------------------------------------ */
+/* Alarm names + tuning constants                                       */
+/* ------------------------------------------------------------------ */
+
+/** The 15-minute retry cadence (`backup-sync`), re-armed after each attempt. */
+export const BACKUP_SYNC_ALARM = 'backup-sync'
+/** The 30-second post-mutation debounce (`backup-sync-soon`). */
+export const BACKUP_SYNC_SOON_ALARM = 'backup-sync-soon'
+
+export const BACKUP_SYNC_INTERVAL_MS = 15 * 60 * 1000
+export const BACKUP_SYNC_DEBOUNCE_MS = 30 * 1000
+
+/* ------------------------------------------------------------------ */
+/* Payload builder (pure — the workflow store IS the full state)         */
+/* ------------------------------------------------------------------ */
+
+/**
+ * The full account backup payload from a workflow-store snapshot: EVERY
+ * record with ALL its versions (decimal-string keys, docs verbatim), the
+ * active version (null while nothing is approved/active), per-version
+ * approval metadata keyed by the version string, and the workflow-level
+ * test cases (v1 stores none → `[]`). Unapproved drafts are INCLUDED — the
+ * account-level replace would otherwise soft-delete them server-side.
+ */
+export function buildBackupPayload(workflows: WorkflowStore): SyncBackupWirePayload {
+  const out: BackupWorkflowWire[] = []
+  for (const record of Object.values(workflows)) {
+    const versions: Record<string, unknown> = {}
+    for (const [versionKey, entry] of Object.entries(record.versions)) {
+      versions[versionKey] = entry.doc
+    }
+    const approvals: Record<string, { approvedAt: string }> = {}
+    for (const [versionKey, approval] of Object.entries(record.approvals)) {
+      approvals[versionKey] = { approvedAt: approval.approvedAt }
+    }
+    out.push({
+      clientId: record.id,
+      name: record.name,
+      versions,
+      activeVersion: record.activeVersion ?? null,
+      approvals,
+      testCases: [],
+    })
+  }
+  return { workflows: out }
+}
+
+/* ------------------------------------------------------------------ */
+/* Outcomes                                                             */
+/* ------------------------------------------------------------------ */
+
+export type BackupSyncOutcome =
+  | { outcome: 'clean' }
+  | { outcome: 'unpaired' }
+  | { outcome: 'synced'; pushed: number }
+  | { outcome: 'unauthorized' }
+  | { outcome: 'failed'; reason: 'network' | 'server' | 'rate-limited' | 'bad-request'; message: string }
+
+/* ------------------------------------------------------------------ */
+/* The sync module                                                      */
+/* ------------------------------------------------------------------ */
+
+export interface BackupSyncDeps {
+  /** Injected clock. */
+  now(): Date
+  alarms: AlarmsDep
+  /** Injectable fetch (tests). Default: the ambient fetch (the service worker). */
+  fetch?: (input: string, init?: RequestInit) => Promise<Response>
+  /** Test seam for the base URL; default: the settings' backendUrl ?? DEFAULT_BACKEND_URL. */
+  backendUrl?: string
+}
+
+export interface BackupSync {
+  /**
+   * Backed-up state changed (import, version approval): mark the persisted
+   * dirty flag and arm the 30 s debounce, if not pending. Fire-and-forget
+   * safe; NEVER throws to the caller.
+   */
+  onWorkflowsChanged(): void
+  /** One full push attempt. Dirty-gated unless forced (pairing's initial sync). */
+  pushNow(opts?: { force?: boolean }): Promise<BackupSyncOutcome>
+  /** `chrome.alarms.onAlarm` handler for both sync alarms (null for foreign names). */
+  handleSyncAlarm(name: string): Promise<BackupSyncOutcome | null>
+  /** Service-worker start path: re-arm the cadence, push when dirty. */
+  onWorkerStart(): Promise<BackupSyncOutcome>
+}
+
+export function createBackupSync(deps: BackupSyncDeps): BackupSync {
+  /** Mutation counter guarding the success-clear against in-flight races (see schedule-sync.ts). */
+  let dirtyGeneration = 0
+
+  function armNextSync(): void {
+    deps.alarms.create(BACKUP_SYNC_ALARM, { when: deps.now().getTime() + BACKUP_SYNC_INTERVAL_MS })
+  }
+
+  async function armDebounceIfAbsent(): Promise<void> {
+    if (deps.alarms.get !== undefined) {
+      const pending = await deps.alarms.get(BACKUP_SYNC_SOON_ALARM)
+      if (pending !== undefined) return
+    }
+    deps.alarms.create(BACKUP_SYNC_SOON_ALARM, { when: deps.now().getTime() + BACKUP_SYNC_DEBOUNCE_MS })
+  }
+
+  function onWorkflowsChanged(): void {
+    dirtyGeneration += 1
+    void (async () => {
+      await updateSettings({ backupDirty: true })
+      await armDebounceIfAbsent()
+    })().catch((error: unknown) => {
+      console.error('[bwa] marking the backup dirty flag failed', error)
+    })
+  }
+
+  async function pushNow(opts?: { force?: boolean }): Promise<BackupSyncOutcome> {
+    const settings = await loadSettings()
+    if (!opts?.force && settings.backupDirty !== true) return { outcome: 'clean' }
+    if (!isPairedSettings(settings)) {
+      // Unpaired: nothing to authenticate with. The dirty flag stays — the
+      // pair-then-sync path (force) delivers the full state.
+      return { outcome: 'unpaired' }
+    }
+    const generationAtStart = dirtyGeneration
+    const payload = buildBackupPayload(await loadWorkflows())
+    const backendUrl = deps.backendUrl ?? settings.backendUrl ?? DEFAULT_BACKEND_URL
+    const backend = createBackendClient({ backendUrl, fetch: deps.fetch, token: async () => settings.deviceToken ?? null })
+    try {
+      await backend.pushBackup(payload)
+      if (dirtyGeneration === generationAtStart) {
+        await updateSettings({ backupDirty: false, backupSyncError: undefined })
+      }
+      return { outcome: 'synced', pushed: payload.workflows.length }
+    } catch (error) {
+      if (isUnauthorizedError(error)) {
+        await updateSettings({
+          deviceToken: undefined,
+          paired: false,
+          backupSyncError: 'Device access was revoked by the backend — pair this device again.',
+        })
+        return { outcome: 'unauthorized' }
+      }
+      const reason: 'network' | 'server' | 'rate-limited' | 'bad-request' =
+        error instanceof BackendError && error.kind !== 'unauthorized' ? error.kind : 'network'
+      const message = backendErrorText(error)
+      await updateSettings({ backupSyncError: message })
+      return { outcome: 'failed', reason, message }
+    }
+  }
+
+  return {
+    onWorkflowsChanged,
+
+    pushNow,
+
+    async handleSyncAlarm(name: string): Promise<BackupSyncOutcome | null> {
+      if (name !== BACKUP_SYNC_ALARM && name !== BACKUP_SYNC_SOON_ALARM) return null
+      const outcome = await pushNow()
+      armNextSync()
+      return outcome
+    },
+
+    async onWorkerStart(): Promise<BackupSyncOutcome> {
+      armNextSync()
+      return pushNow()
+    },
+  }
+}

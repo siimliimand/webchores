@@ -213,6 +213,7 @@ export function App() {
         now={now}
         onPair={(code) => api.pairDevice(code)}
         onSync={() => api.syncNow()}
+        onRestore={() => api.restoreFromBackup()}
       />
 
       {/* Import control gates itself on the dev flag (read straight from

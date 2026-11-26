@@ -7,9 +7,12 @@
  * - tab alive AND its window still exists → `resume`: the machine continues
  *   from the saved step (re-running a read-only step is safe) and the
  *   watchdog is re-armed by the normal running path;
- * - tab gone → `interrupted` with reason `tab-gone`: the machine restarts
- *   from step 1 with `restartCount++` — the restart budget of two is the
- *   MACHINE's rule; a third interruption ends `failed-and-notified`
+ * - tab gone → `interrupted` with a REASON HINT (task 9.13/B2): browser
+ *   startup recovers with `chrome-restart`, every other path keeps
+ *   `tab-gone` — report fidelity only, the machine's restart budget is
+ *   reason-agnostic. Either way the machine restarts from step 1 with
+ *   `restartCount++` — the restart budget of two is the MACHINE's rule; a
+ *   third interruption ends `failed-and-notified`
  *   (RESTART_BUDGET_EXHAUSTED). The host re-opens the automation window and
  *   drives the restarted pass with `resume`.
  * - a kill-switch hold interrupts nothing: the active run is stopped
@@ -39,8 +42,23 @@ export interface RecoverHost {
   recomputeBadge(): Promise<void>
 }
 
+/** Why an interrupted recovery restarts the run (report fidelity, B2). */
+export type RecoveryInterruptionReason = 'tab-gone' | 'chrome-restart'
+
+export interface RecoverRunsOptions {
+  /**
+   * The interruption reason the recovery should report when the run's tab
+   * is gone: `chrome-restart` on the browser-startup path (the whole
+   * browser restarted — no tab could have survived), `tab-gone` everywhere
+   * else (worker death while the browser lived on). The machine's budget is
+   * reason-agnostic; this only lands in the failure report.
+   */
+  interruptionReason?: RecoveryInterruptionReason
+}
+
 /** @returns the number of active runs resumed or restarted (0 or 1). */
-export async function recoverRunsFlow(host: RecoverHost): Promise<number> {
+export async function recoverRunsFlow(host: RecoverHost, options: RecoverRunsOptions = {}): Promise<number> {
+  const interruptionReason = options.interruptionReason ?? 'tab-gone'
   let resumed = 0
   const active = await host.loadActiveRun()
 
@@ -56,8 +74,9 @@ export async function recoverRunsFlow(host: RecoverHost): Promise<number> {
         await host.advanceActive({ type: 'resume' })
         resumed = 1
       } else {
-        // Restart from step 1 (machine-enforced budget of two).
-        await host.advanceActive({ type: 'interrupted', reason: 'tab-gone' })
+        // Restart from step 1 (machine-enforced budget of two), reporting
+        // the threaded reason (chrome-restart on the startup path).
+        await host.advanceActive({ type: 'interrupted', reason: interruptionReason })
         resumed = 1
       }
     } else {

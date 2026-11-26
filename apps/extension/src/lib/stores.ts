@@ -459,6 +459,22 @@ export async function setActiveRun(state: RunState | null): Promise<void> {
 /* Waiting runs                                                        */
 /* ------------------------------------------------------------------ */
 
+/**
+ * Extension-side ADDITIVE field on the persisted run state (task 9.13/B1):
+ * set when a waiting run has resumed at least once since its last terminal
+ * state. Unlike the runner's in-memory bookkeeping this survives service-
+ * worker restarts, so a resume → re-wait across a restart still joins its
+ * sign-in request WITHOUT a second email. The machine spreads state through
+ * transitions, so the flag rides along; it leaves storage with the waiting
+ * entry (terminal/expiry removal) — never a wire field (`lib/backend.ts`
+ * maps the outbox explicitly).
+ */
+declare module '@bwa/interpreter' {
+  interface RunState {
+    resumedOnce?: boolean
+  }
+}
+
 /** Runs that gave up the device slot (sign-in-requested, ask-human). */
 export async function loadWaitingRuns(): Promise<RunState[]> {
   return (await getStorageDriver().get<RunState[]>(STORAGE_KEYS.waitingRuns)) ?? []
@@ -842,6 +858,19 @@ export interface DeviceSettings {
   lastSyncAt?: string
   /** The last flush failure's honest text; the panel shows it inline. */
   lastSyncError?: string
+  /**
+   * Schedule-registration sync (task 9.13): set when a schedule changed and
+   * the full-state push has not been CONFIRMED by the backend yet — the
+   * retry-on-cadence trigger. A silently-lost push would leave missed-run
+   * protection dormant server-side, so this flag persists across restarts.
+   */
+  schedulesDirty?: boolean
+  /** The last schedule-sync failure's honest text; cleared on success; surfaced in the delivery status. */
+  schedulesSyncError?: string
+  /** Same dirty/retry protocol for the account backup push (task 9.13). */
+  backupDirty?: boolean
+  /** The last backup-push failure's honest text; cleared on success; surfaced in the delivery status. */
+  backupSyncError?: string
 }
 
 export async function loadSettings(): Promise<DeviceSettings> {

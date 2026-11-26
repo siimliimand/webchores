@@ -255,6 +255,30 @@ describe('observation + the resume chain (task 6.4)', () => {
     expect(await loadSignInRequests()).toHaveLength(0) // resolved by the observation
   })
 
+  test('a resume → re-wait across a SERVICE-WORKER RESTART still costs no second email (task 9.13/B1: the persisted resumedOnce flag)', async () => {
+    await enqueueOnDemand(makeSignInDoc('wf_rewait_rs'), 'run-rewait-rs')
+    expect(await signInEmails()).toHaveLength(1) // the first wait emailed
+
+    // Resume #1 (original host): the dashboard page-ready observes the site,
+    // the resume re-executes, the run is STILL signed out → re-wait, silent.
+    const tabId = await wh.host.automation.openTab(`https://${portal}/dashboard`, 'run-rewait-rs')
+    await wh.host.handlePageReady(tabId, `https://${portal}/dashboard`)
+    expect(await signInEmails()).toHaveLength(1)
+    // The flag is ON the persisted waiting entry now.
+    expect((await loadWaitingRuns())[0]?.resumedOnce).toBe(true)
+
+    // --- simulated worker death: a brand-new Host over the SAME storage ---
+    const revived = await makeHarness({ pages: wh.pages, storage: wh.driver, browser: wh.browser })
+    expect((await loadWaitingRuns())[0]?.resumedOnce).toBe(true) // survives the restart
+
+    // Resume #2 in the REVIVED host (its in-memory bookkeeping is empty —
+    // the old in-memory-Set behaviour would email again here): the persisted
+    // flag keeps the re-raise silent. Still exactly one email.
+    await revived.host.handlePageReady(tabId, `https://${portal}/dashboard`)
+    expect((await loadWaitingRuns()).map((r) => r.runId)).toEqual(['run-rewait-rs'])
+    expect(await signInEmails()).toHaveLength(1)
+  })
+
   test('the active run tab and unknown tabs are not observations', async () => {
     const runner = makeDoc({
       id: 'wf_runner',

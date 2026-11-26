@@ -20,6 +20,7 @@ import type {
   ImportResultReply,
   OperationResult,
   PanelToBackground,
+  RestoreResultReply,
   RunAcceptedReply,
   StatusReply,
   StatusSnapshot,
@@ -148,6 +149,16 @@ export async function getDeliveryStatus(): Promise<DeliveryStatus | null> {
   const reply = await send({ type: 'get-delivery-status' })
   const status = replyOf<DeliveryStatusReply>(reply, 'delivery-status')
   return status === null ? null : status.status
+}
+
+/**
+ * Restore every backed-up workflow as unapproved drafts (task 9.13). The
+ * dedicated `restore-result` reply answers; any other reply reads as "no
+ * answer" so a stale reply can never pass as a restore.
+ */
+export async function restoreFromBackup(): Promise<RestoreResultReply | null> {
+  const reply = await send({ type: 'restore-from-backup' })
+  return replyOf<RestoreResultReply>(reply, 'restore-result')
 }
 
 /* ------------------------------------------------------------------ */

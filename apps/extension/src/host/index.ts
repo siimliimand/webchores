@@ -17,6 +17,7 @@ export { buildStatusSnapshot, lastRunPerWorkflow } from './status'
 export { makeQueueEntry, queuedRunState, resolveIdempotencyKey, originToDomain, describeMissingPermission } from './queue'
 export { newRunId, dueRef, newOutboxId } from './ids'
 export { recoverRunsFlow } from './resume'
+export { runWorkerRecovery, type WorkerRecoveryDeps, type WorkerRecoveryResult } from './recovery'
 export { engageKillSwitchFlow, releaseKillSwitchFlow } from './killSwitch'
 export {
   createScheduler,
@@ -57,3 +58,25 @@ export {
   type DeliveryDeps,
   type FlushOutcome,
 } from './delivery'
+export {
+  createScheduleSync,
+  buildSchedulesPayload,
+  SCHEDULES_SYNC_ALARM,
+  SCHEDULES_SYNC_SOON_ALARM,
+  SCHEDULES_SYNC_INTERVAL_MS,
+  SCHEDULES_SYNC_DEBOUNCE_MS,
+  type ScheduleSync,
+  type ScheduleSyncDeps,
+  type ScheduleSyncOutcome,
+} from './schedule-sync'
+export {
+  createBackupSync,
+  buildBackupPayload,
+  BACKUP_SYNC_ALARM,
+  BACKUP_SYNC_SOON_ALARM,
+  BACKUP_SYNC_INTERVAL_MS,
+  BACKUP_SYNC_DEBOUNCE_MS,
+  type BackupSync,
+  type BackupSyncDeps,
+  type BackupSyncOutcome,
+} from './backup-sync'

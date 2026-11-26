@@ -46,6 +46,8 @@ export type PanelToBackground =
   | { type: 'sync-now' }
   /** The device's pairing/delivery state for the Account section (task 8.3). */
   | { type: 'get-delivery-status' }
+  /** Restore every backed-up workflow as unapproved drafts (task 9.13, paired only). */
+  | { type: 'restore-from-backup' }
 
 /* ------------------------------------------------------------------ */
 /* Background → Panel replies (typed per request)                      */
@@ -91,7 +93,10 @@ export interface RunAcceptedReply {
  * The device's pairing + delivery state, for the panel's Account section
  * (task 8.3). `paired` mirrors the stored credentials (a device token is
  * stored and was not revoked); the sync fields carry the flush loop's last
- * attempt honestly.
+ * attempt honestly. The task-9.13 sync error fields carry the schedule-
+ * registration and backup push loops' last failures the same way — a
+ * silently-failed schedule sync means missed-run protection is dormant, so
+ * the panel must show it.
  */
 export interface DeliveryStatus {
   paired: boolean
@@ -103,11 +108,29 @@ export interface DeliveryStatus {
   lastSyncError: string | null
   /** Outbox entries currently waiting for delivery. */
   pendingCount: number
+  /** The schedule-registration sync's last failure; null when fine or never attempted. */
+  schedulesSyncError: string | null
+  /** The account-backup push's last failure; null when fine or never attempted. */
+  backupSyncError: string | null
 }
 
 export interface DeliveryStatusReply {
   type: 'delivery-status'
   status: DeliveryStatus
+}
+
+/**
+ * Result of a `restore-from-backup` request (task 9.13): `restored` counts
+ * DISTINCT workflows imported as unapproved drafts; `messages` carries the
+ * honest summary line plus any per-version validation skips; `error` is set
+ * when nothing was restored (unpaired, backend unreachable).
+ */
+export interface RestoreResultReply {
+  type: 'restore-result'
+  ok: boolean
+  restored?: number
+  messages?: string[]
+  error?: string
 }
 
 /** One workflow with its versions, approval state and schedule flags. */
@@ -200,6 +223,7 @@ export interface BackgroundToPanelMap {
   'pair-device': OperationResult
   'sync-now': OperationResult
   'get-delivery-status': DeliveryStatusReply
+  'restore-from-backup': RestoreResultReply
 }
 
 export type BackgroundToPanel = BackgroundToPanelMap[keyof BackgroundToPanelMap] | NotImplementedReply
@@ -333,6 +357,7 @@ const PANEL_MESSAGE_TYPES = [
   'pair-device',
   'sync-now',
   'get-delivery-status',
+  'restore-from-backup',
 ] as const
 
 const BACKGROUND_TO_CONTENT_TYPES = [
@@ -370,6 +395,7 @@ const BACKGROUND_TO_PANEL_TYPES = [
   'run-accepted',
   'status',
   'delivery-status',
+  'restore-result',
   'not-implemented',
 ] as const
 

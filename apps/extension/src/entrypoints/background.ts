@@ -45,11 +45,19 @@ import { loadDevFlags, loadWorkflowRecord, importWorkflow, recordApproval, recor
 import { getStorageDriver } from '../lib/storage'
 import { computeApprovalRequest } from '../lib/approval'
 import { containsWithRecordedApprovals } from '../lib/e2eGrant'
-import { isExternalToBackground, isPanelToBackground, type BackgroundToExternal, type BackgroundToPanel, type DeliveryStatusReply, type OperationResult, type PanelToBackground } from '../lib/protocol'
+import { isExternalToBackground, isPanelToBackground, type BackgroundToExternal, type BackgroundToPanel, type DeliveryStatusReply, type OperationResult, type PanelToBackground, type RestoreResultReply } from '../lib/protocol'
 import type { Scheduler } from '../host/scheduler'
 import { validateWorkflow } from '@bwa/workflow-schema'
 import { createDelivery, OUTBOX_FLUSH_ALARM, OUTBOX_FLUSH_DEBOUNCE_ALARM, type Delivery, type FlushOutcome } from '../host/delivery'
-import { createBackendClient, backendErrorText } from '../lib/backend'
+import {
+  createScheduleSync,
+  SCHEDULES_SYNC_ALARM,
+  SCHEDULES_SYNC_SOON_ALARM,
+} from '../host/schedule-sync'
+import { createBackupSync, BACKUP_SYNC_ALARM, BACKUP_SYNC_SOON_ALARM } from '../host/backup-sync'
+import { runWorkerRecovery } from '../host/recovery'
+import { createBackendClient, backendErrorText, type BackupRestorePayload } from '../lib/backend'
+import { planRestore, restoreSummary } from '../lib/restore'
 import { DEFAULT_BACKEND_URL } from '../lib/config'
 import { computeUninstallUrl } from '../lib/uninstall'
 import {
@@ -143,6 +151,16 @@ const tabsMessaging: TabsMessagingDep = {
  * debounce; it is fire-and-forget and NEVER touches the run flow.
  */
 const outboxDelivery: Delivery = createDelivery({ now: () => new Date(), alarms })
+
+/**
+ * The schedule-registration + backup sync loops (task 9.13): module-level
+ * like the delivery loop — every worker revival re-runs this module, which
+ * re-arms their cadences and retries whatever the dirty flags hold. The
+ * scheduler's mutation hook and the workflow-mutation handlers mark the
+ * persisted dirty flags; the alarms below drive the retries.
+ */
+const schedulesSync = createScheduleSync({ now: () => new Date(), alarms })
+const backupSync = createBackupSync({ now: () => new Date(), alarms })
 
 /* ------------------------------------------------------------------ */
 /* Uninstall deregistration (task 9.12)                                 */
@@ -256,6 +274,9 @@ async function approveVersion(raw: Extract<PanelToBackground, { type: 'approve-v
   })
   await setActiveVersion(raw.workflowId, raw.version)
   await recordScheduleChange(raw.workflowId, raw.version, true, 'approval recorded; the schedule lands via schedule-version')
+  // Task 9.13: approval state is backed-up state — the account backup push
+  // must follow (fire-and-forget; the sync owns its retries).
+  backupSync.onWorkflowsChanged()
   // Task 4.7: approve = the user granted site access → the in-page script
   // may inject into exactly these origins (decision 9). The set accumulates
   // across approvals; a failure here must not fail the approval itself —
@@ -291,6 +312,14 @@ async function pairDevice(raw: Extract<PanelToBackground, { type: 'pair-device' 
     // The flush result is visible through `get-delivery-status` (its
     // failure writes `lastSyncError`); the pairing itself succeeded.
     await delivery.flushNow()
+    // Task 9.13 initial sync: mark BOTH dirty flags first (a worker death
+    // right after pairing still retries from the persisted flags), then
+    // force the first full-state pushes — the fresh device's schedule
+    // registrations and account backup must reach the backend now.
+    schedulesSync.onSchedulesChanged()
+    backupSync.onWorkflowsChanged()
+    void schedulesSync.pushNow({ force: true }).catch(logHookFailure('schedules-sync'))
+    void backupSync.pushNow({ force: true }).catch(logHookFailure('backup-sync'))
     return { type: 'operation-result', request: raw.type, ok: true }
   } catch (error) {
     return { type: 'operation-result', request: raw.type, ok: false, error: backendErrorText(error) }
@@ -312,7 +341,7 @@ async function syncNow(delivery: Delivery): Promise<OperationResult> {
   }
 }
 
-/** The Account section's data: pairing state + the flush loop's last attempt. */
+/** The Account section's data: pairing state + every sync loop's last attempt. */
 async function getDeliveryStatus(): Promise<DeliveryStatusReply> {
   const [settings, outbox] = await Promise.all([loadSettings(), loadResultOutbox()])
   return {
@@ -323,8 +352,46 @@ async function getDeliveryStatus(): Promise<DeliveryStatusReply> {
       lastSyncAt: settings.lastSyncAt ?? null,
       lastSyncError: settings.lastSyncError ?? null,
       pendingCount: outbox.length,
+      schedulesSyncError: settings.schedulesSyncError ?? null,
+      backupSyncError: settings.backupSyncError ?? null,
     },
   }
+}
+
+/**
+ * Restore from the account backup (task 9.13/A4): fetch the payload, plan
+ * it (pure logic, lib/restore.ts), then import every plannable version
+ * through the SAME store path the dev-flagged file import uses — unapproved
+ * drafts, approval metadata ignored, NO schedules registered. Per-version
+ * validation skips ride the reply's `messages`; the panel renders the
+ * summary inline.
+ */
+async function restoreFromBackup(): Promise<RestoreResultReply> {
+  const settings = await loadSettings()
+  if (!isPairedSettings(settings)) {
+    return { type: 'restore-result', ok: false, error: 'This device is not paired — enter a pairing code first.' }
+  }
+  const client = createBackendClient({
+    backendUrl: settings.backendUrl ?? DEFAULT_BACKEND_URL,
+    token: async () => settings.deviceToken ?? null,
+  })
+  let payload: BackupRestorePayload
+  try {
+    payload = await client.fetchBackup()
+  } catch (error) {
+    return { type: 'restore-result', ok: false, error: backendErrorText(error) }
+  }
+  const plan = planRestore(payload)
+  const messages = [
+    restoreSummary(plan),
+    ...plan.invalid.map((entry) => `Skipped ${entry.clientId} version ${entry.version}: ${entry.message}`),
+  ]
+  try {
+    for (const op of plan.ops) await importWorkflow(op.doc)
+  } catch (error) {
+    return { type: 'restore-result', ok: false, error: error instanceof Error ? error.message : String(error) }
+  }
+  return { type: 'restore-result', ok: true, restored: plan.workflowIds.length, messages }
 }
 
 async function routePanelMessage(host: Host, scheduler: Scheduler, delivery: Delivery, raw: PanelToBackground): Promise<BackgroundToPanel> {
@@ -374,6 +441,9 @@ async function routePanelMessage(host: Host, scheduler: Scheduler, delivery: Del
         return { type: 'import-result', ok: false, errors: validation.errors.map((issue) => `${issue.code} at ${issue.path}: ${issue.message}`) }
       }
       const record = await importWorkflow(raw.doc)
+      // Task 9.13: the workflow store changed — the account backup push
+      // must follow (fire-and-forget; the sync owns its retries).
+      backupSync.onWorkflowsChanged()
       return { type: 'import-result', ok: true, workflowId: record.id, version: raw.doc.version }
     }
     case 'schedule-version': {
@@ -403,6 +473,8 @@ async function routePanelMessage(host: Host, scheduler: Scheduler, delivery: Del
       return syncNow(delivery)
     case 'get-delivery-status':
       return getDeliveryStatus()
+    case 'restore-from-backup':
+      return restoreFromBackup()
   }
   // The switch covers every PanelToBackground member (raw is `never` here);
   // the tail keeps the promise from resolving undefined.
@@ -542,11 +614,13 @@ export default defineBackground(() => {
   // The scheduling host (tasks 5.1–5.2): alarms + catch-up over the SAME
   // deps as the runner host, draining the queue through host.enqueue. The
   // early check (6.5) probes pages through the adapter's throwaway probe
-  // tab surface.
+  // tab surface. Task 9.13: every schedule store mutation (schedule/
+  // unschedule — the choke points) marks the registration sync dirty.
   const scheduler = createScheduler({
     now: () => new Date(),
     alarms,
     host,
+    onSchedulesChanged: () => schedulesSync.onSchedulesChanged(),
     probe: {
       probe: (url, expectedTextVisible) => pageAdapter.probeSignIn(url, expectedTextVisible),
       close: (tabId) => pageAdapter.closeProbe(tabId),
@@ -610,31 +684,35 @@ export default defineBackground(() => {
   // Lifecycle: rebuild alarms + recover runs on EVERY worker start path
   // (design.md risks — alarm loss, killed worker). The dynamically
   // registered in-page script is re-asserted too (persistAcrossSessions
-  // makes this a no-op in the common case).
+  // makes this a no-op in the common case). Task 9.13: the schedule/backup
+  // sync loops re-arm their cadences and retry the persisted dirty flags.
   browser.runtime.onStartup.addListener(() => {
     console.info('[bwa] browser startup: rebuilding schedules, recovering runs')
-    void scheduler.rebuildSchedules().catch(logHookFailure('rebuildSchedules'))
-    void host.recoverRuns().catch(logHookFailure('recoverRuns'))
+    void runWorkerRecovery({ scheduler, host }, { interruptionReason: 'chrome-restart' }).catch(logHookFailure('workerRecovery'))
     void ensureStartupInpageRegistration().catch(logHookFailure('inpageRegistration'))
     void delivery.onWorkerStart().catch(logHookFailure('delivery'))
+    void schedulesSync.onWorkerStart().catch(logHookFailure('schedules-sync'))
+    void backupSync.onWorkerStart().catch(logHookFailure('backup-sync'))
     void refreshUninstallUrl().catch(logHookFailure('uninstallUrl'))
   })
 
   browser.runtime.onInstalled.addListener((details) => {
     console.info(`[bwa] installed/updated (${details.reason}): rebuilding schedules, recovering runs`)
-    void scheduler.rebuildSchedules().catch(logHookFailure('rebuildSchedules'))
-    void host.recoverRuns().catch(logHookFailure('recoverRuns'))
+    void runWorkerRecovery({ scheduler, host }).catch(logHookFailure('workerRecovery'))
     void ensureStartupInpageRegistration().catch(logHookFailure('inpageRegistration'))
     void delivery.onWorkerStart().catch(logHookFailure('delivery'))
+    void schedulesSync.onWorkerStart().catch(logHookFailure('schedules-sync'))
+    void backupSync.onWorkerStart().catch(logHookFailure('backup-sync'))
     void refreshUninstallUrl().catch(logHookFailure('uninstallUrl'))
   })
 
   // Top level: the service worker itself restarted (SW death is invisible to
   // the lifecycle hooks) — recover from the persisted state.
-  void scheduler.rebuildSchedules().catch(logHookFailure('rebuildSchedules'))
-  void host.recoverRuns().catch(logHookFailure('recoverRuns'))
+  void runWorkerRecovery({ scheduler, host }).catch(logHookFailure('workerRecovery'))
   void ensureStartupInpageRegistration().catch(logHookFailure('inpageRegistration'))
   void delivery.onWorkerStart().catch(logHookFailure('delivery'))
+  void schedulesSync.onWorkerStart().catch(logHookFailure('schedules-sync'))
+  void backupSync.onWorkerStart().catch(logHookFailure('backup-sync'))
   void refreshUninstallUrl().catch(logHookFailure('uninstallUrl'))
 
   // Side panel traffic (task 4.1 protocol). Content-script traffic (the
@@ -674,6 +752,17 @@ export default defineBackground(() => {
     // debounce both flush the outbox and re-arm the cadence afterwards.
     if (alarm.name === OUTBOX_FLUSH_ALARM || alarm.name === OUTBOX_FLUSH_DEBOUNCE_ALARM) {
       void delivery.handleFlushAlarm(alarm.name).catch(logHookFailure('onAlarm(outbox-flush)'))
+      return
+    }
+    // Schedule-registration + backup sync (task 9.13): the 15-minute
+    // cadences and the 30-second mutation debounces retry the persisted
+    // dirty flags and re-arm their cadences.
+    if (alarm.name === SCHEDULES_SYNC_ALARM || alarm.name === SCHEDULES_SYNC_SOON_ALARM) {
+      void schedulesSync.handleSyncAlarm(alarm.name).catch(logHookFailure('onAlarm(schedules-sync)'))
+      return
+    }
+    if (alarm.name === BACKUP_SYNC_ALARM || alarm.name === BACKUP_SYNC_SOON_ALARM) {
+      void backupSync.handleSyncAlarm(alarm.name).catch(logHookFailure('onAlarm(backup-sync)'))
       return
     }
     if (parseStepAlarmName(alarm.name) === null) return

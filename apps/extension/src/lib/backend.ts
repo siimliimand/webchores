@@ -1,6 +1,6 @@
 /**
- * The typed backend client (task 8.3) — the extension-side half of the
- * ingest + pairing API contract (the backend wave implements the server):
+ * The typed backend client (task 8.3, extended by task 9.13) — the
+ * extension-side half of the pinned `/api/v1` contract:
  *
  * - `POST /api/v1/ingest` — body `{ entries }`; each entry mirrors the
  *   outbox union serialized (see `toIngestEntry` below for the exact field
@@ -10,6 +10,13 @@
  * - `POST /api/v1/devices/pair` — NO auth; body `{ code }`; replies
  *   `200 { deviceToken, deviceId }`; `401` = invalid/expired/used code;
  *   `429` = rate limited.
+ * - `POST /api/v1/sync/schedules` — body `{ schedules, withdrawn }` (the
+ *   device's COMPLETE schedule state; task 9.13 sends `withdrawn: []` —
+ *   absence IS the withdrawal). Replies `200 { ok: true }`.
+ * - `POST /api/v1/sync/backup` — body `{ workflows }`, a full ACCOUNT-level
+ *   replace. `GET /api/v1/sync/backup` returns the same shape back as the
+ *   restore payload (approvals are METADATA there — restoring devices
+ *   decide approval). Replies `200 { ok: true }` on POST.
  *
  * Everything else — network error, 5xx, non-JSON body — is a RETRYABLE
  * failure: the delivery loop keeps the entries and tries again on its next
@@ -28,6 +35,7 @@
  */
 
 import type { StepLogEntry } from '@bwa/interpreter'
+import type { ScheduleTrigger } from '@bwa/workflow-schema'
 import { DEFAULT_BACKEND_URL } from './config'
 import { isRunResultOutboxEntry, type OutboxEntry, type RunResultOutboxEntry } from './stores'
 
@@ -83,6 +91,55 @@ export interface SignInEmailWireEntry {
 }
 
 export type IngestEntry = RunResultWireEntry | SignInEmailWireEntry
+
+/* ------------------------------------------------------------------ */
+/* Wire types — sync + backup (task 9.13; the pinned contract rows 6–8)  */
+/* ------------------------------------------------------------------ */
+
+/**
+ * One schedule registration as `POST /api/v1/sync/schedules` receives it.
+ * The backend re-validates `trigger` with the SHARED `scheduleTriggerSchema`
+ * (a drift is a 400) and stores it verbatim; the device is the source of
+ * truth, so the payload is the device's COMPLETE schedule state and
+ * `withdrawn` stays empty — absence from the payload IS the withdrawal.
+ */
+export interface ScheduleRegistrationWire {
+  workflowClientId: string
+  workflowName: string
+  /** The workflow-schema trigger JSON, sent verbatim from the stored document. */
+  trigger: ScheduleTrigger
+  workflowVersion: number
+}
+
+export interface SyncSchedulesWirePayload {
+  schedules: ScheduleRegistrationWire[]
+  withdrawn: string[]
+}
+
+/**
+ * One workflow as `POST /api/v1/sync/backup` receives it and `GET` returns
+ * it (the same shape both ways, so a restore response could be POSTed back
+ * unchanged). Versions are keyed by the decimal version STRING (JSON record
+ * keys). `approvals` are METADATA only: GET aggregates them across the
+ * account's devices, and a restoring device must NOT apply them — restored
+ * versions arrive unapproved by spec.
+ */
+export interface BackupWorkflowWire {
+  clientId: string
+  name: string
+  /** version (as decimal string) → workflow document, verbatim. */
+  versions: Record<string, unknown>
+  activeVersion: number | null
+  approvals: Record<string, { approvedAt: string }>
+  testCases: unknown[]
+}
+
+export interface SyncBackupWirePayload {
+  workflows: BackupWorkflowWire[]
+}
+
+/** The `GET /api/v1/sync/backup` restore payload (same shape as the POST body). */
+export type BackupRestorePayload = SyncBackupWirePayload
 
 /* ------------------------------------------------------------------ */
 /* Stored → wire mapping                                                */
@@ -212,6 +269,12 @@ export interface BackendClient {
   ingest(entries: IngestEntry[]): Promise<{ accepted: number }>
   /** `POST /api/v1/devices/pair` (no auth). */
   pair(code: string): Promise<{ deviceToken: string; deviceId: string }>
+  /** `POST /api/v1/sync/schedules` — full-state registration replace per device. Bearer deviceToken. */
+  registerSchedules(payload: SyncSchedulesWirePayload): Promise<{ ok: boolean }>
+  /** `POST /api/v1/sync/backup` — full-state ACCOUNT-level backup replace. Bearer deviceToken. */
+  pushBackup(payload: SyncBackupWirePayload): Promise<{ ok: boolean }>
+  /** `GET /api/v1/sync/backup` — the restore payload. Bearer deviceToken. */
+  fetchBackup(): Promise<BackupRestorePayload>
 }
 
 function joinUrl(base: string, path: string): string {
@@ -252,14 +315,19 @@ export function createBackendClient(deps: BackendClientDeps): BackendClient {
     return body
   }
 
+  async function requireToken(): Promise<string> {
+    const token = deps.token ? await deps.token() : null
+    if (token === null || token === '') {
+      // The sync loops skip their calls while unpaired; this guard keeps a
+      // mis-wired caller from ever sending unauthenticated traffic.
+      throw new BackendError('unauthorized', null, 'No device token is stored — pair the device first.')
+    }
+    return token
+  }
+
   return {
     async ingest(entries: IngestEntry[]): Promise<{ accepted: number }> {
-      const token = deps.token ? await deps.token() : null
-      if (token === null || token === '') {
-        // The delivery loop skips flushes while unpaired; this guard keeps a
-        // mis-wired caller from ever sending unauthenticated traffic.
-        throw new BackendError('unauthorized', null, 'No device token is stored — pair the device first.')
-      }
+      const token = await requireToken()
       const body = await request('/api/v1/ingest', {
         method: 'POST',
         headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
@@ -283,6 +351,47 @@ export function createBackendClient(deps: BackendClientDeps): BackendClient {
         throw new BackendError('server', 200, 'The pairing reply did not carry `deviceToken` and `deviceId`.')
       }
       return { deviceToken: tokens.deviceToken, deviceId: tokens.deviceId }
+    },
+
+    async registerSchedules(payload: SyncSchedulesWirePayload): Promise<{ ok: boolean }> {
+      const token = await requireToken()
+      const body = await request('/api/v1/sync/schedules', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+        body: JSON.stringify(payload),
+      })
+      const ok = typeof body === 'object' && body !== null ? (body as { ok?: unknown }).ok : undefined
+      if (ok !== true) {
+        throw new BackendError('server', 200, 'The schedules reply did not acknowledge with `ok: true`.')
+      }
+      return { ok: true }
+    },
+
+    async pushBackup(payload: SyncBackupWirePayload): Promise<{ ok: boolean }> {
+      const token = await requireToken()
+      const body = await request('/api/v1/sync/backup', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+        body: JSON.stringify(payload),
+      })
+      const ok = typeof body === 'object' && body !== null ? (body as { ok?: unknown }).ok : undefined
+      if (ok !== true) {
+        throw new BackendError('server', 200, 'The backup reply did not acknowledge with `ok: true`.')
+      }
+      return { ok: true }
+    },
+
+    async fetchBackup(): Promise<BackupRestorePayload> {
+      const token = await requireToken()
+      const body = await request('/api/v1/sync/backup', {
+        method: 'GET',
+        headers: { authorization: `Bearer ${token}` },
+      })
+      const workflows = typeof body === 'object' && body !== null ? (body as { workflows?: unknown }).workflows : undefined
+      if (!Array.isArray(workflows)) {
+        throw new BackendError('server', 200, 'The backup reply did not carry a `workflows` array.')
+      }
+      return { workflows: workflows as BackupWorkflowWire[] }
     },
   }
 }

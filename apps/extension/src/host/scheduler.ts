@@ -124,6 +124,14 @@ export interface SchedulerDeps {
    * don't exercise the check).
    */
   probe?: SignInProbeDep
+  /**
+   * The schedule-registration sync's mutation hook (task 9.13): called after
+   * EVERY schedule store mutation (schedule/unschedule) so the full-state
+   * push to the backend can be (re-)scheduled. Fire-and-forget by contract —
+   * a sync concern must never block or fail a mutation. Absent → no sync
+   * (tests that don't exercise it).
+   */
+  onSchedulesChanged?: () => void
 }
 
 export interface Scheduler {
@@ -354,6 +362,9 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
       await saveScheduleWatermark(workflowId, deps.now().toISOString())
       await armAlarm(workflowId, version)
       await recordScheduleChange(workflowId, version, true)
+      // Task 9.13: the schedule state changed — the full-state registration
+      // push must follow (fire-and-forget; the sync owns its own retries).
+      deps.onSchedulesChanged?.()
     },
 
     async unscheduleWorkflow(workflowId: string, version: number): Promise<void> {
@@ -364,6 +375,9 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
       await deps.alarms.clear(earlyCheckAlarmName(workflowId))
       await removeSchedule(workflowId)
       await removeScheduleWatermark(workflowId)
+      // Task 9.13: absent-from-payload withdraws the registration — the
+      // full-state push must follow for the withdrawal to reach the server.
+      deps.onSchedulesChanged?.()
     },
 
     async rebuildSchedules(): Promise<number> {
