@@ -33,3 +33,10 @@ Both calls settle design decision 13's candidates, made by the product owner for
 2. **Transactional email: Postmark.** Chosen over Resend for its long transactional deliverability track record (run notices, failure, sign-in and missed-run emails are exactly that stream) and Frankfurt (EU) data processing. SPF and DKIM are set on the product domain at deploy (task 9.12); the mailer interface (task 9.8) keeps the provider swappable.
 
 Deploy mode for task 9.12: everything deployable (service units, migrations, backup scripts, alerting, uninstall URL) is built and rehearsed now; the user provisions the EU VM and DNS when ready, then the restore drill runs against the real instance.
+
+## 005 — 2026-11-26 — decided — Two ingest/storage semantics accepted after verification
+
+Both surfaced by the implementation verification (requirement-by-requirement evidence review) of the device-sync area; neither is a defect, but both are behaviors a reader would otherwise mistake for bugs.
+
+1. **A stale run-result entry can resurrect a deleted workflow as a name-only row.** The ingest upsert re-creates/renames the workflow row from the entry (`ingest/apply.ts`), so if a user deletes a workflow on the device and a queued result flushes afterwards, the backend list shows the workflow again with a run attached. Accepted: the device is the source of truth and the entry is evidence the workflow existed moments ago; the row is harmless and the next backup push (task 9.13) re-asserts the true state. Rejected alternative: dropping results for unregistered workflows — that would silence genuine late arrivals, the exact silent loss the baseline forbids.
+2. **The expected-run horizon watermark is forward-only.** It records the highest materialized due time per schedule registration, so a trigger edited to EARLIER times never materializes instants below the old watermark. Accepted for v1: schedules move forward in practice (due times move later, not earlier), and rebuilding the watermark is a device re-pair away. If the soak shows users editing schedules earlier, the fix is a registration-revision column, not a watermark redesign.

@@ -95,6 +95,7 @@
 - [x] 9.10 Build the minimal web app in React: sign-up and sign-in with TOTP enrolment, pairing code, device list, workflow list with last run, run history, sign-in request landing page
 - [x] 9.11 Write backend integration tests (pairing, ingest, schedule registration, missed-run detector, reconciliation) and the scheduled self-check that runs the detector against synthetic runs
 - [ ] 9.12 Deploy to the EU VM with managed Postgres; set up error alerting and database backups; run a restore drill; set the uninstall URL that deregisters a device
+- [ ] 9.13 Wire the device side of sync (found missing in verification): register schedules and push backup on mutation and pairing, retry failed syncs on the flush cadence with panel-visible errors, and restore from backup into unapproved drafts
 
 ## 10. Soak test and gate
 

@@ -85,8 +85,8 @@ The baseline specs describe all of version 1. This change implements part of the
 - [Service worker killed mid-run leaves half-applied state] → state is saved only at step boundaries; resume checks the tab; soak drills kill the worker deliberately.
 - [A tab freezes and the run never ends] → watchdog alarm per step (decision 6); the backend's missed-run detection is the second net.
 - [Alarm loss leaves a schedule silent] → alarms are rebuilt from stored schedules on every service worker start, on `onStartup` and on `onInstalled`; reconciliation catches a run that vanished anyway.
-- [Sign-in heuristics misjudge a page] → a missed signal fails the run with a report, which is loud; a false signal costs one needless request. Tuned on the soak sites.
-- [`chrome.downloads` watch method gives metadata only] → MIME and size assertions use metadata; the per-site method table records where bytes are unavailable.
+- [Sign-in heuristics misjudge a page] → a missed signal fails the run with a report, which is loud; a false signal costs one needless request. The engine treats ANY navigation off the workflow's declared sites as a potential sign-in provider (not only recognizable login hosts), so third-party error/CDN pages can raise a needless request — accepted here, tuned on the soak sites.
+- [`chrome.downloads` watch method gives metadata only] → MIME and size assertions use metadata; the per-site method table records the capture method that worked (cleared when a narrowed attempt fails), so "where bytes are unavailable" shows up as an absent entry rather than a stored one.
 - [Large files cross extension messaging as serialised chunks] → measure on the spike 3 sites; fall back to the watch method above a size limit.
 - [A result is queued on an offline device and the backend emails "missed"] → the email says no result was received, not that the run failed; a late result corrects the history. A short grace period after the window end absorbs clock skew.
 - [An uninstalled extension keeps producing missed-run emails] → the uninstall URL deregisters the device; unpairing withdraws its schedules.
