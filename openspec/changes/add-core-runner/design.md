@@ -99,8 +99,8 @@ Greenfield: no users, no data to migrate. The database starts on Drizzle migrati
 
 ## Open Questions
 
-- Email provider: Postmark vs Resend, decided at M2.3 by deliverability and EU data processing.
-- Managed Postgres vendor: Neon (EU region) vs Ubicloud on Hetzner, decided at M2.1.
+- Email provider: **settled** — Postmark (decision-log 004); SPF/DKIM on the product domain at deploy.
+- Managed Postgres vendor: **settled** — Ubicloud on Hetzner (decision-log 004); Neon stays the fallback.
 - Does the offscreen host ship? Spike 5's matrix decides; the flag exists either way.
 - Exact soak sites: chosen from the demand-test poll answers (Final Plan 2.16).
 
