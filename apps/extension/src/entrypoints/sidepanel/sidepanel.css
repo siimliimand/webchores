@@ -279,6 +279,66 @@ ol {
   margin-right: 6px;
 }
 
+/* Sign-in requests (tasks 6.2 / 6.3) -------------------------------- */
+
+.signin-card {
+  border-color: var(--warn);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.signin-card--grouped {
+  border-width: 2px;
+}
+
+.signin-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.signin-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 6px 8px;
+}
+
+.signin-meta {
+  font-size: 11.5px;
+  margin: 2px 0 0;
+}
+
+.signin-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.signin-feedback {
+  font-size: 11.5px;
+}
+
+.signin-feedback--ok {
+  color: var(--ok);
+}
+
+.signin-feedback--error {
+  color: var(--danger);
+}
+
+.signin-all {
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+}
+
 /* Kill-switch banner ----------------------------------------------- */
 
 .banner--hold {

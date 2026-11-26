@@ -7,7 +7,7 @@
  */
 
 import type { StatusSnapshot } from '../../../lib/protocol'
-import { toActiveRunView, toPendingQuestions, toQueuedRuns } from '../view-model'
+import { toActiveRunView, toPendingQuestions, toQueuedRuns, toSiteByWorkflow } from '../view-model'
 
 export interface StatusSectionsProps {
   snapshot: StatusSnapshot
@@ -17,7 +17,9 @@ export interface StatusSectionsProps {
 
 export function StatusSections({ snapshot, now, onEngageHold }: StatusSectionsProps) {
   const activeRun = toActiveRunView(snapshot)
-  const questions = toPendingQuestions(snapshot)
+  // workflowId → primary site, so sign-in waits can say which site they are
+  // joined to (task 6.2). Derived from the same snapshot, no extra I/O.
+  const questions = toPendingQuestions(snapshot, toSiteByWorkflow(snapshot))
   const queued = toQueuedRuns(snapshot, now)
 
   return (
@@ -55,6 +57,13 @@ export function StatusSections({ snapshot, now, onEngageHold }: StatusSectionsPr
                 <div>
                   <strong>{question.workflowName}</strong>
                   <p className="question-message">{question.message}</p>
+                  {question.kind === 'sign-in' && question.site !== null && (
+                    <p className="muted question-hint">
+                      {question.joinedRequest
+                        ? `This run is joined to the open sign-in request for ${question.site}.`
+                        : `Site: ${question.site}.`}
+                    </p>
+                  )}
                   <p className="muted question-hint">
                     {question.kind === 'sign-in'
                       ? 'Sign in on the tab the workflow opened — the run resumes afterwards.'

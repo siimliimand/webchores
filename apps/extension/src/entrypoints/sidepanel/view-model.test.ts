@@ -7,7 +7,7 @@
 
 import { describe, expect, test } from 'vitest'
 import type { RunState } from '@bwa/interpreter'
-import type { StatusSnapshot, WorkflowStatusEntry } from '../../lib/protocol'
+import type { SignInRequestStatus, StatusSnapshot, WorkflowStatusEntry } from '../../lib/protocol'
 import type { QueueEntry, RunRecord } from '../../lib/stores'
 import {
   formatRelativeTime,
@@ -17,6 +17,8 @@ import {
   toBadgeChip,
   toPendingQuestions,
   toQueuedRuns,
+  toSignInRequestRows,
+  toSiteByWorkflow,
   toWorkflowRows,
 } from './view-model'
 
@@ -80,6 +82,16 @@ function queue(overrides: Partial<QueueEntry> = {}): QueueEntry {
     trigger: 'scheduled',
     resolvedInputs: {},
     enqueuedAt: '2026-03-01T11:58:00.000Z',
+    ...overrides,
+  }
+}
+
+function request(overrides: Partial<SignInRequestStatus> = {}): SignInRequestStatus {
+  return {
+    site: 'portal.supplier.example',
+    openedAt: '2026-03-01T11:40:00.000Z',
+    waitingRunCount: 1,
+    source: 'run',
     ...overrides,
   }
 }
@@ -247,6 +259,170 @@ describe('toQueuedRuns', () => {
     expect(queued.map((q) => q.runId)).toEqual(['first', 'second'])
     expect(queued[0]).toMatchObject({ workflowName: 'Portal statements', trigger: 'scheduled', enqueuedLabel: '2 min ago' })
     expect(queued[1]?.trigger).toBe('on-demand')
+  })
+})
+
+/* ------------------------------------------------------------------ */
+/* Sign-in requests (tasks 6.2 / 6.3)                                  */
+/* ------------------------------------------------------------------ */
+
+describe('toSignInRequestRows', () => {
+  test('empty snapshot: not grouped, no rows', () => {
+    const view = toSignInRequestRows([], NOW)
+    expect(view).toMatchObject({ grouped: false, sites: [] })
+  })
+
+  test('one request: a single card, named for its site, run-source label', () => {
+    const view = toSignInRequestRows([request()], NOW)
+    expect(view.grouped).toBe(false)
+    expect(view.heading).toBe('Sign in to portal.supplier.example')
+    expect(view.sites).toEqual([
+      {
+        site: 'portal.supplier.example',
+        openedAtLabel: '20 min ago',
+        waitingRunCount: 1,
+        sourceLabel: 'raised by a run',
+      },
+    ])
+  })
+
+  test('TWO OR MORE requests group into one card ("N sites need you to sign in")', () => {
+    const view = toSignInRequestRows(
+      [request({ site: 'portal.supplier.example' }), request({ site: 'mail.corp.example' })],
+      NOW,
+    )
+    expect(view.grouped).toBe(true)
+    expect(view.heading).toBe('2 sites need you to sign in')
+    expect(view.sites.map((row) => row.site)).toEqual(['portal.supplier.example', 'mail.corp.example'])
+  })
+
+  test('rows render OLDEST FIRST regardless of the snapshot order; ties keep snapshot order', () => {
+    const view = toSignInRequestRows(
+      [
+        // newest first in the input — the view must still sort oldest first
+        request({ site: 'late.example', openedAt: '2026-03-01T11:55:00.000Z', source: 'early-check' }),
+        // equal timestamps: the EARLIER INPUT position wins (stable sort)
+        request({ site: 'tie-first.example', openedAt: '2026-03-01T11:30:00.000Z' }),
+        request({ site: 'tie-second.example', openedAt: '2026-03-01T11:30:00.000Z' }),
+      ],
+      NOW,
+    )
+    expect(view.sites.map((row) => row.site)).toEqual(['tie-first.example', 'tie-second.example', 'late.example'])
+    expect(view.sites[2]?.sourceLabel).toBe('raised by the morning session check')
+    expect(view.sites[2]?.openedAtLabel).toBe('5 min ago')
+  })
+
+  test('an unparseable openedAt renders "unknown time" and sorts as the oldest (needs attention longest)', () => {
+    const view = toSignInRequestRows(
+      [request({ site: 'known.example', openedAt: '2026-03-01T11:55:00.000Z' }), request({ site: 'broken.example', openedAt: 'nope' })],
+      NOW,
+    )
+    expect(view.sites.map((row) => row.site)).toEqual(['broken.example', 'known.example'])
+    expect(view.sites[0]?.openedAtLabel).toBe('unknown time')
+  })
+
+  test('waitingRunCount passes through unchanged (the card reports it per site)', () => {
+    const view = toSignInRequestRows([request({ waitingRunCount: 3 })], NOW)
+    expect(view.sites[0]?.waitingRunCount).toBe(3)
+  })
+})
+
+describe('toSiteByWorkflow', () => {
+  test('the ACTIVE version\'s first approval origin names the primary site', () => {
+    const snap = snapshot({
+      workflows: [
+        entry({
+          id: 'wf-portal',
+          activeVersion: 2,
+          versions: [
+            version({ version: 1, approved: true, requestedOrigins: ['*://*.old.example/*'] }),
+            version({ version: 2, approved: true, active: true, requestedOrigins: ['*://*.portal.supplier.example/*', '*://*.cdn.example/*'] }),
+          ],
+        }),
+      ],
+    })
+    expect(toSiteByWorkflow(snap)).toEqual({ 'wf-portal': 'portal.supplier.example' })
+  })
+
+  test('without an active version, the NEWEST version decides', () => {
+    const snap = snapshot({
+      workflows: [
+        entry({
+          id: 'wf-portal',
+          versions: [
+            version({ version: 1, approved: true, requestedOrigins: ['*://*.newest.example/*'] }),
+            version({ version: 2, requestedOrigins: ['*://*.newest.example/*'] }),
+          ],
+        }),
+      ],
+    })
+    expect(toSiteByWorkflow(snap)).toEqual({ 'wf-portal': 'newest.example' })
+  })
+
+  test('no versions or non-match-pattern origins leave the workflow unnamed', () => {
+    const snap = snapshot({
+      workflows: [
+        entry({ id: 'wf-empty', versions: [] }),
+        entry({ id: 'wf-weird', versions: [version({ version: 1, requestedOrigins: ['https://odd.example/'] })] }),
+      ],
+    })
+    expect(toSiteByWorkflow(snap)).toEqual({})
+  })
+
+  test('an empty snapshot yields an empty map', () => {
+    expect(toSiteByWorkflow(snapshot())).toEqual({})
+  })
+})
+
+describe('toPendingQuestions joined-request hints (task 6.2)', () => {
+  const siteByWorkflow = { 'wf-portal': 'portal.supplier.example' }
+
+  test('a sign-in wait whose site has an open request is marked joined', () => {
+    const snap = snapshot({
+      workflows: [entry()],
+      waitingRuns: [run({ status: 'sign-in-requested' })],
+      signInRequests: [request({ site: 'portal.supplier.example' })],
+    })
+    const questions = toPendingQuestions(snap, siteByWorkflow)
+    expect(questions[0]).toMatchObject({
+      kind: 'sign-in',
+      site: 'portal.supplier.example',
+      joinedRequest: true,
+    })
+  })
+
+  test('a sign-in wait for a site WITHOUT an open request is not joined (but still names its site)', () => {
+    const snap = snapshot({
+      workflows: [entry()],
+      waitingRuns: [run({ status: 'sign-in-requested' })],
+      signInRequests: [request({ site: 'other.example' })],
+    })
+    const questions = toPendingQuestions(snap, siteByWorkflow)
+    expect(questions[0]).toMatchObject({ site: 'portal.supplier.example', joinedRequest: false })
+  })
+
+  test('an unnamed site stays null and never joins', () => {
+    const snap = snapshot({
+      waitingRuns: [run({ status: 'sign-in-requested' })],
+      signInRequests: [request()],
+    })
+    const questions = toPendingQuestions(snap, {})
+    expect(questions[0]).toMatchObject({ site: null, joinedRequest: false })
+  })
+
+  test('plain questions annotate the site but never count as joined', () => {
+    const snap = snapshot({
+      workflows: [entry()],
+      waitingRuns: [run({ status: 'ask-human' })],
+      signInRequests: [request()],
+    })
+    const questions = toPendingQuestions(snap, siteByWorkflow)
+    expect(questions[0]).toMatchObject({ kind: 'question', site: 'portal.supplier.example', joinedRequest: false })
+  })
+
+  test('the site map is optional (existing one-argument calls keep working)', () => {
+    const snap = snapshot({ waitingRuns: [run({ status: 'sign-in-requested' })] })
+    expect(toPendingQuestions(snap)[0]?.site).toBeNull()
   })
 })
 

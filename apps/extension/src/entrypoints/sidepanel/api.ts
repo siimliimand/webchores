@@ -105,6 +105,19 @@ export async function releaseKillSwitch(): Promise<OperationResult | null> {
   return replyOf<OperationResult>(reply, 'operation-result')
 }
 
+/**
+ * Bring the automation window forward (task 6.3, design.md decision 10) —
+ * the panel button next to every open sign-in request. The background
+ * answers with the shared `operation-result` envelope (`request` names this
+ * message); a reply for a DIFFERENT request reads as "no answer" so a stale
+ * reply can never pass as success.
+ */
+export async function bringWindowForward(site?: string): Promise<OperationResult | null> {
+  const reply = await send({ type: 'bring-window-forward', site })
+  const result = replyOf<OperationResult>(reply, 'operation-result')
+  return result !== null && result.request === 'bring-window-forward' ? result : null
+}
+
 /* ------------------------------------------------------------------ */
 /* The dev-flag read (task 4.4)                                        */
 /* ------------------------------------------------------------------ */

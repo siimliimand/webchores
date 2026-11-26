@@ -12,13 +12,14 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { WorkflowDocument } from '@bwa/workflow-schema'
 import { loadWorkflowRecord, type DevFlags } from '../../lib/stores'
-import type { StatusSnapshot } from '../../lib/protocol'
+import type { OperationResult, StatusSnapshot } from '../../lib/protocol'
 import * as api from './api'
 import { isImportEnabled, toWorkflowRows } from './view-model'
 import { ApprovalScreen } from './components/ApprovalScreen'
 import { BadgeStrip } from './components/BadgeStrip'
 import { ImportControl } from './components/ImportControl'
 import { KillSwitchBanner } from './components/KillSwitchBanner'
+import { SignInRequestsSection } from './components/SignInRequestsSection'
 import { StatusSections } from './components/StatusSections'
 import { WorkflowList } from './components/WorkflowList'
 
@@ -99,6 +100,17 @@ export function App() {
     void refresh()
   }, [refresh])
 
+  // Bring-forward (task 6.3, design.md decision 10): the sign-in requests
+  // section shows per-row feedback itself; App only owns the send + refresh.
+  const handleBringForward = useCallback(
+    async (site?: string): Promise<OperationResult | null> => {
+      const reply = await api.bringWindowForward(site)
+      void refresh()
+      return reply
+    },
+    [refresh],
+  )
+
   // From a version's Approve button: load the stored document (the status
   // snapshot does not carry docs) and open the approval screen.
   const handleApproveFromList = useCallback(async (workflowId: string, version: number): Promise<void> => {
@@ -168,6 +180,14 @@ export function App() {
       {snapshot !== null && (
         <>
           {snapshot.held && <KillSwitchBanner onRelease={() => void handleRelease()} />}
+
+          {/* Open sign-in requests first — they are the one thing the user
+              must act on (spec: sign-in requests are unmistakable). */}
+          <SignInRequestsSection
+            snapshot={snapshot}
+            now={now}
+            onBringForward={(site) => handleBringForward(site)}
+          />
 
           <section className="section" aria-label="Workflows">
             <h2 className="section-title">Workflows</h2>

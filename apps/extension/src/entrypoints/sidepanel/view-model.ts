@@ -11,7 +11,7 @@
 
 import type { RunState } from '@bwa/interpreter'
 import { deriveBadge, type BadgeKind } from '../../lib/badge'
-import type { StatusSnapshot, WorkflowStatusEntry } from '../../lib/protocol'
+import type { SignInRequestStatus, StatusSnapshot, WorkflowStatusEntry } from '../../lib/protocol'
 import type { DevFlags, QueueEntry, RunRecord } from '../../lib/stores'
 
 /* ------------------------------------------------------------------ */
@@ -141,6 +141,17 @@ export interface PendingQuestionView {
   /** `ask-human` renders as a question; `sign-in-requested` as "needs sign-in". */
   kind: 'question' | 'sign-in'
   message: string
+  /**
+   * The run's primary site, when the snapshot can name it (task 6.2);
+   * null when the workflow has no recorded approval origins to read.
+   */
+  site: string | null
+  /**
+   * True when this run's site has an OPEN sign-in request in the snapshot —
+   * the run is joined to it (task 6.2). Only meaningful for `sign-in` kind;
+   * always false for plain questions.
+   */
+  joinedRequest: boolean
 }
 
 export interface QueuedRunView {
@@ -167,16 +178,26 @@ export function toActiveRunView(snapshot: StatusSnapshot): ActiveRunView | null 
   }
 }
 
-/** Ask-human waits and sign-in waits, in the snapshot's waiting order. */
-export function toPendingQuestions(snapshot: StatusSnapshot): PendingQuestionView[] {
+/**
+ * Ask-human waits and sign-in waits, in the snapshot's waiting order.
+ *
+ * `siteByWorkflow` (task 6.2) maps workflow id → primary site — build it
+ * with `toSiteByWorkflow` from the same snapshot. Runs whose site is open
+ * for sign-in are marked `joinedRequest: true` so the panel can say so.
+ */
+export function toPendingQuestions(snapshot: StatusSnapshot, siteByWorkflow: Record<string, string> = {}): PendingQuestionView[] {
+  const openSites = new Set(snapshot.signInRequests.map((request) => request.site))
   return snapshot.waitingRuns.map((run) => {
     const workflowName = resolveName(snapshot, run.workflowId)
+    const site = siteByWorkflow[run.workflowId] ?? null
     if (run.status === 'sign-in-requested') {
       return {
         runId: run.runId,
         workflowName,
         kind: 'sign-in',
         message: run.waiting?.message ?? `Sign in to ${workflowName} so the run can continue.`,
+        site,
+        joinedRequest: site !== null && openSites.has(site),
       }
     }
     return {
@@ -184,6 +205,8 @@ export function toPendingQuestions(snapshot: StatusSnapshot): PendingQuestionVie
       workflowName,
       kind: 'question',
       message: run.waiting?.message ?? 'The workflow has a question for you.',
+      site,
+      joinedRequest: false,
     }
   })
 }
@@ -196,6 +219,106 @@ export function toQueuedRuns(snapshot: StatusSnapshot, now: Date): QueuedRunView
     trigger: entry.trigger,
     enqueuedLabel: formatRelativeTime(entry.enqueuedAt, now),
   }))
+}
+
+/* ------------------------------------------------------------------ */
+/* Sign-in requests (tasks 6.2 / 6.3)                                  */
+/* ------------------------------------------------------------------ */
+
+/**
+ * What raised a request, in the panel's words. `early-check` is the daily
+ * session check (spec: "An early check warns before runs are due") — the
+ * user is likely at the computer when it fires, so the wording says when.
+ */
+const SOURCE_LABELS: Record<SignInRequestStatus['source'], string> = {
+  run: 'raised by a run',
+  'early-check': 'raised by the morning session check',
+}
+
+/** One open sign-in request, as one row renders it. */
+export interface SignInRequestRow {
+  site: string
+  openedAtLabel: string
+  /** Waiting runs joined to this request right now. */
+  waitingRunCount: number
+  sourceLabel: string
+}
+
+export interface SignInRequestsView {
+  /**
+   * True when TWO OR MORE requests are open: the panel renders ONE grouped
+   * card listing every site (spec "Several sites grouped"), not one card
+   * per site. Exactly one open request renders as a single card.
+   */
+  grouped: boolean
+  /** The card's heading ("2 sites need you to sign in"). */
+  heading: string
+  /** Oldest first — the order the rows render in. */
+  sites: SignInRequestRow[]
+}
+
+/**
+ * The open sign-in requests as the section renders them (task 6.2): oldest
+ * first regardless of the snapshot's array order (ties keep that order —
+ * Array.sort is stable), grouped as soon as two are open, relative times on
+ * the shared panel clock. No browser, no react — plain Node-testable.
+ */
+export function toSignInRequestRows(requests: SignInRequestStatus[], now: Date): SignInRequestsView {
+  const sites = [...requests]
+    .map((request, index) => ({ request, index, openedMs: Date.parse(request.openedAt) }))
+    .sort((a, b) => {
+      const aMs = Number.isNaN(a.openedMs) ? 0 : a.openedMs
+      const bMs = Number.isNaN(b.openedMs) ? 0 : b.openedMs
+      return aMs - bMs || a.index - b.index
+    })
+    .map(({ request }) => ({
+      site: request.site,
+      openedAtLabel: formatRelativeTime(request.openedAt, now),
+      waitingRunCount: request.waitingRunCount,
+      sourceLabel: SOURCE_LABELS[request.source],
+    }))
+  return {
+    grouped: sites.length >= 2,
+    heading:
+      sites.length === 0
+        ? 'No sign-in requests.'
+        : sites.length === 1
+          ? `Sign in to ${sites[0]?.site ?? ''}`
+          : `${sites.length} sites need you to sign in`,
+    sites,
+  }
+}
+
+/** `*://*.domain/*` → `domain`; anything else yields null. */
+function siteFromOrigin(origin: string): string | null {
+  const match = /^\*:\/\/\*\.(.+?)\/\*$/.exec(origin)
+  const site = match === null ? null : (match[1] ?? null)
+  return site !== null && site !== '' ? site : null
+}
+
+/**
+ * The approval record preserves the document's domain order
+ * (`computeApprovalRequest` maps `permissions.domains` 1:1), and a
+ * workflow's primary site is its FIRST declared domain — the same rule the
+ * host's `primarySiteOf` applies. So the snapshot's approval origins name
+ * the site a waiting run belongs to, even though the snapshot carries no
+ * documents.
+ */
+function primarySiteOfEntry(entry: WorkflowStatusEntry): string | null {
+  const active = entry.versions.find((version) => version.active)
+  const newest = [...entry.versions].sort((a, b) => b.version - a.version)[0]
+  const origin = (active ?? newest)?.requestedOrigins[0]
+  return typeof origin === 'string' ? siteFromOrigin(origin) : null
+}
+
+/** workflowId → primary site for every workflow the snapshot can name. */
+export function toSiteByWorkflow(snapshot: StatusSnapshot): Record<string, string> {
+  const sites: Record<string, string> = {}
+  for (const entry of snapshot.workflows) {
+    const site = primarySiteOfEntry(entry)
+    if (site !== null) sites[entry.id] = site
+  }
+  return sites
 }
 
 /* ------------------------------------------------------------------ */
