@@ -3,15 +3,17 @@ import { fromNodeHeaders } from 'better-auth/node'
 import { getEnv, loadEnv, type Env } from './env.js'
 import { createAuth, type Auth } from './auth/auth.js'
 import { ConsoleMailer } from './auth/console-mailer.js'
+import { PostmarkMailer } from './auth/postmark-mailer.js'
 import type { Mailer } from './auth/mailer.js'
 import { createDb, createPool } from './db/client.js'
-import { startJobs, type JobsHandle } from './boss.js'
+import { startJobs, startWorkers, type JobsHandle, type WorkersHandle } from './boss.js'
 import { createFailureRateLimiter } from './rate-limit.js'
 import { HttpError } from './routes/helpers.js'
 import { registerHealthRoutes } from './routes/health.js'
 import { registerDeviceRoutes } from './routes/devices.js'
 import { registerIngestRoutes } from './routes/ingest.js'
 import { registerSyncRoutes } from './routes/sync.js'
+import { registerWorkflowRoutes } from './routes/workflows.js'
 
 export interface BuildAppOptions {
   /** Full env source; omit to use the process env (cached) for the server. */
@@ -30,8 +32,27 @@ export interface AppHandle {
   auth: Auth
   mailer: Mailer
   jobs: JobsHandle | null
+  /** Registered pg-boss workers (only when jobs are on). */
+  workers: WorkersHandle | null
   /** Closes the HTTP server, pg-boss and the Postgres pool. */
   close(): Promise<void>
+}
+
+/**
+ * Picks the Mailer implementation (task 9.8): MAILER=postmark → Postmark
+ * REST (requires POSTMARK_TOKEN + POSTMARK_FROM, enforced by env parsing);
+ * anything else → the stdout/capturing console mailer for dev and tests.
+ */
+function resolveMailer(env: Env): Mailer {
+  if (env.MAILER === 'postmark') {
+    // env parsing (envSchema.superRefine) guarantees both fields here; the
+    // explicit guards keep this honest even against a hand-built Env.
+    if (!env.POSTMARK_TOKEN || !env.POSTMARK_FROM) {
+      throw new Error('MAILER=postmark requires POSTMARK_TOKEN and POSTMARK_FROM')
+    }
+    return new PostmarkMailer({ serverToken: env.POSTMARK_TOKEN, from: env.POSTMARK_FROM })
+  }
+  return new ConsoleMailer()
 }
 
 /**
@@ -46,7 +67,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<AppHandle
   const app = Fastify({ logger: { level: env.LOG_LEVEL } })
   const pool = createPool(env.DATABASE_URL)
   const db = createDb(pool)
-  const mailer = options.mailer ?? new ConsoleMailer()
+  const mailer = options.mailer ?? resolveMailer(env)
   const auth = createAuth({
     db,
     mailer,
@@ -55,9 +76,17 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<AppHandle
   })
 
   // pg-boss behind env (JOBS_ENABLED=1): queues exist so later waves can send
-  // immediately; no workers are registered in this scaffold.
+  // immediately; when jobs are on, this wave's workers register too.
   const jobsEnabled = options.jobs ?? env.JOBS_ENABLED
   const jobs = jobsEnabled ? await startJobs(env.DATABASE_URL, (err) => app.log.error(err)) : null
+  const workers = jobs
+    ? await startWorkers(jobs.boss, {
+        db,
+        mailer,
+        env,
+        log: (line) => app.log.info(line),
+      })
+    : null
 
   // --- Better Auth (sessions, sign-up/sign-in, TOTP, reset) under /api/auth/*
   app.route({
@@ -107,8 +136,9 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<AppHandle
     windowMs: env.PAIRING_FAILURE_WINDOW_MS,
   })
   registerDeviceRoutes(app, { db, auth, authSecret: env.AUTH_SECRET, pairingLimiter })
-  registerIngestRoutes(app, { db })
+  registerIngestRoutes(app, { db, boss: jobs?.boss ?? null })
   registerSyncRoutes(app, { db })
+  registerWorkflowRoutes(app, { db, auth })
 
   return {
     app,
@@ -116,8 +146,10 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<AppHandle
     auth,
     mailer,
     jobs,
+    workers,
     async close() {
       await app.close()
+      if (workers) await workers.stop()
       if (jobs) await jobs.close()
       await pool.end()
     },

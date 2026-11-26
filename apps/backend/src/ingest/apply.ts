@@ -1,0 +1,242 @@
+import { and, eq } from 'drizzle-orm'
+import type { PgBoss } from 'pg-boss'
+import { occurrenceIdentity } from '@bwa/workflow-schema'
+import { QUEUES } from '../boss.js'
+import type { AuthenticatedDevice } from '../pairing.js'
+import type { Db } from '../db/client.js'
+import { expectedRuns, runs, stepLogs, workflows, type RunStatus } from '../db/schema.js'
+import { enqueueEmailJob, runNoticeDedupeKey, type EmailJobPayload } from '../jobs/payloads.js'
+import type { IngestBody, RunResultEntry, SignInEmailEntry } from '../routes/schemas.js'
+
+/**
+ * Run-result ingest (task 9.6) — the POST /api/v1/ingest handler's engine.
+ *
+ * Idempotency model (NO processed-entry table — the schema is frozen; every
+ * effect is naturally idempotent, so re-delivery of the same entry — or the
+ * whole batch — is safe):
+ *
+ * - `runs` upserts by (deviceId, clientRunId), last write wins: a waiting
+ *   entry ('sign-in-requested', 'ask-human') followed by the terminal entry
+ *   for the same clientRunId updates the row in place.
+ * - `step_logs` are replaced wholesale per run (delete + insert by seq), so a
+ *   re-delivered entry cannot duplicate or append logs.
+ * - Expected-run matching (pinned seam 1): an entry with a scheduledDueTime
+ *   matches `expected_runs` by (deviceId, occurrenceIdentity(workflowClientId,
+ *   dueIso)) — the SAME identity function the device schedules with. 'expected'
+ *   → 'received'; 'missed-notice-sent' → 'received-after-notice' (a late real
+ *   outcome still lands after a missed-run notice went out). The transitions
+ *   are conditional updates: once out of a matchable state, re-delivery is a
+ *   no-op. On-demand entries (null due time) store directly without matching.
+ * - Email jobs (pinned seam 2) enqueue through the jobs wave's
+ *   `enqueueEmailJob` into the `email` queue; `dedupeKey` identity is theirs
+ *   to enforce downstream, the `runs.noticeSentAt` marker is the durable
+ *   "notice already sent" guard THIS side checks before enqueueing.
+ *
+ * Everything per entry runs in ONE transaction; email enqueues happen AFTER
+ * the transaction commits (pg-boss is a separate connection — a rolled-back
+ * entry must never leave a phantom job). A failed enqueue is logged, not
+ * fatal: the entry is stored, and a later re-delivery re-tries the enqueue
+ * while `noticeSentAt` is still null.
+ */
+
+/** Run states that wait for a human — the run is not over, no notice yet. */
+const WAITING_RUN_STATUSES: ReadonlySet<RunStatus> = new Set(['sign-in-requested', 'ask-human'])
+
+export function isTerminalRunStatus(status: RunStatus): boolean {
+  return !WAITING_RUN_STATUSES.has(status)
+}
+
+export interface IngestDeps {
+  db: Db
+  /** Started pg-boss (JOBS_ENABLED) or null — without it entries still store, only emails skip. */
+  boss: PgBoss | null
+}
+
+export interface ApplyIngestOptions {
+  now?: Date
+  /** Structured sink for non-fatal ingest notes (enqueue failures, dedupe hits). */
+  log?: (line: string) => void
+}
+
+export interface ApplyIngestResult {
+  /** Number of entries applied (one transaction each). */
+  accepted: number
+}
+
+/** The queue-level dedupe guard: skip when an identical job is still queued. */
+async function enqueueIngestEmailJob(boss: PgBoss, payload: EmailJobPayload, log: (line: string) => void): Promise<void> {
+  const pending = await boss.findJobs(QUEUES.email, { key: payload.dedupeKey, queued: true })
+  if (pending.length > 0) return // identical job already waiting — worker-side dedupeKey check covers the rest
+  const jobId = await enqueueEmailJob(boss, payload)
+  if (jobId === null) {
+    log(`[ingest] email job deduped by pg-boss (already queued/active): ${payload.dedupeKey}`)
+  }
+}
+
+/** Applies a batch, one transaction per entry, then enqueues resulting email jobs. */
+export async function applyIngestEntries(
+  deps: IngestDeps,
+  device: AuthenticatedDevice,
+  body: IngestBody,
+  options: ApplyIngestOptions = {},
+): Promise<ApplyIngestResult> {
+  const log = options.log ?? (() => {}) // routes pass request.log; silent default keeps tests quiet
+  const now = options.now ?? new Date()
+  const postCommitJobs: EmailJobPayload[] = []
+
+  for (const entry of body.entries) {
+    if (entry.kind === 'sign-in-email') {
+      postCommitJobs.push(...signInEmailJobs(device, entry))
+      continue
+    }
+    await applyRunResultEntry(deps, device, entry, { now, postCommitJobs })
+  }
+
+  for (const payload of postCommitJobs) {
+    if (!deps.boss) continue // jobs disabled (dev/test): entry effects are stored, emails are not enqueued
+    try {
+      await enqueueIngestEmailJob(deps.boss, payload, log)
+    } catch (cause) {
+      log(`[ingest] email enqueue failed for ${payload.dedupeKey}: ${cause instanceof Error ? cause.message : String(cause)}`)
+    }
+  }
+
+  return { accepted: body.entries.length }
+}
+
+/** Seam 2: sign-in-email entries → 'sign-in' (reason 'run') / 'grouped-sign-in' ('early-check'). */
+function signInEmailJobs(device: AuthenticatedDevice, entry: SignInEmailEntry): EmailJobPayload[] {
+  // A sign-in request with no sites cannot produce a meaningful email (the
+  // email worker would reject the payload); store-side there is nothing to
+  // write for sign-in entries, so this is a pure no-op.
+  if (entry.payload.sites.length === 0) return []
+  return [
+    {
+      kind: entry.payload.reason === 'run' ? 'sign-in' : 'grouped-sign-in',
+      accountId: device.accountId,
+      sites: entry.payload.sites,
+      ...(entry.payload.extId !== undefined ? { extId: entry.payload.extId } : {}),
+      dedupeKey: `signin-email:${entry.id}`,
+    },
+  ]
+}
+
+/** Applies one run-result entry inside its own transaction. */
+async function applyRunResultEntry(
+  deps: IngestDeps,
+  device: AuthenticatedDevice,
+  entry: RunResultEntry,
+  ctx: { now: Date; postCommitJobs: EmailJobPayload[] },
+): Promise<void> {
+  await deps.db.transaction(async (tx) => {
+    // The workflow row backs the FK; (accountId, clientId) is the identity.
+    const [workflow] = await tx
+      .insert(workflows)
+      .values({ accountId: device.accountId, clientId: entry.workflowClientId, name: entry.workflowName })
+      .onConflictDoUpdate({
+        target: [workflows.accountId, workflows.clientId],
+        set: { name: entry.workflowName },
+      })
+      .returning({ id: workflows.id })
+
+    // Normalize the due instant through Date→toISOString so the identity half
+    // matches the horizon extension byte-for-byte (both sides produce
+    // millisecond-trailing UTC).
+    const scheduledDueTime = entry.scheduledDueTime === null ? null : new Date(entry.scheduledDueTime)
+    const occurrenceIdentityValue =
+      scheduledDueTime === null
+        ? null
+        : occurrenceIdentity(entry.workflowClientId, scheduledDueTime.toISOString())
+
+    // Last-write-wins upsert: waiting → terminal re-delivery updates the row.
+    const [run] = await tx
+      .insert(runs)
+      .values({
+        deviceId: device.id,
+        workflowId: workflow!.id,
+        clientRunId: entry.runId,
+        status: entry.status,
+        startedAt: new Date(entry.startedAt),
+        finishedAt: entry.finishedAt === null ? null : new Date(entry.finishedAt),
+        scheduledDueTime,
+        triggerKind: entry.triggerKind,
+        noticeWanted: entry.noticeWanted,
+        occurrenceIdentity: occurrenceIdentityValue,
+      })
+      .onConflictDoUpdate({
+        target: [runs.deviceId, runs.clientRunId],
+        set: {
+          workflowId: workflow!.id,
+          status: entry.status,
+          startedAt: new Date(entry.startedAt),
+          finishedAt: entry.finishedAt === null ? null : new Date(entry.finishedAt),
+          scheduledDueTime,
+          triggerKind: entry.triggerKind,
+          noticeWanted: entry.noticeWanted,
+          occurrenceIdentity: occurrenceIdentityValue,
+        },
+      })
+      .returning({ id: runs.id, noticeSentAt: runs.noticeSentAt })
+
+    // Replace the run's logs wholesale (re-delivery cannot duplicate or append).
+    await tx.delete(stepLogs).where(eq(stepLogs.runId, run!.id))
+    if (entry.log.length > 0) {
+      await tx.insert(stepLogs).values(
+        entry.log.map((step, index) => ({
+          runId: run!.id,
+          seq: index,
+          stepId: step.stepId,
+          type: step.type,
+          status: step.status,
+          startedAt: new Date(step.startedAt),
+          finishedAt: step.finishedAt === null ? null : new Date(step.finishedAt),
+          locatorMatched: step.locatorMatched,
+          checks: step.checks,
+          error: step.error,
+        })),
+      )
+    }
+
+    // Pinned seam 1: match the expected run by (deviceId, identity). Two
+    // conditional updates — each fires at most once per expected run, so
+    // re-delivery cannot flip the state back.
+    if (occurrenceIdentityValue !== null) {
+      await tx
+        .update(expectedRuns)
+        .set({ state: 'received', runId: run!.id })
+        .where(
+          and(
+            eq(expectedRuns.deviceId, device.id),
+            eq(expectedRuns.identity, occurrenceIdentityValue),
+            eq(expectedRuns.state, 'expected'),
+          ),
+        )
+      await tx
+        .update(expectedRuns)
+        .set({ state: 'received-after-notice', runId: run!.id })
+        .where(
+          and(
+            eq(expectedRuns.deviceId, device.id),
+            eq(expectedRuns.identity, occurrenceIdentityValue),
+            eq(expectedRuns.state, 'missed-notice-sent'),
+          ),
+        )
+    }
+
+    // Pinned seam 2: one notice per run, terminal outcomes only, gated on the
+    // worker's durable marker (runs.noticeSentAt — the email worker sets it
+    // after sending). kind 'failure' for failed-and-notified, else 'run-notice'.
+    if (
+      entry.noticeWanted &&
+      isTerminalRunStatus(entry.status) &&
+      run!.noticeSentAt === null
+    ) {
+      ctx.postCommitJobs.push({
+        kind: entry.status === 'failed-and-notified' ? 'failure' : 'run-notice',
+        accountId: device.accountId,
+        runId: run!.id,
+        dedupeKey: runNoticeDedupeKey(run!.id),
+      })
+    }
+  })
+}

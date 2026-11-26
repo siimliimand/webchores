@@ -1,0 +1,241 @@
+import { and, asc, desc, eq, inArray, isNull, lt } from 'drizzle-orm'
+import { z } from 'zod'
+import type { FastifyInstance } from 'fastify'
+import type { Auth } from '../auth/auth.js'
+import type { Db } from '../db/client.js'
+import { runs, stepLogs, workflowVersions, workflows } from '../db/schema.js'
+import { httpError, requireUser } from './helpers.js'
+
+export interface WorkflowRoutesDeps {
+  db: Db
+  auth: Auth
+}
+
+/**
+ * Session-authed READ routes for the web app (task 9.10 builds the UI on
+ * these). Account-scoped everywhere: every query joins/filters by the
+ * session user's id, and foreign or malformed ids are a plain 404 (no
+ * existence oracle).
+ *
+ * Shapes (9.10 contract):
+ * - GET /api/v1/workflows → `{ workflows: [{ id, clientId, name,
+ *   activeVersion, lastRun }] }` — live (non-deleted) workflows only.
+ *   `activeVersion` is the highest stored version: the FROZEN schema has no
+ *   place for the device-reported active version (the backup envelope keeps
+ *   it for restores; see src/sync/backup.ts). `lastRun` is the newest run
+ *   summary `{ id, status, startedAt, finishedAt }` or null.
+ * - GET /api/v1/workflows/:id/runs?limit=&before= → `{ runs: [RunWithLogs] }`
+ *   newest first (startedAt DESC, id DESC). Keyset pagination: `before` is the
+ *   LAST item's `startedAt` ISO instant from the previous page; runs at
+ *   exactly that instant are excluded (two runs started at the same
+ *   millisecond can straddle pages — acceptable for a history UI).
+ * - GET /api/v1/runs/:id → one RunWithLogs.
+ *
+ * RunWithLogs = `{ id, clientRunId, deviceId, status, triggerKind,
+ * scheduledDueTime, startedAt, finishedAt, logs: [step log rows in seq
+ * order] }` — logs are metadata only (no page content, privacy spec).
+ */
+
+const DEFAULT_PAGE_LIMIT = 50
+const MAX_PAGE_LIMIT = 200
+
+const runsQuerySchema = z.strictObject({
+  limit: z.coerce.number().int().min(1).max(MAX_PAGE_LIMIT).optional(),
+  before: z.iso.datetime({ offset: true }).optional(),
+})
+
+/** One run with its ordered step logs — shared by both run endpoints. */
+interface RunWithLogs {
+  id: string
+  clientRunId: string
+  deviceId: string
+  status: string
+  triggerKind: string
+  scheduledDueTime: string | null
+  startedAt: string
+  finishedAt: string | null
+  logs: Array<{
+    seq: number
+    stepId: string
+    type: string
+    status: string
+    startedAt: string
+    finishedAt: string | null
+    locatorMatched: string | null
+    checks: unknown
+    error: string | null
+  }>
+}
+
+function serializeRun(run: typeof runs.$inferSelect, logs: Array<typeof stepLogs.$inferSelect>): RunWithLogs {
+  return {
+    id: run.id,
+    clientRunId: run.clientRunId,
+    deviceId: run.deviceId,
+    status: run.status,
+    triggerKind: run.triggerKind,
+    scheduledDueTime: run.scheduledDueTime?.toISOString() ?? null,
+    startedAt: run.startedAt.toISOString(),
+    finishedAt: run.finishedAt?.toISOString() ?? null,
+    logs: logs.map((log) => ({
+      seq: log.seq,
+      stepId: log.stepId,
+      type: log.type,
+      status: log.status,
+      startedAt: log.startedAt.toISOString(),
+      finishedAt: log.finishedAt?.toISOString() ?? null,
+      locatorMatched: log.locatorMatched,
+      checks: log.checks,
+      error: log.error,
+    })),
+  }
+}
+
+/** Fetches the logs for a page of runs and stitches them in seq order. */
+async function runsWithLogs(db: Db, runRows: Array<typeof runs.$inferSelect>): Promise<RunWithLogs[]> {
+  if (runRows.length === 0) return []
+  const logs = await db
+    .select()
+    .from(stepLogs)
+    .where(inArray(stepLogs.runId, runRows.map((run) => run.id)))
+    .orderBy(asc(stepLogs.seq))
+  const logsByRun = new Map<string, Array<typeof stepLogs.$inferSelect>>()
+  for (const log of logs) {
+    const list = logsByRun.get(log.runId) ?? []
+    list.push(log)
+    logsByRun.set(log.runId, list)
+  }
+  return runRows.map((run) => serializeRun(run, logsByRun.get(run.id) ?? []))
+}
+
+export function registerWorkflowRoutes(app: FastifyInstance, deps: WorkflowRoutesDeps): void {
+  // Workflow list + last-run summaries for the dashboard.
+  app.get('/api/v1/workflows', { preValidation: [requireUser(deps)] }, async (request, reply) => {
+    const accountId = request.account!.id
+    const workflowRows = await deps.db
+      .select({ id: workflows.id, clientId: workflows.clientId, name: workflows.name })
+      .from(workflows)
+      .where(and(eq(workflows.accountId, accountId), isNull(workflows.deletedAt)))
+      .orderBy(asc(workflows.name), asc(workflows.clientId))
+
+    const activeVersions = new Map<string, number>()
+    if (workflowRows.length > 0) {
+      const versionRows = await deps.db
+        .select({ workflowId: workflowVersions.workflowId, version: workflowVersions.version })
+        .from(workflowVersions)
+        // Highest stored version per workflow (see module doc for why this is
+        // the honest reading of "active version" on the frozen schema).
+        .orderBy(desc(workflowVersions.version))
+      for (const row of versionRows) {
+        if (!activeVersions.has(row.workflowId)) activeVersions.set(row.workflowId, row.version)
+      }
+    }
+
+    // Last run per workflow: one indexed probe each (runs_workflow_id_idx).
+    const lastRuns = await Promise.all(
+      workflowRows.map(async (workflow) => {
+        const [last] = await deps.db
+          .select({ id: runs.id, status: runs.status, startedAt: runs.startedAt, finishedAt: runs.finishedAt })
+          .from(runs)
+          .where(eq(runs.workflowId, workflow.id))
+          .orderBy(desc(runs.startedAt), desc(runs.id))
+          .limit(1)
+        return last
+      }),
+    )
+
+    return reply.code(200).send({
+      workflows: workflowRows.map((workflow, index) => {
+        const last = lastRuns[index]
+        return {
+          id: workflow.id,
+          clientId: workflow.clientId,
+          name: workflow.name,
+          activeVersion: activeVersions.get(workflow.id) ?? null,
+          lastRun:
+            last === undefined
+              ? null
+              : {
+                  id: last.id,
+                  status: last.status,
+                  startedAt: last.startedAt.toISOString(),
+                  finishedAt: last.finishedAt?.toISOString() ?? null,
+                },
+        }
+      }),
+    })
+  })
+
+  // Paginated run history for one workflow.
+  app.get(
+    '/api/v1/workflows/:id/runs',
+    { preValidation: [requireUser(deps)] },
+    async (request, reply) => {
+      const accountId = request.account!.id
+      const rawId = (request.params as { id: string }).id
+      const id = z.uuid().safeParse(rawId)
+      if (!id.success) throw httpError(404, 'not-found')
+
+      const [workflow] = await deps.db
+        .select({ id: workflows.id })
+        .from(workflows)
+        .where(
+          and(
+            eq(workflows.id, id.data),
+            eq(workflows.accountId, accountId),
+            // Deleted workflows are not listed, so their history is not
+            // reachable either — one consistent world for the UI.
+            isNull(workflows.deletedAt),
+          ),
+        )
+        .limit(1)
+      if (!workflow) throw httpError(404, 'not-found')
+
+      const query = runsQuerySchema.safeParse(request.query)
+      if (!query.success) {
+        throw httpError(400, 'validation-error', {
+          issues: query.error.issues.map((issue) => ({
+            path: issue.path.map(String).join('.'),
+            message: issue.message,
+          })),
+        })
+      }
+      const limit = query.data.limit ?? DEFAULT_PAGE_LIMIT
+      const before = query.data.before !== undefined ? new Date(query.data.before) : null
+
+      const runRows = await deps.db
+        .select()
+        .from(runs)
+        .where(
+          and(
+            eq(runs.workflowId, workflow.id),
+            before !== null ? lt(runs.startedAt, before) : undefined,
+          ),
+        )
+        .orderBy(desc(runs.startedAt), desc(runs.id))
+        .limit(limit)
+
+      return reply.code(200).send({ runs: await runsWithLogs(deps.db, runRows) })
+    },
+  )
+
+  // One run + its logs.
+  app.get('/api/v1/runs/:id', { preValidation: [requireUser(deps)] }, async (request, reply) => {
+    const accountId = request.account!.id
+    const rawId = (request.params as { id: string }).id
+    const id = z.uuid().safeParse(rawId)
+    if (!id.success) throw httpError(404, 'not-found')
+
+    // Account scope via the run's owning workflow (account edge).
+    const [run] = await deps.db
+      .select({ run: runs })
+      .from(runs)
+      .innerJoin(workflows, eq(workflows.id, runs.workflowId))
+      .where(and(eq(runs.id, id.data), eq(workflows.accountId, accountId)))
+      .limit(1)
+    if (!run) throw httpError(404, 'not-found')
+
+    const [serialized] = await runsWithLogs(deps.db, [run.run])
+    return reply.code(200).send(serialized!)
+  })
+}

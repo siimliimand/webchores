@@ -58,6 +58,14 @@ export const signInEmailEntrySchema = z.strictObject({
     sites: z.array(z.string().min(1)),
     reason: z.enum(['run', 'early-check']),
     raisedAt: isoInstant,
+    /**
+     * The device's extension id, carried through to the sign-in email's
+     * bring-forward deep link. OPTIONAL for backwards compatibility: the
+     * extension does NOT send it yet (a follow-up extension wave adds it) —
+     * the backend accepts, stores (inside the enqueued job payload) and
+     * forwards it verbatim when present.
+     */
+    extId: z.string().min(1).optional(),
   }),
 })
 

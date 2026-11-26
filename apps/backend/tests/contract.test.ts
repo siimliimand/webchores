@@ -5,8 +5,9 @@ import { cookieHeaderFrom, createTestApp, withBearer, type TestApp } from './hel
 
 /**
  * Pinned API contract (extension wave builds against this EXACTLY): route
- * paths, auth modes, payload validation, error shapes. Handlers for
- * ingest/sync are honest 501s until waves 9.4–9.6 land.
+ * paths, auth modes, payload validation, error shapes. Ingest/sync handlers
+ * are live since waves 9.4–9.6; deep behavior lives in the dedicated
+ * ingest.test.ts / sync-*.test.ts / workflows-read.test.ts files.
  */
 
 const email = 'contract@example.com'
@@ -62,7 +63,9 @@ const schedulesBody = {
     {
       workflowClientId: 'wf-1',
       workflowName: 'Monthly statements',
-      trigger: { kind: 'cron', cron: '0 9 1 * *', timezone: 'Europe/Berlin', lateRun: { value: 6, unit: 'hours' } },
+      // A real workflow-schema trigger (ScheduleTrigger) — the shape the
+      // extension sends verbatim from the document.
+      trigger: { type: 'schedule', cron: '0 9 1 * *', timezone: 'Europe/Berlin', lateRunHours: 6 },
       workflowVersion: 3,
     },
   ],
@@ -84,7 +87,6 @@ const backupBody = {
     },
   ],
 }
-
 describe.skipIf(!hasTestDatabase)('pinned API contract', () => {
   let db: TestDatabase
   let app: TestApp
@@ -143,7 +145,7 @@ describe.skipIf(!hasTestDatabase)('pinned API contract', () => {
     expect(res.json()).toEqual({ error: 'not-found' })
   })
 
-  it('ingest: device auth required, valid union payloads pass validation → 501 not-implemented', async () => {
+  it('ingest: device auth required, valid union payloads accepted ({ accepted: n })', async () => {
     const unauthed = await app.app.inject({
       method: 'POST',
       url: '/api/v1/ingest',
@@ -166,8 +168,8 @@ describe.skipIf(!hasTestDatabase)('pinned API contract', () => {
         headers: withBearer(deviceToken),
         payload: { entries: [entry] },
       })
-      expect(res.statusCode).toBe(501)
-      expect(res.json()).toEqual({ error: 'not-implemented' })
+      expect(res.statusCode).toBe(200)
+      expect(res.json()).toEqual({ accepted: 1 })
     }
   })
 
@@ -199,15 +201,15 @@ describe.skipIf(!hasTestDatabase)('pinned API contract', () => {
     expect(badSignIn.statusCode).toBe(400)
   })
 
-  it('sync/schedules: validation on, handler pending → 501', async () => {
+  it('sync/schedules: validation on, full-state replace accepted', async () => {
     const res = await app.app.inject({
       method: 'POST',
       url: '/api/v1/sync/schedules',
       headers: withBearer(deviceToken),
       payload: schedulesBody,
     })
-    expect(res.statusCode).toBe(501)
-    expect(res.json()).toEqual({ error: 'not-implemented' })
+    expect(res.statusCode).toBe(200)
+    expect(res.json()).toEqual({ ok: true })
 
     const bad = await app.app.inject({
       method: 'POST',
@@ -217,25 +219,43 @@ describe.skipIf(!hasTestDatabase)('pinned API contract', () => {
     })
     expect(bad.statusCode).toBe(400)
     expect(bad.json().details.issues.length).toBeGreaterThan(0)
+
+    // An invalid trigger shape (the backend must interpret it) is a 400.
+    const badTrigger = await app.app.inject({
+      method: 'POST',
+      url: '/api/v1/sync/schedules',
+      headers: withBearer(deviceToken),
+      payload: {
+        schedules: [{ workflowClientId: 'wf-1', workflowName: 'x', trigger: { kind: 'cron', cron: '0 9 1 * *' }, workflowVersion: 1 }],
+        withdrawn: [],
+      },
+    })
+    expect(badTrigger.statusCode).toBe(400)
   })
 
-  it('sync/backup: validation on, handler pending → 501 (POST + GET)', async () => {
+  it('sync/backup: validation on, full-state replace + restore payload (POST + GET)', async () => {
     const post = await app.app.inject({
       method: 'POST',
       url: '/api/v1/sync/backup',
       headers: withBearer(deviceToken),
       payload: backupBody,
     })
-    expect(post.statusCode).toBe(501)
-    expect(post.json()).toEqual({ error: 'not-implemented' })
+    expect(post.statusCode).toBe(200)
+    expect(post.json()).toEqual({ ok: true })
 
     const get = await app.app.inject({
       method: 'GET',
       url: '/api/v1/sync/backup',
       headers: withBearer(deviceToken),
     })
-    expect(get.statusCode).toBe(501)
-    expect(get.json()).toEqual({ error: 'not-implemented' })
+    expect(get.statusCode).toBe(200)
+    const payload = get.json() as { workflows: Array<Record<string, unknown>> }
+    expect(payload.workflows).toHaveLength(1)
+    expect(payload.workflows[0]!.clientId).toBe('wf-1')
+    expect(payload.workflows[0]!.activeVersion).toBe(3)
+    // Approvals come back as METADATA ({ approvedAt }); the restoring device
+    // decides approval (restored versions arrive unapproved on a new device).
+    expect(payload.workflows[0]!.approvals).toEqual({ '3': { approvedAt: '2026-11-26T08:00:00.000Z' } })
 
     const bad = await app.app.inject({
       method: 'POST',

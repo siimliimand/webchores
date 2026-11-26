@@ -27,6 +27,13 @@ export interface JobsHandle {
   close(): Promise<void>
 }
 
+/**
+ * Workers (tasks 9.7–9.9, 9.11) live in ./jobs/* and register through
+ * startWorkers (re-exported here so src/boss.js stays the one jobs entry
+ * point). src/server.ts calls it right after startJobs() when jobs are on.
+ */
+export { startWorkers, type WorkersDeps, type WorkersHandle } from './jobs/register.js'
+
 export async function startJobs(databaseUrl: string, onError: (err: Error) => void): Promise<JobsHandle> {
   const boss = new PgBoss({ connectionString: databaseUrl })
   boss.on('error', onError)

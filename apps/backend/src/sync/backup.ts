@@ -1,0 +1,298 @@
+import { and, eq, inArray, isNull, max, notInArray } from 'drizzle-orm'
+import type { Db } from '../db/client.js'
+import { deviceWorkflowApprovals, workflowVersions, workflows } from '../db/schema.js'
+import { httpError } from '../routes/helpers.js'
+import type { SyncBackupBody } from '../routes/schemas.js'
+
+/**
+ * Account workflow backup (task 9.4) — POST/GET for /api/v1/sync/backup.
+ *
+ * Semantics (documented for the extension + web-app waves):
+ *
+ * - POST is a FULL-STATE replace at the ACCOUNT level: every submitted
+ *   workflow is upserted by (accountId, clientId) with ALL of its versions
+ *   (rows whose version is absent from the payload are deleted), the calling
+ *   DEVICE's approvals are stored device-scoped, and workflows of the account
+ *   that the payload does NOT mention are soft-deleted (`deletedAt = now`,
+ *   their version history stays auditable). A workflow reappearing in a later
+ *   payload is revived (`deletedAt` cleared).
+ * - Versions store an ENVELOPE as the jsonb `doc`: `{ doc, testCases }` plus
+ *   an `active: true` marker on the payload's activeVersion row. The schema is
+ *   FROZEN (no testCases / activeVersion columns), so the envelope is where
+ *   the workflow-level test cases and the device-reported active version
+ *   survive the round trip. The inner `doc` is stored VERBATIM — the device is
+ *   the source of truth for workflow documents, so the backend does not
+ *   re-validate their shape (contract drift belongs to the device, same
+ *   reasoning as the verbatim `trigger` on schedule registrations).
+ * - Approvals stay DEVICE-scoped: a second device's approvals are never
+ *   touched. GET aggregates them across the account's devices per version
+ *   (latest `approvedAt` wins) and returns them as METADATA ONLY — the
+ *   restoring device decides approval; restored versions arrive unapproved on
+ *   the new device.
+ * - GET mirrors the POST wire shape (minus envelope internals), so a restore
+ *   response can be POSTed back unchanged: `{ clientId, name, activeVersion,
+ *   versions: { v: doc }, approvals: { v: { approvedAt } }, testCases }`.
+ */
+
+/** Storage envelope written into workflow_versions.doc (see module doc). */
+interface VersionEnvelope {
+  doc: unknown
+  testCases: unknown[]
+  active?: true
+}
+
+function isVersionKey(key: string): boolean {
+  return /^\d+$/.test(key) && Number.parseInt(key, 10) >= 1
+}
+
+/** One backup workflow item as the wire carries it (POST body / GET response). */
+export interface BackupWorkflowItem {
+  clientId: string
+  name: string
+  activeVersion: number | null
+  versions: Record<string, unknown>
+  approvals: Record<string, { approvedAt: string }>
+  testCases: unknown[]
+}
+
+export interface ReplaceBackupOptions {
+  accountId: string
+  /** The calling device — approvals are stored (and replaced) for it only. */
+  deviceId: string
+  workflows: SyncBackupBody['workflows']
+  now?: Date
+}
+
+export interface ReplaceBackupResult {
+  /** Workflows in the payload (upserted). */
+  stored: number
+  /** Account workflows absent from the payload, now soft-deleted. */
+  deleted: number
+}
+
+/**
+ * Full-state backup replace. One transaction: a half-written backup would
+ * break the "restore = last POST" promise. Duplicate clientIds in one payload
+ * are processed in order (last write wins) — upserts make that harmless.
+ */
+export async function replaceAccountBackup(db: Db, opts: ReplaceBackupOptions): Promise<ReplaceBackupResult> {
+  const now = opts.now ?? new Date()
+
+  // Version + approval keys are decimal strings; anything else is contract drift.
+  for (const item of opts.workflows) {
+    for (const key of Object.keys(item.versions)) {
+      if (!isVersionKey(key)) {
+        throw httpError(400, 'validation-error', {
+          issues: [{ path: `workflows.${item.clientId}.versions`, message: `version key "${key}" must be a decimal string` }],
+        })
+      }
+    }
+    for (const key of Object.keys(item.approvals)) {
+      if (!isVersionKey(key)) {
+        throw httpError(400, 'validation-error', {
+          issues: [{ path: `workflows.${item.clientId}.approvals`, message: `approval key "${key}" must be a decimal string` }],
+        })
+      }
+    }
+  }
+
+  const result: ReplaceBackupResult = { stored: 0, deleted: 0 }
+
+  await db.transaction(async (tx) => {
+    const handledIds: string[] = []
+
+    for (const item of opts.workflows) {
+      // Upsert the workflow row (revive a soft-deleted clientId — the device
+      // still has this workflow, so it is clearly alive).
+      const [workflow] = await tx
+        .insert(workflows)
+        .values({ accountId: opts.accountId, clientId: item.clientId, name: item.name, deletedAt: null })
+        .onConflictDoUpdate({
+          target: [workflows.accountId, workflows.clientId],
+          set: { name: item.name, deletedAt: null },
+        })
+        .returning({ id: workflows.id })
+      const workflowId = workflow!.id
+      handledIds.push(workflowId)
+      result.stored += 1
+
+      // Replace versions: drop rows the payload no longer carries, upsert the
+      // rest with the envelope (doc verbatim + testCases + active marker).
+      const versionNumbers = Object.keys(item.versions).map((key) => Number.parseInt(key, 10))
+      await tx
+        .delete(workflowVersions)
+        .where(
+          and(
+            eq(workflowVersions.workflowId, workflowId),
+            versionNumbers.length > 0
+              ? notInArray(workflowVersions.version, versionNumbers)
+              : undefined,
+          ),
+        )
+      for (const [key, doc] of Object.entries(item.versions)) {
+        const version = Number.parseInt(key, 10)
+        const envelope: VersionEnvelope = { doc, testCases: item.testCases }
+        if (item.activeVersion !== null && item.activeVersion === version) {
+          envelope.active = true
+        }
+        await tx
+          .insert(workflowVersions)
+          .values({ workflowId, version, doc: envelope, importedAt: now })
+          .onConflictDoUpdate({
+            target: [workflowVersions.workflowId, workflowVersions.version],
+            set: { doc: envelope, importedAt: now },
+          })
+      }
+
+      // Replace THIS DEVICE's approvals for the workflow: rows for versions
+      // the payload no longer approves are dropped, the rest upserted. Only
+      // approvals whose version exists in the payload are stored — an
+      // approval without its version is nonsense.
+      const approvalVersions = Object.keys(item.approvals)
+        .map((key) => Number.parseInt(key, 10))
+        .filter((version) => item.versions[`${version}`] !== undefined)
+      await tx
+        .delete(deviceWorkflowApprovals)
+        .where(
+          and(
+            eq(deviceWorkflowApprovals.deviceId, opts.deviceId),
+            eq(deviceWorkflowApprovals.workflowId, workflowId),
+            approvalVersions.length > 0
+              ? notInArray(deviceWorkflowApprovals.version, approvalVersions)
+              : undefined,
+          ),
+        )
+      for (const [key, approval] of Object.entries(item.approvals)) {
+        const version = Number.parseInt(key, 10)
+        if (item.versions[`${version}`] === undefined) continue
+        await tx
+          .insert(deviceWorkflowApprovals)
+          .values({
+            deviceId: opts.deviceId,
+            workflowId,
+            version,
+            approvedAt: new Date(approval.approvedAt),
+          })
+          .onConflictDoUpdate({
+            target: [
+              deviceWorkflowApprovals.deviceId,
+              deviceWorkflowApprovals.workflowId,
+              deviceWorkflowApprovals.version,
+            ],
+            set: { approvedAt: new Date(approval.approvedAt) },
+          })
+      }
+    }
+
+    // Full-state: account workflows the payload does not mention are
+    // soft-deleted (first deletion timestamp wins; already-deleted rows stay).
+    if (handledIds.length > 0) {
+      const deleted = await tx
+        .update(workflows)
+        .set({ deletedAt: now })
+        .where(
+          and(
+            eq(workflows.accountId, opts.accountId),
+            isNull(workflows.deletedAt),
+            notInArray(workflows.id, handledIds),
+          ),
+        )
+        .returning({ id: workflows.id })
+      result.deleted = deleted.length
+    } else {
+      const deleted = await tx
+        .update(workflows)
+        .set({ deletedAt: now })
+        .where(and(eq(workflows.accountId, opts.accountId), isNull(workflows.deletedAt)))
+        .returning({ id: workflows.id })
+      result.deleted = deleted.length
+    }
+  })
+
+  return result
+}
+
+export interface GetBackupOptions {
+  accountId: string
+}
+
+/**
+ * The account's restore payload: every live (non-deleted) workflow with all
+ * versions, test cases and aggregated approval metadata. Shape mirrors the
+ * POST body so a restore response can be backed up again unchanged.
+ */
+export async function getAccountBackup(db: Db, opts: GetBackupOptions): Promise<{ workflows: BackupWorkflowItem[] }> {
+  const workflowRows = await db
+    .select({ id: workflows.id, clientId: workflows.clientId, name: workflows.name })
+    .from(workflows)
+    .where(and(eq(workflows.accountId, opts.accountId), isNull(workflows.deletedAt)))
+    .orderBy(workflows.clientId)
+
+  if (workflowRows.length === 0) return { workflows: [] }
+  const workflowIds = workflowRows.map((row) => row.id)
+
+  const versionRows = await db
+    .select({ workflowId: workflowVersions.workflowId, version: workflowVersions.version, doc: workflowVersions.doc })
+    .from(workflowVersions)
+    .where(inArray(workflowVersions.workflowId, workflowIds))
+    .orderBy(workflowVersions.version)
+
+  // Approval metadata: latest approvedAt per (workflow, version) across ALL of
+  // the account's devices. Metadata only — the restoring device decides.
+  const approvalRows = await db
+    .select({
+      workflowId: deviceWorkflowApprovals.workflowId,
+      version: deviceWorkflowApprovals.version,
+      approvedAt: max(deviceWorkflowApprovals.approvedAt),
+    })
+    .from(deviceWorkflowApprovals)
+    .innerJoin(workflows, eq(workflows.id, deviceWorkflowApprovals.workflowId))
+    .where(eq(workflows.accountId, opts.accountId))
+    .groupBy(deviceWorkflowApprovals.workflowId, deviceWorkflowApprovals.version)
+
+  const approvalsByWorkflow = new Map<string, Record<string, { approvedAt: string }>>()
+  for (const row of approvalRows) {
+    // max() over a NOT NULL column within GROUP BY is never null in practice;
+    // coerce defensively (max comes back through raw SQL).
+    if (row.approvedAt == null) continue
+    const map = approvalsByWorkflow.get(row.workflowId) ?? {}
+    map[`${row.version}`] = { approvedAt: new Date(row.approvedAt).toISOString() }
+    approvalsByWorkflow.set(row.workflowId, map)
+  }
+
+  const versionsByWorkflow = new Map<string, Map<number, VersionEnvelope>>()
+  for (const row of versionRows) {
+    const map = versionsByWorkflow.get(row.workflowId) ?? new Map<number, VersionEnvelope>()
+    // Defensive unwrap: a row that is not the envelope shape is treated as a
+    // bare doc with no test cases (keeps GET honest if storage ever changes).
+    const value = row.doc as VersionEnvelope | null
+    const envelope: VersionEnvelope =
+      value !== null && typeof value === 'object' && 'doc' in value
+        ? { doc: value.doc, testCases: Array.isArray(value.testCases) ? value.testCases : [], ...(value.active === true ? { active: true } : {}) }
+        : { doc: value, testCases: [] }
+    map.set(row.version, envelope)
+    versionsByWorkflow.set(row.workflowId, map)
+  }
+
+  return {
+    workflows: workflowRows.map((row) => {
+      const envelopes = versionsByWorkflow.get(row.id) ?? new Map<number, VersionEnvelope>()
+      const markerVersion = [...envelopes.entries()].find(([, envelope]) => envelope.active === true)?.[0] ?? null
+      const highestVersion = envelopes.size > 0 ? Math.max(...envelopes.keys()) : null
+      // Device-reported active version survives via the envelope marker; fall
+      // back to the highest stored version when no marker exists.
+      const activeVersion = markerVersion ?? highestVersion
+      const activeEnvelope = activeVersion !== null ? envelopes.get(activeVersion) : undefined
+      return {
+        clientId: row.clientId,
+        name: row.name,
+        activeVersion,
+        versions: Object.fromEntries(
+          [...envelopes.entries()].map(([version, envelope]) => [`${version}`, envelope.doc]),
+        ),
+        approvals: approvalsByWorkflow.get(row.id) ?? {},
+        testCases: activeEnvelope?.testCases ?? [],
+      }
+    }),
+  }
+}

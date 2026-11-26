@@ -31,8 +31,27 @@ describe.skipIf(!hasTestDatabase)('pg-boss bootstrap', () => {
     const quiet = await createTestApp(db)
     try {
       expect(quiet.jobs).toBeNull()
+      expect(quiet.workers).toBeNull()
     } finally {
       await quiet.close()
     }
+  })
+
+  it('registers the four workers and schedules their crons when jobs are on', async () => {
+    expect(app.workers).not.toBeNull()
+
+    const schedules = await app.jobs!.boss.getSchedules()
+    const names = schedules.map((schedule) => schedule.name)
+    expect(names).toContain(QUEUES.missedRunDetection)
+    expect(names).toContain(QUEUES.retention)
+    // The reconciliation queue carries two schedules (reconcile + self-check).
+    const reconciliationKeys = schedules
+      .filter((schedule) => schedule.name === QUEUES.reconciliation)
+      .map((schedule) => schedule.key)
+      .sort()
+    expect(reconciliationKeys).toEqual(['reconcile', 'self-check'])
+
+    // Workers stop cleanly (idempotent shutdown path exercised in close()).
+    await app.workers!.stop()
   })
 })

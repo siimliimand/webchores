@@ -86,14 +86,14 @@
 - [x] 9.1 Scaffold Fastify + Drizzle + PostgreSQL + pg-boss; write the migrations for account, device, workflow, workflow_version, run, step_log and the supporting tables (schedule registration, expected run, email log), all account-scoped
 - [x] 9.2 Implement accounts with the chosen auth library: email and password, email verification, password reset, optional TOTP with recovery codes, sessions
 - [x] 9.3 Implement device pairing: one-time code shown in the web app, exchanged for a device token; device status list; unpairing withdraws the device's schedules
-- [ ] 9.4 Implement workflow backup (all versions) and restore; restored versions arrive unapproved on the new device
-- [ ] 9.5 Implement schedule registration and withdrawal from the device, and expected runs per device computed with the shared occurrence code
-- [ ] 9.6 Implement run-result ingest: terminal and waiting states with step log, matched to the expected run by workflow and scheduled due time, restricted to the account, no page content
-- [ ] 9.7 Implement missed-run detection at the late-window end plus a grace period, and the reconciliation job that surfaces expected runs with neither a terminal state nor a sent missed-run notice
-- [ ] 9.8 Integrate the transactional email provider behind a mailer interface with SPF and DKIM on the product domain; send run notices and failure, sign-in and missed-run emails; log delivery failures with recipient and reason
-- [ ] 9.9 Implement the retention job that deletes run logs older than 30 days
+- [x] 9.4 Implement workflow backup (all versions) and restore; restored versions arrive unapproved on the new device
+- [x] 9.5 Implement schedule registration and withdrawal from the device, and expected runs per device computed with the shared occurrence code
+- [x] 9.6 Implement run-result ingest: terminal and waiting states with step log, matched to the expected run by workflow and scheduled due time, restricted to the account, no page content
+- [x] 9.7 Implement missed-run detection at the late-window end plus a grace period, and the reconciliation job that surfaces expected runs with neither a terminal state nor a sent missed-run notice
+- [x] 9.8 Integrate the transactional email provider behind a mailer interface with SPF and DKIM on the product domain; send run notices and failure, sign-in and missed-run emails; log delivery failures with recipient and reason
+- [x] 9.9 Implement the retention job that deletes run logs older than 30 days
 - [ ] 9.10 Build the minimal web app in React: sign-up and sign-in with TOTP enrolment, pairing code, device list, workflow list with last run, run history, sign-in request landing page
-- [ ] 9.11 Write backend integration tests (pairing, ingest, schedule registration, missed-run detector, reconciliation) and the scheduled self-check that runs the detector against synthetic runs
+- [x] 9.11 Write backend integration tests (pairing, ingest, schedule registration, missed-run detector, reconciliation) and the scheduled self-check that runs the detector against synthetic runs
 - [ ] 9.12 Deploy to the EU VM with managed Postgres; set up error alerting and database backups; run a restore drill; set the uninstall URL that deregisters a device
 
 ## 10. Soak test and gate

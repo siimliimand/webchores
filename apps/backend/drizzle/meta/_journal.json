@@ -8,6 +8,13 @@
       "when": 1795694916683,
       "tag": "0000_colossal_ultimatum",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1795696355372,
+      "tag": "0001_panoramic_stellaris",
+      "breakpoints": true
     }
   ]
 }

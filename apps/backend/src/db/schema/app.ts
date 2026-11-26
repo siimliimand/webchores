@@ -1,4 +1,5 @@
-import { boolean, index, integer, jsonb, pgTable, text, timestamp, unique, uuid } from 'drizzle-orm/pg-core'
+import { boolean, index, integer, jsonb, pgTable, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core'
+import { sql } from 'drizzle-orm'
 import { user } from './auth.js'
 
 /**
@@ -271,6 +272,13 @@ export const expectedRuns = pgTable(
  * Delivery outcomes for product notification emails (run notices, failures,
  * sign-in requests, missed runs). Written by the email wave (9.8) so delivery
  * failures are visible instead of disappearing.
+ *
+ * `dedupeKey` makes sends idempotent at the application layer: one send per
+ * (account, key) — e.g. `notice:<runId>` for run notices,
+ * `missed-run:<expectedRunId>` for missed-run notices. The partial unique
+ * index (dedupe_key IS NOT NULL) lets the email worker's dedupe check answer
+ * with one index lookup while Better Auth's own emails (no dedupe key) stay
+ * un-constrained.
  */
 export const emailLog = pgTable(
   'email_log',
@@ -285,10 +293,16 @@ export const emailLog = pgTable(
     providerMessageId: text('provider_message_id'),
     status: text('status').$type<EmailLogStatus>().notNull(),
     failureReason: text('failure_reason'),
+    /** Application-level send identity (see class doc); null for auth emails. */
+    dedupeKey: text('dedupe_key'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
     index('email_log_account_created_idx').on(table.accountId, table.createdAt),
     index('email_log_status_idx').on(table.status),
+    // One send per (account, dedupe key); auth emails (key null) are exempt.
+    uniqueIndex('email_log_account_dedupe_key_unique')
+      .on(table.accountId, table.dedupeKey)
+      .where(sql`dedupe_key is not null`),
   ],
 )

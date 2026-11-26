@@ -1,0 +1,2 @@
+ALTER TABLE "email_log" ADD COLUMN "dedupe_key" text;--> statement-breakpoint
+CREATE UNIQUE INDEX "email_log_account_dedupe_key_unique" ON "email_log" USING btree ("account_id","dedupe_key") WHERE dedupe_key is not null;

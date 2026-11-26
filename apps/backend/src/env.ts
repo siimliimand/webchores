@@ -17,15 +17,40 @@ export const envSchema = z.object({
   BASE_URL: z.string().url().default('http://localhost:3000'),
   /** Listen port. */
   PORT: z.coerce.number().int().positive().default(3000),
-  /** Mailer implementation. 'console' logs emails (dev/test); 'postmark' arrives in task 9.8 behind the same Mailer interface. */
+  /** Mailer implementation. 'console' logs emails (dev/test); 'postmark' sends via the Postmark REST API (task 9.8). */
   MAILER: z.enum(['console', 'postmark']).default('console'),
-  /** Origin of the web app (same VM in production); added to Better Auth trusted origins. */
+  /** Postmark server token. Required when MAILER=postmark. */
+  POSTMARK_TOKEN: z.string().min(1).optional(),
+  /**
+   * From address for Postmark sends, e.g. 'Browser Workflow Automation
+   * <no-reply@example.com>'. Must be a verified sender on the Postmark side
+   * (SPF/DKIM on the product domain — deploy configures that, task 9.12).
+   * Required when MAILER=postmark.
+   */
+  POSTMARK_FROM: z.string().min(3).optional(),
+  /** Origin of the web app (same VM in production); added to Better Auth trusted origins and used in notification-email links. */
   WEB_ORIGIN: z.string().url().optional(),
   /** Start pg-boss and create the job queues (dev/test bootstrap; deploy wave 9.12 owns production). */
   JOBS_ENABLED: z
     .enum(['true', 'false'])
     .default('false')
     .transform((v) => v === 'true'),
+  /**
+   * Missed-run grace in minutes: a run whose late window ended less than this
+   * long ago is not yet reported missed — offline devices catch up late
+   * (device-sync spec: a server outage never stops runs).
+   */
+  JOBS_MISSED_RUN_GRACE_MINUTES: z.coerce.number().int().nonnegative().default(15),
+  /** Cron (pg-boss): missed-run detection sweeps. */
+  JOBS_MISSED_RUN_CRON: z.string().default('*/10 * * * *'),
+  /** Cron (pg-boss): reconciliation sweep (also extends the expected-run horizon hourly). */
+  JOBS_RECONCILIATION_CRON: z.string().default('5 * * * *'),
+  /** Cron (pg-boss): run-log retention deletion. */
+  JOBS_RETENTION_CRON: z.string().default('30 3 * * *'),
+  /** Cron (pg-boss): detector self-check (9.11) — the monitor monitoring itself. */
+  JOBS_SELF_CHECK_CRON: z.string().default('45 3 * * *'),
+  /** Run logs older than this many days are deleted; run rows stay as the history skeleton (privacy spec: 30). */
+  JOBS_RETENTION_LOG_DAYS: z.coerce.number().int().positive().default(30),
   /** Fastify/pino log level. */
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
   /** Pairing rate limit: consecutive bad codes allowed per IP within the window. */
@@ -33,6 +58,17 @@ export const envSchema = z.object({
   /** Pairing rate limit window in milliseconds. */
   PAIRING_FAILURE_WINDOW_MS: z.coerce.number().int().positive().default(600_000),
 })
+  // Cross-field rule: a half-configured Postmark mailer must fail at startup,
+  // not at the first verification email.
+  .superRefine((env, ctx) => {
+    if (env.MAILER !== 'postmark') return
+    if (!env.POSTMARK_TOKEN) {
+      ctx.addIssue({ code: 'custom', path: ['POSTMARK_TOKEN'], message: 'POSTMARK_TOKEN is required when MAILER=postmark' })
+    }
+    if (!env.POSTMARK_FROM) {
+      ctx.addIssue({ code: 'custom', path: ['POSTMARK_FROM'], message: 'POSTMARK_FROM is required when MAILER=postmark' })
+    }
+  })
 
 export type Env = z.infer<typeof envSchema>
 
