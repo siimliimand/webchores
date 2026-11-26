@@ -10,6 +10,8 @@ import { MemoryDriver, setStorageDriver } from '../lib/storage'
 import {
   addApprovedInpageOrigins,
   ensureInpageRegistration,
+  BLOB_CATCH_SCRIPT_ID,
+  BLOB_CATCH_SCRIPT_PATH,
   INPAGE_SCRIPT_ID,
   INPAGE_SCRIPT_PATH,
   reensureInpageRegistration,
@@ -61,24 +63,30 @@ describe('ensureInpageRegistration', () => {
     setStorageDriver(driver)
   })
 
-  test('registers the approved origins with allFrames + persistAcrossSessions and persists the patterns', async () => {
+  test('registers BOTH scripts (ISOLATED adapter + MAIN-world blob catcher) with the approved patterns', async () => {
     await ensureInpageRegistration(ORIGINS_A, { scripting })
-    expect(scripting.registered).toHaveLength(1)
-    const script = scripting.registered[0]
-    expect(script?.id).toBe(INPAGE_SCRIPT_ID)
-    expect(script?.matches).toEqual(ORIGINS_A)
-    expect(script?.js).toEqual([INPAGE_SCRIPT_PATH])
-    expect(script?.allFrames).toBe(true)
-    expect(script?.runAt).toBe('document_idle')
-    expect(script?.persistAcrossSessions).toBe(true)
+    expect(scripting.registered).toHaveLength(2)
+    const [inpage, blobCatch] = scripting.registered
+    expect(inpage?.id).toBe(INPAGE_SCRIPT_ID)
+    expect(inpage?.matches).toEqual(ORIGINS_A)
+    expect(inpage?.js).toEqual([INPAGE_SCRIPT_PATH])
+    expect(inpage?.allFrames).toBe(true)
+    expect(inpage?.runAt).toBe('document_idle')
+    expect(inpage?.world).toBeUndefined() // Chrome's default ISOLATED world
+    expect(inpage?.persistAcrossSessions).toBe(true)
+    expect(blobCatch?.id).toBe(BLOB_CATCH_SCRIPT_ID)
+    expect(blobCatch?.js).toEqual([BLOB_CATCH_SCRIPT_PATH])
+    expect(blobCatch?.runAt).toBe('document_start') // must hook createObjectURL before page scripts run
+    expect(blobCatch?.world).toBe('MAIN')
+    expect(blobCatch?.matches).toEqual(ORIGINS_A)
     expect((await driver.get<PersistedInpageRegistration>('inpageRegistration'))?.matches).toEqual(ORIGINS_A)
   })
 
   test('the set accumulating across approvals lands as one update', async () => {
     await ensureInpageRegistration(ORIGINS_A, { scripting })
     await ensureInpageRegistration(ORIGINS_B, { scripting })
-    expect(scripting.registered).toHaveLength(1) // registered once
-    expect(scripting.updated).toHaveLength(1)
+    expect(scripting.registered).toHaveLength(2) // registered once
+    expect(scripting.updated).toHaveLength(2) // both scripts updated together
     expect(scripting.updated[0]?.matches).toEqual(ORIGINS_B.sort())
     expect((await driver.get<PersistedInpageRegistration>('inpageRegistration'))?.matches).toEqual(ORIGINS_B.sort())
   })
@@ -94,7 +102,7 @@ describe('ensureInpageRegistration', () => {
   test('an empty set unregisters and clears the persisted patterns', async () => {
     await ensureInpageRegistration(ORIGINS_A, { scripting })
     await ensureInpageRegistration([], { scripting })
-    expect(scripting.unregistered).toEqual([{ ids: [INPAGE_SCRIPT_ID] }])
+    expect(scripting.unregistered).toEqual([{ ids: [INPAGE_SCRIPT_ID, BLOB_CATCH_SCRIPT_ID] }])
     expect(await driver.get('inpageRegistration')).toBeUndefined()
   })
 
@@ -106,6 +114,7 @@ describe('ensureInpageRegistration', () => {
   test('duplicate origins are deduplicated', async () => {
     await ensureInpageRegistration([...ORIGINS_A, ...ORIGINS_A], { scripting })
     expect(scripting.registered[0]?.matches).toEqual(ORIGINS_A)
+    expect(scripting.registered[1]?.matches).toEqual(ORIGINS_A)
   })
 })
 
@@ -143,8 +152,9 @@ describe('reensureInpageRegistration (the startup path)', () => {
     scripting.registered.length = 0 // simulate a browser that lost the registration
 
     await reensureInpageRegistration({ scripting })
-    expect(scripting.registered).toHaveLength(1)
+    expect(scripting.registered).toHaveLength(2)
     expect(scripting.registered[0]?.matches).toEqual(ORIGINS_A)
+    expect(scripting.registered[1]?.matches).toEqual(ORIGINS_A)
   })
 
   test('nothing persisted and nothing registered → no calls', async () => {

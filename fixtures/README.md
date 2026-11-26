@@ -38,11 +38,12 @@ Every portal route exists twice: normal at the root and **drifted** under
 | `POST /signin` | Sets in-memory session cookie; wrong credentials render an error | Sign-in handling; expected-check "text visible" on the error paragraph |
 | `POST /signout` | Destroys the session, back to `/signin` | Sign-out detection |
 | `GET /` | Redirects to `/statements` or `/signin` | Entry-point navigation |
-| `GET /statements` | Statement table ("Month", "Download"), month `<select>` filter + "Search" button that filters client-side | Expected checks "text visible" / "field equals"; locator ranking (label, role, table semantics) |
+| `GET /statements` | Statement table ("Month", "Download"), month `<select>` filter + "Search" button that filters client-side; footer "Integrity check files" links to `/files/broken.pdf` and `/files/interrupted.bin` so download-validation targets are reachable as step targets | Expected checks "text visible" / "field equals"; locator ranking (label, role, table semantics) |
 | `GET /files/statement-<month>.pdf` | **Plain link** download; `Content-Type: application/pdf`, `Content-Disposition: attachment` | Download method 1 (fetch); MIME/size assertions |
 | `GET /download/blob` | Page "Export" with button "Export CSV"; builds a `Blob` and triggers `a.download` via an object URL (no server round-trip) | Download method 2 (blob catcher + `chrome.downloads`) |
 | `POST /download/form` | **Form post**; the POST response is the PDF as an attachment | Download method 3 (form submit, response capture) |
 | `GET /files/broken.pdf` | `Content-Type: application/pdf` but the body is an HTML error page | Download validation failure path (MIME mismatch / unexpected size) |
+| `GET /files/interrupted.bin` | Streams 64 KiB of a promised 1 MiB, then destroys the socket 100 ms in | Interrupted download: the step fails, no partial file is reported (task 7.8) |
 | `GET /trusted` | Button "Trusted only" reacts only to `isTrusted === true` clicks; synthetic clicks produce the red span "Ignored untrusted event" | "Plain page events only" failure path |
 | `GET /captcha` | Fake captcha: `role="checkbox"` aria-label "I am not a robot" + image placeholder; never auto-passes, marks checked 1 s after a click | Failure path when automation is blocked |
 

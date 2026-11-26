@@ -100,6 +100,10 @@ export async function launchWithExtension(
     ],
   })
   try {
+    // Download behaviour: Playwright's own (GUID-named artifacts) applies by
+    // default; download specs that need Chrome's REAL naming call
+    // `restoreRealDownloadBehavior` — see its doc for the empirically-pinned
+    // headless limitation behind the split.
     const background = await getBackground(context)
     const extensionId = new URL(background.url()).host
     return { context, background, extensionId }
@@ -107,6 +111,28 @@ export async function launchWithExtension(
     await context.close()
     throw error
   }
+}
+
+/**
+ * RESTORE REAL DOWNLOAD BEHAVIOUR for one context (task 7.8): Playwright
+ * hijacks every download (Browser.setDownloadBehavior → GUID-named files in
+ * its artifacts dir), which overrides BOTH the extension's
+ * downloads.download filenames AND the watch method's onDeterminingFilename
+ * rename — the exact surfaces the download specs assert on. 'default'
+ * restores Chrome's own download flow… with ONE empirically-pinned
+ * limitation of this headless build (probed, see e2e/README.md): a
+ * NAVIGATION-initiated NETWORK download (the form post) never completes
+ * under it — blob: downloads (a.click on an object URL) and API-initiated
+ * downloads (downloads.download) complete normally. The watch spec
+ * therefore stays on Playwright's behaviour (its download completes there;
+ * the final NAME is masked to a GUID) while every other download spec calls
+ * this helper and asserts real names.
+ */
+export async function restoreRealDownloadBehavior(context: BrowserContext): Promise<void> {
+  const browser = context.browser()
+  if (browser === null) return
+  const cdp = await browser.newBrowserCDPSession()
+  await cdp.send('Browser.setDownloadBehavior', { behavior: 'default' })
 }
 
 /**

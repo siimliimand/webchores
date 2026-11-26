@@ -45,6 +45,9 @@ export interface RunLogEntry {
   stepId: string
   status: 'passed' | 'failed' | 'warned' | 'skipped'
   locatorMatched?: string
+  /** Warnings/notes recorded by the step (e.g. "download method: fetch"). */
+  warnings?: string[]
+  checkResults?: Array<{ check: string; passed: boolean; expected?: string }>
 }
 
 export interface RunHistoryRecord {

@@ -54,6 +54,8 @@ import { parseSignInExpireAlarmName } from '../host/signIn'
 import { parseStepAlarmName } from '../host/watchdog'
 import type { BackgroundToContent, ContentToBackground } from '../lib/protocol'
 import type { SignInProbeCommand, SignInProbeReply } from '../content/inpageCore'
+import type { DownloadCommand, DownloadReply } from '../content/inpageCore'
+import type { DownloadHooks } from '@bwa/interpreter'
 
 /* ------------------------------------------------------------------ */
 /* Typed outcomes                                                      */
@@ -200,7 +202,7 @@ function defaultDelay(ms: number): Promise<void> {
   })
 }
 
-/** The full adapter surface: the PageAdapter port plus the sign-in probe surfaces (tasks 6.1/6.5). */
+/** The full adapter surface: the PageAdapter port plus the additive probe/download surfaces (tasks 6.1/6.5/7). */
 export type ChromePageAdapter = PageAdapter & {
   /** The early check's throwaway-tab probe (task 6.5). */
   probeSignIn(url: string, expectedTextVisible?: string): Promise<{
@@ -210,6 +212,12 @@ export type ChromePageAdapter = PageAdapter & {
     expectedTextVisible: boolean | null
   }>
   closeProbe(tabId: number): Promise<void>
+  /** Routes one download content command across the run tab's frames (task 7). */
+  downloadCommand(command: DownloadCommand): Promise<DownloadReply | undefined>
+  /** The run's current tab id, or null when no session is live (task 7). */
+  currentTabId(): Promise<number | null>
+  /** One-time wiring of the DownloadHooks implementation (task 7, background). */
+  attachDownloads(hooks: DownloadHooks): void
 }
 
 export function createChromePageAdapter(deps: ChromePageAdapterDeps): ChromePageAdapter {
@@ -266,9 +274,9 @@ export function createChromePageAdapter(deps: ChromePageAdapterDeps): ChromePage
 
   /* ---------------- command plumbing ---------------- */
 
-  /** The frozen adapter command set plus the sign-in probe (task 6.1, additive). */
-  type AdapterCommand = BackgroundToContent | SignInProbeCommand
-  type AdapterReply = ContentToBackground | SignInProbeReply
+  /** The frozen adapter command set plus the additive probes (sign-in, download — tasks 6.1/7). */
+  type AdapterCommand = BackgroundToContent | SignInProbeCommand | DownloadCommand
+  type AdapterReply = ContentToBackground | SignInProbeReply | DownloadReply
 
   async function sendCommand(
     tabId: number,
@@ -512,9 +520,62 @@ export function createChromePageAdapter(deps: ChromePageAdapterDeps): ChromePage
 
   const sessions: OpenSession[] = []
 
+  /** The download hooks (task group 7): wired by the background AFTER construction (`attachDownloads`). */
+  const downloadHooksRef: { value: DownloadHooks | null } = { value: null }
+
+  /**
+   * Sends one download command into the run's current tab, fanning out
+   * across the registered frames and preferring the frame whose reply
+   * matches — the same routing discipline as resolve/dispatch. The runId /
+   * stepId correlation rides as given (the hooks pass empty strings; the
+   * page side ignores the fields).
+   */
+  async function downloadCommand(command: DownloadCommand): Promise<DownloadReply | undefined> {
+    const entry = await latestLiveSession()
+    if (entry === undefined) return undefined
+    const corr = await correlation()
+    const withCorrelation: DownloadCommand = {
+      ...command,
+      runId: command.runId !== '' ? command.runId : corr.runId,
+      stepId: command.stepId !== '' ? command.stepId : corr.stepId,
+    }
+    const replies = await fanOut(entry.tabId, withCorrelation, commandTimeout())
+    const isTargetResult = (reply: AdapterReply): reply is Extract<DownloadReply, { type: 'download-target-result' }> => reply.type === 'download-target-result'
+    const isFetchResult = (reply: AdapterReply): reply is Extract<DownloadReply, { type: 'download-fetch-result' }> => reply.type === 'download-fetch-result'
+    const isBlobCatchResult = (reply: AdapterReply): reply is Extract<DownloadReply, { type: 'download-blob-catch-result' }> => reply.type === 'download-blob-catch-result'
+    // A resolution miss still returns the first target result so the caller
+    // sees matched:false; everything else prefers ANY reply of its kind
+    // (top frame first, else the frame that answered).
+    let matcher: ((reply: AdapterReply) => boolean) | undefined
+    let fallback: ((reply: AdapterReply) => boolean) | undefined
+    if (command.type === 'resolve-download-target') {
+      matcher = (reply) => isTargetResult(reply) && reply.matched
+      fallback = isTargetResult
+    } else if (command.type === 'fetch-download-url') {
+      matcher = isFetchResult
+    } else {
+      matcher = isBlobCatchResult
+    }
+    const best = pickReply(replies, (reply) => matcher?.(reply) ?? false)
+    if (best !== undefined) return best as DownloadReply
+    const flat = replies.map((candidate) => candidate.reply)
+    return (flat.find((reply) => (fallback ?? matcher)?.(reply) ?? false) ?? undefined) as DownloadReply | undefined
+  }
+
+  async function latestLiveSession(): Promise<OpenSession | undefined> {
+    for (const entry of [...sessions].reverse()) {
+      if (await tabAlive(entry.tabId)) return entry
+    }
+    return undefined
+  }
+
   const adapter: PageAdapter = {
     capabilities,
-    downloads: null, // DownloadHooks arrive with task group 7 (the saver plumbing below exists).
+    // Filled in by the background's attachDownloads (task group 7) — the
+    // adapter itself stays chrome-agnostic about the hooks' deps.
+    get downloads() {
+      return downloadHooksRef.value
+    },
 
     async openPage(url: string, opts?: OpenPageOptions): Promise<PageSession> {
       const corr = await deps.readRunCorrelation()
@@ -697,5 +758,20 @@ export function createChromePageAdapter(deps: ChromePageAdapterDeps): ChromePage
   // The PageAdapter port plus the sign-in flow's additive surfaces (task
   // 6.1/6.5): the session probe rides the frozen command set's plumbing, the
   // early-check probe and closer are consumed by the background's wiring.
-  return Object.assign(adapter, { probeSignIn, closeProbe })
+  // The download surfaces (task group 7): `downloadCommand` routes the
+  // hooks' content commands across frames, `currentTabId` feeds the hooks'
+  // per-site logic, and `attachDownloads` is the background's one-time
+  // wiring call (the port field stays a getter over the single slot).
+  return Object.assign(adapter, {
+    probeSignIn,
+    closeProbe,
+    downloadCommand,
+    currentTabId: async (): Promise<number | null> => {
+      const entry = await latestLiveSession()
+      return entry?.tabId ?? null
+    },
+    attachDownloads(hooks: DownloadHooks): void {
+      downloadHooksRef.value = hooks
+    },
+  })
 }

@@ -10,7 +10,11 @@ The suite covers all three layers that live here: the harness itself
 (`tests/extension-runner*.spec.ts`) — import → approve → run on demand, the
 kill switch hold, and the queue surviving a Chrome restart — plus the
 sign-in flow (`tests/extension-signin.spec.ts`): pause → one request →
-resume, expiry, the broken-page rule and the early check (task group 6.6).
+resume, expiry, the broken-page rule and the early check (task group 6.6),
+and the download step (`tests/extension-downloads.spec.ts`): each of the
+three methods end to end, the MIME assertion failure on the fixture's
+`broken.pdf`, the interrupted download, and the overwrite-on-conflict
+restart (task 7.8).
 
 ## Run
 
@@ -139,6 +143,98 @@ Chrome accepts the dynamically registered in-page script for this origin
 because the e2e build's manifest grants it at load time (headless cannot
 grant at runtime, and Chrome silently does not inject into ungranted
 origins even when their registration succeeded).
+
+## The download specs: what they pin
+
+`tests/extension-downloads.spec.ts` — the task-7.8 scenarios, against the
+fixture portal and the REAL hooks (the e2e build's manifest grants
+`downloads` at install time — see below — so the real `chrome.downloads` API
+exists; the auto-grant shim only answers `permissions.contains`).
+
+Every workflow document is built in-test against schema v1, validated with
+the one validator, imported through the real dev-flag-gated handler and
+approved through the real `approve-version` handler. The tests pre-authenticate
+the browser profile against their own portal instance (`signInPortal` — the
+automation tab shares the profile, so the run's session cookie rides along);
+the documents therefore start directly at the download page. Files are
+asserted through `chrome.downloads.search` IN THE SERVICE WORKER — never the
+filesystem (the baseline's "no disk reads", mirrored test-side: the tests
+read exactly what the runner reports).
+
+- **Plain link → fetch** — the file lands at
+  `BrowserWorkflowAutomation/statement-2026-01.pdf`, complete; the step log
+  names `download method: fetch`; the per-site method table
+  (`chrome.storage.local` key `downloadMethods`, keyed
+  `${siteKey}|${primary locator}`) records `fetch`.
+- **Script-built blob → blob-catch wins** — the MAIN-world catcher's capture
+  arrives and claims the race before Chrome's own download completes; the
+  page's Chrome-side copy is cancelled and erased, so exactly ONE completed
+  entry exists at `BrowserWorkflowAutomation/export.csv`; the table records
+  `blob-catch`.
+- **Form post → watch** — the method is `watch`, the run succeeds, exactly
+  one completed download. (See "the download-behaviour split" below for what
+  this spec can and cannot assert about the rename in this headless build;
+  the rename itself is pinned by the hooks unit tests — the determining
+  handler suggests the `BrowserWorkflowAutomation/<name>` path — and the
+  blob spec exercises real Chrome naming end to end.)
+- **broken.pdf** — the server's content type lies (`application/pdf` over an
+  HTML body); the content-level check on the CAPTURED bytes fails the `mime`
+  check, the run ends `failed-and-notified` with `EXPECT_MISMATCH` naming
+  `mime`, and the step log shows the failed check result.
+- **Interrupted download** — the fixture route streams 64 KiB of a promised
+  1 MiB and destroys the socket 100 ms in; the step fails with
+  `interrupted` in the report and `downloads.search` shows NO download at
+  the target name (the partial was cleaned up best-effort).
+- **Restarted run leaves one file** — the same document (no idempotencyKey,
+  so no skip) runs twice; `downloads.search` keeps one history entry per run
+  but both point at the SAME overwritten path — one distinct file, no
+  `(1)` uniquify suffix.
+
+The download routes (`/files/*`, the blob and form pages) need the portal
+session, so the fixtures' statements page carries an "Integrity check files"
+section linking `/files/broken.pdf` and `/files/interrupted.bin` — giving
+the download-validation targets reachable step targets (see
+fixtures/README.md). The interrupted route itself was added for this suite.
+
+### The e2e `downloads` permission
+
+The auto-grant shim answers `permissions.contains` from the recorded
+approvals, but the `chrome.downloads` API NAMESPACE only exists once the
+permission is really granted — headless cannot prompt. The e2e build
+therefore adds `downloads` to the manifest's REQUIRED permissions at build
+time (`E2E_AUTO_GRANT`, same seam as the `portal.e2e.test` host permission);
+the production build keeps `downloads` OPTIONAL ONLY, pinned by
+`src/manifest.test.ts` on the default build. The approval-record path is
+asserted by every download spec: the recorded approval MUST list
+`requestedOptionalPermissions: ['downloads']` (computeApprovalRequest →
+recordApproval), so a seam that ever drops optional permissions fails
+loudly in the test instead of silently at run time.
+
+### The download-behaviour split (empirically pinned)
+
+Playwright hijacks every download in a context
+(`Browser.setDownloadBehavior` → GUID-named files in its artifacts dir),
+which overrides both the extension's `downloads.download` filenames and the
+watch rename — the exact surfaces the download specs assert. Three
+behaviours were probed in this harness (new headless, chromium channel):
+
+| behaviour | downloads complete? | final names |
+| --- | --- | --- |
+| Playwright's own (`allowAndName`) | yes | GUIDs (everything masked) |
+| CDP `default` | blob: and `downloads.download` yes; **navigation-initiated network downloads hang forever** | real names |
+| CDP `allow` + `downloadPath` | navigation-initiated network downloads hang too | GUIDs |
+
+`support/harness.ts` therefore exports `restoreRealDownloadBehavior`
+(CDP `default`): the fetch, blob, broken, interrupted and overwrite specs
+call it (real names, real `downloads.download` flow, the page's blob
+download completes and the winner's cleanup is observable), while the watch
+spec stays on Playwright's behaviour — the form post is a
+navigation-initiated network download, which never completes under the
+override. Under it the run still succeeds via `watch` and the method table
+records it; only the on-disk NAME is masked. If a future Playwright or
+Chromium fixes navigation downloads under `default`, the watch spec can call
+the helper and re-gain its renamed-path assertion (the TODO is marked
+inline).
 
 ## The runner specs: what they pin
 

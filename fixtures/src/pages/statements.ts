@@ -83,6 +83,16 @@ ${monthOptions}
 ${rows}
     </tbody>
   </table>
+  <section class="file-checks" aria-label="Integrity check files">
+    <h2>Integrity check files</h2>
+    <p>Two deliberately broken files for download-validation tests: one whose
+    bytes are not what the content type promises, one whose transfer dies
+    mid-stream.</p>
+    <ul>
+      <li><a href="${options.base}/files/broken.pdf" download="broken.pdf">Broken file</a></li>
+      <li><a href="${options.base}/files/interrupted.bin" download="interrupted.bin">Interrupted file</a></li>
+    </ul>
+  </section>
   <script>
     (function () {
       var button = document.getElementById('search-button')

@@ -11,7 +11,9 @@
  * - `adapter` — the `PageAdapter` port (design decision 2).
  * - `fakeAdapter` — in-memory adapter + `FakeClock` for tests.
  * - `machine` — the state machine, the step-executor registry and the
- *   bundled executors (all v1 types except download/save_page/compare).
+ *   bundled executors (all v1 types except save_page/compare; `download`
+ *   lands with task group 7 through the `downloads` hooks).
+ * - `downloadChecks` — the download step's MIME/size assertion helpers.
  * - `locators` — the DOM-side locator library (task 3.4; used by the real
  *   adapter, never by the engine).
  * - `precheck` — pre-run refusals and the idempotency gate (task 3.8).
@@ -22,6 +24,7 @@ export * from './runState'
 export * from './adapter'
 export * from './fakeAdapter'
 export * from './machine'
+export * from './downloadChecks'
 export * from './locators'
 export * from './precheck'
 export * from './boundary'

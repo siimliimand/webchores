@@ -21,6 +21,7 @@ import {
   addWaitingRun,
   appendChangeLog,
   appendRunRecord,
+  clearDownloadMethod,
   clearKillSwitch,
   dequeueRun,
   engageKillSwitch,
@@ -30,6 +31,7 @@ import {
   isRunResultOutboxEntry,
   loadActiveRun,
   loadDevFlags,
+  loadDownloadMethods,
   loadKillSwitch,
   loadResultOutbox,
   loadRunHistory,
@@ -40,6 +42,7 @@ import {
   loadWorkflows,
   peekRunQueue,
   recordApproval,
+  recordDownloadMethod,
   recordOutboxAttempt,
   recordScheduleChange,
   removeOutboxEntry,
@@ -510,5 +513,39 @@ describe('dev flags', () => {
     const afterSecond = await updateDevFlags({ importWorkflowFile: false })
     expect(afterSecond).toEqual({ importWorkflowFile: false })
     expect(await loadDevFlags()).toEqual({ importWorkflowFile: false })
+  })
+})
+
+describe('download-method table (task 7.4)', () => {
+  test('starts empty, upserts, and reads back the method that worked', async () => {
+    expect(await loadDownloadMethods()).toEqual({})
+    await recordDownloadMethod('portal.supplier.example', 'role=link[name="Download"]', 'fetch')
+    const table = await loadDownloadMethods()
+    expect(table['portal.supplier.example|role=link[name="Download"]']?.method).toBe('fetch')
+    expect(typeof table['portal.supplier.example|role=link[name="Download"]']?.recordedAt).toBe('string')
+    // Upsert: the latest winner replaces the record.
+    await recordDownloadMethod('portal.supplier.example', 'role=link[name="Download"]', 'watch')
+    expect((await loadDownloadMethods())['portal.supplier.example|role=link[name="Download"]']?.method).toBe('watch')
+  })
+
+  test('unknown identity (empty site or target signature) is neither written nor cleared', async () => {
+    await recordDownloadMethod('', 'role=link', 'fetch')
+    await recordDownloadMethod('portal.example', '', 'watch')
+    expect(await loadDownloadMethods()).toEqual({})
+    await expect(clearDownloadMethod('', 'x')).resolves.toBeUndefined()
+  })
+
+  test('clearDownloadMethod removes exactly the site|target entry (fallback to the full set)', async () => {
+    await recordDownloadMethod('portal.example', 'role=link[name="Download"]', 'watch')
+    await recordDownloadMethod('other.example', 'css=a.export', 'blob-catch')
+    await clearDownloadMethod('portal.example', 'role=link[name="Download"]')
+    const table = await loadDownloadMethods()
+    expect(table['portal.example|role=link[name="Download"]']).toBeUndefined()
+    expect(table['other.example|css=a.export']?.method).toBe('blob-catch')
+  })
+
+  test('the table round-trips JSON (MemoryDriver serialisation)', async () => {
+    await recordDownloadMethod('portal.example', 'sig', 'blob-catch')
+    expect(await loadDownloadMethods()).toEqual(await loadDownloadMethods())
   })
 })

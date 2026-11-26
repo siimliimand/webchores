@@ -65,14 +65,14 @@
 
 ## 7. Download and save_page steps
 
-- [ ] 7.1 Implement the fetch method: page-session fetch of a plain link, bytes captured and passed to the offscreen saver
-- [ ] 7.2 Implement the blob-catch method for script-built files (main-world hook)
-- [ ] 7.3 Implement the `chrome.downloads` watch method: metadata only, renamed in `onDeterminingFilename`, completion and interruption tracked
-- [ ] 7.4 Implement method selection per step (fetch for plain links, otherwise blob catcher and watcher armed together) and record the method that worked in the step log and in the per-site table
-- [ ] 7.5 Implement saving under `saveAs` in a Downloads subfolder with interpolated names and overwrite on conflict
-- [ ] 7.6 Implement the MIME and size assertions, naming the failed check; interrupted, cancelled or unfinished downloads fail the step and no partial file is reported
+- [x] 7.1 Implement the fetch method: page-session fetch of a plain link, bytes captured and passed to the offscreen saver
+- [x] 7.2 Implement the blob-catch method for script-built files (main-world hook)
+- [x] 7.3 Implement the `chrome.downloads` watch method: metadata only, renamed in `onDeterminingFilename`, completion and interruption tracked
+- [x] 7.4 Implement method selection per step (fetch for plain links, otherwise blob catcher and watcher armed together) and record the method that worked in the step log and in the per-site table
+- [x] 7.5 Implement saving under `saveAs` in a Downloads subfolder with interpolated names and overwrite on conflict
+- [x] 7.6 Implement the MIME and size assertions, naming the failed check; interrupted, cancelled or unfinished downloads fail the step and no partial file is reported
 - [ ] 7.7 Implement `save_page` as HTML or text, using the page-saving code copied from Web Page Downloader
-- [ ] 7.8 Add end-to-end tests against the fixture portal: each of the three methods, error page served as a PDF, interrupted download, restarted run leaves one file
+- [x] 7.8 Add end-to-end tests against the fixture portal: each of the three methods, error page served as a PDF, interrupted download, restarted run leaves one file
 
 ## 8. Run observability
 

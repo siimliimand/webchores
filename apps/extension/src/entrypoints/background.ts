@@ -37,7 +37,9 @@ import {
 import { createChromePageAdapter, createObservedAlarms } from '../adapter/chromeAdapter'
 import type { TabsMessagingDep } from '../adapter/chromeAdapter'
 import { addApprovedInpageOrigins, reensureInpageRegistration, type ScriptingRegistrator } from '../adapter/registerInpage'
+import { createChromeDownloadHooks, type DownloadsApiSlice } from '../adapter/downloadsHooks'
 import { readActiveRunSnapshot, readRunCorrelation } from '../adapter/runReaders'
+import { ensureOffscreenDocument } from '../offscreen/ensure'
 import { loadDevFlags, loadWorkflowRecord, importWorkflow, recordApproval, recordDecline, recordScheduleChange, setActiveVersion } from '../lib/stores'
 import { getStorageDriver } from '../lib/storage'
 import { computeApprovalRequest } from '../lib/approval'
@@ -131,13 +133,16 @@ async function registerRunTab(runId: string, tabId: number): Promise<void> {
   await driver.set('automationTabs', registry)
 }
 
-/** Re-assert the dynamically registered in-page script (startup path). */
+/** Re-assert the dynamically registered in-page scripts (startup path). */
 const scriptingRegistrator: ScriptingRegistrator = {
-  register: (scripts) => browser.scripting.registerContentScripts(scripts),
-  update: (scripts) => browser.scripting.updateContentScripts(scripts),
+  register: (scripts) => browser.scripting.registerContentScripts(scripts as Parameters<typeof browser.scripting.registerContentScripts>[0]),
+  update: (scripts) => browser.scripting.updateContentScripts(scripts as Parameters<typeof browser.scripting.updateContentScripts>[0]),
   unregister: (filter) => browser.scripting.unregisterContentScripts(filter),
   getRegistered: () => browser.scripting.getRegisteredContentScripts(),
 }
+
+/** The `chrome.downloads` slice for the download hooks; null without the optional permission (task 7). */
+const downloadsSlice: DownloadsApiSlice | null = (browser as unknown as { downloads?: DownloadsApiSlice }).downloads ?? null
 
 async function ensureStartupInpageRegistration(): Promise<void> {
   await reensureInpageRegistration({ scripting: scriptingRegistrator })
@@ -293,6 +298,19 @@ export default defineBackground(() => {
   // Watchdog arms drive the chrome adapter's step pump (see chromeAdapter.ts).
   const observedAlarms = createObservedAlarms(alarms)
 
+  // Narrow local shim over the chrome the ensure module declares (used by
+  // the download hooks' saver and the OFFSCREEN_HOST bootstrap below).
+  const saverChrome = {
+    runtime: {
+      getURL: (path: string) => browser.runtime.getURL(path as Parameters<typeof browser.runtime.getURL>[0]),
+      getContexts: (filter: { contextTypes: string[] }) => browser.runtime.getContexts(filter as Parameters<typeof browser.runtime.getContexts>[0]),
+    },
+    offscreen: {
+      createDocument: (parameters: { reasons: string[]; url: string; justification: string }) =>
+        browser.offscreen.createDocument(parameters as Parameters<typeof browser.offscreen.createDocument>[0]),
+    },
+  }
+
   // ADAPTER SWAP POINT (task 4.7): the real chrome-backed adapter replaces
   // createNullAdapter() — which remains only in host/nullAdapter.ts for tests.
   const pageAdapter = createChromePageAdapter({
@@ -316,6 +334,32 @@ export default defineBackground(() => {
     },
     now: () => new Date(),
   })
+
+  // DOWNLOAD HOOKS (tasks 7.1–7.5, design decision 11): constructed over the
+  // chrome.downloads slice (undefined without the optional permission — the
+  // port then exposes `downloads: null` and download steps refuse with
+  // DOWNLOADS_UNAVAILABLE) and attached to the adapter's single slot. The
+  // blob-capture forward rides the runtime.onMessage listener the hooks
+  // subscribe/unsubscribe per arm.
+  if (downloadsSlice !== null) {
+    pageAdapter.attachDownloads(
+      createChromeDownloadHooks({
+        downloads: downloadsSlice,
+        permissions,
+        ensureOffscreenDocument: () => ensureOffscreenDocument({ chrome: saverChrome }),
+        sendMessage: (message) => browser.runtime.sendMessage(message),
+        contentCommand: (command) => pageAdapter.downloadCommand(command),
+        onContentMessage: (listener) => {
+          browser.runtime.onMessage.addListener(listener as Parameters<typeof browser.runtime.onMessage.addListener>[0])
+          return () => {
+            const removable = browser.runtime.onMessage as unknown as { removeListener?: (l: unknown) => void }
+            removable.removeListener?.(listener)
+          }
+        },
+        now: () => new Date(),
+      }),
+    )
+  }
 
   const host = createHost({
     adapter: pageAdapter,
@@ -391,20 +435,7 @@ export default defineBackground(() => {
       (error: unknown) => logHookFailure('bridgeWorker')(error),
     )
     void import('../offscreen/ensure').then(
-      (module) =>
-        module.ensureOffscreenDocument({
-          // Narrow local shim over the chrome the ensure module declares.
-          chrome: {
-            runtime: {
-              getURL: (path: string) => browser.runtime.getURL(path as Parameters<typeof browser.runtime.getURL>[0]),
-              getContexts: (filter: { contextTypes: string[] }) => browser.runtime.getContexts(filter as Parameters<typeof browser.runtime.getContexts>[0]),
-            },
-            offscreen: {
-              createDocument: (parameters: { reasons: string[]; url: string; justification: string }) =>
-                browser.offscreen.createDocument(parameters as Parameters<typeof browser.offscreen.createDocument>[0]),
-            },
-          },
-        }),
+      (module) => module.ensureOffscreenDocument({ chrome: saverChrome }),
       (error: unknown) => logHookFailure('ensureOffscreenDocument')(error),
     )
   }

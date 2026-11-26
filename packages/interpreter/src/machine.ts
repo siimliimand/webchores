@@ -66,10 +66,11 @@ import {
   type WorkflowStep,
 } from '@bwa/workflow-schema'
 import { assertWithinSites, checkUrlAllowed } from './boundary'
+import { bytesMatchMime, mimeMatchesDeclared } from './downloadChecks'
 import { prechecks } from './precheck'
 import { runTransform } from './transforms'
 import { type LoopFrame, type RunOutput, canTransition, isTerminal, isWaiting, type CheckResult, type RunState, type WaitingReason } from './runState'
-import type { PageAdapter, PageSession, PlainEvent, ReadResult, SignInSignal } from './adapter'
+import type { DownloadArmOptions, DownloadMethod, DownloadOutcome, PageAdapter, PageSession, PlainEvent, ReadResult, SignInSignal } from './adapter'
 
 /** Events the host delivers; each one steps the machine forward. */
 export type MachineEvent =
@@ -109,6 +110,13 @@ export const FAILURE_CODES = {
   BRANCH_CYCLE: 'BRANCH_CYCLE',
   /** Anything else a step executor or the document produced. */
   STEP_FAILED: 'STEP_FAILED',
+  /**
+   * The adapter exposes no download hooks (`adapter.downloads === null`) —
+   * the optional `downloads` permission is absent or the adapter cannot
+   * capture. The message NAMES the permission (task 7, decision 8: a
+   * scheduled run without the grant fails with a named reason).
+   */
+  DOWNLOADS_UNAVAILABLE: 'DOWNLOADS_UNAVAILABLE',
 } as const
 
 // ---------------------------------------------------------------------------
@@ -617,6 +625,184 @@ async function waitForExecutor(ctx: StepContext): Promise<StepOutcome> {
 }
 
 registerExecutor('wait_for', waitForExecutor)
+
+// ---------------------------------------------------------------------------
+// Download step (tasks 7.1–7.6, design.md decision 11)
+//
+// The step IS the download trigger: the executor resolves the target, arms
+// the hook (the ADAPTER picks the methods at arm time — plain-link detection
+// is content-side — and owns delivery to disk), acts (clicks) when the armed
+// shape needs it, then awaits whichever armed method fires. Bytes are saved
+// by the hook BEFORE the outcome resolves; the watch method reports metadata
+// only. Assertions (mime / minBytes / maxBytes) run through the same
+// expected-check path as the page steps, naming the failed check.
+//
+// Registration is what un-refuses `download` documents: `implementedStepTypes()`
+// gains 'download' and prechecks stop refusing them automatically. `save_page`
+// and `compare` stay refused.
+// ---------------------------------------------------------------------------
+
+/** The allowed preference order the executor hands the hook (the hook narrows). */
+const DOWNLOAD_METHOD_PREFERENCE: readonly DownloadMethod[] = ['fetch', 'blob-catch', 'watch']
+
+/** Collapses whitespace and trims — the stable digest keying the per-site method table. */
+export function normalizeTargetSignature(locator: string): string {
+  return locator.replace(/\s+/g, ' ').trim()
+}
+
+/** The boundary site key of a URL within the declared domains (empty when unknown). */
+function downloadSiteKey(url: string, domains: readonly string[]): string {
+  for (const domain of domains) {
+    if (checkUrlAllowed(url, [domain]).allowed) return domain.toLowerCase()
+  }
+  return ''
+}
+
+/**
+ * The download assertions of task 7.6, through the SAME check path as the
+ * page expectations: every declared check is recorded (so the run log shows
+ * all of them) and the first failure is returned for the EXPECT_MISMATCH
+ * message. MIME: header comparison for every method, plus a content check on
+ * captured bytes when a signature is known (`/files/broken.pdf`). Sizes:
+ * bytes for the capturing methods, metadata bytes for watch.
+ */
+function checkDownloadAssertions(
+  expect: Expectations | undefined,
+  outcome: Extract<DownloadOutcome, { ok: true }>,
+  logger: StepLogger,
+): CheckResult | null {
+  let failed: CheckResult | null = null
+  const record = (check: string, passed: boolean, expected: string): void => {
+    const result: CheckResult = { check, passed, expected }
+    logger.check(result)
+    if (!passed && failed === null) failed = result
+  }
+
+  if (expect?.mime !== undefined) {
+    const headerOk = mimeMatchesDeclared(outcome.metadata?.mimeType, expect.mime)
+    // Captured bytes get the content-level verdict too (a lying header alone
+    // must not pass); metadata-only (watch) stands on the header.
+    const passed = headerOk && (outcome.bytes === undefined || bytesMatchMime(outcome.bytes, expect.mime))
+    record('mime', passed, expect.mime)
+  }
+  const byteCount = outcome.bytes?.length ?? outcome.metadata?.bytes
+  if (expect?.minBytes !== undefined) {
+    record('minBytes', byteCount !== undefined && byteCount >= expect.minBytes, String(expect.minBytes))
+  }
+  if (expect?.maxBytes !== undefined) {
+    record('maxBytes', byteCount !== undefined && byteCount <= expect.maxBytes, String(expect.maxBytes))
+  }
+  return failed
+}
+
+/**
+ * download: resolve target → arm (methods + saveName/siteKey/targetSignature)
+ * → click when the arm says so → await → assertions. An unavailable hook
+ * (no optional `downloads` permission, or an adapter without hooks) fails
+ * the step with DOWNLOADS_UNAVAILABLE naming the permission — the pre-start
+ * permission gate normally catches this earlier; this is the in-step defence.
+ */
+async function downloadExecutor(ctx: StepContext): Promise<StepOutcome> {
+  const step = ctx.step
+  if (step.type !== 'download') {
+    return { kind: 'failed', code: FAILURE_CODES.STEP_FAILED, message: `download executor invoked for step "${step.id}" of type "${step.type}"` }
+  }
+  const hooks = ctx.adapter.downloads
+  if (hooks === null) {
+    return {
+      kind: 'failed',
+      code: FAILURE_CODES.DOWNLOADS_UNAVAILABLE,
+      message: `Step "${step.id}" needs the optional "downloads" permission to save files, but the page adapter exposes no download hooks; approve the workflow again to request it.`,
+    }
+  }
+  const session = ctx.session
+  if (session === null) return noSessionOutcome(step.id, step.type)
+
+  const offSite = await assertOnSite(ctx, session)
+  if (offSite !== null) return offSite
+
+  // The target must resolve (and its match is logged, fallback warned) —
+  // this is the click target for the acting methods and the anchor the
+  // content side re-resolves for the fetch method.
+  const resolution = await resolveTarget(ctx, session)
+  if (!resolution.ok) return resolution.outcome
+
+  // Task 7.5: the EXECUTOR interpolates saveAs with the run's vars+inputs
+  // and passes the final name into the hook (the hook owns the constant
+  // subfolder and the no-saveAs default).
+  let saveName: string | undefined
+  if (step.saveAs !== undefined) {
+    const resolved = interpolateOr(step.saveAs, ctx.values)
+    if (!resolved.ok) {
+      return {
+        kind: 'failed',
+        code: resolved.error.code,
+        message: `Step "${step.id}" has an unresolvable placeholder in its saveAs: ${resolved.error.message}`,
+      }
+    }
+    saveName = resolved.value
+  }
+
+  const armOptions: DownloadArmOptions = {
+    ...(saveName !== undefined ? { saveName } : {}),
+    siteKey: downloadSiteKey(await session.currentUrl(), ctx.doc.permissions.domains),
+    targetSignature: normalizeTargetSignature(step.target.locators[0] ?? ''),
+    targetLocators: step.target.locators,
+  }
+  const token = await hooks.armDownload(DOWNLOAD_METHOD_PREFERENCE, armOptions)
+
+  // The fetch method transfers the href itself (requiresClick: false) — a
+  // click would start a SECOND, unmanaged Chrome download. Everything else
+  // is the design-11 shape: arm, click, take whichever fires.
+  if (token.requiresClick !== false) {
+    await session.dispatch(resolution.read.matchedLocator ?? '', { kind: 'click' })
+    // The click may have moved the tab (form post navigations); the site
+    // boundary holds before any further read (task 3.9).
+    const moved = await assertOnSite(ctx, session)
+    if (moved !== null) return moved
+  }
+
+  const outcome = await hooks.awaitDownload(token, ctx.deadline)
+  if (!outcome.ok) {
+    // interrupted / cancelled / unfinished NEVER report a file (task 7.6).
+    if (outcome.reason === 'deadline') {
+      return {
+        kind: 'failed',
+        code: FAILURE_CODES.STEP_DEADLINE,
+        message: `Step "${step.id}" did not produce its download within the step's time limit; no file is reported.`,
+      }
+    }
+    return {
+      kind: 'failed',
+      code: FAILURE_CODES.STEP_FAILED,
+      message: `Step "${step.id}" download was ${outcome.reason}${outcome.message !== undefined ? `: ${outcome.message}` : ''}; no file is reported.`,
+    }
+  }
+
+  // The method that worked, in the step log (task 7.4, engine-side record).
+  ctx.logger.note(`download method: ${outcome.method}`)
+
+  // Declared page-level expectations still hold after the transfer.
+  if (step.expect !== undefined) {
+    const pageFailed = await checkDeclaredExpectations(ctx, session, step.expect)
+    if (pageFailed !== null) return pageFailed
+  }
+
+  // The download-specific assertions (mime / minBytes / maxBytes).
+  if (step.expect !== undefined) {
+    const assertion = checkDownloadAssertions(step.expect, outcome, ctx.logger)
+    if (assertion !== null) {
+      return {
+        kind: 'failed',
+        code: FAILURE_CODES.EXPECT_MISMATCH,
+        message: `Step "${step.id}" download check failed: ${describeFailedCheck(assertion)}`,
+      }
+    }
+  }
+  return { kind: 'passed' }
+}
+
+registerExecutor('download', downloadExecutor)
 
 // ---------------------------------------------------------------------------
 // Bundled executors: control flow, output, questions (tasks 3.6, 3.7)

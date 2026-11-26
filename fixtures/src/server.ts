@@ -26,6 +26,16 @@ export const DEMO_USERNAME = 'demo'
 export const DEMO_PASSWORD = 'hunter2'
 export const SESSION_COOKIE = 'sid'
 
+/**
+ * The interrupted download route's timing (task 7.8): announce 1 MiB, send
+ * 64 KiB, destroy the socket 100 ms later — Chrome reports the download
+ * interrupted with a partial file, and the transfer is slow enough to lose
+ * deterministically against the destroy.
+ */
+const INTERRUPTED_TOTAL_BYTES = 1024 * 1024
+const INTERRUPTED_PARTIAL_BYTES = 64 * 1024
+const INTERRUPTED_DESTROY_AFTER_MS = 100
+
 export interface CreateAppOptions {
   /** Replace the session store; tests inject one with a controllable clock. */
   sessions?: SessionStore
@@ -200,6 +210,22 @@ export function createApp(options: CreateAppOptions = {}): Express {
         res.type('application/pdf')
         res.setHeader('Content-Disposition', 'attachment; filename="broken.pdf"')
         res.send(Buffer.from('<html><body><h1>Error</h1></body></html>', 'utf8'))
+        return
+      }
+      if (name === 'interrupted.bin') {
+        // Task 7.8: a download that starts, streams some bytes, and then has
+        // the connection destroyed mid-transfer — Chrome reports the
+        // download interrupted (partial file). Announce the full length so
+        // Chrome knows it never got everything.
+        res.type('application/octet-stream')
+        res.setHeader('Content-Disposition', 'attachment; filename="interrupted.bin"')
+        res.setHeader('Content-Length', String(INTERRUPTED_TOTAL_BYTES))
+        res.flushHeaders()
+        res.write(Buffer.alloc(INTERRUPTED_PARTIAL_BYTES))
+        const socket = req.socket
+        setTimeout(() => {
+          socket.destroy()
+        }, INTERRUPTED_DESTROY_AFTER_MS)
         return
       }
       res.status(404).send('Not found')

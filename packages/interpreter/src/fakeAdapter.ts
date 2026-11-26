@@ -443,14 +443,20 @@ export class FakePageAdapter implements PageAdapter {
 }
 
 /** Scripted arm/await pair recording the requested methods, for download-step tests (task 7). */
-export function fakeDownloadHooks(outcome: DownloadOutcome): DownloadHooks & {
+export function fakeDownloadHooks(
+  outcome: DownloadOutcome,
+): DownloadHooks & {
   armedMethods: DownloadMethod[][]
+  armedOptions: (import('./adapter').DownloadArmOptions | undefined)[]
 } {
   const armedMethods: DownloadMethod[][] = []
+  const armedOptions: (import('./adapter').DownloadArmOptions | undefined)[] = []
   return {
     armedMethods,
-    armDownload: async (requested: readonly DownloadMethod[]): Promise<ArmToken> => {
+    armedOptions,
+    armDownload: async (requested: readonly DownloadMethod[], opts?: import('./adapter').DownloadArmOptions): Promise<ArmToken> => {
       armedMethods.push([...requested])
+      armedOptions.push(opts)
       return { id: 'arm-1' }
     },
     awaitDownload: async (): Promise<DownloadOutcome> => outcome,

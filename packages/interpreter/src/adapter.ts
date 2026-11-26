@@ -121,9 +121,45 @@ export interface PageSession {
 /** Methods of design decision 11, in per-step preference order. */
 export type DownloadMethod = 'fetch' | 'blob-catch' | 'watch'
 
-/** Opaque handle returned by `armDownload`. */
+/**
+ * Opaque handle returned by `armDownload`. The optional `requiresClick` flag
+ * is the adapter's arm-time verdict reaching the engine (task group 7): the
+ * fetch method transfers the resolved href ITSELF, so the engine must NOT
+ * click the target (a click on a plain link would start a second, unmanaged
+ * Chrome download). Absent/true means the engine dispatches the click
+ * between arm and await — the blob-catch/watch shape of design decision 11.
+ */
 export interface ArmToken {
   readonly id: string
+  /** false → do not click; the armed method transfers the file without a page action. */
+  readonly requiresClick?: boolean
+}
+
+/**
+ * Arm-time context the download executor passes into `armDownload` (task
+ * groups 7.4/7.5). Additive optional parameter on the port: the ENGINE owns
+ * interpolation and site/target identity; the HOOK owns method selection,
+ * the per-site table and delivery to disk.
+ */
+export interface DownloadArmOptions {
+  /**
+   * The final save name (the step's `saveAs` interpolated with the run's
+   * vars+inputs at executor time), WITHOUT the constant Downloads subfolder —
+   * the hook owns the subfolder. Absent → the hook derives a name from what
+   * the arm learned (href basename, the site's suggested filename, or a
+   * timestamped default) and documents the choice.
+   */
+  saveName?: string
+  /**
+   * The site key (the workflow's declared domain the run's page is on) for
+   * the per-site method table. Empty when unknown — the table is then
+   * neither read nor written.
+   */
+  siteKey?: string
+  /** Stable target digest keying the per-site method table (normalized primary locator). */
+  targetSignature?: string
+  /** The step's declared locators, for content-side target resolution (plain-link detection, href capture). */
+  targetLocators?: readonly string[]
 }
 
 /** Download metadata, for the watch method where bytes are unavailable. */
@@ -148,9 +184,17 @@ export type DownloadOutcome =
  * Arming and capturing for download steps (design decision 11): arm the
  * chosen methods, act on the page, then await whichever fires. Split into two
  * calls so the acting (the click) happens between arm and await.
+ *
+ * `methods` is the ALLOWED preference order — the hook narrows it at arm
+ * time (plain-link detection content-side, the per-site method table) and
+ * records which method worked. The hook also owns delivery to disk: for the
+ * byte-capturing methods the bytes are saved through `chrome.downloads`
+ * BEFORE `awaitDownload` resolves, so a resolved outcome reports a file that
+ * is already on disk (design decision 11); `awaitDownload` never resolves a
+ * partial or interrupted download as ok.
  */
 export interface DownloadHooks {
-  armDownload(methods: readonly DownloadMethod[]): Promise<ArmToken>
+  armDownload(methods: readonly DownloadMethod[], opts?: DownloadArmOptions): Promise<ArmToken>
   awaitDownload(token: ArmToken, deadline: Date): Promise<DownloadOutcome>
 }
 

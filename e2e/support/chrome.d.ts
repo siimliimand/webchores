@@ -37,4 +37,17 @@ declare namespace chrome {
     function getBadgeText(details: { tabId?: number }): Promise<string | { text: string }>
     function getTitle(details: { tabId?: number }): Promise<string | { title: string }>
   }
+
+  namespace downloads {
+    /** Only the fields the download specs read (chrome.downloads.DownloadItem). */
+    interface DownloadItem {
+      id: number
+      filename?: string
+      mimeType?: string
+      state?: string
+      totalBytes?: number
+      error?: string
+    }
+    function search(query: Record<string, unknown>): Promise<DownloadItem[]>
+  }
 }

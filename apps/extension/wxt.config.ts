@@ -44,6 +44,14 @@ const OFFSCREEN_HOST = process.env.OFFSCREEN_HOST === '1'
  * content-script registrations for origins without host permission but
  * silently never injects into them, so the run pages would stay dark. The
  * production manifest keeps ZERO host permissions.
+ *
+ * The e2e build also grants `downloads` AT INSTALL TIME (same reasoning, task
+ * group 7): the auto-grant shim answers `permissions.contains` from the
+ * recorded approvals, but the `chrome.downloads` API namespace itself only
+ * exists once the permission is really granted — headless cannot prompt, so
+ * without this the download hooks would never construct and the watch
+ * method could not rename. The production build keeps `downloads` OPTIONAL
+ * ONLY (the manifest guard pins that on the default build).
  */
 const E2E_AUTO_GRANT = process.env.E2E_AUTO_GRANT === '1'
 
@@ -71,7 +79,10 @@ export default defineConfig({
     // no-op — found by the e2e runner specs (an empty action shows the
     // default toolbar icon and adds no install warning).
     action: {},
-    permissions: [...REQUIRED_PERMISSIONS],
+    // E2E build only: `downloads` granted at load so the real API exists
+    // (see above). The DEFAULT build's required set is EXACTLY the six
+    // permissions, pinned by src/manifest.test.ts.
+    permissions: E2E_AUTO_GRANT ? [...REQUIRED_PERMISSIONS, 'downloads'] : [...REQUIRED_PERMISSIONS],
     optional_permissions: ['downloads'],
     optional_host_permissions: ['http://*/*', 'https://*/*'],
     // E2E build only: the fixture domain as an install-time grant so the

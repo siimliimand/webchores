@@ -12,8 +12,10 @@
 import { describe, expect, test } from 'vitest'
 import {
   applyEvent,
+  fetchUrlInPage,
   hasSignInSignalInDocument,
   isCaptchaPresentInDocument,
+  resolveDownloadTargetInDocument,
   resolveInDocument,
   waitForInDocument,
   type InpageTimer,
@@ -333,5 +335,127 @@ describe('hasSignInSignalInDocument', () => {
   test('a clean statements page is honest about absence', () => {
     const doc = docWith('<h1>Statements</h1><form action="/download"><input type="text"/></form>')
     expect(hasSignInSignalInDocument(doc)).toEqual({ present: false })
+  })
+})
+
+/* ------------------------------------------------------------------ */
+/* fetchUrlInPage (task 7.1)                                           */
+/* ------------------------------------------------------------------ */
+
+describe('fetchUrlInPage', () => {
+  function okResponse(body: string, mime = 'application/pdf'): Response {
+    return new Response(body, { status: 200, headers: { 'content-type': mime } })
+  }
+
+  /** A doc anchored at the fixture portal origin (jsdom-created docs have an about:blank base without it). */
+  function docAt(html: string): Document {
+    const doc = docWith(html)
+    const base = doc.createElement('base')
+    base.setAttribute('href', 'https://portal.example/statements')
+    doc.head.appendChild(base)
+    return doc
+  }
+
+  const PAGE_ORIGIN = 'https://portal.example'
+
+  test('a same-origin GET captures the bytes base64 with the response MIME', async () => {
+    const doc = docAt('<a href="/files/statement.pdf">Download</a>')
+    const seen: Array<{ input: string; init?: { credentials?: string } }> = []
+    const result = await fetchUrlInPage(`${PAGE_ORIGIN}/files/statement.pdf`, async (input, init) => {
+      seen.push({ input, init })
+      return okResponse('%PDF-1.4 test')
+    }, doc)
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.byteLength).toBe(13)
+    expect(result.mime).toBe('application/pdf')
+    expect(atob(result.bytesBase64)).toBe('%PDF-1.4 test')
+    expect(seen[0]?.init?.credentials).toBe('include') // rides the page's session
+    expect(seen[0]?.input).toBe(`${PAGE_ORIGIN}/files/statement.pdf`)
+  })
+
+  test('an HTTP failure is a typed failure naming the status', async () => {
+    const doc = docAt('<p>x</p>')
+    const result = await fetchUrlInPage(`${PAGE_ORIGIN}/files/gone.pdf`, async () => new Response('nope', { status: 503 }), doc)
+    expect(result).toMatchObject({ ok: false, status: 503 })
+    expect(result.ok ? '' : result.error).toContain('503')
+  })
+
+  test('a cross-origin href is refused before any fetch', async () => {
+    const doc = docAt('<p>x</p>')
+    let called = 0
+    const result = await fetchUrlInPage('https://other.example/files/f.pdf', async () => {
+      called += 1
+      return okResponse('x')
+    }, doc)
+    expect(result.ok).toBe(false)
+    expect(called).toBe(0)
+  })
+
+  test('a network error is a typed failure', async () => {
+    const doc = docAt('<p>x</p>')
+    const result = await fetchUrlInPage(`${PAGE_ORIGIN}/files/f.pdf`, async () => {
+      throw new Error('socket hang up')
+    }, doc)
+    expect(result.ok).toBe(false)
+    expect(result.ok ? '' : result.error).toContain('socket hang up')
+  })
+})
+
+/* ------------------------------------------------------------------ */
+/* resolveDownloadTargetInDocument (task 7.4)                          */
+/* ------------------------------------------------------------------ */
+
+describe('resolveDownloadTargetInDocument', () => {
+  function docAt(html: string): Document {
+    const doc = docWith(html)
+    const base = doc.createElement('base')
+    base.setAttribute('href', 'https://portal.example/statements')
+    doc.head.appendChild(base)
+    return doc
+  }
+
+  test('a plain file-like link is classified fetchable with its href and basename', () => {
+    const doc = docAt('<a href="/files/statement-2026-01.pdf">Download</a>')
+    const reply = resolveDownloadTargetInDocument(doc, ['role=link[name="Download"]'])
+    expect(reply.matched).toBe(true)
+    expect(reply.isPlainLink).toBe(true)
+    expect(reply.href).toBe('https://portal.example/files/statement-2026-01.pdf')
+    expect(reply.suggestedName).toBe('statement-2026-01.pdf')
+  })
+
+  test('a download attribute makes even an extension-less href a plain link', () => {
+    const doc = docAt('<a href="/export" download="export.csv">Export</a>')
+    const reply = resolveDownloadTargetInDocument(doc, ['text=Export'])
+    expect(reply.isPlainLink).toBe(true)
+    expect(reply.suggestedName).toBe('export.csv')
+  })
+
+  test('javascript: and fragment hrefs are not download links', () => {
+    expect(resolveDownloadTargetInDocument(docAt('<a href="javascript:void(0)">x</a>'), ['text=x']).isPlainLink).toBe(false)
+    expect(resolveDownloadTargetInDocument(docAt('<a href="#top">x</a>'), ['text=x']).isPlainLink).toBe(false)
+  })
+
+  test('an extension-less href without a download attribute is honest about the unknown', () => {
+    // The Content-Disposition attachment case is undetectable client-side:
+    // classified NOT plain, so blob-catch + watch arm (the watcher catches it).
+    const doc = docAt('<a href="/download/form">Download</a>')
+    const reply = resolveDownloadTargetInDocument(doc, ['text=Download'])
+    expect(reply.isPlainLink).toBe(false)
+    expect(reply.href).toBe('https://portal.example/download/form')
+    expect(reply.detail).toContain('does not look file-like')
+  })
+
+  test('a button (script-built blob, form post) matches without a plain-link verdict', () => {
+    const doc = docAt('<button type="button">Export CSV</button>')
+    const reply = resolveDownloadTargetInDocument(doc, ['role=button[name="Export CSV"]'])
+    expect(reply.matched).toBe(true)
+    expect(reply.isPlainLink).toBe(false)
+    expect(reply.detail).toContain('<button>')
+  })
+
+  test('nothing matching is a miss', () => {
+    const doc = docAt('<p>Nothing</p>')
+    expect(resolveDownloadTargetInDocument(doc, ['css=#nowhere']).matched).toBe(false)
   })
 })

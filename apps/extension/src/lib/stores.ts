@@ -43,6 +43,8 @@ export const STORAGE_KEYS = {
   signInRequests: 'signInRequests',
   /** Sites whose sign-in was observed resolved and whose waiting runs still owe a resume (task 6.4). */
   signInResolvedSites: 'signInResolvedSites',
+  /** Per-site download-method table: `${siteKey}|${targetSignature}` → the method that worked (task 7.4). */
+  downloadMethods: 'downloadMethods',
 } as const
 
 /* ------------------------------------------------------------------ */
@@ -650,6 +652,58 @@ export async function removeScheduleWatermark(id: string): Promise<void> {
     const watermarks = await loadScheduleWatermarks()
     delete watermarks[id]
     await getStorageDriver().set(STORAGE_KEYS.scheduleWatermarks, watermarks)
+  })
+}
+
+/* ------------------------------------------------------------------ */
+/* Download-method table (task 7.4)                                    */
+/* ------------------------------------------------------------------ */
+
+/**
+ * One per-site record: which download method LAST WORKED for a target.
+ * Keyed by `${siteKey}|${targetSignature}` where siteKey is the workflow's
+ * declared domain (the boundary site key) and targetSignature is the
+ * normalized PRIMARY locator of the download step — stable across runs and
+ * version bumps that keep the primary locator; a reworded or re-ordered
+ * primary locator simply misses the table and falls back to the full method
+ * set (self-healing, never a hard gate).
+ */
+export interface DownloadMethodRecord {
+  method: import('@bwa/interpreter').DownloadMethod
+  recordedAt: string
+}
+
+/** `${siteKey}|${targetSignature}` → record. */
+export type DownloadMethodTable = Record<string, DownloadMethodRecord>
+
+/** The table key for one download step target on one site. */
+export function downloadMethodKey(siteKey: string, targetSignature: string): string {
+  return `${siteKey}|${targetSignature}`
+}
+
+export async function loadDownloadMethods(): Promise<DownloadMethodTable> {
+  return (await getStorageDriver().get<DownloadMethodTable>(STORAGE_KEYS.downloadMethods)) ?? {}
+}
+
+/** Upsert the method that worked for a site+target (the hook's write path). */
+export async function recordDownloadMethod(siteKey: string, targetSignature: string, method: DownloadMethodRecord['method']): Promise<void> {
+  if (siteKey === '' || targetSignature === '') return // unknown identity: the table is skipped, not guessed
+  await withStoreLock(STORAGE_KEYS.downloadMethods, async () => {
+    const table = await loadDownloadMethods()
+    table[downloadMethodKey(siteKey, targetSignature)] = { method, recordedAt: nowIso() }
+    await getStorageDriver().set(STORAGE_KEYS.downloadMethods, table)
+  })
+}
+
+/** Remove an entry (a failed narrowed attempt falls back to the full set). */
+export async function clearDownloadMethod(siteKey: string, targetSignature: string): Promise<void> {
+  if (siteKey === '' || targetSignature === '') return
+  await withStoreLock(STORAGE_KEYS.downloadMethods, async () => {
+    const table = await loadDownloadMethods()
+    const key = downloadMethodKey(siteKey, targetSignature)
+    if (!(key in table)) return
+    delete table[key]
+    await getStorageDriver().set(STORAGE_KEYS.downloadMethods, table)
   })
 }
 

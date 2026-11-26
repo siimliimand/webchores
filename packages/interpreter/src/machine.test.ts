@@ -313,22 +313,21 @@ describe('pre-run gates through startRun', () => {
   })
 
   test('a step type this build does not implement is refused, naming the step', async () => {
-    // Tasks 3.5–3.7 registered every v1 type except download / save_page
-    // (task group 7) and compare (refused by design). `download` is what
-    // the fixture uses: schema-valid, validator-accepted, still without an
-    // executor — exactly the runtime gate this test pins.
-    expect(SUPPORTED_STEP_TYPES_V1).toContain('download')
-    expect(implementedStepTypes()).not.toContain('download')
+    // `save_page` is what the fixture uses here: schema-valid, validator-
+    // accepted, still without an executor (task 7.7 lands it later) — exactly
+    // the runtime gate this test pins. `download` HAS an executor since task
+    // group 7; `compare` is refused by SUPPORTED_STEP_TYPES_V1 outright.
+    expect(SUPPORTED_STEP_TYPES_V1).toContain('save_page')
+    expect(implementedStepTypes()).not.toContain('save_page')
     const base = makeDoc()
     const doc: WorkflowDocument = {
       ...base,
       steps: [
         {
           id: 'pull',
-          type: 'download',
-          effect: 'read',
-          target: { locators: ['role=link[name="Statement PDF"]'] },
-          expect: { mime: 'application/pdf' },
+          type: 'save_page',
+          saveAs: 'statement.html',
+          expect: { textVisible: 'Statements' },
         },
       ],
     }
@@ -526,9 +525,9 @@ describe('transform failures', () => {
 })
 
 describe('executor registry (extension point)', () => {
-  test('the bundled executors of tasks 3.5–3.7 are registered', () => {
-    // 13 of the 16-step vocabulary execute; `compare` is refused by design,
-    // `download` / `save_page` land with the extension's file saver (group 7).
+  test('the bundled executors of tasks 3.5–3.7 + 7 are registered', () => {
+    // 14 of the 16-step vocabulary execute; `compare` is refused by design,
+    // `save_page` lands with the extension's page saver (task 7.7).
     const registered = implementedStepTypes()
     for (const type of [
       'navigate',
@@ -544,11 +543,11 @@ describe('executor registry (extension point)', () => {
       'output',
       'ask_human',
       'wait_for',
+      'download',
     ]) {
       expect(registered, type).toContain(type)
     }
     expect(registered).not.toContain('compare')
-    expect(registered).not.toContain('download')
     expect(registered).not.toContain('save_page')
   })
 

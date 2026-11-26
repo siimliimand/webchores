@@ -399,3 +399,195 @@ export function isCaptchaPresentInDocument(doc: Document): CaptchaProbe {
   if (robot !== null) matched.push(robot)
   return { present: matched.length > 0, matched }
 }
+
+/* ------------------------------------------------------------------ */
+/* Download commands (task group 7)                                    */
+/*                                                                     */
+/* Wire shapes for the download machinery. They live here (not in      */
+/* lib/protocol.ts) following the sign-in probe precedent: additive    */
+/* commands outside the frozen adapter command set, typed in the same  */
+/* module as their page-side implementations; the chrome adapter adds  */
+/* them to its internal command union.                                 */
+/* ------------------------------------------------------------------ */
+
+/** Resolve the download step's target content-side and classify it (task 7.4). */
+export type DownloadCommand =
+  | { type: 'resolve-download-target'; runId: string; stepId: string; locators: readonly string[] }
+  /** Same-origin GET with the page's session; the bytes come back base64 (task 7.1). */
+  | { type: 'fetch-download-url'; runId: string; stepId: string; url: string }
+  /** Start forwarding MAIN-world blob captures tagged with this arm id (task 7.2). */
+  | { type: 'arm-blob-catch'; runId: string; stepId: string; armId: string }
+  /** Stop forwarding (the arm settled or lost the race). */
+  | { type: 'disarm-blob-catch'; runId: string; stepId: string; armId: string }
+
+export type DownloadReply =
+  | {
+      type: 'download-target-result'
+      matched: boolean
+      /**
+       * True only for a PLAIN-LINK anchor (A[href] that is not
+       * javascript:/# and whose path looks file-like, or carries a
+       * `download` attribute) — the honest heuristic of task 7.1.
+       */
+      isPlainLink: boolean
+      /** The absolute href, when the element carries one. */
+      href?: string
+      /** The anchor's `download` attribute or href basename, when known. */
+      suggestedName?: string
+      /** Log-safe heuristic reason (never page content). */
+      detail?: string
+      frameUrl?: string
+    }
+  | { type: 'download-fetch-result'; ok: true; bytesBase64: string; mime: string; byteLength: number }
+  | { type: 'download-fetch-result'; ok: false; error: string; status?: number }
+  | { type: 'download-blob-catch-result'; ok: boolean; error?: string }
+
+export function isDownloadCommand(value: unknown): value is DownloadCommand {
+  if (typeof value !== 'object' || value === null) return false
+  const type = (value as { type?: unknown }).type
+  return type === 'resolve-download-target' || type === 'fetch-download-url' || type === 'arm-blob-catch' || type === 'disarm-blob-catch'
+}
+
+/** Spontaneous report: the isolated script forwards one MAIN-world blob capture (task 7.2). */
+export interface BlobCapturedReport {
+  type: 'download-blob-captured'
+  armId: string
+  bytesBase64: string
+  mime: string
+  byteLength: number
+}
+
+export function isBlobCapturedReport(value: unknown): value is BlobCapturedReport {
+  if (typeof value !== 'object' || value === null) return false
+  return (value as { type?: unknown }).type === 'download-blob-captured'
+}
+
+/* ------------------------------------------------------------------ */
+/* fetch method (task 7.1)                                             */
+/* ------------------------------------------------------------------ */
+
+export type FetchInPageResult =
+  | { ok: true; bytesBase64: string; mime: string; byteLength: number }
+  | { ok: false; error: string; status?: number }
+
+/** Injectable fetch so jsdom tests need no network. */
+export type FetchLike = (input: string, init?: { credentials?: RequestCredentials; redirect?: 'follow' }) => Promise<Response>
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = ''
+  const chunk = 0x8000
+  for (let index = 0; index < bytes.length; index += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(index, index + chunk))
+  }
+  return btoa(binary)
+}
+
+/** The page's origin from the document base (jsdom-created docs have no defaultView; baseURI works in both worlds). */
+function originOfBase(doc: Document): string | undefined {
+  try {
+    const origin = new URL(doc.baseURI).origin
+    return origin === 'null' ? undefined : origin
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * The fetch method's page-side half (task 7.1): a same-origin GET with
+ * `credentials: 'include'`, riding the PAGE's session (its cookies), because
+ * the service worker has neither the session nor the origin. Cross-origin
+ * hrefs are refused here — the extension never becomes a cross-site proxy.
+ */
+export async function fetchUrlInPage(url: string, doFetch: FetchLike = globalThis.fetch.bind(globalThis), doc: Document = document): Promise<FetchInPageResult> {
+  let parsed: URL
+  try {
+    parsed = new URL(url, doc.baseURI)
+  } catch {
+    return { ok: false, error: 'the href is not a parseable URL' }
+  }
+  const pageOrigin = originOfBase(doc)
+  if (pageOrigin !== undefined && parsed.origin !== pageOrigin) {
+    return { ok: false, error: `the href points at another origin (${parsed.origin}); the fetch method captures same-origin links only` }
+  }
+  let response: Response
+  try {
+    response = await doFetch(parsed.href, { credentials: 'include', redirect: 'follow' })
+  } catch (error) {
+    return { ok: false, error: `the page fetch failed: ${error instanceof Error ? error.message : String(error)}` }
+  }
+  if (!response.ok) {
+    return { ok: false, error: `the server answered ${response.status} ${response.statusText}`, status: response.status }
+  }
+  try {
+    const bytes = new Uint8Array(await response.arrayBuffer())
+    return {
+      ok: true,
+      bytesBase64: bytesToBase64(bytes),
+      mime: response.headers.get('content-type') ?? 'application/octet-stream',
+      byteLength: bytes.length,
+    }
+  } catch (error) {
+    return { ok: false, error: `reading the response body failed: ${error instanceof Error ? error.message : String(error)}` }
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Download-target classification (task 7.4)                           */
+/* ------------------------------------------------------------------ */
+
+export interface DownloadTargetResolution {
+  matched: boolean
+  isPlainLink: boolean
+  href?: string
+  suggestedName?: string
+  detail?: string
+}
+
+/** Path looks file-like: a short alphanumeric extension after a dot. */
+const FILE_LIKE_PATH = /\.(?:[A-Za-z0-9]{1,8})$/
+
+/**
+ * The arm-time method selection's page half (task 7.4): resolve the target
+ * and answer whether it is a PLAIN LINK — an anchor with an href that is not
+ * `javascript:`/`#`-based and whose path looks file-like, or that carries an
+ * explicit `download` attribute. Honest heuristic: a link to an HTML page
+ * that the server attaches via Content-Disposition is NOT detected (the
+ * client cannot see the header) — such targets arm blob-catch + watch, and
+ * the watcher catches the transfer. The `detail` names what matched (safe
+ * for the run log).
+ */
+export function resolveDownloadTargetInDocument(doc: Document, locators: readonly string[]): DownloadTargetResolution {
+  for (const locator of locators) {
+    const match = resolveLocator(locator, doc)
+    if (match === null) continue
+    const el = match.element
+    const base: DownloadTargetResolution = { matched: true, isPlainLink: false }
+    if (el instanceof HTMLAnchorElement) {
+      const raw = el.getAttribute('href') ?? ''
+      if (raw === '' || raw.startsWith('#') || raw.toLowerCase().startsWith('javascript:')) {
+        return { ...base, detail: raw === '' ? 'anchor without an href' : `anchor href (${raw.startsWith('#') ? 'fragment' : 'javascript:'}) is not a download link` }
+      }
+      let absolute: URL
+      try {
+        absolute = new URL(raw, doc.baseURI)
+      } catch {
+        return { ...base, detail: 'anchor href is not a parseable URL' }
+      }
+      const downloadAttr = el.getAttribute('download')
+      const fileLike = FILE_LIKE_PATH.test(absolute.pathname)
+      if (downloadAttr !== null || fileLike) {
+        const suggested = downloadAttr !== null && downloadAttr !== '' ? downloadAttr : absolute.pathname.split('/').pop()
+        return {
+          matched: true,
+          isPlainLink: true,
+          href: absolute.href,
+          ...(suggested !== undefined && suggested !== '' ? { suggestedName: suggested } : {}),
+          detail: downloadAttr !== null ? 'anchor with a download attribute' : 'anchor whose path looks file-like',
+        }
+      }
+      return { ...base, href: absolute.href, detail: 'anchor, but the path does not look file-like and no download attribute is set' }
+    }
+    return { ...base, detail: `target is a <${el.tagName.toLowerCase()}>, not a plain link` }
+  }
+  return { matched: false, isPlainLink: false }
+}

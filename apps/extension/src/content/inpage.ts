@@ -16,7 +16,19 @@
 
 import { resolveLocator } from '@bwa/interpreter'
 import { isBackgroundToContent, type BackgroundToContent, type ContentToBackground } from '../lib/protocol'
-import { applyEvent, hasSignInSignalInDocument, isCaptchaPresentInDocument, isSignInProbeCommand, resolveInDocument, waitForInDocument } from './inpageCore'
+import {
+  applyEvent,
+  fetchUrlInPage,
+  hasSignInSignalInDocument,
+  isCaptchaPresentInDocument,
+  isDownloadCommand,
+  isSignInProbeCommand,
+  resolveDownloadTargetInDocument,
+  resolveInDocument,
+  waitForInDocument,
+  type DownloadCommand,
+} from './inpageCore'
+import { BLOB_CAPTURE_EVENT, type BlobCaptureDetail } from './blobCatch'
 
 /** The `chrome.runtime` slice a content script may use. */
 export interface InpageRuntime {
@@ -26,6 +38,48 @@ export interface InpageRuntime {
     ): void
   }
   sendMessage(message: unknown): Promise<unknown>
+}
+
+/**
+ * The blob-catch forwarder (task 7.2): while armed, listens on `window` for
+ * the MAIN-world catcher's CustomEvents and forwards each capture to the
+ * background tagged with the arm id. The main world cannot call
+ * `chrome.runtime`; this isolated listener is its only channel out. The
+ * detail crosses the world boundary as a JSON string (objects do not cross).
+ * Returns the disarm function.
+ */
+export function armBlobCatchForwarder(
+  runtime: InpageRuntime,
+  armId: string,
+  target: EventTarget = window,
+): () => void {
+  const listener = (event: Event): void => {
+    let detail: BlobCaptureDetail | undefined
+    const raw = (event as CustomEvent<unknown>).detail
+    if (typeof raw === 'string') {
+      try {
+        detail = JSON.parse(raw) as BlobCaptureDetail
+      } catch {
+        return
+      }
+    } else if (typeof raw === 'object' && raw !== null) {
+      detail = raw as BlobCaptureDetail
+    }
+    if (detail === undefined || detail === null) return
+    void runtime
+      .sendMessage({
+        type: 'download-blob-captured',
+        armId,
+        bytesBase64: detail.bytesBase64,
+        mime: detail.mime,
+        byteLength: detail.byteLength,
+      })
+      .catch(() => {})
+  }
+  target.addEventListener(BLOB_CAPTURE_EVENT, listener)
+  return () => {
+    target.removeEventListener(BLOB_CAPTURE_EVENT, listener)
+  }
 }
 
 /**
@@ -41,8 +95,9 @@ export function startInpage(runtime: InpageRuntime, doc: Document = document): (
     .catch(() => {})
 
   const listener = (raw: unknown, _sender: unknown, sendResponse: (reply?: unknown) => void): boolean => {
-    // The sign-in signal probe (task 6.1) is an ADDITIVE command outside the
-    // frozen BackgroundToContent set; answer it before the protocol guard.
+    // The sign-in signal probe (task 6.1) and the download commands (task
+    // group 7) are ADDITIVE commands outside the frozen BackgroundToContent
+    // set; answer them before the protocol guard.
     if (isSignInProbeCommand(raw)) {
       const probe = hasSignInSignalInDocument(doc)
       sendResponse({
@@ -52,6 +107,9 @@ export function startInpage(runtime: InpageRuntime, doc: Document = document): (
         url: doc.defaultView?.location.href ?? '',
       })
       return false
+    }
+    if (isDownloadCommand(raw)) {
+      return handleDownloadCommand(raw, sendResponse)
     }
     if (!isBackgroundToContent(raw)) return false
     const command = raw as BackgroundToContent
@@ -132,11 +190,59 @@ export function startInpage(runtime: InpageRuntime, doc: Document = document): (
     }
   }
 
+  let blobDisarm: (() => void) | null = null
+  function disarmBlobCatch(): void {
+    blobDisarm?.()
+    blobDisarm = null
+  }
+
   runtime.onMessage.addListener(listener)
   return () => {
     // `browser.runtime.onMessage` exposes removeListener; kept optional so a
     // plain-callback runtime slice (tests) can omit it.
     const removable = runtime.onMessage as { removeListener?: (listener: unknown) => void }
     removable.removeListener?.(listener)
+    disarmBlobCatch()
+  }
+
+  /** Handles the additive download commands (task group 7); returns the listener's keep-open flag. */
+  function handleDownloadCommand(command: DownloadCommand, sendResponse: (reply?: unknown) => void): boolean {
+    switch (command.type) {
+      case 'resolve-download-target': {
+        const resolution = resolveDownloadTargetInDocument(doc, command.locators)
+        sendResponse({
+          type: 'download-target-result',
+          matched: resolution.matched,
+          isPlainLink: resolution.isPlainLink,
+          ...(resolution.href !== undefined ? { href: resolution.href } : {}),
+          ...(resolution.suggestedName !== undefined ? { suggestedName: resolution.suggestedName } : {}),
+          ...(resolution.detail !== undefined ? { detail: resolution.detail } : {}),
+          frameUrl: doc.defaultView?.location.href ?? '',
+        })
+        return false
+      }
+      case 'fetch-download-url': {
+        // The reply channel stays open until the page fetch settles.
+        void fetchUrlInPage(command.url, globalThis.fetch.bind(globalThis), doc).then((result) => {
+          if (result.ok) {
+            sendResponse({ type: 'download-fetch-result', ok: true, bytesBase64: result.bytesBase64, mime: result.mime, byteLength: result.byteLength })
+          } else {
+            sendResponse({ type: 'download-fetch-result', ok: false, error: result.error, ...(result.status !== undefined ? { status: result.status } : {}) })
+          }
+        })
+        return true
+      }
+      case 'arm-blob-catch': {
+        disarmBlobCatch()
+        blobDisarm = armBlobCatchForwarder(runtime, command.armId)
+        sendResponse({ type: 'download-blob-catch-result', ok: true })
+        return false
+      }
+      case 'disarm-blob-catch': {
+        disarmBlobCatch()
+        sendResponse({ type: 'download-blob-catch-result', ok: true })
+        return false
+      }
+    }
   }
 }
