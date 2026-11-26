@@ -1,0 +1,36 @@
+# Development database for @bwa/backend (and the integration tests).
+#   docker compose -f docker-compose.dev.yml up -d
+# Then: pnpm db:migrate && pnpm dev
+#
+# Postgres 16 to mirror production (Ubicloud on Hetzner). The connection is a
+# plain DATABASE_URL — nothing here is vendor-specific.
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: bwa-postgres-dev
+    environment:
+      POSTGRES_USER: bwa
+      POSTGRES_PASSWORD: bwa
+      POSTGRES_DB: bwa_dev
+    ports:
+      - '54321:5432'
+    volumes:
+      - bwa-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U bwa -d bwa_dev']
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+  # Optional DB UI: docker compose -f docker-compose.dev.yml --profile tools up -d adminer
+  adminer:
+    image: adminer:latest
+    container_name: bwa-adminer-dev
+    profiles: ['tools']
+    ports:
+      - '8081:8080'
+    environment:
+      ADMINER_DEFAULT_SERVER: postgres
+
+volumes:
+  bwa-pgdata:

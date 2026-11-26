@@ -83,9 +83,9 @@
 
 ## 9. Backend and web app
 
-- [ ] 9.1 Scaffold Fastify + Drizzle + PostgreSQL + pg-boss; write the migrations for account, device, workflow, workflow_version, run, step_log and the supporting tables (schedule registration, expected run, email log), all account-scoped
-- [ ] 9.2 Implement accounts with the chosen auth library: email and password, email verification, password reset, optional TOTP with recovery codes, sessions
-- [ ] 9.3 Implement device pairing: one-time code shown in the web app, exchanged for a device token; device status list; unpairing withdraws the device's schedules
+- [x] 9.1 Scaffold Fastify + Drizzle + PostgreSQL + pg-boss; write the migrations for account, device, workflow, workflow_version, run, step_log and the supporting tables (schedule registration, expected run, email log), all account-scoped
+- [x] 9.2 Implement accounts with the chosen auth library: email and password, email verification, password reset, optional TOTP with recovery codes, sessions
+- [x] 9.3 Implement device pairing: one-time code shown in the web app, exchanged for a device token; device status list; unpairing withdraws the device's schedules
 - [ ] 9.4 Implement workflow backup (all versions) and restore; restored versions arrive unapproved on the new device
 - [ ] 9.5 Implement schedule registration and withdrawal from the device, and expected runs per device computed with the shared occurrence code
 - [ ] 9.6 Implement run-result ingest: terminal and waiting states with step log, matched to the expected run by workflow and scheduled due time, restricted to the account, no page content

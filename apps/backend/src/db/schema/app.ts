@@ -1,0 +1,294 @@
+import { boolean, index, integer, jsonb, pgTable, text, timestamp, unique, uuid } from 'drizzle-orm/pg-core'
+import { user } from './auth.js'
+
+/**
+ * Product tables. Every row is account-scoped, directly (accountId) or via a
+ * device. All instants are timestamptz. UUIDs come from Postgres
+ * gen_random_uuid() (core since PG13).
+ *
+ * Wave map (task 9.x):
+ * - 9.4 sync/backup writes workflows + workflow_versions, restores without
+ *   approvals (approvals are device-scoped on purpose).
+ * - 9.5 sync/schedules writes schedule_registrations + expected_runs.
+ * - 9.6 ingest writes runs + step_logs, matches expected_runs.
+ * - 9.7 detector/reconciliation reads expected_runs, writes state + email_log.
+ * - 9.8 mailer writes email_log delivery outcomes.
+ * - 9.9 retention deletes old step_logs.
+ */
+
+/** Terminal and waiting run states, mirroring the interpreter's run model. */
+export type RunStatus =
+  | 'succeeded'
+  | 'failed-and-notified'
+  | 'expired-missed'
+  | 'skipped-duplicate'
+  | 'stopped-by-user'
+  | 'sign-in-requested'
+  | 'ask-human'
+
+export type RunTriggerKind = 'schedule' | 'on-demand'
+
+export type DeviceStatus = 'active' | 'removed'
+
+export type ExpectedRunState =
+  | 'expected'
+  | 'received'
+  | 'missed-notice-sent'
+  | 'received-after-notice'
+
+export type EmailLogKind = 'run-notice' | 'failure' | 'sign-in' | 'missed-run' | 'grouped-sign-in'
+
+export type EmailLogStatus = 'sent' | 'failed'
+
+/**
+ * Devices paired to an account. The device token itself is never stored; only
+ * its sha256 hex hash (unique index = auth lookup). Removing a device does not
+ * delete the row (run history must survive unpairing).
+ */
+export const devices = pgTable(
+  'devices',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    accountId: text('account_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    /** Display name. Pairing assigns a constant for now (see src/pairing.ts). */
+    name: text('name').notNull(),
+    tokenHash: text('token_hash').notNull().unique(),
+    status: text('status').$type<DeviceStatus>().notNull().default('active'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    lastSeenAt: timestamp('last_seen_at', { withTimezone: true }).notNull().defaultNow(),
+    removedAt: timestamp('removed_at', { withTimezone: true }),
+  },
+  (table) => [index('devices_account_id_idx').on(table.accountId)],
+)
+
+/** One-time pairing codes. Stored HMAC-hashed; single-use enforced at redeem time. */
+export const pairingCodes = pgTable(
+  'pairing_codes',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    accountId: text('account_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    codeHash: text('code_hash').notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    usedAt: timestamp('used_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index('pairing_codes_code_hash_idx').on(table.codeHash)],
+)
+
+/**
+ * Workflows backed up from devices. `clientId` is the device-local workflow id
+ * (the extension's store key); the pair (accountId, clientId) is the stable
+ * identity across versions. Backup semantics live in the sync wave (9.4).
+ */
+export const workflows = pgTable(
+  'workflows',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    accountId: text('account_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    clientId: text('client_id').notNull(),
+    name: text('name').notNull(),
+    deletedAt: timestamp('deleted_at', { withTimezone: true }),
+  },
+  (table) => [unique('workflows_account_client_unique').on(table.accountId, table.clientId)],
+)
+
+/** Every version of every workflow (full-version backup, all versions kept). */
+export const workflowVersions = pgTable(
+  'workflow_versions',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    workflowId: uuid('workflow_id')
+      .notNull()
+      .references(() => workflows.id, { onDelete: 'cascade' }),
+    version: integer('version').notNull(),
+    /** The validated workflow document (JSON). */
+    doc: jsonb('doc').notNull(),
+    importedAt: timestamp('imported_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [unique('workflow_versions_workflow_version_unique').on(table.workflowId, table.version)],
+)
+
+/**
+ * Approvals are DEVICE-scoped, not account-scoped: a restored workflow arrives
+ * unapproved on its new device. The server copy is backup only.
+ */
+export const deviceWorkflowApprovals = pgTable(
+  'device_workflow_approvals',
+  {
+    deviceId: uuid('device_id')
+      .notNull()
+      .references(() => devices.id, { onDelete: 'cascade' }),
+    workflowId: uuid('workflow_id')
+      .notNull()
+      .references(() => workflows.id, { onDelete: 'cascade' }),
+    version: integer('version').notNull(),
+    approvedAt: timestamp('approved_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    // Composite PK: one approval per device per workflow version.
+    unique('device_workflow_approvals_pk').on(table.deviceId, table.workflowId, table.version),
+    index('device_workflow_approvals_device_idx').on(table.deviceId),
+  ],
+)
+
+/**
+ * Run results ingested from devices. (deviceId, clientRunId) is the
+ * idempotency key: re-delivery of the same entry is accepted once (9.6).
+ * scheduledDueTime + occurrenceIdentity tie a run to its scheduled occurrence.
+ */
+export const runs = pgTable(
+  'runs',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    deviceId: uuid('device_id')
+      .notNull()
+      .references(() => devices.id, { onDelete: 'cascade' }),
+    workflowId: uuid('workflow_id')
+      .notNull()
+      .references(() => workflows.id, { onDelete: 'cascade' }),
+    clientRunId: text('client_run_id').notNull(),
+    status: text('status').$type<RunStatus>().notNull(),
+    startedAt: timestamp('started_at', { withTimezone: true }).notNull(),
+    finishedAt: timestamp('finished_at', { withTimezone: true }),
+    /** The occurrence's scheduled due time; null for on-demand runs. */
+    scheduledDueTime: timestamp('scheduled_due_time', { withTimezone: true }),
+    triggerKind: text('trigger_kind').$type<RunTriggerKind>().notNull(),
+    /** Whether the user asked to be emailed about this run. */
+    noticeWanted: boolean('notice_wanted').notNull().default(false),
+    /** workflowId + scheduled due time (see workflow-schema occurrence code). */
+    occurrenceIdentity: text('occurrence_identity'),
+    /** Set when the notice email for this run was sent (dedup in 9.7/9.8). */
+    noticeSentAt: timestamp('notice_sent_at', { withTimezone: true }),
+  },
+  (table) => [
+    unique('runs_device_client_run_unique').on(table.deviceId, table.clientRunId),
+    index('runs_workflow_id_idx').on(table.workflowId),
+    index('runs_device_started_idx').on(table.deviceId, table.startedAt),
+  ],
+)
+
+/**
+ * Per-step run logs. No page content anywhere — checks results and metadata
+ * only (privacy spec). seq orders the steps within one run.
+ */
+export const stepLogs = pgTable(
+  'step_logs',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    runId: uuid('run_id')
+      .notNull()
+      .references(() => runs.id, { onDelete: 'cascade' }),
+    seq: integer('seq').notNull(),
+    stepId: text('step_id').notNull(),
+    type: text('type').notNull(),
+    status: text('status').notNull(),
+    startedAt: timestamp('started_at', { withTimezone: true }).notNull(),
+    finishedAt: timestamp('finished_at', { withTimezone: true }),
+    /** Which locator in the ranked list matched (null = none / non-page step). */
+    locatorMatched: text('locator_matched'),
+    /** Array of { name, passed, expected? } check results. */
+    checks: jsonb('checks').notNull(),
+    error: text('error'),
+  },
+  (table) => [
+    unique('step_logs_run_seq_unique').on(table.runId, table.seq),
+    index('step_logs_run_id_idx').on(table.runId),
+  ],
+)
+
+/**
+ * A device's live schedule for one workflow. `trigger` is the workflow-schema
+ * trigger JSON verbatim (device is source of truth). A live row has
+ * withdrawnAt null; withdrawn rows keep history (delete-or-mark is supported
+ * by this shape — the schedule wave picks per case).
+ */
+export const scheduleRegistrations = pgTable(
+  'schedule_registrations',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    deviceId: uuid('device_id')
+      .notNull()
+      .references(() => devices.id, { onDelete: 'cascade' }),
+    workflowId: uuid('workflow_id')
+      .notNull()
+      .references(() => workflows.id, { onDelete: 'cascade' }),
+    /** The trigger JSON from the workflow document, as sent by the device. */
+    trigger: jsonb('trigger').notNull(),
+    workflowVersion: integer('workflow_version').notNull(),
+    withdrawnAt: timestamp('withdrawn_at', { withTimezone: true }),
+  },
+  (table) => [
+    // One registration per device per workflow; re-registering revives the row.
+    unique('schedule_registrations_device_workflow_unique').on(table.deviceId, table.workflowId),
+    index('schedule_registrations_device_idx').on(table.deviceId),
+  ],
+)
+
+/**
+ * Runs the backend expects to see, computed from schedule registrations by the
+ * shared occurrence code (task 9.5). `identity` is the occurrence identity
+ * (workflow + scheduled due time); unique per device. Withdrawal (unpair /
+ * unregistration) sets withdrawnAt so the detector (9.7) skips the row while
+ * history stays auditable.
+ */
+export const expectedRuns = pgTable(
+  'expected_runs',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    scheduleRegistrationId: uuid('schedule_registration_id')
+      .notNull()
+      .references(() => scheduleRegistrations.id, { onDelete: 'cascade' }),
+    workflowId: uuid('workflow_id')
+      .notNull()
+      .references(() => workflows.id, { onDelete: 'cascade' }),
+    deviceId: uuid('device_id')
+      .notNull()
+      .references(() => devices.id, { onDelete: 'cascade' }),
+    dueTime: timestamp('due_time', { withTimezone: true }).notNull(),
+    identity: text('identity').notNull(),
+    /** Past this instant (plus the detector's grace) the run counts as missed. */
+    lateWindowEnd: timestamp('late_window_end', { withTimezone: true }).notNull(),
+    state: text('state').$type<ExpectedRunState>().notNull().default('expected'),
+    /** Set when the matching run result is ingested (9.6). */
+    runId: uuid('run_id').references(() => runs.id, { onDelete: 'set null' }),
+    /** Set when the owning schedule registration (or device) is withdrawn. */
+    withdrawnAt: timestamp('withdrawn_at', { withTimezone: true }),
+  },
+  (table) => [
+    unique('expected_runs_device_identity_unique').on(table.deviceId, table.identity),
+    index('expected_runs_registration_idx').on(table.scheduleRegistrationId),
+    index('expected_runs_due_time_idx').on(table.dueTime),
+  ],
+)
+
+/**
+ * Delivery outcomes for product notification emails (run notices, failures,
+ * sign-in requests, missed runs). Written by the email wave (9.8) so delivery
+ * failures are visible instead of disappearing.
+ */
+export const emailLog = pgTable(
+  'email_log',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    accountId: text('account_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    recipient: text('recipient').notNull(),
+    kind: text('kind').$type<EmailLogKind>().notNull(),
+    subject: text('subject').notNull(),
+    providerMessageId: text('provider_message_id'),
+    status: text('status').$type<EmailLogStatus>().notNull(),
+    failureReason: text('failure_reason'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index('email_log_account_created_idx').on(table.accountId, table.createdAt),
+    index('email_log_status_idx').on(table.status),
+  ],
+)

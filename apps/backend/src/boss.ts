@@ -1,0 +1,43 @@
+import { PgBoss } from 'pg-boss'
+
+/**
+ * pg-boss bootstrap (decision 12): jobs live on the database — no Redis, no
+ * broker. Missed-run detection, reconciliation and retention (tasks 9.7, 9.9)
+ * arrive as WORKERS in later waves; this module only owns the instance
+ * lifecycle and the queue names, so later waves send into stable queues from
+ * day one.
+ *
+ * pg-boss creates and migrates its `pgboss` schema on first `start()` — its
+ * tables are NOT part of ./drizzle migrations.
+ */
+
+export const QUEUES = {
+  /** Missed-run detection sweeps (9.7). */
+  missedRunDetection: 'missed-run-detection',
+  /** Reconciliation / self-check sweeps (9.7, 9.11). */
+  reconciliation: 'reconciliation',
+  /** Outbound notification emails (9.8). */
+  email: 'email',
+  /** Retention deletion of old step logs (9.9). */
+  retention: 'retention',
+} as const
+
+export interface JobsHandle {
+  boss: PgBoss
+  close(): Promise<void>
+}
+
+export async function startJobs(databaseUrl: string, onError: (err: Error) => void): Promise<JobsHandle> {
+  const boss = new PgBoss({ connectionString: databaseUrl })
+  boss.on('error', onError)
+  await boss.start()
+  for (const name of Object.values(QUEUES)) {
+    await boss.createQueue(name)
+  }
+  return {
+    boss,
+    close: async () => {
+      await boss.stop()
+    },
+  }
+}

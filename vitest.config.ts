@@ -8,6 +8,7 @@ export default defineConfig({
       'fixtures/vitest.config.ts',
       'apps/extension/vitest.config.ts',
       'apps/web/vitest.config.ts',
+      'apps/backend/vitest.config.ts',
     ],
   },
 })
