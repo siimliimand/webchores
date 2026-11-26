@@ -78,6 +78,7 @@ export interface SignInEmailWireEntry {
     sites: string[]
     reason: 'run' | 'early-check'
     raisedAt: string
+    extId?: string
   }
 }
 

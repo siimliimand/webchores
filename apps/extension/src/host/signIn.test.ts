@@ -7,6 +7,7 @@
 
 import { beforeEach, describe, expect, test } from 'vitest'
 import { loadResultOutbox, loadSignInRequests } from '../lib/stores'
+import { runtimeId } from '../lib/runtime'
 import { MemoryDriver, setStorageDriver } from '../lib/storage'
 import { FakeBadge } from './fakes'
 import { deriveBadge, applyBadge } from '../lib/badge'
@@ -70,6 +71,16 @@ describe('raiseOrJoin (one open request per site)', () => {
     expect(openRequests).toBe(1)
     expect(badge.current.text).toBe('!')
     expect(badge.current.title).toBe('A site needs you to sign in')
+  })
+
+  test('the email entry carries this installation extId when the dep provides it (bring-forward deep link)', async () => {
+    const withExt = createSignInManager({ now: () => now, onChanged: recomputeBadge, extId: 'abcdefgehijklmnop' })
+    await withExt.raiseOrJoin({ site: SITE, source: 'run', runId: 'run-ext' })
+    const outbox = await loadResultOutbox()
+    expect(outbox[0]).toMatchObject({
+      kind: 'sign-in-email',
+      payload: { sites: [SITE], reason: 'run', extId: 'abcdefgehijklmnop' },
+    })
   })
 
   test('a SECOND run on the same site JOINS: no new request, no second email, source kept', async () => {
@@ -168,5 +179,11 @@ describe('the grouped morning email (task 6.5)', () => {
     expect(await signIn.sendGroupedEarlyCheckEmail()).toEqual([SITE]) // the next morning
     const emails = (await loadResultOutbox()).filter((entry) => entry.kind === 'sign-in-email')
     expect(emails).toHaveLength(2)
+  })
+})
+
+describe('runtimeId (chrome-safe)', () => {
+  test('is undefined outside the extension runtime', () => {
+    expect(runtimeId()).toBeUndefined()
   })
 })

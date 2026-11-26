@@ -53,6 +53,7 @@ import {
   setActiveRun,
   type QueueEntry,
 } from '../lib/stores'
+import { runtimeId } from '../lib/runtime'
 import { newRunId } from './ids'
 import { createKeepAwake, type KeepAwake } from './keepAwake'
 import { engageKillSwitchFlow, releaseKillSwitchFlow } from './killSwitch'
@@ -88,7 +89,7 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
    * The sign-in request lifecycle (task 6.2/6.4). Stateless over the stores
    * (a second instance in the scheduler shares the same locked keys).
    */
-  const signIn = createSignInManager({ now: deps.now, onChanged: () => recomputeBadge() })
+  const signIn = createSignInManager({ now: deps.now, onChanged: () => recomputeBadge(), extId: runtimeId() })
 
   /**
    * Runs resumed at least once since their last terminal state: when such a

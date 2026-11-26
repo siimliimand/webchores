@@ -188,6 +188,8 @@ export interface SignInEmailOutboxEntry {
     reason: 'run' | 'early-check'
     /** When the email entry was raised (ISO). */
     raisedAt: string
+    /** This installation's extension id, for the email's bring-forward deep link (decision-log 004 wave). */
+    extId?: string
   }
 }
 

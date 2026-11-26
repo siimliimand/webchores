@@ -77,6 +77,7 @@ import {
   type QueueEntry,
   type WorkflowRecord,
 } from '../lib/stores'
+import { runtimeId } from '../lib/runtime'
 import { earlyCheckInstantFor } from './localTime'
 import { newRunId } from './ids'
 import { makeQueueEntry } from './queue'
@@ -160,7 +161,7 @@ export interface Scheduler {
 
 export function createScheduler(deps: SchedulerDeps): Scheduler {
   /** The sign-in manager slice the early check needs (shares the locked stores). */
-  const signIn = createSignInManager({ now: deps.now, onChanged: () => deps.host.recomputeBadge?.() ?? Promise.resolve() })
+  const signIn = createSignInManager({ now: deps.now, onChanged: () => deps.host.recomputeBadge?.() ?? Promise.resolve(), extId: runtimeId() })
 
   /** The doc + trigger a schedule entry's version points at. */
   async function loadTrigger(

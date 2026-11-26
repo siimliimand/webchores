@@ -125,6 +125,12 @@ export interface SignInManagerDeps {
   now(): Date
   /** Called after every lifecycle mutation — the host passes `recomputeBadge`. */
   onChanged(): Promise<void>
+  /**
+   * This installation's extension id, stamped into sign-in-email entries so
+   * the backend's email can deep-link the web-app bring-forward page
+   * (task 6.3's `?ext=` contract). Optional in tests.
+   */
+  extId?: string
 }
 
 export interface RaiseOrJoinParams {
@@ -196,7 +202,7 @@ export function createSignInManager(deps: SignInManagerDeps): SignInManager {
       id: `sign-in-email:${reason}:${raisedAt}`,
       attempts: 0,
       queuedAt: raisedAt,
-      payload: { sites: [...sites], reason, raisedAt },
+      payload: { sites: [...sites], reason, raisedAt, ...(deps.extId ? { extId: deps.extId } : {}) },
     }
   }
 
