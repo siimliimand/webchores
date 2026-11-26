@@ -1,0 +1,15 @@
+# systemd timer: fire the daily BWA backup.
+# Enable with: sudo systemctl enable --now bwa-backup.timer
+# 06:15 UTC sits inside the retention job window of the app itself (03:30 UTC
+# retention + hourly reconcile at :05) so a dump never races a busy sweep.
+
+[Unit]
+Description=Daily Browser Workflow Automation database backup
+
+[Timer]
+OnCalendar=*-*-* 06:15:00 UTC
+Persistent=true
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target

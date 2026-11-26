@@ -1,0 +1,51 @@
+# Caddyfile — the production serving mode (task 9.12, design 15).
+#
+# ONE origin (backend.example.invalid — replace everywhere) serves:
+#   /api/*   → reverse proxy to the Fastify backend on 127.0.0.1:3000
+#              (covers BOTH route families: /api/v1/* contract routes and
+#              /api/auth/* Better Auth — one rule, they share the prefix)
+#   the rest → the static SPA from apps/web/dist, unknown paths falling back
+#              to index.html (the web app's router owns real paths like
+#              /devices, /workflows/:id — they must not 404 at the HTTP layer).
+#
+# The Fastify backend ALSO ships static SPA serving (@fastify/static, WEB_DIST
+# env — tested) as the single-process fallback; this file is the primary
+# production path. See deploy/README.md §0 for the decision matrix.
+#
+# Install:
+#   sudo cp deploy/Caddyfile /etc/caddy/Caddyfile   # replace the domain first
+#   sudo caddy validate --config /etc/caddy/Caddyfile
+#   sudo systemctl reload caddy                     # fetches the TLS cert on first start
+
+backend.example.invalid {
+	# Automatic HTTPS is implicit: Caddy obtains + renews the certificate
+	# for this site address (ACME HTTP-01 via port 80, which must stay open).
+
+	encode zstd gzip
+
+	# Security headers (static responses; API responses pass through untouched
+	# because handle blocks are disjoint — these are set only on the static branch).
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		# index.html must never be cached stale; assets are content-hashed.
+		Cache-Control "no-cache"
+	}
+
+	# The API: everything under /api goes to Node. No path rewriting — the
+	# browser's Origin/Host headers stay honest for Better Auth's origin check.
+	handle /api/* {
+		reverse_proxy 127.0.0.1:3000
+	}
+
+	# The SPA: try the exact file first (/, /assets/*), fall back to index.html.
+	handle {
+		try_files {path} /index.html
+		file_server
+	}
+
+	# Content-hashed assets are immutable; index.html keeps no-cache (above).
+	@immutable path /assets/*
+	header @immutable Cache-Control "public, max-age=31536000, immutable"
+}

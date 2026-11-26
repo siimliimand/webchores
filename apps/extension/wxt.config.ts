@@ -63,6 +63,32 @@ const E2E_AUTO_GRANT = process.env.E2E_AUTO_GRANT === '1'
  */
 export const E2E_PORTAL_HOSTNAME = 'portal.e2e.test'
 
+/**
+ * The PRODUCTION web origin added to the built manifest's
+ * `externally_connectable.matches` (task 9.12). Design 15: ONE origin serves
+ * the API and the web app, so the default is the SAME placeholder origin as
+ * DEFAULT_BACKEND_URL (src/lib/config.ts) and they cannot drift apart. A
+ * real deployment overrides it at BUILD time —
+ * `PROD_WEB_ORIGIN=https://app.example.com pnpm --filter @bwa/extension build`.
+ *
+ * THIS FILE RUNS IN NODE ONLY (build time; src/manifest.test.ts mirrors the
+ * same derivation) — the `process.env` read must never move into a bundled
+ * module: `process` is undefined in browser contexts and crashes the service
+ * worker at startup.
+ */
+const PROD_WEB_ORIGIN = (process.env.PROD_WEB_ORIGIN ?? 'https://backend.example.invalid').replace(/\/+$/, '')
+
+/**
+ * Web-app origins allowed to message the extension (task 9.10 dev origins +
+ * task 9.12 production origin). `externally_connectable` is a manifest KEY,
+ * not a permission — it adds no install warning and the permission guard is
+ * untouched. The production origin is added on the DEFAULT build only; the
+ * e2e variant keeps exactly the dev origins (nothing in the e2e suite talks
+ * to a production origin).
+ */
+const WEB_APP_ORIGINS = ['http://localhost:5173/*', 'http://127.0.0.1:5173/*']
+const EXTERNALLY_CONNECTABLE_MATCHES = E2E_AUTO_GRANT ? WEB_APP_ORIGINS : [...WEB_APP_ORIGINS, `${PROD_WEB_ORIGIN}/*`]
+
 export default defineConfig({
   srcDir: 'src',
   modules: ['@wxt-dev/module-react'],
@@ -89,11 +115,9 @@ export default defineConfig({
     // dynamically registered in-page script actually injects (see above).
     ...(E2E_AUTO_GRANT ? { host_permissions: [`*://*.${E2E_PORTAL_HOSTNAME}/*`] } : {}),
     externally_connectable: {
-      // Web-app DEV origin only. The production origin is added here when the
-      // backend deploys (apps/backend deployment, task group 9); it is a
-      // manifest key, not a permission, so it adds no install warning
-      // (design.md decision 10 / risks).
-      matches: ['http://localhost:5173/*', 'http://127.0.0.1:5173/*'],
+      // Dev origins always + the production web origin on the default build
+      // (see WEB_APP_ORIGINS above). Variant-pinned by src/manifest.test.ts.
+      matches: EXTERNALLY_CONNECTABLE_MATCHES,
     },
   },
 })

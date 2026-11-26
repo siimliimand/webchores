@@ -48,9 +48,10 @@ import { containsWithRecordedApprovals } from '../lib/e2eGrant'
 import { isExternalToBackground, isPanelToBackground, type BackgroundToExternal, type BackgroundToPanel, type DeliveryStatusReply, type OperationResult, type PanelToBackground } from '../lib/protocol'
 import type { Scheduler } from '../host/scheduler'
 import { validateWorkflow } from '@bwa/workflow-schema'
-import { createDelivery, OUTBOX_FLUSH_ALARM, OUTBOX_FLUSH_DEBOUNCE_ALARM, type Delivery } from '../host/delivery'
+import { createDelivery, OUTBOX_FLUSH_ALARM, OUTBOX_FLUSH_DEBOUNCE_ALARM, type Delivery, type FlushOutcome } from '../host/delivery'
 import { createBackendClient, backendErrorText } from '../lib/backend'
 import { DEFAULT_BACKEND_URL } from '../lib/config'
+import { computeUninstallUrl } from '../lib/uninstall'
 import {
   isPairedSettings,
   loadResultOutbox,
@@ -141,7 +142,67 @@ const tabsMessaging: TabsMessagingDep = {
  * catch-up arming the loop needs. The outbox enqueue hook arms its 30 s
  * debounce; it is fire-and-forget and NEVER touches the run flow.
  */
-const delivery: Delivery = createDelivery({ now: () => new Date(), alarms })
+const outboxDelivery: Delivery = createDelivery({ now: () => new Date(), alarms })
+
+/* ------------------------------------------------------------------ */
+/* Uninstall deregistration (task 9.12)                                 */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Re-asserts `chrome.runtime.setUninstallURL` from the STORED pairing state
+ * (task 9.12). Called on every worker start path and wherever the pairing
+ * state changes:
+ *
+ * - paired → the capability URL `${backend}/api/v1/devices/uninstall?token=…`
+ *   so Chrome opens a deregistering page after the extension is removed
+ *   (the service worker is gone at that point — the token in the URL is the
+ *   only remaining credential; see lib/uninstall.ts for the constraints);
+ * - unpaired / token cleared (401 revocation) → `''` clears the URL;
+ * - nothing sensible to set (malformed origin) → left untouched (null).
+ *
+ * Failure is logged and swallowed: an uninstall URL is best-effort, the
+ * backend's Remove-device route remains the reliable path.
+ */
+async function refreshUninstallUrl(): Promise<void> {
+  const settings = await loadSettings()
+  const url = computeUninstallUrl(settings)
+  if (url === null) return
+  try {
+    await browser.runtime.setUninstallURL(url)
+  } catch (error) {
+    console.error('[bwa] setUninstallURL failed', error)
+  }
+}
+
+/**
+ * Delivery wrapper that observes flush outcomes: a 401 revocation clears the
+ * stored token (host/delivery.ts) — that pairing-state change must clear the
+ * uninstall URL too, immediately, not at the next worker restart.
+ */
+function noteDeliveryOutcome(outcome: FlushOutcome | null): void {
+  if (outcome?.outcome === 'unauthorized') {
+    void refreshUninstallUrl().catch((error: unknown) => logHookFailure('uninstallUrl')(error))
+  }
+}
+
+const delivery: Delivery = {
+  flushNow: async () => {
+    const outcome = await outboxDelivery.flushNow()
+    noteDeliveryOutcome(outcome)
+    return outcome
+  },
+  handleFlushAlarm: async (name) => {
+    const outcome = await outboxDelivery.handleFlushAlarm(name)
+    noteDeliveryOutcome(outcome)
+    return outcome
+  },
+  onWorkerStart: async () => {
+    const outcome = await outboxDelivery.onWorkerStart()
+    noteDeliveryOutcome(outcome)
+    return outcome
+  },
+  onEnqueued: () => outboxDelivery.onEnqueued(),
+}
 setOutboxEnqueuedListener(() => delivery.onEnqueued())
 
 /**
@@ -224,6 +285,9 @@ async function pairDevice(raw: Extract<PanelToBackground, { type: 'pair-device' 
   try {
     const { deviceToken, deviceId } = await client.pair(code)
     await updateSettings({ deviceToken, deviceId, paired: true, lastSyncError: undefined })
+    // Task 9.12: the pairing state changed — (re)set the uninstall URL so
+    // removing the extension deregisters this device (capability route).
+    await refreshUninstallUrl()
     // The flush result is visible through `get-delivery-status` (its
     // failure writes `lastSyncError`); the pairing itself succeeded.
     await delivery.flushNow()
@@ -553,6 +617,7 @@ export default defineBackground(() => {
     void host.recoverRuns().catch(logHookFailure('recoverRuns'))
     void ensureStartupInpageRegistration().catch(logHookFailure('inpageRegistration'))
     void delivery.onWorkerStart().catch(logHookFailure('delivery'))
+    void refreshUninstallUrl().catch(logHookFailure('uninstallUrl'))
   })
 
   browser.runtime.onInstalled.addListener((details) => {
@@ -561,6 +626,7 @@ export default defineBackground(() => {
     void host.recoverRuns().catch(logHookFailure('recoverRuns'))
     void ensureStartupInpageRegistration().catch(logHookFailure('inpageRegistration'))
     void delivery.onWorkerStart().catch(logHookFailure('delivery'))
+    void refreshUninstallUrl().catch(logHookFailure('uninstallUrl'))
   })
 
   // Top level: the service worker itself restarted (SW death is invisible to
@@ -569,6 +635,7 @@ export default defineBackground(() => {
   void host.recoverRuns().catch(logHookFailure('recoverRuns'))
   void ensureStartupInpageRegistration().catch(logHookFailure('inpageRegistration'))
   void delivery.onWorkerStart().catch(logHookFailure('delivery'))
+  void refreshUninstallUrl().catch(logHookFailure('uninstallUrl'))
 
   // Side panel traffic (task 4.1 protocol). Content-script traffic (the
   // adapter's frame registry) has its own listener inside the adapter.

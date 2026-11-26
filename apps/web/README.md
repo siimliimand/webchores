@@ -147,8 +147,10 @@ The API host must serve, on ONE origin:
 No new env or secrets for the web app itself: the client uses same-origin
 `/api/auth` + `/api/v1` by design. Set `WEB_ORIGIN` to that origin in the
 backend env (trusted-origin + email links — already the deploy wave's job).
-The extension manifest's `externally_connectable` must list the production
-origin for the bring-forward page (also already 9.12's job).
+The extension manifest's `externally_connectable` lists the production
+origin since the deploy wave (task 9.12: default build =
+dev origins + `https://backend.example.invalid/*`, override with
+`PROD_WEB_ORIGIN` at build time).
 
 ## The email link format (the bring-forward contract)
 
@@ -158,8 +160,8 @@ origin for the bring-forward page (also already 9.12's job).
 
 - `<origin>` — dev: `http://localhost:5173` (also `http://127.0.0.1:5173`).
   These are exactly the origins listed in `externally_connectable.matches`
-  in `apps/extension/wxt.config.ts`; the production origin is appended there
-  at deploy (task 9.12).
+  in `apps/extension/wxt.config.ts`; the production origin joined them at
+  deploy (task 9.12).
 - `<extensionId>` — the installed extension's `chrome.runtime.id`.
 - `<site>` — the site key (registrable domain) that needs sign-in, as it
   appears on `SignInRequestStatus.site` in the status snapshot.

@@ -51,6 +51,23 @@ export const envSchema = z.object({
   JOBS_SELF_CHECK_CRON: z.string().default('45 3 * * *'),
   /** Run logs older than this many days are deleted; run rows stay as the history skeleton (privacy spec: 30). */
   JOBS_RETENTION_LOG_DAYS: z.coerce.number().int().positive().default(30),
+  /**
+   * Directory of the built web app (apps/web/dist) to serve statically as the
+   * SPA fallback (task 9.12, design 15: one origin serves API + web). When
+   * unset, a default relative to the repo root is used; when the directory
+   * does not exist, NO static serving registers (dev without a built web app
+   * still boots — API-only mode). Production usually serves the dist straight
+   * from Caddy instead (see deploy/README.md); this Fastify path is the
+   * single-process fallback/preview mode.
+   */
+  WEB_DIST: z.string().min(1).optional(),
+  /**
+   * When set, job alerts (detector-gap, stuck-expected-run, notice-undelivered,
+   * self-check-failed) POST as JSON to this webhook URL instead of only
+   * logging to stderr (task 9.12). Delivery never throws — a webhook failure
+   * is logged and dropped, it must never break a worker.
+   */
+  ALERTS_WEBHOOK_URL: z.string().url().optional(),
   /** Fastify/pino log level. */
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
   /** Pairing rate limit: consecutive bad codes allowed per IP within the window. */

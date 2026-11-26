@@ -38,3 +38,18 @@ pnpm --filter @bwa/extension test:manifest  # AFTER a build: asserts the manifes
   approval click (design.md decision 8). Never add `debugger`, `notifications`,
   `tabs`, `tabGroups`, `webNavigation` or `background` — the manifest guard
   test fails the build.
+- Origins: `externally_connectable.matches` allows the web-app dev origins
+  (`localhost:5173`, `127.0.0.1:5173`) on every build, plus the PRODUCTION
+  web origin on the default build (task 9.12; override at build time with
+  `PROD_WEB_ORIGIN=<origin> pnpm --filter @bwa/extension build`, default is
+  the same placeholder origin as `DEFAULT_BACKEND_URL` in `src/lib/config.ts`
+  — design 15: one origin serves API + web). It is a manifest KEY, not a
+  permission — no install-warning change; `src/manifest.test.ts` pins the
+  per-variant origin lists. The e2e build (`E2E_AUTO_GRANT=1`) keeps the dev
+  origins only.
+- Uninstall deregistration (task 9.12): while paired the background points
+  `chrome.runtime.setUninstallURL` at the backend's capability route
+  (`src/lib/uninstall.ts` → `GET /api/v1/devices/uninstall?token=…`), so
+  removing the extension deregisters the device server-side; the URL is
+  cleared when pairing is revoked. Pure decision logic is unit-tested;
+  Chrome requires https and ≤255 characters (the 43-char device token fits).

@@ -15,6 +15,9 @@ src/
   main.ts             listen() entry (pnpm dev / node dist)
   boss.ts             pg-boss lifecycle + queue names (no workers yet)
   pairing.ts          code gen/hash/single-use + device-token issuance/lookup
+  device-removal.ts   the ONE remove-device-and-withdraw path (9.12) — shared by
+                      unpair (session DELETE) + uninstall (capability GET)
+  static-spa.ts       @fastify/static SPA serving when the dist dir exists (9.12)
   rate-limit.ts       fixed-window failure limiter (pairing 429s)
   auth/
     auth.ts           Better Auth instance (emailAndPassword, emailVerification, twoFactor)
@@ -29,7 +32,7 @@ src/
   routes/
     helpers.ts        requireUser (session), requireDevice (bearer), validateBody (zod), HttpError
     schemas.ts        the pinned request schemas (zod) — contract source of truth
-    devices.ts        pairing + device list + unpair (+ added ping route)
+    devices.ts        pairing + device list + unpair (+ ping + uninstall capability route)
     ingest.ts         POST /api/v1/ingest      → applyIngestEntries (9.6)
     sync.ts           sync/schedules (9.5), sync/backup GET+POST (9.4)
     workflows.ts      GET /workflows, /workflows/:id/runs, /runs/:id (session, account-scoped)
@@ -40,6 +43,9 @@ src/
     horizon.ts        extendExpectedRunHorizon — registrations → expected_runs (9.5)
   ingest/
     apply.ts          run-result/sign-in entry application (9.6)
+  jobs/
+    alerts.ts         the Alerts INTERFACE + LogAlerts default (9.7)
+    alerts-webhook.ts WebhookAlerts — POSTs alerts to ALERTS_WEBHOOK_URL (9.12)
 tests/
   helpers/test-db.ts  per-FILE throwaway Postgres database + migrations
   helpers/test-app.ts buildTestApp with capturing ConsoleMailer
@@ -47,6 +53,8 @@ tests/
   helpers/sync-fixtures.ts  verified account/device + ingest entry factories
   auth-flow.test.ts   signup→verify→login, reset, TOTP + backup codes
   pairing.test.ts     pair/ping/401/rate-limit/reuse/unpair-withdrawal/scoping
+  uninstall.test.ts   the capability route (9.12): remove+withdraw, 401s, idempotence, limit
+  static-spa.test.ts  SPA serving + fallback + API-untouched + missing-dir boot (9.12)
   contract.test.ts    the pinned contract (validation + implemented handlers)
   sync-backup.test.ts backup round trip, full-state replace, device-scoped approvals
   sync-schedules.test.ts  registration → expected runs, withdrawal, revival, scoping
@@ -55,6 +63,7 @@ tests/
   workflows-read.test.ts  session read routes: scoping, pagination, logs
   jobs.test.ts        pg-boss boots, queues exist, off by default
   unit/pairing.test.ts code/token/limiter units (no DB)
+  unit/alerts-webhook.test.ts WebhookAlerts units with fake fetch (no DB, 9.12)
   database-skip.test.ts loud sentinel explaining DB skips
 drizzle/              generated SQL migrations (committed, never push-at-boot)
 docker-compose.dev.yml  postgres 16 (+ optional adminer via `--profile tools`)
@@ -121,6 +130,7 @@ Better Auth session cookie.
 | 10 | `/api/v1/workflows/:id/runs` | GET | session (owner) | `?limit=1..200 (default 50)&before=<ISO startedAt>` | 200 `{ runs: [RunWithLogs] }` newest first (startedAt DESC, id DESC), keyset on `before` · 404 foreign/unknown/deleted · 400 bad query |
 | 11 | `/api/v1/runs/:id` | GET | session (owner) | — | 200 one `RunWithLogs` · 404 foreign/unknown |
 | + | `/api/v1/devices/ping` | GET | device | — | 200 `{ deviceId, accountId, name, lastSeenAt }` — added diagnostic route; refreshes `lastSeenAt` |
+| + | `/api/v1/devices/uninstall` | GET | capability token in query | `?token=<deviceToken>` | 200 tiny plain-text page — device removed + registrations/expected runs withdrawn (task 9.12); idempotent for a removed device · 401 `{error}` unknown token (rate-limited like pairing) · 429 too many failures |
 | + | `/api/v1/health` | GET | none | — | 200 `{ ok: true }` |
 
 `RunWithLogs = { id, clientRunId, deviceId, status, triggerKind, scheduledDueTime,
@@ -470,10 +480,49 @@ user FK cascade already removes everything.
 3. `WEB_ORIGIN` — sign-in links point here (`/bring-forward` route is the web
    wave's; without `extId` the email links the plain origin and the page
    degrades honestly).
-4. Wrap a webhook/pager in the `Alerts` interface and pass it to
-   `startWorkers` (default `LogAlerts` only writes stderr).
+4. Alerts: set `ALERTS_WEBHOOK_URL` and the webhook `Alerts` implementation
+   (`src/jobs/alerts-webhook.ts`, 9.12) is selected automatically in
+   startWorkers — JSON POST `{ kind, message, details?, at }`, 5 s timeout,
+   never throws; unset keeps the stderr `LogAlerts` default.
 5. Run migrations (`0001` adds `email_log.dedupe_key`) — never at boot.
 6. Ops notes: email jobs expire after 1h and dead-letter after 3 tries —
    dead letters + `email_log` status='failed' rows are the delivery-health
    signal; reconciliation alerts fire only after a run is stuck past
    `grace + 1h` to avoid storming during normal detector lag.
+
+## Deploy (task 9.12) — the runbook lives in `deploy/`
+
+Everything deployable was built and rehearsed in this task; the user
+provisions the EU VM + DNS when ready (decision-log 004:
+PREPARE-THEN-PROVISION). **Read `deploy/README.md` first** — it is the whole
+runbook: provision checklist (VM, DNS, Ubicloud Postgres + SSL, pg client
+versions), step-by-step deploy (node 22 → pnpm install → build web +
+backend → migrate 0000+0001 explicitly → systemd → health check), the
+CSRF/origin contract, the backup timer + restore drill, and the
+extension-side origin list for Web Store upload.
+
+Key decisions encoded there:
+
+- **ONE origin** serves API + web app (design 15): `https://<origin>`
+  proxies `/api/*` to this backend and serves `apps/web/dist` for everything
+  else with an SPA fallback. `WEB_ORIGIN` and `BASE_URL` both name that
+  origin; there is no CORS anywhere.
+- **Serving modes**: Caddy static + API proxy is the production default
+  (`deploy/Caddyfile`); this backend ALSO serves the SPA itself when the
+  dist directory exists (`src/static-spa.ts`, `WEB_DIST` env, tested in
+  `tests/static-spa.test.ts`) — the single-process fallback/preview mode.
+- **Uninstall deregistration**: `GET /api/v1/devices/uninstall?token=<deviceToken>`
+  (capability URL — the token itself authorizes because at uninstall time the
+  extension's service worker is gone and nothing else can call). It reuses
+  the unpair semantics verbatim (`src/device-removal.ts`: device removed,
+  registrations + open expected runs withdrawn) and answers a tiny
+  plain-text page. The extension registers it via
+  `chrome.runtime.setUninstallURL` while paired and clears it on revocation
+  (`apps/extension/src/lib/uninstall.ts`; Chrome requires https + ≤255
+  chars — the 43-char token fits).
+- Backups: daily `pg_dump` custom format + gzip (`deploy/bwa-backup.timer`,
+  30 daily + 12 monthly to `/var/backups/bwa`), proven by
+  `deploy/restore-drill.sh` (rehearsed against the dev Postgres — transcript
+  in `deploy/README.md`).
+- Environment: every variable with its task attribution is in
+  `.env.example`; production template in `deploy/bwa.env.example`.

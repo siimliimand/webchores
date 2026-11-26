@@ -1,0 +1,65 @@
+# systemd unit for the BWA API (task 9.12).
+#   sudo cp deploy/bwa-api.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now bwa-api
+#
+# The backend builds to plain JS (`pnpm --filter @bwa/backend build`; the tsc
+# rootDir is the package root, so the entry is dist/src/main.js). The start
+# command passes `--import tsx`: the workspace package @bwa/workflow-schema
+# exports TS SOURCE (packages/workflow-schema/src/index.ts), which plain node
+# cannot load — tsx (a backend devDependency, installed by `pnpm install`)
+# supplies the loader that resolves it. `node --import tsx src/main.ts`
+# (skipping the build) is an equivalent alternative. Migrations are applied
+# explicitly before first start (see deploy/README.md §2) — never at boot.
+#
+# Expects:
+#   - repo checkout at /opt/bwa, user+group `bwa`
+#   - environment at /etc/bwa/bwa.env (DATABASE_URL, AUTH_SECRET, BASE_URL,
+#     WEB_ORIGIN, MAILER=postmark, POSTMARK_TOKEN, POSTMARK_FROM,
+#     JOBS_ENABLED=true, ALERTS_WEBHOOK_URL, … — see deploy/README.md §3)
+
+[Unit]
+Description=Browser Workflow Automation API (Fastify + pg-boss)
+Documentation=file:///opt/bwa/apps/backend/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=bwa
+Group=bwa
+WorkingDirectory=/opt/bwa/apps/backend
+EnvironmentFile=/etc/bwa/bwa.env
+ExecStart=/usr/bin/node --import tsx dist/src/main.js
+Restart=always
+RestartSec=3
+# Node's own out-of-memory signal: the service restarts instead of wedging.
+OOMPolicy=stop
+
+# --- Hardening -------------------------------------------------------------
+# No new privileges (no setuid, no sudo from the service).
+NoNewPrivileges=true
+# Read-only filesystem EXCEPT the paths below. The app writes nothing to
+# disk (its state lives in Postgres; logs go to journald) — no
+# ReadWritePaths is needed. If you ever add file-backed state, grant it here
+# explicitly, never by loosening ProtectSystem.
+ProtectSystem=strict
+# /home is not part of this service's surface.
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+LockPersonality=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+SystemCallArchitectures=native
+# Node needs AF_INET/AF_INET6 (Postgres, Postmark, webhook), AF_UNIX
+# (internal). AF_NETLINK: os.networkInterfaces uses it; kept for honesty.
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+# NOTE: deliberately NO MemoryDenyWriteExecute — it breaks the V8 JIT.
+
+[Install]
+WantedBy=multi-user.target

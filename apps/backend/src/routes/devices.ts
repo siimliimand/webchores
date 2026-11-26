@@ -1,11 +1,12 @@
-import { and, desc, eq, isNull } from 'drizzle-orm'
-import type { FastifyInstance } from 'fastify'
+import { desc, eq } from 'drizzle-orm'
+import type { FastifyInstance, FastifyReply } from 'fastify'
 import { z } from 'zod'
 import type { Auth } from '../auth/auth.js'
 import type { Db } from '../db/client.js'
 import { issuePairingCode, redeemPairingCode } from '../pairing.js'
 import type { FailureRateLimiter } from '../rate-limit.js'
-import { devices, expectedRuns, scheduleRegistrations } from '../db/schema.js'
+import { devices } from '../db/schema.js'
+import { findDeviceByToken, removeDeviceAndWithdraw } from '../device-removal.js'
 import { httpError, parsedBody, requireDevice, requireUser, validateBody } from './helpers.js'
 import { pairRequestBodySchema, type PairRequestBody } from './schemas.js'
 
@@ -14,6 +15,14 @@ export interface DeviceRoutesDeps {
   auth: Auth
   authSecret: string
   pairingLimiter: FailureRateLimiter
+}
+
+/**
+ * The uninstall capability page (task 9.12): plain text, never JSON, so the
+ * browser tab Chrome opens at uninstall time shows a human sentence.
+ */
+function uninstallPage(reply: FastifyReply, message: string): FastifyReply {
+  return reply.code(200).type('text/plain; charset=utf-8').send(message)
 }
 
 /**
@@ -26,6 +35,18 @@ export interface DeviceRoutesDeps {
  * - GET  /api/v1/devices/ping          — device auth (added diagnostic route,
  *                                        not part of the pinned contract; gives
  *                                        the extension a canonical token check)
+ * - GET  /api/v1/devices/uninstall     — capability URL (task 9.12): the
+ *                                        device TOKEN itself in the query
+ *                                        authorizes. At uninstall time the
+ *                                        service worker (and its bearer-token
+ *                                        plumbing) is already gone, so nothing
+ *                                        else can call — the token in the URL
+ *                                        is the only remaining credential.
+ *                                        Chrome opens it after removal; the
+ *                                        route deregisters the device server-
+ *                                        side and answers a tiny plain-text
+ *                                        page. Rate limited like pairing
+ *                                        (bad tokens count as failures).
  */
 export function registerDeviceRoutes(app: FastifyInstance, deps: DeviceRoutesDeps): void {
   // 1. Pair: NO auth. 401 on invalid/expired/used code, 429 after repeated
@@ -103,7 +124,9 @@ export function registerDeviceRoutes(app: FastifyInstance, deps: DeviceRoutesDep
 
   // 4. Unpair: session auth, ownership required. Marks the device removed AND
   // withdraws its schedule registrations + still-open expected runs (the
-  // missed-run detector must never email for an unpaired device).
+  // missed-run detector must never email for an unpaired device). The removal
+  // semantics live in device-removal.ts — shared verbatim with the uninstall
+  // capability route below.
   app.delete(
     '/api/v1/devices/:id',
     { preValidation: [requireUser(deps)] },
@@ -111,51 +134,57 @@ export function registerDeviceRoutes(app: FastifyInstance, deps: DeviceRoutesDep
       const id = z.uuid().safeParse((request.params as { id: string }).id)
       if (!id.success) throw httpError(404, 'device-not-found')
 
-      const now = new Date()
-      await deps.db.transaction(async (tx) => {
-        const [device] = await tx
-          .select({ id: devices.id })
-          .from(devices)
-          .where(
-            and(
-              eq(devices.id, id.data),
-              eq(devices.accountId, request.account!.id),
-              // An already-removed device is simply gone: 404, idempotent-ish.
-              eq(devices.status, 'active'),
-            ),
-          )
-          .limit(1)
-        if (!device) throw httpError(404, 'device-not-found')
-
-        // Token stops working everywhere: authenticateDeviceToken filters removed.
-        await tx
-          .update(devices)
-          .set({ status: 'removed', removedAt: now })
-          .where(eq(devices.id, id.data))
-
-        await tx
-          .update(scheduleRegistrations)
-          .set({ withdrawnAt: now })
-          .where(
-            and(
-              eq(scheduleRegistrations.deviceId, id.data),
-              isNull(scheduleRegistrations.withdrawnAt),
-            ),
-          )
-
-        await tx
-          .update(expectedRuns)
-          .set({ withdrawnAt: now })
-          .where(
-            and(
-              eq(expectedRuns.deviceId, id.data),
-              eq(expectedRuns.state, 'expected'),
-              isNull(expectedRuns.withdrawnAt),
-            ),
-          )
-      })
+      const removed = await removeDeviceAndWithdraw(
+        deps.db,
+        { id: id.data, accountId: request.account!.id },
+        new Date(),
+      )
+      // Unknown, foreign or already-removed → 404, idempotent-ish.
+      if (!removed) throw httpError(404, 'device-not-found')
 
       return reply.code(200).send({ ok: true })
     },
   )
+
+  // Added capability route (task 9.12): GET /api/v1/devices/uninstall?token=…
+  // The device token itself authorizes — at uninstall time Chrome has already
+  // torn the service worker down, so no session, no bearer plumbing and no
+  // panel exists to call anything; the token embedded in the uninstall URL is
+  // the only credential left. It is a 256-bit secret that is never logged and
+  // only ever travels over https in production. Unknown token → 401 (rate
+  // limited like pairing, failures only); a known but ALREADY-removed device
+  // answers the same confirmation page again (idempotent re-click).
+  app.get('/api/v1/devices/uninstall', async (request, reply) => {
+    const token = (request.query as { token?: string | undefined }).token ?? ''
+
+    const ip = request.ip
+    const limit = deps.pairingLimiter.check(ip)
+    if (limit.blocked) {
+      reply.header('retry-after', String(limit.retryAfterSeconds))
+      throw httpError(429, 'too-many-attempts')
+    }
+
+    const device = await findDeviceByToken(deps.db, token)
+    if (!device) {
+      deps.pairingLimiter.recordFailure(ip)
+      throw httpError(401, 'unauthorized')
+    }
+
+    if (device.status === 'active') {
+      await removeDeviceAndWithdraw(deps.db, { id: device.id }, new Date())
+      return uninstallPage(
+        reply,
+        'This device has been removed from your Browser Workflow Automation account.\n\n' +
+          'Its schedules were withdrawn server-side — no more run or missed-run emails from this device.\n' +
+          'You can close this page.',
+      )
+    }
+
+    // Idempotent: the confirmation page may be opened twice (Chrome reopens
+    // it, the user refreshes) — a removed device just re-answers politely.
+    return uninstallPage(
+      reply,
+      'This device was already removed from your Browser Workflow Automation account.\n\nYou can close this page.',
+    )
+  })
 }

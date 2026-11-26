@@ -14,6 +14,8 @@ import { registerDeviceRoutes } from './routes/devices.js'
 import { registerIngestRoutes } from './routes/ingest.js'
 import { registerSyncRoutes } from './routes/sync.js'
 import { registerWorkflowRoutes } from './routes/workflows.js'
+import { registerStaticSpa, type StaticSpaHandle } from './static-spa.js'
+import { WebhookAlerts } from './jobs/alerts-webhook.js'
 
 export interface BuildAppOptions {
   /** Full env source; omit to use the process env (cached) for the server. */
@@ -34,6 +36,8 @@ export interface AppHandle {
   jobs: JobsHandle | null
   /** Registered pg-boss workers (only when jobs are on). */
   workers: WorkersHandle | null
+  /** Static SPA serving state (task 9.12) — registered only when the dist dir exists. */
+  staticSpa: StaticSpaHandle
   /** Closes the HTTP server, pg-boss and the Postgres pool. */
   close(): Promise<void>
 }
@@ -75,15 +79,27 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<AppHandle
     rateLimit: options.authRateLimit ?? true,
   })
 
+  // Static SPA serving (task 9.12, design 15): only when the dist directory
+  // exists (dev without a built web app boots API-only). Registered BEFORE
+  // the not-found handler is shaped below, so the SPA fallback can serve
+  // dist/index.html through reply.sendFile.
+  const staticSpa = registerStaticSpa(app, { webDist: env.WEB_DIST })
+
   // pg-boss behind env (JOBS_ENABLED=1): queues exist so later waves can send
-  // immediately; when jobs are on, this wave's workers register too.
+  // immediately; when jobs are on, this wave's workers register too. The
+  // Alerts channel is the webhook when ALERTS_WEBHOOK_URL is set (task 9.12),
+  // otherwise startWorkers' stderr LogAlerts default.
   const jobsEnabled = options.jobs ?? env.JOBS_ENABLED
   const jobs = jobsEnabled ? await startJobs(env.DATABASE_URL, (err) => app.log.error(err)) : null
+  const webhookAlerts = env.ALERTS_WEBHOOK_URL
+    ? new WebhookAlerts({ url: env.ALERTS_WEBHOOK_URL, onError: (error) => app.log.warn({ err: error }, 'alerts webhook delivery failed') })
+    : undefined
   const workers = jobs
     ? await startWorkers(jobs.boss, {
         db,
         mailer,
         env,
+        ...(webhookAlerts !== undefined ? { alerts: webhookAlerts } : {}),
         log: (line) => app.log.info(line),
       })
     : null
@@ -125,7 +141,15 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<AppHandle
     }
     return reply.code(500).send({ error: 'internal-error' })
   })
-  app.setNotFoundHandler((_request, reply) => {
+  app.setNotFoundHandler((request, reply) => {
+    // SPA fallback (task 9.12, design 15): a GET outside the API surface that
+    // matched no file serves dist/index.html — the web app's router owns
+    // real paths (/devices, /workflows/:id …), so they must not 404 at the
+    // HTTP layer. Everything else (API, auth, non-GET, no static serving)
+    // keeps the pinned JSON error shape.
+    if (staticSpa.shouldFallback(request)) {
+      return reply.sendFile('index.html')
+    }
     return reply.code(404).send({ error: 'not-found' })
   })
 
@@ -147,6 +171,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<AppHandle
     mailer,
     jobs,
     workers,
+    staticSpa,
     async close() {
       await app.close()
       if (workers) await workers.stop()

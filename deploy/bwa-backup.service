@@ -1,0 +1,25 @@
+# systemd service: one daily BWA backup (fired by bwa-backup.timer).
+#   sudo cp deploy/bwa-backup.service deploy/bwa-backup.timer /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now bwa-backup.timer
+#
+# DATABASE_URL comes from the shared EnvironmentFile (/etc/bwa/bwa.env).
+# OnFailure: pair with an alerting unit if you have one (the drill script is
+# the periodic proof the dumps actually restore).
+
+[Unit]
+Description=Browser Workflow Automation database backup (pg_dump custom + gzip, 30d/12mo retention)
+After=network-online.target
+Wants=network-online.target
+# Conditionally skip when the API env file is absent (e.g. template copied early).
+ConditionPathExists=/etc/bwa/bwa.env
+
+[Service]
+Type=oneshot
+User=bwa
+Group=bwa
+EnvironmentFile=/etc/bwa/bwa.env
+ExecStart=/opt/bwa/deploy/backup-run.sh
+# A failed backup must be loud, not silently retried into oblivion.
+SyslogIdentifier=bwa-backup
+Nice=10
+IOSchedulingClass=idle

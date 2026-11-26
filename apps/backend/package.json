@@ -15,6 +15,7 @@
   "dependencies": {
     "@better-auth/drizzle-adapter": "^1.7.28",
     "@bwa/workflow-schema": "workspace:*",
+    "@fastify/static": "^11.0.0",
     "better-auth": "^1.7.28",
     "drizzle-orm": "^0.45.4",
     "fastify": "^5.12.8",

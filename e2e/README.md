@@ -108,6 +108,14 @@ production manifest also has NO `host_permissions`; the e2e build adds
 `*://*.portal.e2e.test/*` (see below), which is a manifest diff, not a
 permission-list change — the manifest guard passes on both variants.
 
+Another variant diff, added by the deploy wave (task 9.12):
+`externally_connectable.matches` carries the dev origins on BOTH builds plus
+the PRODUCTION web origin (`https://backend.example.invalid/*` by default,
+override with `PROD_WEB_ORIGIN` at build time) on the DEFAULT build only —
+the e2e variant keeps exactly the dev origins (nothing in this suite talks
+to a production origin). Same rule as above: a manifest KEY, not a
+permission; `src/manifest.test.ts` pins each variant's origin list.
+
 ### The `__bwa_test` test surface (e2e build only, same define)
 
 Time-dependent alarm handlers cannot fire on schedule inside a test: the

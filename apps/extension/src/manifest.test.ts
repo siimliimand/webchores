@@ -21,6 +21,16 @@ const FORBIDDEN_PERMISSIONS = ['debugger', 'notifications', 'tabs', 'tabGroups',
 
 const DEV_ORIGINS = ['http://localhost:5173/*', 'http://127.0.0.1:5173/*']
 
+/**
+ * The production web origin (task 9.12). Mirrors src/lib/config.ts: the
+ * default is the same placeholder origin as DEFAULT_BACKEND_URL (design 15:
+ * one origin serves API + web); an override at BUILD time
+ * (`PROD_WEB_ORIGIN=… pnpm --filter @bwa/extension build`) is honoured here
+ * because the test reads the same process env the build used in CI pipelines
+ * that set both. Nothing else may appear in externally_connectable.matches.
+ */
+const PROD_ORIGIN = (process.env.PROD_WEB_ORIGIN ?? 'https://backend.example.invalid').replace(/\/+$/, '')
+
 /** Minimal typed shape of the manifest keys under test (no `any`). */
 interface ManifestJson {
   readonly name?: unknown
@@ -78,12 +88,21 @@ describe('built chrome-mv3 manifest', () => {
     expect(all.filter((permission) => FORBIDDEN_PERMISSIONS.includes(permission))).toEqual([])
   })
 
-  test('externally_connectable lists the web-app dev origins', () => {
-    const matches = manifest.externally_connectable?.matches
-    expect(matches).toBeDefined()
+  test('externally_connectable lists exactly the origins of this build variant', () => {
+    const matches = permissionList(manifest.externally_connectable?.matches, 'externally_connectable.matches')
+    // Dev origins (the vite dev server) are present on BOTH variants.
     for (const origin of DEV_ORIGINS) {
-      expect(permissionList(matches, 'externally_connectable.matches')).toContain(origin)
+      expect(matches).toContain(origin)
     }
+    // Variant marker: only the E2E_AUTO_GRANT build carries `downloads` as a
+    // REQUIRED permission (see wxt.config.ts). It decides which
+    // externally_connectable set this manifest must carry — the origin list
+    // is a manifest key, not a permission; this test pins it too.
+    const isE2EBuild = permissionList(manifest.permissions, 'permissions').includes('downloads')
+    const expected = isE2EBuild
+      ? [...DEV_ORIGINS]
+      : [...DEV_ORIGINS, `${PROD_ORIGIN}/*`]
+    expect([...matches].sort()).toEqual([...expected].sort())
   })
 
   test('side panel is registered', () => {
