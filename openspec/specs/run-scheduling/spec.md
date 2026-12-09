@@ -55,3 +55,59 @@ The extension MUST enforce a cap on runs per site per hour. A trigger arriving a
 
 - **WHEN** more runs for one site are requested than the hourly cap allows
 - **THEN** the excess runs wait in the queue and the user can see them there
+
+### Requirement: Schedules survive restarts and extension updates
+
+Alarms MUST be recreated from the stored workflow schedules when Chrome starts and after the extension is updated. A scheduled occurrence MUST NOT be lost because its alarm was cleared by a restart or an update.
+
+#### Scenario: Alarm recreated after restart
+
+- **WHEN** Chrome starts before a workflow's due time
+- **THEN** the alarm for the due occurrence exists again without user action
+
+#### Scenario: No occurrence lost after update
+
+- **WHEN** the extension updates between a due time and the end of a late-run window
+- **THEN** the occurrence still runs late, because the schedule was reconstructed from stored state
+
+### Requirement: Late runs use the scheduled occurrence's inputs
+
+Each scheduled occurrence MUST be identified by its workflow and its scheduled due time. Inputs with time-relative defaults, such as `previous_month`, MUST be resolved against the scheduled due time, not the moment the run actually starts, and the run result MUST carry the scheduled due time.
+
+#### Scenario: Late run across a month boundary
+
+- **WHEN** a run that was due on 30 April starts late on 2 May and its input defaults to `previous_month`
+- **THEN** it fetches March, exactly as it would have on time
+
+### Requirement: Missed occurrences are caught up one by one
+
+When occurrences of a workflow were missed, the scheduler MUST apply the workflow's catch-up policy. Under `each`, every occurrence still inside its late-run window MUST run once, oldest first. Under `latest`, only the newest one inside its window MUST run and the older ones MUST end as `skipped-superseded`. Occurrences outside their window MUST end as `expired-missed`. No occurrence MAY run twice, including across daylight-saving changes.
+
+#### Scenario: Several days missed, policy each
+
+- **WHEN** Chrome starts after three missed occurrences of a daily workflow with policy `each` whose late-run window is two days
+- **THEN** the oldest occurrence is recorded as `expired-missed` and the other two run, oldest first
+
+#### Scenario: Long weekend, policy latest
+
+- **WHEN** Chrome starts on Tuesday after a daily workflow with policy `latest` and a three-day window missed its Saturday, Sunday and Monday occurrences
+- **THEN** only Monday's occurrence runs, and Saturday's and Sunday's end as `skipped-superseded` referring to Monday's
+
+#### Scenario: Daylight-saving change
+
+- **WHEN** a due time falls in a local hour that is skipped or repeated by a daylight-saving change
+- **THEN** exactly one occurrence is scheduled for that day
+
+### Requirement: Default late-run window covers a weekend
+
+When a workflow declares neither `lateRunDays` nor `lateRunHours`, its late-run window MUST be the time until its next occurrence, capped at 7 days. The extension and the backend MUST compute it with the same shared function.
+
+#### Scenario: Weekly job missed over a weekend
+
+- **WHEN** a weekly workflow with no declared window is due on Friday at 18:00 and Chrome next starts on Monday at 08:00
+- **THEN** the occurrence runs late instead of expiring
+
+#### Scenario: Daily job
+
+- **WHEN** a daily workflow with no declared window misses a due time
+- **THEN** its window ends at the next day's due time
