@@ -20,6 +20,7 @@ import {
 } from '../lib/stores'
 import { deriveBadge } from '../lib/badge'
 import type { StatusSnapshot, WorkflowStatusEntry } from '../lib/protocol'
+import { loadRecorderSession } from '../recorder/store'
 
 /**
  * The schedule flags read the dedicated schedule store (task 5.1) — the same
@@ -65,7 +66,7 @@ export function lastRunPerWorkflow(history: RunRecord[]): Record<string, RunReco
 }
 
 export async function buildStatusSnapshot(): Promise<StatusSnapshot> {
-  const [workflows, activeRun, waitingRuns, queuedRuns, killSwitch, history, schedules, signInRequests, awaySummary] =
+  const [workflows, activeRun, waitingRuns, queuedRuns, killSwitch, history, schedules, signInRequests, awaySummary, recorderSession] =
     await Promise.all([
       loadWorkflows() as Promise<WorkflowStore>,
       loadActiveRun(),
@@ -76,6 +77,9 @@ export async function buildStatusSnapshot(): Promise<StatusSnapshot> {
       loadSchedules(),
       loadSignInRequests(),
       loadAwaySummary(),
+      // The live recording session (tasks 2.1/2.10 of add-recorder): null
+      // when idle — additive, everything above is untouched.
+      loadRecorderSession(),
     ])
   const held = killSwitch !== null
   return {
@@ -92,6 +96,17 @@ export async function buildStatusSnapshot(): Promise<StatusSnapshot> {
     held,
     lastRunPerWorkflow: lastRunPerWorkflow(history),
     awaySummary,
+    recorderSession:
+      recorderSession === null
+        ? null
+        : {
+            workflowId: recorderSession.workflowId,
+            name: recorderSession.name,
+            origin: recorderSession.origin,
+            startedAt: recorderSession.startedAt,
+            status: recorderSession.status,
+            stepCount: recorderSession.steps.length,
+          },
     badge: deriveBadge({
       held,
       activeRun,

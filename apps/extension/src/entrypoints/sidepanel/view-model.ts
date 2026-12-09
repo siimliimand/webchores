@@ -9,9 +9,9 @@
  * later; these modules must stay import-safe without a browser runtime.
  */
 
-import type { RunState } from '@bwa/interpreter'
+import type { RunState, StepLogEntry } from '@bwa/interpreter'
 import { deriveBadge, type BadgeKind } from '../../lib/badge'
-import type { SignInRequestStatus, StatusSnapshot, WorkflowStatusEntry } from '../../lib/protocol'
+import type { RecorderListRow, RecorderSessionStatus, SignInRequestStatus, StatusSnapshot, WorkflowStatusEntry } from '../../lib/protocol'
 import type { AwaySummary, AwaySummaryItem, DevFlags, QueueEntry, RunRecord } from '../../lib/stores'
 
 /* ------------------------------------------------------------------ */
@@ -441,4 +441,115 @@ export function toAwaySummaryView(summary: AwaySummary, now: Date): AwaySummaryV
  */
 export function isImportEnabled(flags: DevFlags | null | undefined): boolean {
   return flags?.importWorkflowFile === true
+}
+
+/* ------------------------------------------------------------------ */
+/* Recorder views (add-recorder tasks 2.1 / 4.x)                        */
+/* ------------------------------------------------------------------ */
+
+/**
+ * The live recording session, as RecordSection renders it (task 2.1). The
+ * `recorderSession` field is part of the status snapshot (lib/protocol.ts);
+ * null = idle. The suspended wording is the contract's: "Capture paused —
+ * the portal is showing a sign-in page".
+ */
+export function toRecorderSessionView(snapshot: StatusSnapshot | null): RecorderSessionView | null {
+  const session = snapshot?.recorderSession ?? null
+  if (session === null) return null
+  return {
+    workflowId: session.workflowId,
+    name: session.name,
+    origin: session.origin,
+    stepCount: session.stepCount,
+    suspended: session.status === 'suspended-sign-in',
+    statusLabel: session.status === 'suspended-sign-in' ? RECORDER_SUSPENDED_LABEL : 'Recording…',
+  }
+}
+
+/** The dictated suspended-session wording (design decision 10's UI half). */
+export const RECORDER_SUSPENDED_LABEL = 'Capture paused — the portal is showing a sign-in page'
+
+export interface RecorderSessionView {
+  workflowId: string
+  name: string
+  origin: string
+  stepCount: number
+  /** True while capture is suspended on a sign-in page. */
+  suspended: boolean
+  statusLabel: string
+}
+
+/** The inspect view + the workflow-list delete action are pilot tooling (task 4.4). */
+export function isRecorderInspectEnabled(flags: DevFlags | null | undefined): boolean {
+  return flags?.recorderInspect === true
+}
+
+/**
+ * True when a run record (or queue entry) carries the additive `replay`
+ * flag (host/replay.ts module augmentation — visible program-wide): such
+ * runs are labelled "replay" in the panel (task 4.1 report part).
+ */
+export function isReplayRun(record: RunRecord | QueueEntry | undefined): boolean {
+  const state = record === undefined ? undefined : ('state' in record ? record.state : record)
+  return state?.replay === true
+}
+
+/** One recording, as a RecordingsSection row renders it (task 4.5 list part). */
+export interface RecordingRowView {
+  workflowId: string
+  name: string
+  capturedAt: string
+  capturedLabel: string
+  stepCount: number
+  domains: string[]
+  signInSuspended: boolean
+  hasDraft: boolean
+}
+
+/** Rows for the recordings list, newest capture first (ties keep input order). */
+export function toRecordingRows(recordings: RecorderListRow[], now: Date): RecordingRowView[] {
+  return recordings
+    .map((recording, index) => ({ recording, index, capturedMs: Date.parse(recording.capturedAt) }))
+    .sort((a, b) => {
+      const aMs = Number.isNaN(a.capturedMs) ? 0 : a.capturedMs
+      const bMs = Number.isNaN(b.capturedMs) ? 0 : b.capturedMs
+      return bMs - aMs || a.index - b.index
+    })
+    .map(({ recording }) => ({
+      workflowId: recording.workflowId,
+      name: recording.name,
+      capturedAt: recording.capturedAt,
+      capturedLabel: formatRelativeTime(recording.capturedAt, now),
+      stepCount: recording.stepCount,
+      domains: [...recording.domains],
+      signInSuspended: recording.signInSuspended,
+      hasDraft: recording.hasDraft,
+    }))
+}
+
+/** One step of a replay report (task 4.1 report part), from the run's StepLogEntry[]. */
+export interface ReplayReportRow {
+  stepId: string
+  status: StepLogEntry['status']
+  /** The locator that matched (`locatorMatched`), null when none logged. */
+  locatorMatched: string | null
+  /** Declared checks with their outcome, in log order. */
+  checks: Array<{ check: string; passed: boolean; expected: string | null }>
+  /** Fallback-locator and other warnings, verbatim. */
+  warnings: string[]
+}
+
+/** The replay report's rows from a run's step log (pure, tested). */
+export function toReplayReportRows(log: StepLogEntry[]): ReplayReportRow[] {
+  return log.map((entry) => ({
+    stepId: entry.stepId,
+    status: entry.status,
+    locatorMatched: entry.locatorMatched ?? null,
+    checks: (entry.checkResults ?? []).map((result) => ({
+      check: result.check,
+      passed: result.passed,
+      expected: result.expected ?? null,
+    })),
+    warnings: entry.warnings === undefined ? [] : [...entry.warnings],
+  }))
 }

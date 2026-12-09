@@ -20,6 +20,13 @@ import type {
   ImportResultReply,
   OperationResult,
   PanelToBackground,
+  RecorderDetailReply,
+  RecorderDraftResultReply,
+  RecorderListReply,
+  RecorderReplayResultReply,
+  RecorderStartResultReply,
+  RecorderStepUpdate,
+  RecorderStopResultReply,
   RestoreResultReply,
   RunAcceptedReply,
   RunLogReply,
@@ -224,4 +231,83 @@ export function asWorkflowDocument(value: unknown): WorkflowDocument | null {
   if (typeof (value as { id?: unknown }).id !== 'string') return null
   if (!Array.isArray((value as { steps?: unknown }).steps)) return null
   return value as WorkflowDocument
+}
+
+/* ------------------------------------------------------------------ */
+/* Recorder (add-recorder tasks 2.1 / 4.x)                              */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Thin wrappers over the recorder protocol members (lib/protocol.ts): one
+ * helper per message, same rules as every wrapper above — `null` means the
+ * background did not (usably) answer, and `operation-result` replies must
+ * name their request or they read as "no answer" (stale-reply rule).
+ */
+
+/** Start a recording session (task 2.1). Called right after the origin grant, in the click's gesture chain. */
+export async function startRecording(request: { workflowId?: string; name: string; origin: string }): Promise<RecorderStartResultReply | null> {
+  const reply = await send({ type: 'recorder-start', ...request })
+  return replyOf<RecorderStartResultReply>(reply, 'recorder-start-result')
+}
+
+/** Stop the live session; the finished recording is kept (its workflowId comes back for the link). */
+export async function stopRecording(): Promise<RecorderStopResultReply | null> {
+  const reply = await send({ type: 'recorder-stop' })
+  return replyOf<RecorderStopResultReply>(reply, 'recorder-stop-result')
+}
+
+/** Cancel the live session; nothing is kept. */
+export async function cancelRecording(): Promise<OperationResult | null> {
+  const reply = await send({ type: 'recorder-cancel' })
+  const result = replyOf<OperationResult>(reply, 'operation-result')
+  return result !== null && result.request === 'recorder-cancel' ? result : null
+}
+
+/** Every stored recording, one row per workflow lineage (task 4.5 list part). */
+export async function listRecordings(): Promise<RecorderListReply | null> {
+  const reply = await send({ type: 'recorder-list' })
+  return replyOf<RecorderListReply>(reply, 'recorder-list-result')
+}
+
+/** One recording document (the review and inspect screens load it directly). */
+export async function getRecording(workflowId: string): Promise<RecorderDetailReply | null> {
+  const reply = await send({ type: 'recorder-get', workflowId })
+  return replyOf<RecorderDetailReply>(reply, 'recorder-detail')
+}
+
+/** Per-step edits from the review screen: note, effect answer, mark-as-input (tasks 2.6/2.8/3.1). */
+export async function updateRecorderStep(workflowId: string, stepId: string, update: RecorderStepUpdate): Promise<OperationResult | null> {
+  const reply = await send({ type: 'recorder-update-step', workflowId, stepId, update })
+  const result = replyOf<OperationResult>(reply, 'operation-result')
+  return result !== null && result.request === 'recorder-update-step' ? result : null
+}
+
+/**
+ * One masked screenshot (task 2.9), only after the user agreed on the
+ * review screen; the background refuses when the structure is not ambiguous
+ * or the step is money-locked.
+ */
+export async function requestRecorderScreenshot(workflowId: string, stepId: string): Promise<OperationResult | null> {
+  const reply = await send({ type: 'recorder-request-screenshot', workflowId, stepId })
+  const result = replyOf<OperationResult>(reply, 'operation-result')
+  return result !== null && result.request === 'recorder-request-screenshot' ? result : null
+}
+
+/** Turn the recording into a draft workflow version (task 4.3). */
+export async function createRecorderDraft(workflowId: string, name?: string): Promise<RecorderDraftResultReply | null> {
+  const reply = await send({ type: 'recorder-create-draft', workflowId, name })
+  return replyOf<RecorderDraftResultReply>(reply, 'recorder-draft-result')
+}
+
+/** Replay the recording as an ordinary on-demand run (tasks 4.1/4.2). */
+export async function replayRecording(workflowId: string): Promise<RecorderReplayResultReply | null> {
+  const reply = await send({ type: 'recorder-replay', workflowId })
+  return replyOf<RecorderReplayResultReply>(reply, 'recorder-replay-result')
+}
+
+/** Delete one recording (it dies with its workflow, task 4.5). */
+export async function deleteRecording(workflowId: string): Promise<OperationResult | null> {
+  const reply = await send({ type: 'recorder-delete', workflowId })
+  const result = replyOf<OperationResult>(reply, 'operation-result')
+  return result !== null && result.request === 'recorder-delete' ? result : null
 }

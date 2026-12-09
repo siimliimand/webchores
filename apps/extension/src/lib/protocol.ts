@@ -16,7 +16,8 @@
  */
 
 import type { StepLogEntry, WaitCheck, PlainEvent, ReadResult, RunState, WaitOutcome, Locator } from '@bwa/interpreter'
-import type { Target, WorkflowDocument } from '@bwa/workflow-schema'
+import type { InputType, RecordingDocument, Target, WorkflowDocument } from '@bwa/workflow-schema'
+import type { RecorderFrameToBackground } from '../recorder/messages'
 import type { AwaySummary, QueueEntry, RunRecord } from './stores'
 
 /* ------------------------------------------------------------------ */
@@ -52,6 +53,33 @@ export type PanelToBackground =
   | { type: 'get-run-log'; runId: string }
   /** The user opened the away summary — `seen` flips, the badge mark clears (task 2.3). */
   | { type: 'mark-away-summary-seen' }
+  /* ---------------------------------------------------------------- */
+  /* Recorder (tasks 2.1/2.6/2.8/2.9/2.10 + 4.x of add-recorder)       */
+  /* ---------------------------------------------------------------- */
+  /**
+   * Start a recording session on a granted origin. `workflowId` pins an
+   * existing lineage (re-record replaces); absent → a fresh lineage id is
+   * minted. `origin` is a bare hostname (the recording's `domains` entry).
+   */
+  | { type: 'recorder-start'; workflowId?: string; name: string; origin: string }
+  /** Stop capture and save the recording (an empty recording is valid). */
+  | { type: 'recorder-stop' }
+  /** Throw the live recording away (scripts unregistered, mappings dropped). */
+  | { type: 'recorder-cancel' }
+  /** The recorder-list rows (one per stored recording). */
+  | { type: 'recorder-list' }
+  /** One recording document, for the review/inspect view. */
+  | { type: 'recorder-get'; workflowId: string }
+  /** Review-time step edit: note (2.6), effect answer (3.1), input marking (2.8). */
+  | { type: 'recorder-update-step'; workflowId: string; stepId: string; update: RecorderStepUpdate }
+  /** One masked screenshot for an ambiguous step (task 2.9). */
+  | { type: 'recorder-request-screenshot'; workflowId: string; stepId: string }
+  /** Create the draft workflow version from a recording (task 4.3). */
+  | { type: 'recorder-create-draft'; workflowId: string; name?: string }
+  /** Replay a recording as an on-demand run (task 4.1, design 8). */
+  | { type: 'recorder-replay'; workflowId: string }
+  /** Delete a recording (+ its device-only mappings) without touching the workflow. */
+  | { type: 'recorder-delete'; workflowId: string }
 
 /* ------------------------------------------------------------------ */
 /* Background → Panel replies (typed per request)                      */
@@ -169,6 +197,81 @@ export interface WorkflowStatusEntry {
   }>
 }
 
+/* ------------------------------------------------------------------ */
+/* Recorder replies (tasks 2.1/2.6–2.10 + 4.x of add-recorder)         */
+/* ------------------------------------------------------------------ */
+
+/**
+ * One review-time step edit (the `recorder-update-step` payload). `note` of
+ * '' clears the note; `markInput: null` clears a previous marking; `markInput`
+ * with a name declares/updates the typed input (task 2.8).
+ */
+export interface RecorderStepUpdate {
+  note?: string
+  effectAnswer?: 'changes' | 'show-only'
+  markInput?: { name: string; type: InputType } | null
+}
+
+/** `recorder-start` reply. `recordingId` equals `workflowId` (one recording per lineage). */
+export interface RecorderStartResultReply {
+  type: 'recorder-start-result'
+  ok: boolean
+  recordingId?: string
+  workflowId?: string
+  error?: string
+}
+
+/** `recorder-stop` reply: the recording's lineage id when it saved. */
+export interface RecorderStopResultReply {
+  type: 'recorder-stop-result'
+  ok: boolean
+  workflowId?: string
+  error?: string
+}
+
+/** One `recorder-list` row: what the recorder list renders. */
+export interface RecorderListRow {
+  workflowId: string
+  name: string
+  capturedAt: string
+  domains: string[]
+  stepCount: number
+  /** True when capture suspended for a sign-in during this recording (design 10). */
+  signInSuspended: boolean
+  /** True when a draft workflow (any version) already exists for this lineage. */
+  hasDraft: boolean
+}
+
+/** `recorder-list` reply. */
+export interface RecorderListReply {
+  type: 'recorder-list-result'
+  recordings: RecorderListRow[]
+}
+
+/** `recorder-get` reply: the recording document, or `found: false` when absent. */
+export interface RecorderDetailReply {
+  type: 'recorder-detail'
+  found: boolean
+  recording: RecordingDocument | null
+}
+
+/** `recorder-create-draft` reply (task 4.3). */
+export interface RecorderDraftResultReply {
+  type: 'recorder-draft-result'
+  ok: boolean
+  workflowId?: string
+  version?: number
+  errors?: string[]
+}
+
+/** `recorder-replay` reply (task 4.1): the queued run's id when accepted. */
+export interface RecorderReplayResultReply {
+  type: 'recorder-replay-result'
+  ok: boolean
+  runId?: string
+  error?: string
+}
+
 /** Toolbar badge as the side panel should render it. */
 export interface BadgeState {
   text: string | null
@@ -212,7 +315,26 @@ export interface StatusSnapshot {
    * Built on the device — present unpaired too.
    */
   awaySummary: AwaySummary | null
+  /**
+   * The live recording session (tasks 2.1/2.10 of add-recorder); null when
+   * idle. The panel renders the REC state and the suspension from it.
+   * OPTIONAL (additive-field convention): the snapshot builder always
+   * provides it, but literals built by older tests / external fixtures may
+   * omit it — readers null-coalesce.
+   */
+  recorderSession?: RecorderSessionStatus | null
   badge: BadgeState
+}
+
+/** The live recording session as the side panel renders it (task 2.1). */
+export interface RecorderSessionStatus {
+  workflowId: string
+  name: string
+  origin: string
+  startedAt: string
+  status: 'recording' | 'suspended-sign-in'
+  /** Steps recorded so far (write-through per step). */
+  stepCount: number
 }
 
 export interface StatusReply {
@@ -251,6 +373,16 @@ export interface BackgroundToPanelMap {
   'restore-from-backup': RestoreResultReply
   'get-run-log': RunLogReply
   'mark-away-summary-seen': OperationResult
+  'recorder-start': RecorderStartResultReply
+  'recorder-stop': RecorderStopResultReply
+  'recorder-cancel': OperationResult
+  'recorder-list': RecorderListReply
+  'recorder-get': RecorderDetailReply
+  'recorder-update-step': OperationResult
+  'recorder-request-screenshot': OperationResult
+  'recorder-create-draft': RecorderDraftResultReply
+  'recorder-replay': RecorderReplayResultReply
+  'recorder-delete': OperationResult
 }
 
 export type BackgroundToPanel = BackgroundToPanelMap[keyof BackgroundToPanelMap] | NotImplementedReply
@@ -329,6 +461,8 @@ export type ContentToBackground =
   | ContentToBackgroundMap[keyof ContentToBackgroundMap]
   | ContentErrorReport
   | PageReadyNotify
+  /** Recorder capture frames (tasks 2.2/2.5/2.10 of add-recorder) — see `recorder/messages.ts`. */
+  | RecorderFrameToBackground
 
 /* ------------------------------------------------------------------ */
 /* Background ↔ Offscreen document (the file-saver bridge, design 11)  */
@@ -344,11 +478,19 @@ export type BackgroundToOffscreen =
   | { type: 'create-blob-url'; id: string; bytes: string; mime: string }
   /** Release a blob URL the saver created earlier. */
   | { type: 'revoke-blob-url'; url: string }
+  /**
+   * Mask a captured screenshot (task 2.9 of add-recorder): paint opaque
+   * black `rects` over the image, downscale to ≤480px wide JPEG (quality
+   * 0.6) and return the masked data URL — masking happens BEFORE storage
+   * (design decision 6), so the raw capture never persists.
+   */
+  | { type: 'mask-screenshot'; dataUrl: string; rects: Array<{ x: number; y: number; width: number; height: number }> }
 
 /** Replies from the offscreen document (rides the request's sendResponse). */
 export type OffscreenToBackground =
   | { type: 'create-blob-url-result'; id: string; ok: boolean; url?: string; error?: string }
   | { type: 'revoke-blob-url-result'; ok: boolean; error?: string }
+  | { type: 'mask-screenshot-result'; ok: boolean; dataUrl?: string; error?: string }
 
 /* ------------------------------------------------------------------ */
 /* External (web app via onMessageExternal, design.md decision 10)     */
@@ -387,6 +529,16 @@ const PANEL_MESSAGE_TYPES = [
   'restore-from-backup',
   'get-run-log',
   'mark-away-summary-seen',
+  'recorder-start',
+  'recorder-stop',
+  'recorder-cancel',
+  'recorder-list',
+  'recorder-get',
+  'recorder-update-step',
+  'recorder-request-screenshot',
+  'recorder-create-draft',
+  'recorder-replay',
+  'recorder-delete',
 ] as const
 
 const BACKGROUND_TO_CONTENT_TYPES = [
@@ -407,11 +559,15 @@ const CONTENT_TO_BACKGROUND_TYPES = [
   'page-ready-result',
   'content-error',
   'page-ready-notify',
+  // Recorder capture frames (tasks 2.2/2.5/2.10 of add-recorder).
+  'recorder-capture',
+  'recorder-suspended',
+  'recorder-resumed',
 ] as const
 
-const BACKGROUND_TO_OFFSCREEN_TYPES = ['create-blob-url', 'revoke-blob-url'] as const
+const BACKGROUND_TO_OFFSCREEN_TYPES = ['create-blob-url', 'revoke-blob-url', 'mask-screenshot'] as const
 
-const OFFSCREEN_TO_BACKGROUND_TYPES = ['create-blob-url-result', 'revoke-blob-url-result'] as const
+const OFFSCREEN_TO_BACKGROUND_TYPES = ['create-blob-url-result', 'revoke-blob-url-result', 'mask-screenshot-result'] as const
 
 const EXTERNAL_MESSAGE_TYPES = ['bring-window-forward'] as const
 
@@ -427,6 +583,12 @@ const BACKGROUND_TO_PANEL_TYPES = [
   'restore-result',
   'run-log',
   'not-implemented',
+  'recorder-start-result',
+  'recorder-stop-result',
+  'recorder-list-result',
+  'recorder-detail',
+  'recorder-draft-result',
+  'recorder-replay-result',
 ] as const
 
 function hasKnownType(value: unknown, types: readonly string[]): boolean {

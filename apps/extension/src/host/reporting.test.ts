@@ -117,6 +117,19 @@ describe('buildRunResultEntry (task 8.2)', () => {
     expect(entry.log).toEqual(stepLog())
   })
 
+  test('a REPLAY run is recorded but never noticed: noticeWanted false even when terminal (task 4.1 of add-recorder)', () => {
+    // The additive `replay` marker rides the run state (host/replay.ts).
+    const replayState = { ...makeState('succeeded', { occurrence: null, log: stepLog() }), replay: true as const }
+    const entry = buildRunResultEntry(replayState, { workflowName: 'Fetch statements', recordedAt })
+    expect(entry.summary.status).toBe('succeeded')
+    expect(entry.finishedAt).toBe(recordedAt) // still recorded as finished
+    expect(entry.noticeWanted).toBe(false) // a diagnostic replay does not email like a fetched result
+
+    // The same state WITHOUT the flag notices normally (behaviour unchanged).
+    const ordinary = buildRunResultEntry(makeState('succeeded', { occurrence: null, log: stepLog() }), { workflowName: 'W', recordedAt })
+    expect(ordinary.noticeWanted).toBe(true)
+  })
+
   test('an on-demand run has no scheduled due time and maps triggerKind accordingly', () => {
     const entry = buildRunResultEntry(makeState('succeeded', { occurrence: null, log: stepLog() }), { workflowName: 'Ad hoc', recordedAt })
     expect(entry.scheduledDueTime).toBeNull()

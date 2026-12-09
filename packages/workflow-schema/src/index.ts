@@ -31,3 +31,6 @@ export {
 
 // occurrence: added by task 2.4
 export * from './occurrence'
+
+// recording document: added by task 1.1 (add-recorder)
+export * from './recording'

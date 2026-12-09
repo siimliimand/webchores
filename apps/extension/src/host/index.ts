@@ -48,6 +48,21 @@ export { createKeepAwake, type PowerDep, type KeepAwake } from './keepAwake'
 export { isSiteAtCap, primarySiteOf, SITE_RUNS_PER_HOUR, SITE_CAP_WINDOW_MS } from './siteCap'
 export { buildRunResultEntry, recordRunOutcome, runStartedAt, type RecordOutcomeOptions } from './reporting'
 export {
+  startReplayRun,
+  buildReplayDoc,
+  refuseNonReadOnly,
+  replayRefusalMessage,
+  placeholderNamesInSteps,
+  loadReplayDoc,
+  type ReplayStartResult,
+  type ReplayDeps,
+  type RecordingReader,
+  type MappingEntries,
+  type MappingValue,
+  type ReadOnlyRefusal,
+  type BuildReplayDocResult,
+} from './replay'
+export {
   createDelivery,
   OUTBOX_FLUSH_ALARM,
   OUTBOX_FLUSH_DEBOUNCE_ALARM,

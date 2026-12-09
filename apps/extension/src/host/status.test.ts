@@ -125,4 +125,47 @@ describe('buildStatusSnapshot', () => {
     const roundTripped = JSON.parse(JSON.stringify(snapshot)) as unknown
     expect(roundTripped).toEqual(snapshot) // everything we persist is JSON-safe
   })
+
+  test('the live recording session rides the snapshot (tasks 2.1/2.10 of add-recorder)', async () => {
+    const { saveRecorderSession, clearRecorderSession } = await import('../recorder/store')
+    // Idle: null.
+    let snapshot = await h.host.buildStatusSnapshot()
+    expect(snapshot.recorderSession).toBeNull()
+
+    await saveRecorderSession({
+      workflowId: 'wf_rec_live',
+      name: 'Fetch statement',
+      origin: portalDomain(),
+      startedAt: '2026-11-25T07:30:00.000Z',
+      status: 'suspended-sign-in',
+      tabId: 11,
+      suspendedAt: '2026-11-25T07:31:00.000Z',
+      steps: [
+        {
+          id: 's1',
+          type: 'navigate',
+          url: `https://${portalDomain()}/statements`,
+          capture: {
+            url: `https://${portalDomain()}/statements`,
+            locators: [{ locator: 'css=body', matches: 1 }],
+            dataSent: false,
+          },
+        },
+      ],
+      placeholders: [],
+    })
+    snapshot = await h.host.buildStatusSnapshot()
+    expect(snapshot.recorderSession).toEqual({
+      workflowId: 'wf_rec_live',
+      name: 'Fetch statement',
+      origin: portalDomain(),
+      startedAt: '2026-11-25T07:30:00.000Z',
+      status: 'suspended-sign-in',
+      stepCount: 1,
+    })
+
+    await clearRecorderSession()
+    snapshot = await h.host.buildStatusSnapshot()
+    expect(snapshot.recorderSession).toBeNull()
+  })
 })

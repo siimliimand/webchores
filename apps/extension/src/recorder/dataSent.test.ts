@@ -1,0 +1,194 @@
+// @vitest-environment jsdom
+/**
+ * Data-sent detection tests (task 2.5): the pure windowing helper
+ * (`isDataSendWithin`), the message guard (`parseDataSentMessage`), and a
+ * jsdom smoke test that drives the MAIN-world installer's patching (fetch,
+ * XHR open/send, sendBeacon, form submit) through an injectable fake
+ * window slice — the same scope shape the WXT entrypoint passes.
+ */
+
+import { describe, expect, test } from 'vitest'
+import {
+  installDataSentObserver,
+  isDataSendWithin,
+  parseDataSentMessage,
+  DATA_SENT_MARKER,
+  DATA_SENT_WINDOW_MS,
+  OBSERVE_MESSAGE_SOURCE,
+  type DataSentFeedEvent,
+} from './dataSent'
+
+/* ------------------------------------------------------------------ */
+/* The observation window                                              */
+/* ------------------------------------------------------------------ */
+
+describe('isDataSendWithin', () => {
+  const actionAt = '2026-03-15T10:00:00.000Z'
+
+  function eventAt(offsetMs: number): DataSentFeedEvent {
+    return { kind: 'fetch', at: new Date(new Date(actionAt).getTime() + offsetMs).toISOString() }
+  }
+
+  test('an event inside the window counts', () => {
+    expect(isDataSendWithin([eventAt(100)], actionAt)).toBe(true)
+    expect(isDataSendWithin([eventAt(DATA_SENT_WINDOW_MS)], actionAt)).toBe(true) // inclusive boundary
+  })
+
+  test('an event after the window and before the action does not count', () => {
+    expect(isDataSendWithin([eventAt(DATA_SENT_WINDOW_MS + 1)], actionAt)).toBe(false)
+    expect(isDataSendWithin([eventAt(-1)], actionAt)).toBe(false)
+  })
+
+  test('any observed kind counts', () => {
+    const feed: DataSentFeedEvent[] = [
+      { kind: 'xhr', at: new Date(new Date(actionAt).getTime() + 10).toISOString() },
+      { kind: 'beacon', at: 'not-a-timestamp' },
+    ]
+    expect(isDataSendWithin(feed, actionAt)).toBe(true)
+  })
+
+  test('unparseable timestamps never count (honest empty answer)', () => {
+    expect(isDataSendWithin([{ kind: 'fetch', at: 'garbage' }], actionAt)).toBe(false)
+    expect(isDataSendWithin([{ kind: 'fetch', at: new Date(new Date(actionAt).getTime() + 5).toISOString() }], 'garbage')).toBe(false)
+  })
+
+  test('an empty feed is false', () => {
+    expect(isDataSendWithin([], actionAt)).toBe(false)
+  })
+
+  test('a custom window widens/narrows the answer', () => {
+    expect(isDataSendWithin([eventAt(5000)], actionAt, 5000)).toBe(true)
+    expect(isDataSendWithin([eventAt(5000)], actionAt, 100)).toBe(false)
+  })
+})
+
+/* ------------------------------------------------------------------ */
+/* The message guard                                                   */
+/* ------------------------------------------------------------------ */
+
+describe('parseDataSentMessage', () => {
+  test('accepts a well-formed observer message', () => {
+    const parsed = parseDataSentMessage({ source: OBSERVE_MESSAGE_SOURCE, kind: 'fetch', url: 'https://x/api', at: '2026-03-15T10:00:00.000Z' })
+    expect(parsed).toEqual({ kind: 'fetch', url: 'https://x/api', at: '2026-03-15T10:00:00.000Z' })
+  })
+
+  test('url is optional; an empty url is omitted', () => {
+    expect(parseDataSentMessage({ source: OBSERVE_MESSAGE_SOURCE, kind: 'form-submit', at: '2026-03-15T10:00:00.000Z' })).toEqual({
+      kind: 'form-submit',
+      at: '2026-03-15T10:00:00.000Z',
+    })
+    expect(parseDataSentMessage({ source: OBSERVE_MESSAGE_SOURCE, kind: 'form-submit', url: '', at: '2026-03-15T10:00:00.000Z' })?.url).toBeUndefined()
+  })
+
+  test('rejects everything that is not an observer message', () => {
+    expect(parseDataSentMessage(null)).toBeNull()
+    expect(parseDataSentMessage('string')).toBeNull()
+    expect(parseDataSentMessage({ source: 'other-extension', kind: 'fetch', at: '2026-03-15T10:00:00.000Z' })).toBeNull()
+    expect(parseDataSentMessage({ source: OBSERVE_MESSAGE_SOURCE, kind: 'websocket', at: '2026-03-15T10:00:00.000Z' })).toBeNull()
+    expect(parseDataSentMessage({ source: OBSERVE_MESSAGE_SOURCE, kind: 'fetch', at: 12345 })).toBeNull()
+    expect(parseDataSentMessage({ source: OBSERVE_MESSAGE_SOURCE, kind: 'fetch', at: 'not-a-date' })).toBeNull()
+  })
+})
+
+/* ------------------------------------------------------------------ */
+/* The MAIN-world installer (jsdom smoke test through injectable scope) */
+/* ------------------------------------------------------------------ */
+
+describe('installDataSentObserver', () => {
+  interface FakeScope {
+    posted: Array<Record<string, unknown>>
+    scope: Parameters<typeof installDataSentObserver>[0]
+    /** What the stub XHR originals recorded (the call-through evidence). */
+    xhrTarget: Record<string, unknown>
+  }
+
+  /** A fake window slice with stubbed fetch / sendBeacon / XHR prototype. */
+  function makeScope(doc: Document = document): FakeScope {
+    const posted: Array<Record<string, unknown>> = []
+    const xhrTarget: Record<string, unknown> = {}
+    const scope = {
+      win: {
+        postMessage: (message: unknown) => {
+          posted.push(message as Record<string, unknown>)
+        },
+        fetch: async () => ({ ok: true }),
+        navigator: {
+          sendBeacon: () => true,
+        },
+      },
+      xhrPrototype: {
+        open() {
+          xhrTarget.opened = true
+        },
+        send() {
+          xhrTarget.sent = true
+        },
+      },
+      doc,
+      markerHolder: {},
+    } as unknown as Parameters<typeof installDataSentObserver>[0]
+    return { posted, scope, xhrTarget }
+  }
+
+  test('wraps fetch: reports and calls through', async () => {
+    const { posted, scope } = makeScope()
+    expect(installDataSentObserver(scope)).toBe(true)
+    const result = await scope.win.fetch?.('https://portal.example/api/search')
+    expect(result).toEqual({ ok: true }) // the original answered
+    expect(posted).toHaveLength(1)
+    expect(posted[0]).toMatchObject({ source: OBSERVE_MESSAGE_SOURCE, kind: 'fetch', url: 'https://portal.example/api/search' })
+    expect(typeof posted[0]?.at).toBe('string')
+    expect(Number.isNaN(Date.parse(String(posted[0]?.at)))).toBe(false)
+  })
+
+  test('wraps XHR open/send: the send reports the opened URL and calls through', () => {
+    const { posted, scope, xhrTarget } = makeScope()
+    installDataSentObserver(scope)
+    const proto = scope.xhrPrototype
+    if (proto === undefined) throw new Error('fixture broken')
+    const xhrThis: Record<string, unknown> = {}
+    proto.open.call(xhrThis, 'GET', 'https://portal.example/api/data')
+    proto.send.call(xhrThis)
+    expect(xhrTarget.opened).toBe(true) // original open ran
+    expect(xhrTarget.sent).toBe(true) // original send ran
+    expect(posted).toHaveLength(1)
+    expect(posted[0]).toMatchObject({ source: OBSERVE_MESSAGE_SOURCE, kind: 'xhr', url: 'https://portal.example/api/data' })
+  })
+
+  test('wraps sendBeacon', () => {
+    const { posted, scope } = makeScope()
+    installDataSentObserver(scope)
+    const navigator_ = scope.win.navigator
+    if (navigator_?.sendBeacon === undefined) throw new Error('fixture broken')
+    expect(navigator_.sendBeacon('https://portal.example/track')).toBe(true)
+    expect(posted).toHaveLength(1)
+    expect(posted[0]).toMatchObject({ source: OBSERVE_MESSAGE_SOURCE, kind: 'beacon', url: 'https://portal.example/track' })
+  })
+
+  test('reports form submissions (capture phase, passive — the form still submits)', () => {
+    const { posted, scope } = makeScope()
+    installDataSentObserver(scope)
+    const doc = scope.doc
+    if (doc === undefined) throw new Error('fixture broken')
+    const form = doc.createElement('form')
+    form.setAttribute('action', '/signin')
+    doc.body.appendChild(form)
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    expect(posted).toHaveLength(1)
+    expect(posted[0]).toMatchObject({ source: OBSERVE_MESSAGE_SOURCE, kind: 'form-submit', url: '/signin' })
+  })
+
+  test('a second installation is a no-op (no double patching, no double reporting)', async () => {
+    const { posted, scope } = makeScope()
+    expect(installDataSentObserver(scope)).toBe(true)
+    expect(installDataSentObserver(scope)).toBe(false)
+    await scope.win.fetch?.('https://portal.example/once')
+    expect(posted).toHaveLength(1)
+  })
+
+  test('the marker lands on the injected holder', () => {
+    const { scope } = makeScope()
+    installDataSentObserver(scope)
+    expect(scope.markerHolder?.[DATA_SENT_MARKER]).toBe(true)
+  })
+})

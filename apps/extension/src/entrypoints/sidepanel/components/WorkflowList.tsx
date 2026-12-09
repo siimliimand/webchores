@@ -4,14 +4,22 @@
  * actions: "Run now" (`run-on-demand`) and "Approve" (opens the approval
  * screen for the newest unapproved version). Restore-older-version is a
  * later concern and is intentionally absent.
+ *
+ * ADD-RECORDER (task 4.5): when `onDeleteWorkflow` is provided (the panel
+ * passes it only under the `recorderInspect` dev flag — pilot tooling), a
+ * per-row Delete action appears with an inline confirm; it deletes the
+ * workflow AND the recording that belongs to it (`deleteWorkflowRecord`).
  */
 
+import { useState } from 'react'
 import type { WorkflowRow } from '../view-model'
 
 export interface WorkflowListProps {
   rows: WorkflowRow[]
   onRunNow: (workflowId: string) => void
   onApprove: (workflowId: string, version: number) => void
+  /** Dev-flag-gated (recorderInspect) delete-with-recording action; absent = hidden. */
+  onDeleteWorkflow?: (workflowId: string) => void
 }
 
 const BADGE_CLASS: Record<WorkflowRow['versions'][number]['badges'][number], string> = {
@@ -26,7 +34,9 @@ const BADGE_LABEL: Record<WorkflowRow['versions'][number]['badges'][number], str
   approved: 'approved',
 }
 
-export function WorkflowList({ rows, onRunNow, onApprove }: WorkflowListProps) {
+export function WorkflowList({ rows, onRunNow, onApprove, onDeleteWorkflow }: WorkflowListProps) {
+  // Two-click inline confirm for the delete-with-recording action.
+  const [confirmingDeleteId, setConfirmingDeleteId] = useState<string | null>(null)
   if (rows.length === 0) {
     return (
       <p className="empty">No workflows imported yet.</p>
@@ -37,6 +47,7 @@ export function WorkflowList({ rows, onRunNow, onApprove }: WorkflowListProps) {
       {rows.map((row) => {
         const newest = row.newestUnapprovedVersion
         const hasActive = row.versions.some((version) => version.active)
+        const confirmingDelete = onDeleteWorkflow !== undefined && confirmingDeleteId === row.workflowId
         return (
           <li key={row.workflowId} className="workflow-row card">
             <div className="workflow-head">
@@ -60,6 +71,33 @@ export function WorkflowList({ rows, onRunNow, onApprove }: WorkflowListProps) {
                 >
                   Run now
                 </button>
+                {onDeleteWorkflow !== undefined &&
+                  (confirmingDelete ? (
+                    <>
+                      <button
+                        type="button"
+                        className="btn btn--small btn--release"
+                        onClick={() => {
+                          setConfirmingDeleteId(null)
+                          onDeleteWorkflow(row.workflowId)
+                        }}
+                      >
+                        Confirm delete
+                      </button>
+                      <button type="button" className="btn btn--small" onClick={() => setConfirmingDeleteId(null)}>
+                        Keep
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn btn--small btn--hold"
+                      onClick={() => setConfirmingDeleteId(row.workflowId)}
+                      title="Delete this workflow and its recording (pilot tooling)"
+                    >
+                      Delete
+                    </button>
+                  ))}
               </span>
             </div>
 
@@ -81,6 +119,9 @@ export function WorkflowList({ rows, onRunNow, onApprove }: WorkflowListProps) {
                 ? 'Never run.'
                 : `Last run: ${row.lastRun.statusLabel} · ${row.lastRun.whenLabel}.`}
             </p>
+            {confirmingDelete && (
+              <p className="muted">Deleting removes the workflow and the recording made for it, including the stored values.</p>
+            )}
           </li>
         )
       })}

@@ -1,0 +1,217 @@
+/**
+ * Pure review/review-screen logic for recordings (tasks 2.6, 2.8, 2.9, 3.1,
+ * 3.2, 3.3 of add-recorder): which steps need the effect question, whether a
+ * step's captured structure is ambiguous (the screenshot-consent gate),
+ * mark-as-input validation, masked-value detection and the record-start
+ * form validation. Everything the RecordingReview and RecordSection
+ * components show or refuse is decided HERE so vitest can pin it in plain
+ * Node — the components stay thin renderers over these answers.
+ *
+ * No react, no `chrome.*`, no messaging.
+ */
+
+import {
+  INPUT_TYPES,
+  hostnamePattern,
+  identifierPattern,
+  type CaptureMeta,
+  type RecordingDocument,
+  type RecordingStep,
+} from '@bwa/workflow-schema'
+
+/* ------------------------------------------------------------------ */
+/* The exact screen texts (kept here so tests pin what users read)     */
+/* ------------------------------------------------------------------ */
+
+/** Task 3.1: the effect question, asked once per data-sent step without an answer. */
+export const EFFECT_QUESTION = 'This action made the page send data. Does it change anything, or only show results?'
+
+/** Task 3.3: the money lock notice shown INSTEAD of the question on money steps. */
+export const MONEY_LOCK_NOTICE =
+  '“pay/transfer/…” wording marks this as a money-moving action — version 1 cannot repeat it, and the read-only answer is not available.'
+
+/** Task 2.9: the screenshot consent prompt, shown only when the structure is ambiguous. */
+export const SCREENSHOT_PROMPT = 'Capture a masked screenshot of this page? (only the structure is unclear)'
+
+/** Task 2.9: what a captured step shows instead of the prompt. */
+export const SCREENSHOT_CAPTURED = 'screenshot captured'
+
+/* ------------------------------------------------------------------ */
+/* Effect question (tasks 3.1 / 3.2 / 3.3)                             */
+/* ------------------------------------------------------------------ */
+
+/**
+ * True when the step must render the effect question: the data-sent
+ * heuristic fired, the step is NOT money-locked (task 3.3 — the question
+ * must not offer the read-only answer for money steps, and never renders
+ * for them) and the user has not answered yet.
+ */
+export function needsEffectAnswer(step: RecordingStep): boolean {
+  return step.capture.dataSent === true && step.capture.moneyLocked !== true && step.capture.effectAnswer === undefined
+}
+
+/* ------------------------------------------------------------------ */
+/* Screenshot consent (task 2.9)                                       */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Structure ambiguity (task 2.9): EVERY locator candidate matched something
+ * other than exactly one element at capture time (`matches !== 1` — zero or
+ * several), so replaying the step cannot rely on a unique candidate. That —
+ * and only that — is when the masked screenshot may be offered.
+ */
+export function isStructureAmbiguous(capture: CaptureMeta): boolean {
+  return capture.locators.every((candidate) => candidate.matches !== 1)
+}
+
+/** True when the screenshot consent may be offered: ambiguous AND not yet captured. */
+export function needsScreenshot(step: RecordingStep): boolean {
+  return step.capture.screenshot === undefined && isStructureAmbiguous(step.capture)
+}
+
+/* ------------------------------------------------------------------ */
+/* Masked values and mark-as-input (task 2.8)                          */
+/* ------------------------------------------------------------------ */
+
+/**
+ * True when a stored value is MASKED: it starts with a `{{name}}`
+ * placeholder (design decision 6 masks every captured value before
+ * storage). Only masked values can be marked as inputs.
+ */
+export function isMaskedValue(value: string | undefined): boolean {
+  return typeof value === 'string' && value.startsWith('{{')
+}
+
+export type MarkInputValidation = { ok: true } | { ok: false; error: string }
+
+/**
+ * Validates a mark-as-input edit BEFORE the panel sends
+ * `recorder-update-step { markInput }`: the placeholder name must be
+ * placeholder-safe (`identifierPattern`), the type must be one of the
+ * schema's INPUT_TYPES, and the control is FORBIDDEN on money-locked steps
+ * (task 3.3 — a money step cannot be turned into a repeating input;
+ * version 1 cannot repeat it anyway).
+ */
+export function validateMarkInput(step: RecordingStep, name: string, type: string): MarkInputValidation {
+  if (step.capture.moneyLocked === true) {
+    return { ok: false, error: MONEY_LOCK_NOTICE }
+  }
+  if (!identifierPattern.test(name)) {
+    return {
+      ok: false,
+      error: 'Placeholder names use letters, digits and underscore, starting with a letter or underscore (e.g. month_1).',
+    }
+  }
+  if (!(INPUT_TYPES as readonly string[]).includes(type)) {
+    return { ok: false, error: `"${type}" is not a supported input type (${INPUT_TYPES.join(', ')}).` }
+  }
+  return { ok: true }
+}
+
+/* ------------------------------------------------------------------ */
+/* Record-start form (task 2.1, panel part)                            */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Normalizes what the user typed into the origin field: surrounding
+ * whitespace gone, an accidentally pasted scheme and path stripped, domain
+ * lowercased (the schema's domains are lowercase hostnames). Returns the
+ * bare hostname shape for `hostnamePattern` to judge.
+ */
+export function normalizeRecordHost(raw: string): string {
+  let host = raw.trim().toLowerCase()
+  // Tolerate a pasted URL: strip scheme and everything after the host.
+  host = host.replace(/^[a-z][a-z0-9+.-]*:\/\//, '')
+  const slash = host.search(/[/?#]/)
+  if (slash !== -1) host = host.slice(0, slash)
+  host = host.replace(/\.+$/, '')
+  return host
+}
+
+export type RecordFormValidation =
+  | { ok: true; host: string; name: string }
+  | { ok: false; error: string }
+
+/** Port-less hostnames only: the schema's `hostnamePattern` is the judge. */
+function isHostnameShape(host: string): boolean {
+  return hostnamePattern.test(host)
+}
+
+/**
+ * Validates the record form BEFORE the click's permission request: the
+ * origin must be a bare hostname shape (the grant and the recording's
+ * `domains` are hostname-based) and the workflow name must be non-empty.
+ */
+export function validateRecordForm(rawHost: string, rawName: string): RecordFormValidation {
+  const host = normalizeRecordHost(rawHost)
+  if (host === '') {
+    return { ok: false, error: 'Enter the site to record on, e.g. portal.supplier.example.' }
+  }
+  if (!isHostnameShape(host)) {
+    return {
+      ok: false,
+      error: `"${host}" is not a bare hostname (lowercase, no port, no path) — e.g. portal.supplier.example.`,
+    }
+  }
+  const name = rawName.trim()
+  if (name === '') {
+    return { ok: false, error: 'Give the workflow a name before recording.' }
+  }
+  return { ok: true, host, name }
+}
+
+/** The per-scheme origin pair a granted recording needs (lib/approval.ts convention). */
+export function recordOriginPair(host: string): string[] {
+  return [`http://*.${host}/*`, `https://*.${host}/*`]
+}
+
+/* ------------------------------------------------------------------ */
+/* Effect answers on the approval screen (task 3.2)                    */
+/* ------------------------------------------------------------------ */
+
+/**
+ * The per-step effect information the approval screen can annotate a draft
+ * step with, taken from the recording's capture meta: whether the page sent
+ * data, the user's answer to the effect question, and the money lock.
+ * Absent fields mean "not captured" (JSON-plain, nothing guessed).
+ */
+export interface StepEffectInfo {
+  /** The user's answer to the effect question (task 3.1), when given. */
+  answer?: 'changes' | 'show-only'
+  /** Money wording locked the effect to `write` (task 3.3). */
+  moneyLocked?: boolean
+  /** The data-sent heuristic fired while this step was captured (task 2.5). */
+  dataSent?: boolean
+}
+
+/** Recording step id → the step's effect info (task 3.2). */
+export type EffectByStep = Record<string, StepEffectInfo>
+
+/** Builds the step-id-keyed map from a recording's capture meta (task 3.2). */
+export function effectByStepFromRecording(recording: Pick<RecordingDocument, 'steps'>): EffectByStep {
+  const map: EffectByStep = {}
+  for (const step of recording.steps) {
+    const info: StepEffectInfo = {}
+    if (step.capture.effectAnswer !== undefined) info.answer = step.capture.effectAnswer
+    if (step.capture.moneyLocked === true) info.moneyLocked = true
+    if (step.capture.dataSent === true) info.dataSent = true
+    map[step.id] = info
+  }
+  return map
+}
+
+/**
+ * The honest annotation line for one step on the approval screen (task
+ * 3.2), or null when there is nothing to say: no map (approvals opened from
+ * the workflow list), no entry for the step, or a step where nothing was
+ * sent. The money lock wins over an answer — money steps never carry one.
+ */
+export function effectAnnotationFor(stepId: string, map: EffectByStep | undefined): string | null {
+  const info = map?.[stepId]
+  if (info === undefined) return null
+  if (info.moneyLocked === true) return MONEY_LOCK_NOTICE
+  if (info.dataSent !== true) return null
+  if (info.answer === 'changes') return 'The page sent data when this ran — you answered: this action changes something.'
+  if (info.answer === 'show-only') return 'The page sent data when this ran — you answered: this action only shows results.'
+  return 'The page sent data when this ran — the effect question is unanswered.'
+}

@@ -532,6 +532,17 @@ ol {
   align-items: center;
 }
 
+/* Effect annotations on the approval screen (add-recorder task 3.2). */
+.approval-effect {
+  margin: 2px 0 0;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.approval-effect--lock {
+  color: var(--danger);
+}
+
 /* Notices ----------------------------------------------------------- */
 
 .notice {
@@ -613,4 +624,196 @@ ol {
 
 .import--disabled input:disabled {
   opacity: 0.45;
+}
+
+/* Recorder (add-recorder tasks 2.1 / 4.x) --------------------------- */
+
+/* Text inputs/selects (record form, review notes, mark-as-input). */
+.field-input {
+  font: inherit;
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--fg);
+  width: 100%;
+}
+
+.field-input:focus {
+  border-color: var(--accent);
+  outline: none;
+}
+
+.record-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.recorder-live .recorder-status {
+  margin: 4px 0;
+  font-weight: 600;
+}
+
+.recorder-live .recorder-status--paused {
+  color: var(--warn);
+}
+
+/* Recordings list rows. */
+.recording-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.recording-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 4px 0 0;
+}
+
+.recording-replay-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin: 2px 0;
+}
+
+/* Review screen. */
+.review {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.review-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.review-step {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  background: var(--card);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.review-step-id {
+  font-variant-numeric: tabular-nums;
+}
+
+.review-question p,
+.review-screenshot p {
+  margin: 0 0 4px;
+}
+
+.review-answer {
+  margin: 0;
+  color: var(--ok);
+}
+
+.review-mark-controls {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.review-mark-controls .field-input {
+  width: auto;
+  flex: 1 1 10ch;
+}
+
+.review-draft {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* Inspect view (task 4.4): recording | draft side by side. */
+.inspect {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.inspect-columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 8px;
+  align-items: start;
+}
+
+.inspect-pane {
+  min-width: 0;
+}
+
+.inspect-steps {
+  list-style: decimal;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.inspect-step .inspect-candidates {
+  margin: 2px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.inspect-lock {
+  margin: 2px 0;
+  color: var(--danger);
+}
+
+/* Replay report (task 4.1). */
+.replay-report {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.replay-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.replay-step p {
+  margin: 0;
+}
+
+.replay-checks,
+.replay-warnings {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin: 4px 0 0;
+  font-size: 12px;
+}
+
+.replay-check--pass {
+  color: var(--ok);
+}
+
+.replay-check--fail {
+  color: var(--danger);
+}
+
+.replay-chip--passed {
+  color: var(--ok);
+  border-color: var(--ok);
+}
+
+.replay-chip--failed,
+.replay-chip--warned {
+  color: var(--warn);
+  border-color: var(--warn);
 }

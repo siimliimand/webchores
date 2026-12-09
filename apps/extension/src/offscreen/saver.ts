@@ -50,16 +50,19 @@ export function startSaver(runtime: SaverRuntime): () => void {
       }
       return false
     }
-    // revoke-blob-url
-    try {
-      URL.revokeObjectURL(raw.url)
-      sendResponse({ type: 'revoke-blob-url-result', ok: true })
-    } catch (error) {
-      sendResponse({
-        type: 'revoke-blob-url-result',
-        ok: false,
-        error: error instanceof Error ? error.message : String(error),
-      })
+    // revoke-blob-url (explicit narrow: the background→offscreen union also
+    // carries the recorder's mask-screenshot request, which is not ours).
+    if (raw.type === 'revoke-blob-url') {
+      try {
+        URL.revokeObjectURL(raw.url)
+        sendResponse({ type: 'revoke-blob-url-result', ok: true })
+      } catch (error) {
+        sendResponse({
+          type: 'revoke-blob-url-result',
+          ok: false,
+          error: error instanceof Error ? error.message : String(error),
+        })
+      }
     }
     return false
   }

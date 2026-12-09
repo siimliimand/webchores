@@ -78,8 +78,11 @@ export function buildRunResultEntry(
     scheduledDueTime: state.occurrence?.dueTimeIso ?? null,
     triggerKind: state.trigger,
     // A terminal state IS the notice-worthy event (default true, task 8.4);
-    // a waiting state is not a notice — false.
-    noticeWanted: terminal,
+    // a waiting state is not a notice — false. A REPLAY run (task 4.1 of
+    // add-recorder, design decision 8) is a diagnostic replay of a recording:
+    // its result lands in history and the outbox for the record, but it must
+    // not email the user like a fetched result.
+    noticeWanted: terminal && state.replay !== true,
     // The full per-step log (task 8.1). It carries NO page content — the
     // no-leak invariant is pinned by tests on both this entry and history.
     log: state.log,

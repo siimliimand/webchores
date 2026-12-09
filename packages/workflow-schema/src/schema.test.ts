@@ -232,6 +232,30 @@ describe('locators', () => {
     expect(parseLocator('pos=1;2')).toBeNull()
     expect(parseLocator('')).toBeNull()
   })
+
+  // Parity with the interpreter's resolver (packages/interpreter/src/locators.ts):
+  // the validator must accept exactly what the resolver accepts. The resolver's
+  // value patterns carry the dotall `s` flag — capture emits raw textContent,
+  // which for pretty-printed markup contains newlines (the recorder's
+  // textCandidate caps it at 200 chars but never squashes it) — and its role
+  // form allows an EMPTY [name=]. Any divergence here refuses at Stop a
+  // recording the interpreter would happily run.
+  test('accepts multi-line values exactly where the resolver does (dotall parity)', () => {
+    expect(parseLocator('text=All months\nJanuary 2026\nFebruary 2026')).toEqual({ kind: 'text', rank: 3 })
+    expect(parseLocator('label=Month\nfilter')).toEqual({ kind: 'label', rank: 1 })
+    expect(parseLocator('attr:data-testid=submit\nform')).toEqual({ kind: 'attr', rank: 2 })
+    expect(parseLocator('css=#a >\nli')).toEqual({ kind: 'css', rank: 4 })
+    // A newline in the MIDDLE of a role= form stays unknown: the role class
+    // has no dotall value part (only its [name=…] bracket group, which a
+    // negated character class — not `.` — scans).
+    expect(parseLocator('role=button\n[name=Search]')).toBeNull()
+    expect(parseLocator('pos=1\n,2')).toBeNull()
+  })
+
+  test('mirrors the resolver’s optional empty role name ([name=])', () => {
+    expect(parseLocator('role=button[name=]')).toEqual({ kind: 'role', rank: 0 })
+    expect(parseLocator('role=button[name=Search]')).toEqual({ kind: 'role', rank: 0 })
+  })
 })
 
 describe('constants', () => {

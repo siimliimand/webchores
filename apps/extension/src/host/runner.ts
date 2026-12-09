@@ -59,6 +59,7 @@ import { newRunId } from './ids'
 import { createKeepAwake, type KeepAwake } from './keepAwake'
 import { engageKillSwitchFlow, releaseKillSwitchFlow } from './killSwitch'
 import { describeMissingPermission, makeQueueEntry, originToDomain, queuedRunState, resolveIdempotencyKey, runDueInstant } from './queue'
+import { loadReplayDoc } from './replay'
 import { recordRunOutcome } from './reporting'
 import { recoverRunsFlow } from './resume'
 import { isSiteAtCap, primarySiteOf, SITE_CAP_WINDOW_MS, SITE_RUNS_PER_HOUR } from './siteCap'
@@ -79,6 +80,8 @@ const PRE_START_FAILURE = {
   WORKFLOW_VERSION_MISSING: 'WORKFLOW_VERSION_MISSING',
   PERMISSION_MISSING: 'PERMISSION_MISSING',
   IDEMPOTENCY_KEY: 'IDEMPOTENCY_KEY',
+  /** A replay entry whose recording is missing/unrunnable (task 4.1 of add-recorder). */
+  REPLAY_RECORDING_MISSING: 'REPLAY_RECORDING_MISSING',
 } as const
 
 export function createHost(deps: HostDeps): Host & { automation: AutomationWindowManager } {
@@ -127,8 +130,17 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
     return doc
   }
 
-  /** Doc for a recovered active run: its cached version, else the record's active (or newest) version. */
-  async function loadRunDoc(workflowId: string): Promise<WorkflowDocument | undefined> {
+  /**
+   * Doc for a recovered/waiting run. Replay runs (task 4.1 of add-recorder,
+   * additive `replay` flag) rebuild the transient document from the recording
+   * store; workflow runs read their cached version, else the record's active
+   * (or newest) version. Accepts a bare workflow id too — the recovery slice
+   * (`RecoverHost`) still declares the legacy string signature.
+   */
+  async function loadRunDoc(run: Pick<RunState, 'workflowId' | 'replay'> | string): Promise<WorkflowDocument | undefined> {
+    const ref = typeof run === 'string' ? { workflowId: run } : run
+    if (ref.replay === true) return loadReplayDoc(ref.workflowId, deps.recordings, deps.mappingEntries)
+    const workflowId = ref.workflowId
     const record = await loadWorkflowRecord(workflowId)
     if (record === undefined) return undefined
     const version = record.activeVersion ?? Math.max(...Object.keys(record.versions).map(Number))
@@ -250,7 +262,7 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
       if (run.status !== 'sign-in-requested') continue
       const due = runDueInstant(run)
       if (due === null) continue
-      const doc = await loadRunDoc(run.workflowId)
+      const doc = await loadRunDoc(run)
       armSignInExpiry(deps.alarms, run.runId, signInExpiryWhen(run, doc, due))
     }
   }
@@ -410,11 +422,20 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
    * next one; true when a run now occupies the slot.
    */
   async function tryStart(entry: QueueEntry): Promise<boolean> {
-    const doc = await loadDocFor(entry.workflowId, entry.version)
+    // Replay entries (task 4.1 of add-recorder) rebuild the transient document
+    // from the recording store (+ the mapping record for synthetic inputs);
+    // workflow entries read the approved version.
+    const doc =
+      entry.replay === true
+        ? await loadReplayDoc(entry.workflowId, deps.recordings, deps.mappingEntries)
+        : await loadDocFor(entry.workflowId, entry.version)
     if (doc === undefined) {
       await rejectEntry(entry, 'failed-and-notified', {
-        code: PRE_START_FAILURE.WORKFLOW_VERSION_MISSING,
-        message: `Workflow "${entry.workflowId}" has no version ${entry.version}; the queued run cannot start.`,
+        code: entry.replay === true ? PRE_START_FAILURE.REPLAY_RECORDING_MISSING : PRE_START_FAILURE.WORKFLOW_VERSION_MISSING,
+        message:
+          entry.replay === true
+            ? `Recording "${entry.workflowId}" is missing or cannot run as a workflow; the replay cannot start.`
+            : `Workflow "${entry.workflowId}" has no version ${entry.version}; the queued run cannot start.`,
       })
       return false
     }
@@ -466,7 +487,10 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
     // now — the run owns the slot from here, whatever state startRun returns.
     await automation.ensureAutomationWindow()
     await dequeueRun(entry.runId)
-    const next = await startRun(doc, entry.resolvedInputs, queuedRunState(entry), {
+    const state = queuedRunState(entry)
+    // A replay run keeps its additive marker on the state (task 4.1): the
+    // doc-rebuild branch (`loadRunDoc`) and the status/log views read it.
+    const next = await startRun(doc, entry.resolvedInputs, entry.replay === true ? { ...state, replay: true } : state, {
       adapter: deps.adapter,
       now: deps.now,
       succeededKeys: new Set(await loadSucceededKeys()),
@@ -476,9 +500,12 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
     return outcome === 'occupied'
   }
 
-  /** The entry's site (its workflow's primary domain); null when the doc is gone (tryStart reports that). */
+  /** The entry's site (its workflow's primary domain — for a replay entry, the recording's); null when no doc (tryStart reports that). */
   async function siteOfEntry(entry: QueueEntry): Promise<string | null> {
-    const doc = await loadDocFor(entry.workflowId, entry.version)
+    const doc =
+      entry.replay === true
+        ? await loadReplayDoc(entry.workflowId, deps.recordings, deps.mappingEntries)
+        : await loadDocFor(entry.workflowId, entry.version)
     return doc === undefined ? null : primarySiteOf(doc)
   }
 
@@ -529,7 +556,7 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
    * doc is gone (nothing left to resume the run into).
    */
   async function siteOfRun(run: Pick<RunState, 'workflowId'>): Promise<string | null> {
-    const doc = await loadRunDoc(run.workflowId)
+    const doc = await loadRunDoc(run)
     return doc === undefined ? null : primarySiteOf(doc)
   }
 
@@ -614,7 +641,7 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
       await setActiveRun(null)
       return
     }
-    const doc = await loadRunDoc(stored.workflowId)
+    const doc = await loadRunDoc(stored)
     if (doc === undefined) {
       const failed: RunState = {
         ...stored,
@@ -702,7 +729,7 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
     // (the panel's answer): the site's request resolves and the site enters
     // the resume tail, so sibling waiting runs of the site follow. The
     // observation path (handlePageReady) has already done this — deduped.
-    const doc = await loadRunDoc(state.workflowId)
+    const doc = await loadRunDoc(state)
     if (doc !== undefined) await observeSignInForSite(primarySiteOf(doc))
     // Task 9.13/B1: mark the run resumed-once ON the persisted state — the
     // flag survives a worker restart, so a resume → re-wait across a
@@ -856,7 +883,7 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
         if (active?.runId === runId) continue // an active run's own navigation is not an observation
         const run = waiting.find((candidate) => candidate.runId === runId)
         if (run === undefined || run.waiting?.reason !== 'sign-in') continue
-        const doc = await loadRunDoc(run.workflowId)
+        const doc = await loadRunDoc(run)
         if (doc === undefined) continue
         const site = siteKeyFor(url, doc.permissions.domains)
         if (site === null) continue // still outside the workflow's sites (e.g. the SSO provider)

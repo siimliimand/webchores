@@ -14,6 +14,7 @@
 import type { PageAdapter } from '@bwa/interpreter'
 import type { BadgeApplier } from '../lib/badge'
 import type { PowerDep } from './keepAwake'
+import type { MappingEntries, RecordingReader } from './replay'
 
 /** The `chrome.alarms` slice the watchdog uses (injected for tests). */
 export interface AlarmsDep {
@@ -104,6 +105,22 @@ export interface HostDeps {
   badge?: BadgeApplier
   /** `chrome.power` (task 5.3, `system` level) in the background; fake in tests. Absent → keep-awake calls are no-ops. */
   power?: PowerDep
+  /**
+   * The recording store reader (task 4.1 of add-recorder): lets the queue
+   * rebuild a replay entry's transient document from the recording at start
+   * time (`host/replay.ts`). Absent → a queued replay entry is rejected with
+   * an honest failure naming the gap; every other entry is unaffected.
+   */
+  recordings?: RecordingReader
+  /**
+   * The device-only placeholder→value mapping store's per-workflow record
+   * (add-recorder design decision 6): lets the replay document rebuild
+   * declare its synthetic inputs for unmarked masked placeholders at start
+   * time. Absent → replays whose placeholders are not all declared inputs
+   * fail the validator honestly at start; recordings whose placeholders are
+   * all declared inputs are unaffected.
+   */
+  mappingEntries?(workflowId: string): Promise<MappingEntries>
 }
 
 /** Why `maybeStartNext` was invoked (the reason rides along for logs). */

@@ -1,0 +1,126 @@
+import { z } from 'zod'
+import {
+  SCHEMA_VERSION,
+  hostnamePattern,
+  inputSchema,
+  workflowStepSchemaMembers,
+} from './schema'
+
+/**
+ * The recording document (tasks 1.1 of add-recorder; design.md decision 1).
+ *
+ * A recording is what the capture content scripts produce: the user's actions
+ * in the EXACT schema-1 step vocabulary, each step carrying `capture`
+ * metadata — every locator candidate in ranked order, per-element
+ * accessibility context, the data-sent flag, a typed note, the effect answer
+ * and placeholder references. The interpreter consumes recording steps
+ * WITHOUT a conversion step: every `RecordingStep` is assignable to its
+ * `WorkflowStep` counterpart, so validation is one path for both document
+ * kinds (the shared semantic passes live in `validate.ts`).
+ *
+ * As with the workflow document, the rules a JSON Schema cannot express —
+ * unique step ids, locator order on both surfaces, the money-write lock,
+ * input names — live in `validate.ts` as semantic passes.
+ */
+
+/** Per-locator-candidate capture metadata (tasks 2.3, 2.3a of add-recorder). */
+export const locatorCandidateSchema = z.strictObject({
+  locator: z.string().min(1),
+  /** How many elements matched at capture time (0 = none). */
+  matches: z.number().int().min(0),
+  /** Present when the candidate matched more than one element: a locator for the row/list-item scope containing the target (proposed `within`). */
+  within: z.string().optional(),
+})
+export type LocatorCandidate = z.infer<typeof locatorCandidateSchema>
+
+/** Per-element accessibility context (task 2.4): computed role, accessible name, nearby text. */
+export const a11yContextSchema = z.strictObject({
+  role: z.string().optional(),
+  name: z.string().optional(),
+  nearbyText: z.array(z.string()).max(20).optional(),
+})
+export type A11yContext = z.infer<typeof a11yContextSchema>
+
+/** Capture metadata carried by every recorded step (design.md decision 1 of add-recorder). */
+export const captureMetaSchema = z.strictObject({
+  /** Page URL when the action happened (absolute). */
+  url: z.string().min(1),
+  /** Document title when available. */
+  title: z.string().optional(),
+  /** True when the action happened in the main frame. */
+  mainFrame: z.boolean().optional(),
+  /** Every locator candidate class, ranked (role → label → attr → text → css → pos). */
+  locators: z.array(locatorCandidateSchema).min(1),
+  a11y: a11yContextSchema.optional(),
+  /** The data-sent heuristic fired while this step was captured (task 2.5). Informative only — the user's answer decides. */
+  dataSent: z.boolean(),
+  /** Typed note (task 2.6). */
+  note: z.string().optional(),
+  /** The user's answer to the effect question (task 3.1). */
+  effectAnswer: z.enum(['changes', 'show-only']).optional(),
+  /** Final effect classification ('write' forced by money wording, task 3.3). */
+  effect: z.enum(['read', 'write']).optional(),
+  /** Set only when money-moving wording locked the effect to `write` (task 3.3). */
+  moneyLocked: z.literal(true).optional(),
+  /** The declared input's name when this step's value is a marked, changing input (task 2.8). */
+  valueInput: z.string().optional(),
+  /** Masked screenshot reference when the user agreed and the structure was ambiguous (task 2.9). */
+  screenshot: z.string().optional(),
+})
+export type CaptureMeta = z.infer<typeof captureMetaSchema>
+
+/**
+ * The schema-1 steps again, each extended with its `capture` metadata, built
+ * from `workflowStepSchemaMembers` so the recording vocabulary cannot drift
+ * from the workflow vocabulary. zod's `discriminatedUnion` needs a tuple of
+ * members and `.map` erases tuple-ness, so the members array is destructured
+ * and the extended members listed explicitly — the array stays the single
+ * source of truth; only the extension is spelled out here.
+ */
+const [navigate, click, typeStep, select, check, waitFor, extract, transform, assert, branch, loop, download, savePage, compare, output, askHuman] =
+  workflowStepSchemaMembers
+
+export const recordingStepSchema = z.discriminatedUnion('type', [
+  navigate.extend({ capture: captureMetaSchema }),
+  click.extend({ capture: captureMetaSchema }),
+  typeStep.extend({ capture: captureMetaSchema }),
+  select.extend({ capture: captureMetaSchema }),
+  check.extend({ capture: captureMetaSchema }),
+  waitFor.extend({ capture: captureMetaSchema }),
+  extract.extend({ capture: captureMetaSchema }),
+  transform.extend({ capture: captureMetaSchema }),
+  assert.extend({ capture: captureMetaSchema }),
+  branch.extend({ capture: captureMetaSchema }),
+  loop.extend({ capture: captureMetaSchema }),
+  download.extend({ capture: captureMetaSchema }),
+  savePage.extend({ capture: captureMetaSchema }),
+  compare.extend({ capture: captureMetaSchema }),
+  output.extend({ capture: captureMetaSchema }),
+  askHuman.extend({ capture: captureMetaSchema }),
+])
+/** Assignable to `WorkflowStep & { capture: CaptureMeta }` — the interpreter consumes these without conversion. */
+export type RecordingStep = z.infer<typeof recordingStepSchema>
+
+export const recordingDocumentSchema = z.strictObject({
+  kind: z.literal('recording'),
+  /** Same step and locator vocabulary as workflow schema version 1. */
+  schema: z.literal(SCHEMA_VERSION),
+  id: z.string().min(1),
+  /** The workflow lineage this recording belongs to (its draft's id); the store keys recordings by it. */
+  workflowId: z.string().min(1),
+  name: z.string().min(1),
+  /** ISO moment capture stopped. */
+  capturedAt: z.string().min(1),
+  /** Hosts captured; capture only ever ran on granted origins. */
+  domains: z.array(z.string().regex(hostnamePattern, 'must be a hostname')).min(1),
+  /** Inputs the user marked as changing during the recording (task 2.8). */
+  inputs: z.record(z.string(), inputSchema),
+  /** True when capture observed sign-in pages and suspended (task 2.10). */
+  signInSuspended: z.boolean().optional(),
+  /** Where the user landed after signing in (the draft's first check navigates here). */
+  postSignInUrl: z.string().optional(),
+  postSignInTitle: z.string().optional(),
+  /** Empty is valid: a recording where nothing was captured. */
+  steps: z.array(recordingStepSchema),
+})
+export type RecordingDocument = z.infer<typeof recordingDocumentSchema>

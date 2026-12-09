@@ -93,6 +93,14 @@ ${rows}
       <li><a href="${options.base}/files/interrupted.bin" download="interrupted.bin">Interrupted file</a></li>
     </ul>
   </section>
+  <section class="security-settings" aria-label="Security settings">
+    <h2>Security</h2>
+    <p class="hint">Set the verification PIN you are asked for on support calls.</p>
+    <div class="field">
+      <label for="card-pin">Verification PIN</label>
+      <input id="card-pin" name="card-pin" type="text" autocomplete="new-password" inputmode="numeric" maxlength="8">
+    </div>
+  </section>
   <script>
     (function () {
       var button = document.getElementById('search-button')

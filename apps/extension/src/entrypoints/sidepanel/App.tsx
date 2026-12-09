@@ -4,6 +4,12 @@
  * the approval screen (opened from a version's Approve button or straight
  * after a successful file import) — plus the dev-flag-gated import control.
  *
+ * ADD-RECORDER: the status view gains the recorder section (task 2.1) above
+ * the recordings list (task 4.5), and three further screens opened from
+ * recording rows: the recording review (tasks 2.6–3.3), the dev-flag-gated
+ * inspect view (task 4.4) and the replay report (task 4.1). The dev-flag
+ * also gates the delete-with-recording workflow action (task 4.5).
+ *
  * I/O lives in api.ts, pure view mapping in view-model.ts and the approval
  * state machine in approval-logic.ts; this file only holds state and wires
  * callbacks. Everything the user must read renders inline; no alert().
@@ -11,21 +17,33 @@
 
 import { useCallback, useEffect, useState } from 'react'
 import type { WorkflowDocument } from '@bwa/workflow-schema'
-import { loadWorkflowRecord, type DevFlags } from '../../lib/stores'
+import { deleteWorkflowRecord, loadWorkflowRecord, type DevFlags } from '../../lib/stores'
 import type { DeliveryStatus, OperationResult, StatusSnapshot } from '../../lib/protocol'
+import type { EffectByStep } from '../../recorder/review'
 import * as api from './api'
-import { isImportEnabled, toWorkflowRows } from './view-model'
+import { isImportEnabled, isRecorderInspectEnabled, toWorkflowRows } from './view-model'
 import { ApprovalScreen } from './components/ApprovalScreen'
 import { AccountSection } from './components/AccountSection'
 import { AwaySummarySection } from './components/AwaySummarySection'
 import { BadgeStrip } from './components/BadgeStrip'
 import { ImportControl } from './components/ImportControl'
+import { InspectView } from './components/InspectView'
 import { KillSwitchBanner } from './components/KillSwitchBanner'
+import { RecordSection } from './components/RecordSection'
+import { RecordingsSection } from './components/RecordingsSection'
+import { RecordingReview } from './components/RecordingReview'
+import { ReplayReport } from './components/ReplayReport'
 import { SignInRequestsSection } from './components/SignInRequestsSection'
 import { StatusSections } from './components/StatusSections'
 import { WorkflowList } from './components/WorkflowList'
 
-type Screen = { kind: 'status' } | { kind: 'approval'; workflowId: string; version: number; doc: WorkflowDocument }
+type Screen =
+  | { kind: 'status' }
+  | { kind: 'approval'; workflowId: string; version: number; doc: WorkflowDocument; /** ADD-RECORDER (task 3.2): effect annotations when opened from the draft-created flow; absent otherwise. */ effectByStep?: EffectByStep }
+  // add-recorder screens (opened from a recordings row):
+  | { kind: 'recording-review'; workflowId: string }
+  | { kind: 'inspect'; workflowId: string }
+  | { kind: 'replay-report'; workflowId: string; runId: string }
 
 interface Notice {
   kind: 'info' | 'error'
@@ -41,6 +59,9 @@ export function App() {
   const [deliveryStatus, setDeliveryStatus] = useState<DeliveryStatus | null>(null)
   const [screen, setScreen] = useState<Screen>({ kind: 'status' })
   const [notice, setNotice] = useState<Notice | null>(null)
+  // Bumped on every refresh so the recordings list refetches after recorder
+  // mutations (a fresh stop, a created draft, a delete).
+  const [recordingsReloadKey, setRecordingsReloadKey] = useState(0)
   // One shared clock for every relative label of a render pass.
   const [now, setNow] = useState(() => new Date())
 
@@ -49,6 +70,7 @@ export function App() {
     setSnapshot(next)
     setDevFlags(flags)
     setDeliveryStatus(delivery)
+    setRecordingsReloadKey((key) => key + 1)
     setNow(new Date())
   }, [])
 
@@ -139,10 +161,54 @@ export function App() {
     setScreen({ kind: 'approval', workflowId, version, doc })
   }, [])
 
+  // ADD-RECORDER (task 3.2) — straight from the review screen's successful
+  // Create draft: load the stored draft document (the background imported
+  // it) and open the approval screen WITH the recording's effect map, so
+  // the step list annotates the data-sent steps. The workflow-list and
+  // import paths keep opening the screen WITHOUT a map (renders as before).
+  const handleDraftCreated = useCallback(
+    async (workflowId: string, version: number, effectByStep: EffectByStep): Promise<void> => {
+      try {
+        const record = await loadWorkflowRecord(workflowId)
+        const doc = record?.versions[version]?.doc
+        if (doc === undefined) {
+          setNotice({ kind: 'error', text: `Could not load workflow ${workflowId} version ${version} from storage.` })
+          return
+        }
+        setNotice(null)
+        setScreen({ kind: 'approval', workflowId, version, doc, effectByStep })
+      } catch {
+        setNotice({ kind: 'error', text: 'Could not read the workflow from storage.' })
+      }
+    },
+    [],
+  )
+
   const backToStatus = useCallback((): void => {
     setScreen({ kind: 'status' })
     void refresh()
   }, [refresh])
+
+  /* ---------------------------------------------------------------- */
+  /* Recorder actions (add-recorder tasks 2.1 / 4.x)                   */
+  /* ---------------------------------------------------------------- */
+
+  // Dev-flag-gated pilot tooling (task 4.5): the workflow AND its recording
+  // (with its stored values) are deleted on the device. Runs in the panel
+  // directly — the one deliberate panel-side store mutation, documented in
+  // deleteWorkflowRecord.
+  const handleDeleteWorkflow = useCallback(
+    async (workflowId: string): Promise<void> => {
+      try {
+        await deleteWorkflowRecord(workflowId)
+        setNotice({ kind: 'info', text: `Workflow ${workflowId} deleted — its recording and stored values were removed with it.` })
+      } catch {
+        setNotice({ kind: 'error', text: `Workflow ${workflowId} could not be deleted — no record found in storage.` })
+      }
+      void refresh()
+    },
+    [refresh],
+  )
 
   /* ---------------------------------------------------------------- */
   /* Render                                                           */
@@ -155,8 +221,37 @@ export function App() {
           workflowId={screen.workflowId}
           version={screen.version}
           doc={screen.doc}
+          effectByStep={screen.effectByStep}
           onDone={backToStatus}
         />
+      </main>
+    )
+  }
+
+  // add-recorder screens (opened from a recordings row).
+  if (screen.kind === 'recording-review') {
+    return (
+      <main className="panel">
+        <RecordingReview
+          workflowId={screen.workflowId}
+          onDone={backToStatus}
+          onChanged={() => void refresh()}
+          onDraftCreated={(workflowId, version, effectByStep) => void handleDraftCreated(workflowId, version, effectByStep)}
+        />
+      </main>
+    )
+  }
+  if (screen.kind === 'inspect') {
+    return (
+      <main className="panel">
+        <InspectView workflowId={screen.workflowId} onDone={backToStatus} />
+      </main>
+    )
+  }
+  if (screen.kind === 'replay-report') {
+    return (
+      <main className="panel">
+        <ReplayReport workflowId={screen.workflowId} runId={screen.runId} onDone={backToStatus} />
       </main>
     )
   }
@@ -199,12 +294,36 @@ export function App() {
               section, present unpaired too. */}
           <AwaySummarySection snapshot={snapshot} now={now} onSeen={() => void refresh()} />
 
+          {/* The recorder (task 2.1): always visible, above the lists.
+              Its session state comes from the status snapshot's dictated
+              `recorderSession` field (absent before integration = idle). */}
+          <RecordSection
+            snapshot={snapshot}
+            onOpenRecording={(workflowId) => setScreen({ kind: 'recording-review', workflowId })}
+            onChanged={() => void refresh()}
+          />
+
+          {/* The recordings list (task 4.5): review / inspect / draft /
+              replay / delete per recording. Inspect is the dev-flag-gated
+              pilot tooling (task 4.4), same gating as the import control. */}
+          <RecordingsSection
+            snapshot={snapshot}
+            now={now}
+            reloadKey={recordingsReloadKey}
+            inspectEnabled={isRecorderInspectEnabled(devFlags)}
+            onOpenReview={(workflowId) => setScreen({ kind: 'recording-review', workflowId })}
+            onOpenInspect={(workflowId) => setScreen({ kind: 'inspect', workflowId })}
+            onOpenReplayReport={(workflowId, runId) => setScreen({ kind: 'replay-report', workflowId, runId })}
+            onChanged={() => void refresh()}
+          />
+
           <section className="section" aria-label="Workflows">
             <h2 className="section-title">Workflows</h2>
             <WorkflowList
               rows={toWorkflowRows(snapshot, now)}
               onRunNow={(workflowId) => void handleRunNow(workflowId)}
               onApprove={(workflowId, version) => void handleApproveFromList(workflowId, version)}
+              onDeleteWorkflow={isRecorderInspectEnabled(devFlags) ? (workflowId) => void handleDeleteWorkflow(workflowId) : undefined}
             />
           </section>
 

@@ -124,13 +124,26 @@ export const LOCATOR_RANKS: Record<LocatorClass, number> = {
   pos: 5,
 }
 
+/**
+ * Locator syntax per class.
+ *
+ * PARITY RULE: the validator must accept exactly what the resolver accepts —
+ * these patterns mirror the interpreter's resolver patterns one for one
+ * (packages/interpreter/src/locators.ts: ROLE/LABEL/ATTR/TEXT/CSS/POS
+ * PATTERN), including the dotall `s` flag (capture emits raw `textContent`,
+ * which for pretty-printed markup contains newlines) and the resolver's
+ * optional EMPTY `[name=]` in the role form. Change the two files together,
+ * never one side alone: a divergence either refuses at Stop a recording the
+ * interpreter would happily run (LOCATOR_UNKNOWN) or passes a locator the
+ * resolver cannot parse.
+ */
 const LOCATOR_PATTERNS: Record<LocatorClass, RegExp> = {
   // role=<aria-role>[name=<accessible name>]
-  role: /^role=[a-z]+(\[name=[^\]]+\])?$/,
-  label: /^label=.+$/,
-  attr: /^attr:[A-Za-z_][A-Za-z0-9_-]*=.+$/,
-  text: /^text=.+$/,
-  css: /^css=.+$/,
+  role: /^role=[a-z]+(\[name=[^\]]*\])?$/,
+  label: /^label=.+$/s,
+  attr: /^attr:[A-Za-z_][A-Za-z0-9_-]*=.+$/s,
+  text: /^text=.+$/s,
+  css: /^css=.+$/s,
   pos: /^pos=\d+,\d+$/,
 }
 
@@ -337,7 +350,13 @@ const askHumanStepSchema = z.strictObject({
   onFail: onFailSchema,
 })
 
-export const stepSchema = z.discriminatedUnion('type', [
+/**
+ * The 16 schema-1 step schemas, in vocabulary order. Exported additively for
+ * the recording document (tasks 1.1 of add-recorder, design decision 1): the
+ * recording union extends each member with `capture` metadata, built from
+ * THIS array so the two unions cannot drift.
+ */
+export const workflowStepSchemaMembers = [
   navigateStepSchema,
   clickStepSchema,
   typeStepSchema,
@@ -354,14 +373,21 @@ export const stepSchema = z.discriminatedUnion('type', [
   compareStepSchema,
   outputStepSchema,
   askHumanStepSchema,
-])
+] as const
+
+export const stepSchema = z.discriminatedUnion('type', [...workflowStepSchemaMembers])
 export type WorkflowStep = z.infer<typeof stepSchema>
 
 // ---------------------------------------------------------------------------
 // Document
 // ---------------------------------------------------------------------------
 
-const hostnamePattern =
+/**
+ * Lowercase hostnames only (no scheme, path or port). Shared by workflow
+ * `permissions.domains` and the recording document's captured `domains`
+ * (tasks 1.1 of add-recorder).
+ */
+export const hostnamePattern =
   /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$/
 
 export const scheduleTriggerSchema = z.strictObject({

@@ -216,6 +216,8 @@ export interface KillSwitchState {
 /** Developer flags; the UI shows gated controls only when set. */
 export interface DevFlags {
   importWorkflowFile?: boolean
+  /** Inspect view + workflow-with-recording delete (add-recorder tasks 4.4/4.5) — developer and pilot tooling. */
+  recorderInspect?: boolean
 }
 
 /* ------------------------------------------------------------------ */
@@ -401,6 +403,72 @@ export async function appendChangeLog(id: string, entry: ChangeLogEntry): Promis
     const record = await requireRecord(id)
     record.changeLog.push(entry)
     await saveWorkflowRecord(record)
+  })
+}
+
+/*
+ * Recorder storage keys (add-recorder, task 4.5). The recording store and
+ * its device-only mapping store are owned by the recorder module (parallel
+ * task group); their KEY STRINGS are the dictated contract
+ * ('recordings', 'recorderMappings'), duplicated here as constants so the
+ * workflow deletion can remove the recording with its workflow without
+ * importing that module. If the recorder store ever renames a key, this is
+ * the one place to update.
+ */
+const RECORDER_STORAGE_KEYS = {
+  recordings: 'recordings',
+  recorderMappings: 'recorderMappings',
+} as const
+
+/**
+ * Deletes a workflow record AND the recording that belongs to it (task 4.5,
+ * design.md decision 12: "recordings … deleted with the workflow"): the
+ * record leaves the workflows store, `recordings[id]` leaves the recording
+ * store and the workflow's placeholder→value mapping entry leaves the
+ * recorder mapping store.
+ *
+ * LOCKING CHOICE (documented per the store's atomicity assumption): the
+ * whole deletion runs under the ONE `withStoreLock(STORAGE_KEYS.workflows)`
+ * mutex, like `importWorkflow` — a single logical operation, so a single
+ * lock. The recorder keys are read-modify-written through the storage
+ * driver DIRECTLY inside that same lock instead of taking the recorder
+ * module's own per-key locks, which live in another module. The recorder
+ * store's own mutations serialise on their own keys' locks; a concurrent
+ * recorder write during a deletion could theoretically interleave across
+ * contexts, but deletions are pilot tooling (dev-flag gated in the panel)
+ * run while no capture session is active.
+ *
+ * Pilot-tooling note: this is the one deliberate panel-side mutation (the
+ * dev-flag-gated list action, add-recorder task 4.5) — there is no
+ * protocol message for deleting a workflow in this change. Schedules,
+ * alarms and run history are NOT touched here: unschedule first if the
+ * workflow was scheduled (the schedule bookkeeping is the scheduling
+ * host's).
+ *
+ * Throws the usual `workflow-not-found` StoreError when no record exists.
+ */
+export async function deleteWorkflowRecord(id: string): Promise<void> {
+  await withStoreLock(STORAGE_KEYS.workflows, async () => {
+    const driver = getStorageDriver()
+    const workflows = await loadWorkflows()
+    if (workflows[id] === undefined) {
+      throw new StoreError('workflow-not-found', `No workflow record for ${id}.`)
+    }
+    delete workflows[id]
+    await driver.set(STORAGE_KEYS.workflows, workflows)
+
+    // The recording dies with the workflow (decision 12): remove the
+    // document and its mapping entry from the recorder stores.
+    const recordings = (await driver.get<Record<string, unknown>>(RECORDER_STORAGE_KEYS.recordings)) ?? {}
+    if (id in recordings) {
+      delete recordings[id]
+      await driver.set(RECORDER_STORAGE_KEYS.recordings, recordings)
+    }
+    const mappings = (await driver.get<Record<string, unknown>>(RECORDER_STORAGE_KEYS.recorderMappings)) ?? {}
+    if (id in mappings) {
+      delete mappings[id]
+      await driver.set(RECORDER_STORAGE_KEYS.recorderMappings, mappings)
+    }
   })
 }
 

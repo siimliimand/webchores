@@ -1,5 +1,6 @@
 import type { $ZodIssue } from 'zod/v4/core'
 import { extractPlaceholderNames } from './interpolate'
+import { recordingDocumentSchema, type RecordingDocument } from './recording'
 import {
   ACTING_STEP_TYPES,
   PAGE_STEP_TYPES,
@@ -13,11 +14,22 @@ import {
  * The one validator, shared by extension and backend (design.md decision 3).
  *
  * Two phases:
- * 1. structural — the zod schema in `schema.ts`; its issues are mapped to
- *    named codes where the contract names one, generic ones keep a `ZOD_` code.
+ * 1. structural — the zod schema in `schema.ts` (or `recording.ts`); its
+ *    issues are mapped to named codes where the contract names one, generic
+ *    ones keep a `ZOD_` code.
  * 2. semantic — the rules a JSON Schema cannot express, in contractual order:
  *    unique step ids → expect on page steps → effect rules → locator order →
  *    loop cap → step references → site boundary → placeholders.
+ *
+ * Recordings (add-recorder tasks 1.1, design decision 1) validate through the
+ * SAME two phases: `validateRecording` reuses the structural mapping and the
+ * semantic passes that apply to both document kinds (unique step ids, locator
+ * order over `target.locators`, input names). The workflow-only passes —
+ * expect presence, effect rules, site boundary, placeholder resolution, loop
+ * cap, step references — deliberately do NOT run for recordings: capture
+ * records what happened on the page, it does not declare a runnable plan.
+ * Recording-only passes: locator order over the capture candidates, and the
+ * money-write lock (task 3.3).
  */
 
 export interface ValidationIssue {
@@ -29,8 +41,8 @@ export interface ValidationIssue {
   stepId?: string
 }
 
-export type ValidationResult =
-  | { ok: true; doc: WorkflowDocument }
+export type ValidationResult<T = WorkflowDocument> =
+  | { ok: true; doc: T }
   | { ok: false; errors: ValidationIssue[] }
 
 export const VALIDATION_CODES = {
@@ -43,6 +55,7 @@ export const VALIDATION_CODES = {
   EXPECT_MISSING: 'EXPECT_MISSING',
   EFFECT_MISSING: 'EFFECT_MISSING',
   EFFECT_WRITE: 'EFFECT_WRITE',
+  MONEY_WRITE_LOCKED: 'MONEY_WRITE_LOCKED',
   LOCATOR_UNKNOWN: 'LOCATOR_UNKNOWN',
   LOCATOR_ORDER: 'LOCATOR_ORDER',
   LOOP_CAP_MISSING: 'LOOP_CAP_MISSING',
@@ -104,6 +117,15 @@ function mapStructuralIssue(issue: $ZodIssue, root: unknown): ValidationIssue {
   }
 }
 
+/**
+ * The `{ steps, inputs }` slice both document kinds provide (workflow and
+ * recording), so the semantic passes shared between `validateWorkflow` and
+ * `validateRecording` run over either without caring which one is validated.
+ * Every `RecordingStep` is assignable to `WorkflowStep`, so a recording
+ * document satisfies this fragment too.
+ */
+type ValidationFragment = Pick<WorkflowDocument, 'steps' | 'inputs'>
+
 type PageStep = Extract<WorkflowStep, { type: (typeof PAGE_STEP_TYPES)[number] }>
 type ActingStep = Extract<WorkflowStep, { type: (typeof ACTING_STEP_TYPES)[number] }>
 
@@ -153,7 +175,12 @@ function effectIssues(doc: WorkflowDocument): ValidationIssue[] {
   return issues
 }
 
-function locatorIssues(doc: WorkflowDocument): ValidationIssue[] {
+/**
+ * Shared pass: the `target.locators` of each step must be parseable and in
+ * ranked order, for workflows and recordings alike. Recordings additionally
+ * check their capture candidates — see `captureLocatorIssues`.
+ */
+function locatorIssues(doc: ValidationFragment): ValidationIssue[] {
   const issues: ValidationIssue[] = []
   doc.steps.forEach((step, index) => {
     const target = 'target' in step ? step.target : undefined
@@ -344,7 +371,8 @@ function lateWindowIssues(doc: WorkflowDocument): ValidationIssue[] {
   return issues
 }
 
-function inputIssues(doc: WorkflowDocument): ValidationIssue[] {
+/** Shared pass: declared input names and defaults, for workflows and recordings alike. */
+function inputIssues(doc: ValidationFragment): ValidationIssue[] {
   const issues: ValidationIssue[] = []
   for (const [name, input] of Object.entries(doc.inputs)) {
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) {
@@ -380,7 +408,8 @@ function rejectedTypeIssues(doc: WorkflowDocument): ValidationIssue[] {
   return issues
 }
 
-function duplicateIdIssues(doc: WorkflowDocument): ValidationIssue[] {
+/** Shared pass: unique step ids, for workflows and recordings alike. */
+function duplicateIdIssues(doc: ValidationFragment): ValidationIssue[] {
   const issues: ValidationIssue[] = []
   const seen = new Set<string>()
   doc.steps.forEach((step, index) => {
@@ -420,6 +449,103 @@ export function validateWorkflow(input: unknown): ValidationResult {
     return { ok: false, errors: parsed.error.issues.map((issue) => mapStructuralIssue(issue, input)) }
   }
   const errors = semanticIssues(parsed.data)
+  if (errors.length > 0) return { ok: false, errors }
+  return { ok: true, doc: parsed.data }
+}
+
+// ---------------------------------------------------------------------------
+// Recording validation (add-recorder tasks 1.1; design decision 1)
+// ---------------------------------------------------------------------------
+
+/**
+ * The capture candidates (`capture.locators[].locator`) follow the SAME
+ * locator classes and ranked order as `target.locators`; `locatorIssues`
+ * above already covers the target surface.
+ */
+function captureLocatorIssues(doc: RecordingDocument): ValidationIssue[] {
+  const issues: ValidationIssue[] = []
+  doc.steps.forEach((step, index) => {
+    let previousRank = -1
+    step.capture.locators.forEach((candidate, locatorIndex) => {
+      const parsed = parseLocator(candidate.locator)
+      if (parsed === null) {
+        issues.push({
+          code: 'LOCATOR_UNKNOWN',
+          path: `steps[${index}].capture.locators[${locatorIndex}].locator`,
+          stepId: step.id,
+          message: `Step "${step.id}" captured unknown locator "${candidate.locator}". Supported classes: role=, label=, attr:<name>=, text=, css=, pos=.`,
+        })
+        return
+      }
+      if (parsed.rank < previousRank) {
+        issues.push({
+          code: 'LOCATOR_ORDER',
+          path: `steps[${index}].capture.locators[${locatorIndex}].locator`,
+          stepId: step.id,
+          message: `Step "${step.id}" captured structural locator "${candidate.locator}" (${parsed.kind}) after a more semantic one; candidates are stored in ranked order: role, then label, then attributes, then nearby text, then CSS path and position last.`,
+        })
+        return
+      }
+      previousRank = parsed.rank
+    })
+  })
+  return issues
+}
+
+/**
+ * MONEY_WRITE_LOCKED (task 3.3): money-moving wording locked the effect to
+ * "write" at capture time, so a stored step cannot claim another effect.
+ */
+function moneyWriteLockedIssues(doc: RecordingDocument): ValidationIssue[] {
+  const issues: ValidationIssue[] = []
+  doc.steps.forEach((step, index) => {
+    if (step.capture.moneyLocked !== true || step.capture.effect === 'write') return
+    issues.push({
+      code: 'MONEY_WRITE_LOCKED',
+      path: `steps[${index}].capture.effect`,
+      stepId: step.id,
+      message: `Step "${step.id}" moved money, which locked its effect to "write"; the stored effect must be "write", not "${step.capture.effect ?? 'none'}".`,
+    })
+  })
+  return issues
+}
+
+/**
+ * Semantic passes for a recording. Deliberately NOT enforced here (capture
+ * records what happened, it does not declare a runnable plan — design
+ * decision 1):
+ *
+ * - EXPECT_MISSING / EFFECT_MISSING / EFFECT_WRITE: a recording carries no
+ *   synthesized `expect` — that happens at draft creation (task 4.3) — and no
+ *   final effect beyond the stored user answer (task 3.1).
+ * - DOMAIN_MISMATCH: capture only ever ran on granted origins; the stored
+ *   `domains` list records what was captured, not a permission declaration.
+ * - PLACEHOLDER_UNKNOWN: masked values (`{{name}}`) may resolve through the
+ *   device-only mapping store (design decision 6), which is invisible to the
+ *   stored document.
+ * - LOOP_CAP_MISSING / STEP_REF_UNKNOWN: recordings capture linear user
+ *   actions, so branch, loop and transform steps never occur. The corpus's
+ *   forward-compat `compare` step type stays structurally allowed, but the
+ *   STEP_TYPE_REJECTED pass is left OUT of this validator all the same —
+ *   recordings never contain compare.
+ */
+function recordingSemanticIssues(doc: RecordingDocument): ValidationIssue[] {
+  return [
+    ...duplicateIdIssues(doc),
+    ...locatorIssues(doc),
+    ...captureLocatorIssues(doc),
+    ...moneyWriteLockedIssues(doc),
+    ...inputIssues(doc),
+  ]
+}
+
+/** Validates a recording document: structural (zod) first, then the shared semantic passes. */
+export function validateRecording(input: unknown): ValidationResult<RecordingDocument> {
+  const parsed = recordingDocumentSchema.safeParse(input)
+  if (!parsed.success) {
+    return { ok: false, errors: parsed.error.issues.map((issue) => mapStructuralIssue(issue, input)) }
+  }
+  const errors = recordingSemanticIssues(parsed.data)
   if (errors.length > 0) return { ok: false, errors }
   return { ok: true, doc: parsed.data }
 }

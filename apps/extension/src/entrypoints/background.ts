@@ -16,6 +16,15 @@
  * Task 4.10 wiring: under the OFFSCREEN_HOST build flag the background
  * starts the bridge worker (the offscreen host's executor) and ensures the
  * offscreen document exists; the default build dead-code-eliminates both.
+ *
+ * Recorder wiring (tasks 2.1/2.2/2.7–2.10 + 4.x of add-recorder): one
+ * `createRecorderSession` over the chrome-backed deps sits next to the host.
+ * The runtime.onMessage router claims the three recorder frame types
+ * (capture / suspend / resume) after the panel traffic; the adapter's own
+ * listener filters by type and is untouched. The replay + draft panel
+ * requests route through `startReplayRun` / `createDraftFromRecording` over
+ * the recording store and the device-only mapping store. A persisted
+ * session is re-attached on every worker start path (`recorder.reattach()`).
  */
 
 import { browser, defineBackground } from '#imports'
@@ -27,6 +36,7 @@ import {
   parseSignInExpireAlarmName,
   parseStepAlarmName,
   parseWorkflowAlarmName,
+  startReplayRun,
   GROUPED_EMAIL_ALARM,
   type AlarmsDep,
   type Host,
@@ -61,6 +71,23 @@ import { createBackendClient, backendErrorText, type BackupRestorePayload } from
 import { planRestore, restoreSummary } from '../lib/restore'
 import { DEFAULT_BACKEND_URL } from '../lib/config'
 import { computeUninstallUrl } from '../lib/uninstall'
+import type { InputType } from '@bwa/workflow-schema'
+import { createDraftFromRecording } from '../recorder/draft'
+import { createRecorderSession, isRecorderFrameMessage, type RecorderSession } from '../recorder/session'
+import {
+  loadMappingEntries,
+  loadRecording,
+  clearRecorderSession,
+  deleteMapping,
+  deleteRecording,
+  loadRecordings,
+  loadRecorderSession,
+  mutateRecording,
+  mutateRecorderSession,
+  saveMappingEntry,
+  saveRecorderSession,
+  saveRecording,
+} from '../recorder/store'
 import {
   isPairedSettings,
   loadResultOutbox,
@@ -152,6 +179,23 @@ const tabsMessaging: TabsMessagingDep = {
   },
   remove: (tabId) => browser.tabs.remove(tabId),
   sendMessage: (tabId, message, options) => browser.tabs.sendMessage(tabId, message, options),
+}
+
+/**
+ * The recorder session's tabs slice (tasks 2.1/2.9 of add-recorder): it
+ * needs URL/title/window visibility, which the granted host permission
+ * provides for the recorded origin WITHOUT the `tabs` permission (the
+ * session documents this). Read-only — the recorder never opens tabs.
+ */
+const recorderTabs = {
+  query: async (queryInfo: { active: true; lastFocusedWindow: true }) => {
+    const found = await browser.tabs.query(queryInfo as Parameters<typeof browser.tabs.query>[0])
+    return found.map((tab) => ({ id: tab.id, url: tab.url, title: tab.title, windowId: tab.windowId }))
+  },
+  get: async (tabId: number) => {
+    const found = await browser.tabs.get(tabId)
+    return { id: found.id, url: found.url, title: found.title, windowId: found.windowId }
+  },
 }
 
 /**
@@ -411,7 +455,13 @@ async function restoreFromBackup(): Promise<RestoreResultReply> {
   return { type: 'restore-result', ok: true, restored: plan.workflowIds.length, messages }
 }
 
-async function routePanelMessage(host: Host, scheduler: Scheduler, delivery: Delivery, raw: PanelToBackground): Promise<BackgroundToPanel> {
+async function routePanelMessage(
+  host: Host,
+  scheduler: Scheduler,
+  delivery: Delivery,
+  recorder: RecorderSession,
+  raw: PanelToBackground,
+): Promise<BackgroundToPanel> {
   switch (raw.type) {
     case 'ping':
       return { type: 'pong', at: new Date().toISOString() }
@@ -514,20 +564,142 @@ async function routePanelMessage(host: Host, scheduler: Scheduler, delivery: Del
       await host.recomputeBadge()
       return { type: 'operation-result', request: raw.type, ok: true }
     }
+    /* ---------------------------------------------------------------- */
+    /* Recorder (tasks 2.1/2.6–2.10 + 4.x of add-recorder)              */
+    /* ---------------------------------------------------------------- */
+    case 'recorder-start': {
+      const result = await recorder.start({ workflowId: raw.workflowId, name: raw.name, origin: raw.origin })
+      return result.ok
+        ? { type: 'recorder-start-result', ok: true, recordingId: result.workflowId, workflowId: result.workflowId }
+        : { type: 'recorder-start-result', ok: false, error: result.error }
+    }
+    case 'recorder-stop': {
+      const result = await recorder.stop()
+      // An EMPTY recording still saves (valid per schema; the review screen
+      // shows zero steps) — the reply carries the lineage id either way.
+      return result.ok
+        ? { type: 'recorder-stop-result', ok: true, workflowId: result.doc.workflowId }
+        : { type: 'recorder-stop-result', ok: false, error: result.error }
+    }
+    case 'recorder-cancel': {
+      const result = await recorder.cancel()
+      return { type: 'operation-result', request: raw.type, ok: result.ok, ...(result.ok ? {} : { error: result.error }) }
+    }
+    case 'recorder-list':
+      return { type: 'recorder-list-result', recordings: await recorder.listSummaries() }
+    case 'recorder-get': {
+      const recording = await loadRecording(raw.workflowId)
+      return { type: 'recorder-detail', found: recording !== undefined, recording: recording ?? null }
+    }
+    case 'recorder-update-step': {
+      const result = await recorder.updateStep(raw.workflowId, raw.stepId, raw.update)
+      return { type: 'operation-result', request: raw.type, ok: result.ok, ...(result.ok ? {} : { error: result.error }) }
+    }
+    case 'recorder-request-screenshot': {
+      // The masking runs in the offscreen document (task 2.9); the session's
+      // `sendToOffscreen` dep ensures the document exists before the capture.
+      const result = await recorder.requestScreenshot(raw.workflowId, raw.stepId)
+      return { type: 'operation-result', request: raw.type, ok: result.ok, ...(result.ok ? {} : { error: result.error }) }
+    }
+    case 'recorder-create-draft': {
+      // Draft creation (task 4.3): the pure builder turns the stored
+      // recording into a validated draft document; importing it rides the
+      // SAME store path as every other import, and the workflow store
+      // changed → the account backup push must follow (task 9.13).
+      const recording = await loadRecording(raw.workflowId)
+      if (recording === undefined) {
+        return { type: 'recorder-draft-result', ok: false, errors: [`No recording exists for workflow "${raw.workflowId}".`] }
+      }
+      // The device-only mapping store is invisible to the stored recording —
+      // the builder resolves captured values through it (its lookup receives
+      // the workflow id and returns the whole placeholder record).
+      const draft = await createDraftFromRecording(recording, async (workflowId) => {
+        const entries = await loadMappingEntries(workflowId)
+        const record: Record<string, { value: string; type: InputType }> = {}
+        for (const [name, entry] of Object.entries(entries)) {
+          if (entry !== undefined) record[name] = entry
+        }
+        return record
+      })
+      if (!draft.ok) {
+        return { type: 'recorder-draft-result', ok: false, errors: draft.errors }
+      }
+      const record = await importWorkflow(draft.doc)
+      backupSync.onWorkflowsChanged()
+      return { type: 'recorder-draft-result', ok: true, workflowId: record.id, version: draft.doc.version }
+    }
+    case 'recorder-replay': {
+      // Replay wiring (task 4.1, design 8): an ordinary on-demand run of run
+      // kind `replay` through the REAL queue and interpreter, values fed
+      // from the device-only mapping store (design 6).
+      //
+      // The run's tab answers page-ready only through the dynamically
+      // registered in-page pair (adapter/registerInpage.ts), which otherwise
+      // registers from approve-version and the startup re-assert ONLY — a
+      // recorded-but-never-approved origin would stay dark and the run would
+      // die at `page-ready` after 30 s. So the replay registers the pair for
+      // the recording's own domains FIRST, with the SAME helper and
+      // per-scheme origin-pair convention the approve path uses
+      // (`addApprovedInpageOrigins`; the accumulated set only ever grows, so
+      // a refused replay leaves a harmless extra pair for a domain the user
+      // recorded on anyway). Before the enqueue, not after accept: enqueue
+      // may start the run in the same call, so a post-accept registration
+      // would race the run tab's first navigation. Failure is logged and
+      // non-fatal exactly like the approve path — the run then fails loudly
+      // at its first page contact instead.
+      const recording = await loadRecording(raw.workflowId)
+      if (recording !== undefined) {
+        try {
+          await addApprovedInpageOrigins(
+            recording.domains.flatMap((domain) => [`http://*.${domain}/*`, `https://*.${domain}/*`]),
+            { scripting: scriptingRegistrator },
+          )
+        } catch (error) {
+          console.error('[bwa] in-page script registration failed', error)
+        }
+      }
+      const result = await startReplayRun(raw.workflowId, {
+        recordings: { load: (workflowId) => loadRecording(workflowId) },
+        mappingEntries: (workflowId) => loadMappingEntries(workflowId),
+        mappingLookup: async (name) => (await loadMappingEntries(raw.workflowId))[name]?.value,
+        enqueue: (entry) => host.enqueue(entry),
+        now: () => new Date(),
+      })
+      return result.ok
+        ? { type: 'recorder-replay-result', ok: true, runId: result.runId }
+        : { type: 'recorder-replay-result', ok: false, error: result.error }
+    }
+    case 'recorder-delete': {
+      const result = await recorder.deleteRecording(raw.workflowId)
+      return { type: 'operation-result', request: raw.type, ok: result.ok, ...(result.ok ? {} : { error: result.error }) }
+    }
   }
   // The switch covers every PanelToBackground member (raw is `never` here);
   // the tail keeps the promise from resolving undefined.
   throw new Error('unreachable: unhandled panel request')
 }
 
-function handleRuntimeMessage(host: Host, scheduler: Scheduler, delivery: Delivery) {
-  return (raw: unknown, _sender: unknown, sendResponse: (reply: BackgroundToPanel) => void): boolean => {
-    if (!isPanelToBackground(raw)) return false // foreign traffic: ignore, no reply
-    void routePanelMessage(host, scheduler, delivery, raw).then(sendResponse, (error: unknown) => {
-      const failure: OperationResult = { type: 'operation-result', request: raw.type, ok: false, error: error instanceof Error ? error.message : String(error) }
-      sendResponse(failure)
-    })
-    return true // async reply: keep the message channel open
+function handleRuntimeMessage(host: Host, scheduler: Scheduler, delivery: Delivery, recorder: RecorderSession) {
+  return (raw: unknown, sender: unknown, sendResponse: (reply: BackgroundToPanel) => void): boolean => {
+    if (isPanelToBackground(raw)) {
+      void routePanelMessage(host, scheduler, delivery, recorder, raw).then(sendResponse, (error: unknown) => {
+        const failure: OperationResult = { type: 'operation-result', request: raw.type, ok: false, error: error instanceof Error ? error.message : String(error) }
+        sendResponse(failure)
+      })
+      return true // async reply: keep the message channel open
+    }
+    // Recorder capture frames (tasks 2.2/2.5/2.10 of add-recorder): the
+    // capture script posts fire-and-forget, so no reply channel is opened.
+    // Panel traffic was handled above; the adapter's own listener filters by
+    // type and stays untouched — this one only claims the three recorder
+    // frame types.
+    if (isRecorderFrameMessage(raw)) {
+      void recorder
+        .handleFrameMessage(raw, sender as { tab?: { id?: number } | null })
+        .catch(logHookFailure('recorderFrame'))
+      return false
+    }
+    return false // foreign traffic: ignore, no reply
   }
 }
 
@@ -648,6 +820,11 @@ export default defineBackground(() => {
     tabs,
     badge: browser.action,
     power,
+    // Replay wiring (tasks 4.1/4.2 of add-recorder): the recording store and
+    // the device-only mapping store let the queue rebuild a replay entry's
+    // transient document (with its synthetic inputs) at start time.
+    recordings: { load: (workflowId) => loadRecording(workflowId) },
+    mappingEntries: (workflowId) => loadMappingEntries(workflowId),
   })
 
   // The scheduling host (tasks 5.1–5.2): alarms + catch-up over the SAME
@@ -663,6 +840,51 @@ export default defineBackground(() => {
     probe: {
       probe: (url, expectedTextVisible) => pageAdapter.probeSignIn(url, expectedTextVisible),
       close: (tabId) => pageAdapter.closeProbe(tabId),
+    },
+  })
+
+  // The recording session (tasks 2.1/2.2/2.7–2.10 of add-recorder): one
+  // recorder over the chrome-backed deps, next to the host. `restoreBadge`
+  // hands the toolbar back to the host's derived state when a recording
+  // stops or is cancelled; the worker-restart `reattach()` runs on every
+  // start path below.
+  const recorder = createRecorderSession({
+    store: {
+      loadRecorderSession,
+      saveRecorderSession,
+      clearRecorderSession,
+      mutateRecorderSession,
+      loadRecordings,
+      loadRecording,
+      saveRecording,
+      deleteRecording,
+      mutateRecording,
+      saveMappingEntry,
+      loadMappingEntries,
+      deleteMapping,
+    },
+    now: () => new Date(),
+    permissions,
+    tabs: recorderTabs,
+    // The chrome scripting registrar, narrowed to the two calls the session
+    // makes (register/unregister of the unlisted capture pair).
+    scripting: {
+      registerContentScripts: (scripts) => scriptingRegistrator.register(scripts),
+      unregisterContentScripts: (filter) => scriptingRegistrator.unregister(filter),
+    },
+    sendMessageToTab: (tabId, message) => browser.tabs.sendMessage(tabId, message as Parameters<typeof browser.tabs.sendMessage>[1]),
+    badge: browser.action,
+    restoreBadge: () => host.recomputeBadge(),
+    workflowHasVersions: async (workflowId) => {
+      const record = await loadWorkflowRecord(workflowId)
+      return record !== undefined && Object.keys(record.versions).length > 0
+    },
+    captureVisibleTab: (windowId) => browser.tabs.captureVisibleTab(windowId, { format: 'jpeg', quality: 100 }),
+    // The offscreen masker channel (task 2.9): the document is ensured on
+    // first use so a screenshot request never races a cold worker.
+    sendToOffscreen: async (message) => {
+      await ensureOffscreenDocument({ chrome: saverChrome })
+      return browser.runtime.sendMessage(message as never)
     },
   })
 
@@ -729,6 +951,7 @@ export default defineBackground(() => {
     console.info('[bwa] browser startup: rebuilding schedules, recovering runs')
     void runWorkerRecovery({ scheduler, host }, { interruptionReason: 'chrome-restart' }).catch(logHookFailure('workerRecovery'))
     void ensureStartupInpageRegistration().catch(logHookFailure('inpageRegistration'))
+    void recorder.reattach().catch(logHookFailure('recorderSession'))
     void delivery.onWorkerStart().catch(logHookFailure('delivery'))
     void schedulesSync.onWorkerStart().catch(logHookFailure('schedules-sync'))
     void backupSync.onWorkerStart().catch(logHookFailure('backup-sync'))
@@ -740,6 +963,7 @@ export default defineBackground(() => {
     console.info(`[bwa] installed/updated (${details.reason}): rebuilding schedules, recovering runs`)
     void runWorkerRecovery({ scheduler, host }).catch(logHookFailure('workerRecovery'))
     void ensureStartupInpageRegistration().catch(logHookFailure('inpageRegistration'))
+    void recorder.reattach().catch(logHookFailure('recorderSession'))
     void delivery.onWorkerStart().catch(logHookFailure('delivery'))
     void schedulesSync.onWorkerStart().catch(logHookFailure('schedules-sync'))
     void backupSync.onWorkerStart().catch(logHookFailure('backup-sync'))
@@ -751,15 +975,17 @@ export default defineBackground(() => {
   // the lifecycle hooks) — recover from the persisted state.
   void runWorkerRecovery({ scheduler, host }).catch(logHookFailure('workerRecovery'))
   void ensureStartupInpageRegistration().catch(logHookFailure('inpageRegistration'))
+  void recorder.reattach().catch(logHookFailure('recorderSession'))
   void delivery.onWorkerStart().catch(logHookFailure('delivery'))
   void schedulesSync.onWorkerStart().catch(logHookFailure('schedules-sync'))
   void backupSync.onWorkerStart().catch(logHookFailure('backup-sync'))
   void heartbeat.onWorkerStart().catch(logHookFailure('heartbeat'))
   void refreshUninstallUrl().catch(logHookFailure('uninstallUrl'))
 
-  // Side panel traffic (task 4.1 protocol). Content-script traffic (the
+  // Side panel traffic (task 4.1 protocol) + recorder capture frames
+  // (tasks 2.2/2.5/2.10 of add-recorder). Content-script traffic (the
   // adapter's frame registry) has its own listener inside the adapter.
-  browser.runtime.onMessage.addListener(handleRuntimeMessage(host, scheduler, delivery))
+  browser.runtime.onMessage.addListener(handleRuntimeMessage(host, scheduler, delivery, recorder))
 
   // Alarms (decision 6 + tasks 5.1, 6.4, 6.5): a fired step deadline
   // advances the ACTIVE run; a fired `workflow:<id>` alarm catches up that

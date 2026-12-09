@@ -18,6 +18,7 @@ import { browser } from '#imports'
 import { useEffect, useState } from 'react'
 import type { WorkflowDocument } from '@bwa/workflow-schema'
 import { autoGrantOrRequest } from '../../../lib/e2eGrant'
+import { effectAnnotationFor, type EffectByStep } from '../../../recorder/review'
 import {
   buildApprovalView,
   initialApprovalFlowState,
@@ -38,6 +39,14 @@ export interface ApprovalScreenProps {
   workflowId: string
   version: number
   doc: WorkflowDocument
+  /**
+   * ADD-RECORDER (task 3.2): per-step effect info from the recording a
+   * draft was created from; the step list annotates each data-sent step
+   * with the user's answer (or the money lock, or the unanswered question).
+   * Absent (approvals opened from the workflow list or an import) → the
+   * step list renders exactly as before.
+   */
+  effectByStep?: EffectByStep
   /** Back to the status view (after scheduled, or via Back). */
   onDone: () => void
 }
@@ -54,7 +63,7 @@ function phaseMessage(flow: ApprovalFlowState): { text: string; kind: 'info' | '
   }
 }
 
-export function ApprovalScreen({ workflowId, version, doc, onDone }: ApprovalScreenProps) {
+export function ApprovalScreen({ workflowId, version, doc, effectByStep, onDone }: ApprovalScreenProps) {
   const [flow, setFlow] = useState<ApprovalFlowState>(initialApprovalFlowState)
   const view = buildApprovalView(doc)
   const plan = planPermissionRequest(doc)
@@ -165,9 +174,22 @@ export function ApprovalScreen({ workflowId, version, doc, onDone }: ApprovalScr
 
       <h2 className="section-title">What it will do</h2>
       <ol className="steps">
-        {view.steps.map((step, index) => (
-          <li key={index}>{step}</li>
-        ))}
+        {view.steps.map((step, index) => {
+          // ADD-RECORDER (task 3.2): the annotation is looked up by the
+          // DOCUMENT's step id at this position; with no effectByStep map
+          // (workflow-list / import paths) it renders nothing.
+          const stepId = doc.steps[index]?.id
+          const moneyLocked = stepId !== undefined && effectByStep?.[stepId]?.moneyLocked === true
+          const annotation = stepId === undefined ? null : effectAnnotationFor(stepId, effectByStep)
+          return (
+            <li key={index}>
+              {step}
+              {annotation !== null && (
+                <p className={moneyLocked ? 'approval-effect approval-effect--lock' : 'approval-effect'}>{annotation}</p>
+              )}
+            </li>
+          )
+        })}
       </ol>
 
       <h2 className="section-title">Sites</h2>
