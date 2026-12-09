@@ -462,15 +462,6 @@ test.describe('extension sign-in flow', () => {
 })
 
 /**
- * A UTC cron for 03:00 on the day `days` ahead: keeps a spec's schedule
- * silent for the whole test (the next occurrence is days away).
- */
-function utcCronDaysAhead(days: number): string {
-  const day = new Date(Date.now() + days * 24 * 60 * 60 * 1000).getUTCDate()
-  return `0 3 ${day} * *`
-}
-
-/**
  * A schedule due TODAY at 23:59 local, in a fixed-offset timezone whose
  * local wall clock at test start is past the 06:00 early-check floor and
  * before 23:00 (task 4.1's gates: the forced `handleEarlyCheck` probe only
