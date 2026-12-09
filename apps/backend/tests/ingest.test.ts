@@ -118,6 +118,77 @@ describe.skipIf(!hasTestDatabase)('ingest route (device auth, jobs off)', () => 
     expect(logs[1]!.error).toBe('not visible')
   })
 
+  it('stores step-log type and warnings verbatim; warnings is optional (task 10.5)', async () => {
+    const res = await app.app.inject({
+      method: 'POST',
+      url: INGEST,
+      headers: withBearer(deviceA.token),
+      payload: {
+        entries: [
+          runResultEntry({
+            runId: 'run-warn',
+            scheduledDueTime: DUE,
+            log: [
+              stepLog({ stepId: 's1', type: 'click', status: 'warned', warnings: ['fallback locator "css=a.next" matched at position 2 of 2'] }),
+              stepLog({ stepId: 's2', type: 'assert', checks: [{ name: 'text-visible', passed: true, expected: 'Done' }] }),
+            ],
+          }),
+        ],
+      },
+    })
+    expect(res.statusCode).toBe(200)
+    expect(res.json()).toEqual({ accepted: 1 })
+
+    const [run] = await db.db.select().from(runs).where(eq(runs.clientRunId, 'run-warn'))
+    const logs = await db.db.select().from(stepLogs).where(eq(stepLogs.runId, run!.id)).orderBy(asc(stepLogs.seq))
+    expect(logs).toHaveLength(2)
+    // type + warnings ride through to the row verbatim (never page content —
+    // the interpreter pins warnings to doc-derived metadata).
+    expect(logs[0]!.type).toBe('click')
+    expect(logs[0]!.warnings).toEqual(['fallback locator "css=a.next" matched at position 2 of 2'])
+    // Absent warnings → null, not a validation error: the field is optional.
+    expect(logs[1]!.type).toBe('assert')
+    expect(logs[1]!.warnings).toBeNull()
+  })
+
+  it('rejects the legacy interpreter log shape (checkResults/endedAt) — strictObject pins the wire field set', async () => {
+    // The drift that broke every ingest (2026-12-09): the device sent the
+    // interpreter's run-state keys (checkResults, endedAt, no type) verbatim.
+    // Each must 400 as validation-error rather than silently drop fields.
+    const legacyLog = {
+      stepId: 's1',
+      status: 'passed',
+      checkResults: [{ check: 'textVisible', passed: true, expected: 'Statements' }],
+      startedAt: '2026-11-26T09:00:00.000Z',
+      endedAt: '2026-11-26T09:00:02.000Z',
+    }
+    const legacy = await app.app.inject({
+      method: 'POST',
+      url: INGEST,
+      headers: withBearer(deviceA.token),
+      payload: { entries: [{ ...runResultEntry({ runId: 'run-legacy' }), log: [legacyLog] }] },
+    })
+    expect(legacy.statusCode).toBe(400)
+    expect(legacy.json().error).toBe('validation-error')
+
+    // warnings must be an array of strings — not a free-form extra field.
+    const badWarnings = await app.app.inject({
+      method: 'POST',
+      url: INGEST,
+      headers: withBearer(deviceA.token),
+      payload: {
+        entries: [
+          runResultEntry({
+            runId: 'run-bad-warn',
+            log: [{ ...stepLog(), warnings: 'fallback locator matched' } as unknown as ReturnType<typeof stepLog>],
+          }),
+        ],
+      },
+    })
+    expect(badWarnings.statusCode).toBe(400)
+    expect(badWarnings.json().error).toBe('validation-error')
+  })
+
   it('matches the ingesting device’s own expected run (identity via shared code)', async () => {
     // Seed an expected run for ACCOUNT A's device (the paired deviceA).
     const [workflow] = await db.db

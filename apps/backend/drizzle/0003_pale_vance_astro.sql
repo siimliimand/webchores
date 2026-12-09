@@ -1,0 +1,1 @@
+ALTER TABLE "step_logs" ADD COLUMN "warnings" jsonb;

@@ -6,7 +6,7 @@
  */
 
 import { beforeEach, describe, expect, test } from 'vitest'
-import { BackendError, backendErrorText, createBackendClient, toIngestEntry, toRunResultWireEntry, type FetchLike, type IngestEntry, type SyncBackupWirePayload } from './backend'
+import { BackendError, backendErrorText, createBackendClient, toIngestEntry, toRunResultWireEntry, type FetchLike, type IngestEntry, type RunResultWireEntry, type SyncBackupWirePayload } from './backend'
 import { DEFAULT_BACKEND_URL } from './config'
 import type { OutboxEntry, RunResultOutboxEntry } from './stores'
 
@@ -50,7 +50,7 @@ function makeWireEntry(id: string): IngestEntry {
     scheduledDueTime: '2026-11-25T08:00:00.000Z',
     triggerKind: 'schedule',
     noticeWanted: true,
-    log: [{ stepId: 's1', status: 'passed', startedAt: '2026-11-25T08:00:01.000Z', endedAt: '2026-11-25T08:00:02.000Z' }],
+    log: [{ stepId: 's1', type: 'navigate', status: 'passed', startedAt: '2026-11-25T08:00:01.000Z', finishedAt: '2026-11-25T08:00:02.000Z', locatorMatched: null, checks: [] }],
   }
 }
 
@@ -69,7 +69,7 @@ function makeStoredRunResult(overrides: Partial<RunResultOutboxEntry> = {}): Run
     scheduledDueTime: '2026-11-25T08:00:00.000Z',
     triggerKind: 'scheduled',
     noticeWanted: true,
-    log: [{ stepId: 's1', status: 'passed', startedAt: '2026-11-25T08:00:01.000Z', endedAt: '2026-11-25T08:00:02.000Z' }],
+    log: [{ stepId: 's1', type: 'navigate', status: 'passed', startedAt: '2026-11-25T08:00:01.000Z', endedAt: '2026-11-25T08:00:02.000Z' }],
     ...overrides,
   }
 }
@@ -326,6 +326,23 @@ describe('heartbeat', () => {
 /* ------------------------------------------------------------------ */
 
 describe('toIngestEntry (the contract the backend wave must match)', () => {
+  /** The ONLY keys a wire log entry may carry — the strictObject field set. */
+  const WIRE_LOG_KEYS = ['stepId', 'type', 'status', 'startedAt', 'finishedAt', 'locatorMatched', 'checks', 'warnings', 'error'] as const
+  const WIRE_CHECK_KEYS = ['name', 'passed', 'expected'] as const
+
+  function assertWireLogCarriesNoPageContent(log: NonNullable<RunResultWireEntry | null>['log']): void {
+    for (const entry of log) {
+      for (const key of Object.keys(entry)) {
+        expect(WIRE_LOG_KEYS, `wire log entry leaked a "${key}" field`).toContain(key)
+      }
+      for (const check of entry.checks) {
+        for (const key of Object.keys(check)) {
+          expect(WIRE_CHECK_KEYS, `wire check leaked a "${key}" field`).toContain(key)
+        }
+      }
+    }
+  }
+
   test('run-result entries serialize the pinned field names', () => {
     const wire = toIngestEntry(makeStoredRunResult())
     expect(wire).not.toBeNull()
@@ -340,8 +357,68 @@ describe('toIngestEntry (the contract the backend wave must match)', () => {
       scheduledDueTime: '2026-11-25T08:00:00.000Z',
       triggerKind: 'schedule',
       noticeWanted: true,
-      log: [{ stepId: 's1', status: 'passed', startedAt: '2026-11-25T08:00:01.000Z', endedAt: '2026-11-25T08:00:02.000Z' }],
+      log: [{ stepId: 's1', type: 'navigate', status: 'passed', startedAt: '2026-11-25T08:00:01.000Z', finishedAt: '2026-11-25T08:00:02.000Z', locatorMatched: null, checks: [] }],
     })
+  })
+
+  test('the log maps stored → wire field by field (the drift that broke every ingest)', () => {
+    // A stored entry with every optional piece of interpreter metadata.
+    const stored = makeStoredRunResult({
+      id: 'entry-full',
+      log: [
+        {
+          stepId: 's2',
+          type: 'click',
+          status: 'warned',
+          locatorMatched: 'css=a.next',
+          checkResults: [
+            { check: 'textVisible', passed: true, expected: 'Next' },
+            { check: 'fieldEquals', passed: false }, // expected absent in the doc
+          ],
+          warnings: ['fallback locator "css=a.next" matched at position 2 of 2'],
+          startedAt: '2026-11-25T08:00:03.000Z',
+          endedAt: '2026-11-25T08:00:04.000Z',
+        },
+      ],
+    })
+    const wire = toRunResultWireEntry(stored)
+    expect(wire?.log).toEqual([
+      {
+        stepId: 's2',
+        type: 'click', // recorded by the machine, mapped verbatim
+        status: 'warned',
+        locatorMatched: 'css=a.next',
+        checks: [
+          { name: 'textVisible', passed: true, expected: 'Next' }, // checkResults[].check → checks[].name
+          { name: 'fieldEquals', passed: false }, // expected omitted when undefined (strictObject-clean)
+        ],
+        warnings: ['fallback locator "css=a.next" matched at position 2 of 2'], // passthrough
+        startedAt: '2026-11-25T08:00:03.000Z',
+        finishedAt: '2026-11-25T08:00:04.000Z', // endedAt → finishedAt
+      },
+    ])
+    assertWireLogCarriesNoPageContent(wire?.log ?? [])
+  })
+
+  test('a stored entry without checks/warnings maps to empty checks, null locator, NO warnings key', () => {
+    const wire = toRunResultWireEntry(makeStoredRunResult())
+    expect(wire?.log).toEqual([
+      { stepId: 's1', type: 'navigate', status: 'passed', startedAt: '2026-11-25T08:00:01.000Z', finishedAt: '2026-11-25T08:00:02.000Z', locatorMatched: null, checks: [] },
+    ])
+    expect('warnings' in (wire?.log[0] ?? {})).toBe(false) // strictObject-clean: absent, not []
+  })
+
+  test('entries stored by OLD builds (no type on the log) read as type "unknown"', () => {
+    // JSON round-trip of what a pre-type build stored: no `type` anywhere.
+    const legacyStored = JSON.parse(
+      JSON.stringify({
+        ...makeStoredRunResult({ id: 'entry-legacy-log' }),
+        log: [{ stepId: 's1', status: 'passed', startedAt: '2026-11-25T08:00:01.000Z', endedAt: '2026-11-25T08:00:02.000Z' }],
+      }),
+    ) as RunResultOutboxEntry
+    const wire = toRunResultWireEntry(legacyStored)
+    expect(wire?.log[0]?.type).toBe('unknown') // wire requires type min(1)
+    expect(wire?.log[0]?.finishedAt).toBe('2026-11-25T08:00:02.000Z')
   })
 
   test('waiting entries keep finishedAt null and device on-demand maps to triggerKind on-demand', () => {

@@ -68,7 +68,7 @@ function makeRunResultEntry(id: string, overrides: Partial<RunResultOutboxEntry>
     scheduledDueTime: '2026-11-25T08:00:00.000Z',
     triggerKind: 'scheduled',
     noticeWanted: true,
-    log: [{ stepId: 's1', status: 'passed', startedAt: '2026-11-25T08:04:30.000Z', endedAt: '2026-11-25T08:04:35.000Z' }],
+    log: [{ stepId: 's1', type: 'navigate', status: 'passed', startedAt: '2026-11-25T08:04:30.000Z', endedAt: '2026-11-25T08:04:35.000Z' }],
     ...overrides,
   }
 }

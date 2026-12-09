@@ -1479,6 +1479,7 @@ async function runCurrentStep(state: RunState, doc: WorkflowDocument, adapter: P
   const endedAt = now().toISOString()
   const entry: RunState['log'][number] = {
     stepId: step.id,
+    type: step.type,
     status: 'passed',
     startedAt,
     endedAt,

@@ -157,6 +157,7 @@ function makeRealisticRunState(): RunState {
     log: [
       {
         stepId: 's1',
+        type: 'navigate',
         status: 'passed',
         locatorMatched: 'role=heading[name="Statements"]',
         checkResults: [{ check: 'textVisible', passed: true, expected: 'Statements' }],
@@ -165,6 +166,7 @@ function makeRealisticRunState(): RunState {
       },
       {
         stepId: 's2',
+        type: 'select',
         status: 'warned',
         locatorMatched: 'css=select.month',
         warnings: ['fallback locator matched'],

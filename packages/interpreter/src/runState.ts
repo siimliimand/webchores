@@ -161,6 +161,12 @@ export interface CheckResult {
 /** One executed step in the run log (task 8.1). No page content, ever. */
 export interface StepLogEntry {
   stepId: string
+  /**
+   * The executing step's type (navigate/type/click/assert/download/…).
+   * Required: the machine always knows the step it is executing, and the
+   * ingest wire contract (`stepLogEntrySchema.type`, min 1) carries it.
+   */
+  type: string
   status: 'passed' | 'failed' | 'warned' | 'skipped'
   /** The locator that matched, for ranked-locator logging (task 3.4). */
   locatorMatched?: string

@@ -233,6 +233,8 @@ export const stepLogs = pgTable(
     locatorMatched: text('locator_matched'),
     /** Array of { name, passed, expected? } check results. */
     checks: jsonb('checks').notNull(),
+    /** Doc-derived warnings (fallback locators, retries) — never page content. */
+    warnings: jsonb('warnings').$type<string[]>(),
     error: text('error'),
   },
   (table) => [

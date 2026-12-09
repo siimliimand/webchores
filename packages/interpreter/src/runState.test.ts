@@ -157,6 +157,7 @@ describe('run state shape', () => {
       log: [
         {
           stepId: 'go',
+          type: 'navigate',
           status: 'warned',
           locatorMatched: 'text=Statements',
           checkResults: [{ check: 'textVisible', passed: true, expected: 'Statements' }],
@@ -170,6 +171,7 @@ describe('run state shape', () => {
     }
     const restored = expectJsonRoundTrip(busy)
     expect(restored.waiting?.reason).toBe('captcha')
+    expect(restored.log[0]?.type).toBe('navigate')
     expect(restored.log[0]?.checkResults?.[0]?.check).toBe('textVisible')
   })
 

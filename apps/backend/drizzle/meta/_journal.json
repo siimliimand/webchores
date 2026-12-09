@@ -22,6 +22,13 @@
       "when": 1796822947486,
       "tag": "0002_melted_the_initiative",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1796828425279,
+      "tag": "0003_pale_vance_astro",
+      "breakpoints": true
     }
   ]
 }

@@ -50,6 +50,7 @@ describe('happy path', () => {
 
     const go = done.log[0]
     expect(go?.stepId).toBe('go')
+    expect(go?.type).toBe('navigate')
     expect(go?.status).toBe('passed')
     expect(go?.checkResults).toEqual([{ check: 'textVisible', passed: true, expected: 'Statements' }])
     expect(go?.startedAt).toBe('2026-03-01T06:00:01.000Z')
@@ -57,6 +58,7 @@ describe('happy path', () => {
 
     const transform = done.log[1]
     expect(transform?.stepId).toBe('pick_month')
+    expect(transform?.type).toBe('transform')
     expect(transform?.status).toBe('passed')
     expect(transform?.endedAt).toBe('2026-03-01T06:00:02.000Z')
   })

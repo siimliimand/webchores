@@ -21,7 +21,7 @@ import { makeQueueEntry } from './queue'
 /* ------------------------------------------------------------------ */
 
 /** The ONLY keys a step log entry may carry — anything else is a leak. */
-const STEP_LOG_KEYS = ['stepId', 'status', 'locatorMatched', 'checkResults', 'warnings', 'startedAt', 'endedAt'] as const
+const STEP_LOG_KEYS = ['stepId', 'type', 'status', 'locatorMatched', 'checkResults', 'warnings', 'startedAt', 'endedAt'] as const
 
 /** The ONLY keys a check result may carry (expected comes from the DOC, never the page). */
 const CHECK_KEYS = ['check', 'passed', 'expected'] as const
@@ -48,6 +48,7 @@ function stepLog(): StepLogEntry[] {
   return [
     {
       stepId: 's1',
+      type: 'navigate',
       status: 'passed',
       locatorMatched: 'css=#login-button',
       checkResults: [{ check: 'textVisible', passed: true, expected: 'Statements' }],
@@ -56,6 +57,7 @@ function stepLog(): StepLogEntry[] {
     },
     {
       stepId: 's2',
+      type: 'click',
       status: 'warned',
       warnings: ['fallback locator "css=a.next" matched at position 2 of 2'],
       startedAt: '2026-11-25T08:00:03.000Z',

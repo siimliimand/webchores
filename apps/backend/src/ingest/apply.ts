@@ -202,6 +202,7 @@ async function applyRunResultEntry(
           finishedAt: step.finishedAt === null ? null : new Date(step.finishedAt),
           locatorMatched: step.locatorMatched,
           checks: step.checks,
+          warnings: step.warnings,
           error: step.error,
         })),
       )

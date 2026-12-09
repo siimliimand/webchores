@@ -30,6 +30,13 @@ export const stepLogEntrySchema = z.strictObject({
       expected: z.string().optional(),
     }),
   ),
+  /**
+   * Locator-fallback / retry annotations from the device (task 10.5 of the
+   * soak). The interpreter pins these to doc-derived metadata only — never
+   * page content — so they are safe to store verbatim. Optional: entries
+   * without warnings simply omit it.
+   */
+  warnings: z.array(z.string().min(1)).optional(),
   error: z.string().optional(),
 })
 

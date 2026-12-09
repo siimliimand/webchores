@@ -39,7 +39,7 @@
  * plain Node.
  */
 
-import type { StepLogEntry } from '@bwa/interpreter'
+import type { StepLogEntry as StoredStepLogEntry } from '@bwa/interpreter'
 import type { ScheduleTrigger } from '@bwa/workflow-schema'
 import { DEFAULT_BACKEND_URL } from './config'
 import { isRunResultOutboxEntry, type OutboxEntry, type RunResultOutboxEntry } from './stores'
@@ -58,6 +58,30 @@ export type IngestRunStatus =
   | 'stopped-by-user'
   | 'sign-in-requested'
   | 'ask-human'
+
+/**
+ * One per-step log entry over the WIRE — the mirror of the backend's
+ * `stepLogEntrySchema` (strictObject: exact field names, no extras). Distinct
+ * from the interpreter's stored `StepLogEntry` (run-state shape): the outbox
+ * keeps the stored shape, and `toRunResultWireEntry` maps it field by field
+ * (`endedAt`→`finishedAt`, `checkResults[].check`→`checks[].name`). NEVER page
+ * content (task 8.1, pinned by tests on both sides).
+ */
+export interface StepLogEntry {
+  stepId: string
+  /** The executing step's type (navigate/type/click/…); 'unknown' from pre-type builds. */
+  type: string
+  status: string
+  startedAt: string
+  /** null while the step is still running (waiting entries carry the partial log). */
+  finishedAt: string | null
+  locatorMatched: string | null
+  checks: Array<{ name: string; passed: boolean; expected?: string }>
+  /** Doc-derived warnings (fallback locators, retries) — present only when non-empty. */
+  warnings?: string[]
+  /** Accepted by the contract but never set by the device today (failures are run-level). */
+  error?: string
+}
 
 /** One run result as the ingest endpoint receives it. */
 export interface RunResultWireEntry {
@@ -80,7 +104,7 @@ export interface RunResultWireEntry {
   triggerKind: 'schedule' | 'on-demand'
   /** Terminal entries carry true — the backend emails the default notice from it (task 8.4). */
   noticeWanted: boolean
-  /** The per-step log. NEVER page content (task 8.1, pinned by tests). */
+  /** The per-step log, mapped to the wire shape. NEVER page content (task 8.1, pinned by tests). */
   log: StepLogEntry[]
   /**
    * Present ONLY when `status === 'skipped-superseded'` (pinned contract,
@@ -181,8 +205,34 @@ function legacyString(value: unknown, fallback: string): string {
   return typeof value === 'string' && value !== '' ? value : fallback
 }
 
-function legacyLog(value: unknown): StepLogEntry[] {
-  return Array.isArray(value) ? (value as StepLogEntry[]) : []
+function legacyLog(value: unknown): StoredStepLogEntry[] {
+  return Array.isArray(value) ? (value as StoredStepLogEntry[]) : []
+}
+
+/**
+ * One STORED (interpreter run-state) log entry → the wire shape, field by
+ * field: `endedAt`→`finishedAt` (null when a legacy entry lacks it),
+ * `checkResults[].check`→`checks[].name` (`expected` carried only when
+ * present), `locatorMatched` materialised to null, warnings passed through
+ * only when non-empty. Entries stored by pre-`type` builds read as
+ * `type: 'unknown'` (the wire requires a non-empty type; the machine has
+ * recorded the real type since the drift fix).
+ */
+function toWireLogEntry(step: StoredStepLogEntry): StepLogEntry {
+  return {
+    stepId: step.stepId,
+    type: legacyString(step.type, 'unknown'),
+    status: step.status,
+    startedAt: step.startedAt,
+    finishedAt: step.endedAt ?? null,
+    locatorMatched: step.locatorMatched ?? null,
+    checks: (step.checkResults ?? []).map((c) => ({
+      name: c.check,
+      passed: c.passed,
+      ...(c.expected !== undefined ? { expected: c.expected } : {}),
+    })),
+    ...(step.warnings !== undefined && step.warnings.length > 0 ? { warnings: step.warnings } : {}),
+  }
 }
 
 /**
@@ -214,7 +264,7 @@ export function toRunResultWireEntry(entry: RunResultOutboxEntry): RunResultWire
     scheduledDueTime: typeof entry.scheduledDueTime === 'string' ? entry.scheduledDueTime : null,
     triggerKind: entry.triggerKind === 'scheduled' ? 'schedule' : 'on-demand',
     noticeWanted: entry.noticeWanted !== false, // default true (task 8.4)
-    log: legacyLog(entry.log),
+    log: legacyLog(entry.log).map(toWireLogEntry),
     // Pinned ingest contract (add-offline-aware-scheduling task 2.1):
     // present ONLY on 'skipped-superseded' — the occurrence that superseded
     // this one, verbatim from the stored entry.

@@ -82,6 +82,8 @@ export interface StepLogFactoryInput {
   finishedAt?: string | null
   locatorMatched?: string | null
   checks?: Array<{ name: string; passed: boolean; expected?: string }>
+  /** Doc-derived warnings (fallback locators, retries) — never page content. */
+  warnings?: string[]
   error?: string
 }
 
@@ -93,6 +95,7 @@ export function stepLog(input: StepLogFactoryInput = {}): {
   finishedAt: string | null
   locatorMatched: string | null
   checks: Array<{ name: string; passed: boolean; expected?: string }>
+  warnings?: string[]
   error?: string
 } {
   return {
@@ -103,6 +106,7 @@ export function stepLog(input: StepLogFactoryInput = {}): {
     finishedAt: input.finishedAt === undefined ? '2026-11-26T09:00:02.000Z' : input.finishedAt,
     locatorMatched: input.locatorMatched ?? null,
     checks: input.checks ?? [{ name: 'expected-page', passed: true, expected: 'Statements' }],
+    ...(input.warnings !== undefined ? { warnings: input.warnings } : {}),
     ...(input.error !== undefined ? { error: input.error } : {}),
   }
 }
