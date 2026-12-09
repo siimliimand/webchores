@@ -89,19 +89,21 @@
 - [x] 9.4 Implement workflow backup (all versions) and restore; restored versions arrive unapproved on the new device
 - [x] 9.5 Implement schedule registration and withdrawal from the device, and expected runs per device computed with the shared occurrence code
 - [x] 9.6 Implement run-result ingest: terminal and waiting states with step log, matched to the expected run by workflow and scheduled due time, restricted to the account, no page content
-- [x] 9.7 Implement missed-run detection at the late-window end plus a grace period, and the reconciliation job that surfaces expected runs with neither a terminal state nor a sent missed-run notice
+- [x] 9.7 Implement missed-run detection at the late-window end plus a grace period, and the reconciliation job that surfaces expected runs with neither a terminal state nor a sent missed-run notice (made offline-aware by `add-offline-aware-scheduling` task 3.2, which lands before group 10)
 - [x] 9.8 Integrate the transactional email provider behind a mailer interface with SPF and DKIM on the product domain; send run notices and failure, sign-in and missed-run emails; log delivery failures with recipient and reason
 - [x] 9.9 Implement the retention job that deletes run logs older than 30 days
 - [x] 9.10 Build the minimal web app in React: sign-up and sign-in with TOTP enrolment, pairing code, device list, workflow list with last run, run history, sign-in request landing page
 - [x] 9.11 Write backend integration tests (pairing, ingest, schedule registration, missed-run detector, reconciliation) and the scheduled self-check that runs the detector against synthetic runs
-- [ ] 9.12 Deploy to the EU VM with managed Postgres; set up error alerting and database backups; run a restore drill; set the uninstall URL that deregisters a device
+- [x] 9.12 Deploy to the EU VM with managed Postgres; set up error alerting and database backups; run a restore drill; set the uninstall URL that deregisters a device <!-- 2026-12-09: LIVE at https://bwa.pagepocket.app (Contabo VPS, EU/CET); deviations from the Ubicloud runbook logged in agents.md — Postgres self-hosted in Docker (not managed), alerting stderr-only for now (webhook pending), uninstall URL endpoint live (extension registers it on pairing). Restore drill PASS. -->
 - [x] 9.13 Wire the device side of sync (found missing in verification): register schedules and push backup on mutation and pairing, retry failed syncs on the flush cadence with panel-visible errors, and restore from backup into unapproved drafts
 
 ## 10. Soak test and gate
 
+Starts after `add-offline-aware-scheduling` groups 1 to 3, so the soak exercises the final missed-run semantics.
+
 - [ ] 10.1 Choose the three real Fetch workflows from the target sites (at least one monthly job run with different months, at least one weekly or daily job) and hand-author their JSON in `workflows/soak/`, including `onFail: request_sign_in` and download checks
 - [ ] 10.2 Import, approve on device and schedule all three; verify that idempotency keys prevent duplicate fetches
 - [ ] 10.3 Run the two-week soak with the no-silent-failure audit: every scheduled occurrence has a backend-confirmed terminal state, or a waiting state while its late-run window is still open
-- [ ] 10.4 Run the disruptive drills: kill the service worker mid-run, close Chrome overnight, sleep through a due time, cover the automation window, close the automation window mid-run, revoke site access, take the backend offline for a day, change a fixture page's DOM and verify the failure path
+- [ ] 10.4 Run the disruptive drills: kill the service worker mid-run, close Chrome overnight, sleep through a due time, cover the automation window, close the automation window mid-run, revoke site access, take the backend offline for a day, change a fixture page's DOM and verify the failure path; work by hand in the same portal in the user's own tab while a run is active (the run must not touch that tab, and the user must not be disturbed); sign out of a portal by hand between runs (the next run raises one sign-in request); run one soak computer with the extension in a dedicated Chrome profile and record which sites end the user's own session when the automation signs in (single-session sites)
 - [ ] 10.5 Triage and fix every soak finding; log locator warnings; update the per-site download-method table and the session-lifetime table
 - [ ] 10.6 Write this change's part of the phase 1 gate report: soak results, state reconciliation, session-lifetime data, known limitations, and what the recorder and store changes need from the findings
