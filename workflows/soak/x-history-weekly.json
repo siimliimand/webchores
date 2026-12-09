@@ -1,7 +1,7 @@
 {
   "id": "x_history_weekly",
   "schema": "1.0",
-  "version": 1,
+  "version": 2,
   "name": "X history weekly snapshot",
   "kind": "fetch",
   "permissions": { "domains": ["x.com"], "writes": false },
