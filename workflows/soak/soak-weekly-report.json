@@ -1,0 +1,38 @@
+{
+  "id": "soak_weekly_report",
+  "schema": "1.0",
+  "version": 1,
+  "name": "Soak: weekly report fetch",
+  "kind": "fetch",
+  "permissions": { "domains": ["reports.example.invalid"], "writes": false },
+  "inputs": {},
+  "trigger": {
+    "type": "schedule",
+    "cron": "0 9 * * 1",
+    "timezone": "Europe/Tallinn",
+    "lateRunDays": 2
+  },
+  "steps": [
+    {
+      "id": "s1",
+      "type": "navigate",
+      "url": "https://reports.example.invalid/",
+      "expect": { "textVisible": "TODO-landing-text-only-visible-when-signed-in" },
+      "onFail": "request_sign_in"
+    },
+    {
+      "id": "s2",
+      "type": "navigate",
+      "url": "https://reports.example.invalid/reports",
+      "expect": { "textVisible": "TODO-reports-section-heading" }
+    },
+    {
+      "id": "s3",
+      "type": "download",
+      "effect": "read",
+      "target": { "locators": ["text=Download", "css=[data-todo=weekly-report-link]"] },
+      "saveAs": "Reports/weekly-report.pdf",
+      "expect": { "mime": "application/pdf", "minBytes": 10000 }
+    }
+  ]
+}

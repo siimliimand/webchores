@@ -1,0 +1,64 @@
+# Soak workflows (task 10.1)
+
+The three real Fetch workflows for the two-week soak (tasks 10.2–10.5).
+**The JSON files here are structurally valid skeletons** — they pass
+`validateWorkflow` but use placeholder hosts/locators. They are NOT done
+until every item in the per-file checklist below is replaced with a real
+target site and verified by an import + approval + scheduled run on the
+device.
+
+## The three workflows
+
+| File | Cadence | Cron (Europe/Tallinn) | Late window | Soak evidence |
+|---|---|---|---|---|
+| `soak-monthly-statement.json` | Monthly | `0 9 15 * *` (9:00 on the 15th) | `lateRunDays: 2` | Month input defaults to `previous_month`, so a December run fetches November and a January run fetches December — the two-months requirement completes in January. |
+| `soak-weekly-report.json` | Weekly | `0 9 * * 1` (Mondays 9:00) | `lateRunDays: 2` | ≥3 occurrences inside the soak window. |
+| `soak-daily-digest.json` | Daily | `0 8 * * *` (daily 8:00) | `lateRunHours: 12` | High-frequency occurrence + idempotency observation. |
+
+## Sign-in model
+
+No credentials live in these files (never put passwords in workflow JSON).
+Each workflow's first expect-bearing step carries `onFail:
+request_sign_in`: when the session is dead, the portal shows its sign-in
+page instead of the expected landing text, the step fails, and the run
+enters the sign-in-requested state. The user signs in on the device; the
+run resumes. Session survival across runs is exactly the
+session-lifetime data the soak collects (task 10.5's table).
+
+## Per-file replacement checklist (definition of done)
+
+For each file:
+
+- [ ] `permissions.domains` — the real portal host(s).
+- [ ] Step `navigate` URLs — real portal URLs.
+- [ ] `expect.textVisible` on the landing step — a string only visible on
+      the signed-in landing page (this is what detects a dead session).
+- [ ] Locators — real, checked in DevTools on the target site (ranked
+      order: semantic first, CSS/text fallbacks after).
+- [ ] The download step — real download link locator, correct `saveAs`
+      folder, real `mime` + sensible `minBytes`.
+- [ ] Cron/timezone — adjusted to when the portal actually publishes the
+      document (a monthly statement fetched on the 15th assumes mid-month
+      publishing).
+- [ ] Validated: `pnpm --filter @bwa/workflow-schema test` still green and
+      the file passes `validateWorkflow` (script below).
+
+## Validate locally
+
+```sh
+node --import tsx -e "
+import { validateWorkflow } from '@bwa/workflow-schema'
+import { readFileSync } from 'node:fs'
+for (const f of ['soak-monthly-statement.json','soak-weekly-report.json','soak-daily-digest.json']) {
+  const r = validateWorkflow(JSON.parse(readFileSync('workflows/soak/'+f,'utf8')))
+  console.log(f, r.ok ? 'VALID' : JSON.stringify(r.issues, null, 2))
+}"
+```
+
+## What comes after (tasks 10.2–10.3)
+
+Import all three on the device, approve, schedule. Verify idempotency
+keys prevent duplicate fetches when a due time fires twice. Then the
+two-week soak with the no-silent-failure audit: every scheduled
+occurrence has a backend-confirmed terminal state, or a waiting state
+while its late-run window is open.

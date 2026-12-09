@@ -1,0 +1,32 @@
+{
+  "id": "soak_daily_digest",
+  "schema": "1.0",
+  "version": 1,
+  "name": "Soak: daily digest fetch",
+  "kind": "fetch",
+  "permissions": { "domains": ["dashboard.example.invalid"], "writes": false },
+  "inputs": {},
+  "trigger": {
+    "type": "schedule",
+    "cron": "0 8 * * *",
+    "timezone": "Europe/Tallinn",
+    "lateRunHours": 12
+  },
+  "steps": [
+    {
+      "id": "s1",
+      "type": "navigate",
+      "url": "https://dashboard.example.invalid/",
+      "expect": { "textVisible": "TODO-landing-text-only-visible-when-signed-in" },
+      "onFail": "request_sign_in"
+    },
+    {
+      "id": "s2",
+      "type": "download",
+      "effect": "read",
+      "target": { "locators": ["text=Export", "css=[data-todo=daily-export-link]"] },
+      "saveAs": "Digests/digest.csv",
+      "expect": { "mime": "text/csv", "minBytes": 100 }
+    }
+  ]
+}

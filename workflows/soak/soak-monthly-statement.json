@@ -1,0 +1,46 @@
+{
+  "id": "soak_monthly_statement",
+  "schema": "1.0",
+  "version": 1,
+  "name": "Soak: monthly statement fetch",
+  "kind": "fetch",
+  "permissions": { "domains": ["billing.example.invalid"], "writes": false },
+  "inputs": {
+    "month": { "type": "month", "default": "previous_month" }
+  },
+  "trigger": {
+    "type": "schedule",
+    "cron": "0 9 15 * *",
+    "timezone": "Europe/Tallinn",
+    "lateRunDays": 2
+  },
+  "steps": [
+    {
+      "id": "s1",
+      "type": "navigate",
+      "url": "https://billing.example.invalid/",
+      "expect": { "textVisible": "TODO-landing-text-only-visible-when-signed-in" },
+      "onFail": "request_sign_in"
+    },
+    {
+      "id": "s2",
+      "type": "navigate",
+      "url": "https://billing.example.invalid/documents",
+      "expect": { "textVisible": "TODO-documents-section-heading" }
+    },
+    {
+      "id": "s3",
+      "type": "assert",
+      "target": { "locators": ["text=Statements", "css=[data-todo=statement-table]"] },
+      "expect": { "textVisible": "TODO-previous-month-label" }
+    },
+    {
+      "id": "s4",
+      "type": "download",
+      "effect": "read",
+      "target": { "locators": ["text=Download", "css=[data-todo=monthly-pdf-link]"] },
+      "saveAs": "Statements/statement-{{month}}.pdf",
+      "expect": { "mime": "application/pdf", "minBytes": 10000 }
+    }
+  ]
+}
