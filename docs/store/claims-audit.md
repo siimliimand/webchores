@@ -7,6 +7,17 @@ proves it. Rule (from `openspec/changes/add-store-thin-build/specs/privacy-compl
 capability is promised; the where-and-when claim is present. A row that cannot be mapped is
 a blocker and sits in the section below — the submission must not happen while any remains.
 
+**Deployed-configuration rule (task 2.3 as tightened):** the audit checks the DEPLOYED
+settings, not just the code. A feature that exists in code but is switched off in
+production does NOT count as shipped, and any claim resting on it is a blocker — the
+canonical case is email under `MAILER=console` (task 1.7): the mailer code is complete,
+but production email only counts as shipped after `deploy/postmark-live-check.md` passes
+in production (SPF/DKIM verified on the product domain, `POSTMARK_TOKEN` live in
+`/etc/bwa/bwa.env`, and the three live-check emails delivered to a real inbox). Rows
+whose evidence must include the deployed state are marked **[deployed]** below; for
+those, cite the live-check outcome or the production env/`email_log` row, never just a
+source file.
+
 Evidence abbreviations: `wxt` = `apps/extension/wxt.config.ts`; `bg` =
 `apps/extension/src/entrypoints/background.ts`; `panel/` =
 `apps/extension/src/entrypoints/sidepanel/`; `lib/` = `apps/extension/src/lib/`;
@@ -31,6 +42,7 @@ artefact* must make true, and the artefact is not tagged yet.
 | B8 | Reviewer-notes URL for the listing notes field | The short version links the full notes; the URL is not set. | Decide paste vs. link at submission. |
 | B9 | Policy must be re-checked against the server at publication | The policy's storage section honestly describes the current state (TLS in transit; encryption at rest unconfirmed; subprocessor list pending). If decision-log 010's checklist items land, the section must be updated — in either direction. | Decision-log 010 items 1–2; TODO in `privacy-policy.md`. |
 | B10 | Walkthrough must be executed against the tagged artefact | The walkthroughs describe behaviour from source; before submission someone must perform them end-to-end (including the re-test of the sample site — design.md risk: "The sample site changes before review"). The separate sample test checklist owns the machine-by-machine pass. | Task 1.1's manual tests + final gate; `docs/store/sample-test-checklist.md` (owned elsewhere). |
+| B11 | Email must be LIVE in production, not merely implemented (**[deployed]** rule) | The listing, privacy policy and reviewer notes promise email notices (run notices, missed-run / offline-period emails, sign-in emails), and sign-up REQUIRES email verification — under `MAILER=console` none of these reach a real inbox, so those claims are code-only and the reviewer walkthroughs would fail for anyone outside the team. | Task 1.7: `deploy/postmark-live-check.md` — SPF/DKIM verified on the product domain, `POSTMARK_TOKEN` in `/etc/bwa/bwa.env` with `MAILER=postmark`, `postmark-smoke.ts` delivered, and all three live-check emails (sign-up verification, run notice, missed-run) received in a real inbox. |
 
 Where-and-when claim presence: stated in the listing description ("only while your
 computer and Chrome are on … catches up when you return … Nothing runs on our servers"),
@@ -62,7 +74,7 @@ R9–R12.
 | L18 | "Close Chrome and the work pauses — by design" | `wxt`/`manifest.test.ts` assert `background` absent | Shipped |
 | L19 | "files land in your Downloads folder, under names you chose. We never see them" | `saveAs` → `adapter/downloadsSaver.ts` (named subfolder); `privacy-spec` "Data leaves the device only by the user's choice" | Shipped |
 | L20 | "works without an account; pairing optional, skippable" | Unpaired no-ops: `host/heartbeat.ts` L137–142, `host/delivery.ts` L125, `host/schedule-sync.ts` L166, `host/backup-sync.ts` L147; away summary unpaired | Shipped |
-| L21 | "pairing = back up your own workflows … email notices if you want" | `host/backup-sync.ts`; `bg` `restoreFromBackup`; `backend/src/email/compose.ts` + `backend/src/db/schema/app.ts` `emailLog` kinds; notices are per-workflow toggles (`bg` `set-success-notices`) | Shipped |
+| L21 | **[deployed]** "pairing = back up your own workflows … email notices if you want" | `host/backup-sync.ts`; `bg` `restoreFromBackup`; `backend/src/email/compose.ts` + `backend/src/db/schema/app.ts` `emailLog` kinds; notices are per-workflow toggles (`bg` `set-success-notices`). The email half ALSO requires the deployed state — see B11: under `MAILER=console` no notice reaches an inbox | Shipped in code; **deployed evidence (B11 live check) outstanding** |
 | L22 | "a restored workflow always arrives as an unapproved draft" | `lib/restore.ts` `planRestore` (approvals ignored, no schedule) + `restoreSummary` string; `bg` `restoreFromBackup` imports via the same store path | Shipped |
 | L23 | "a sample workflow ships with the build (public, read-only fetch)" | `apps/extension/src/public/sample-workflow.json` (copied to package root — see `sample-workflow.test.ts` header); `sample-workflow.test.ts` | Shipped |
 | L24 | "No recorder yet" | Proposal out-of-scope list; the STORE_THIN store build ships no recorder — **B2 cleared** (entrypoints excluded via `filterEntrypoints`, recorder UI dead-code-eliminated, guarded by `store-pack.mjs` + `manifest.test.ts`) | Shipped (re-verify on the loaded store build at submission) |
@@ -87,7 +99,7 @@ R9–R12.
 | P6 | "encryption at rest unconfirmed" | `decision-log` 010 item 2 — policy says it is not yet confirmed and must not be claimed | Pending (B9) |
 | P7 | "uninstalling a paired device tells the server to remove the device" | `lib/uninstall.ts` + `bg` `refreshUninstallUrl` (capability route); `backend/src/device-removal.ts` | Shipped |
 | P8 | "deletion covers account, backed-up workflows, run results, email log" | `backend/src/db/schema/app.ts` (account-scoped tables, cascading deletes) | Shipped; self-service route is B7 TODO |
-| P9 | notice categories are about your own workflows | `emailLog` kinds: run-notice, failure, sign-in, missed-run, grouped-sign-in, offline-device (`backend/src/db/schema/app.ts`) | Shipped |
+| P9 | **[deployed]** notice categories are about your own workflows | `emailLog` kinds: run-notice, failure, sign-in, missed-run, grouped-sign-in, offline-device (`backend/src/db/schema/app.ts`); the categories must ALSO actually send in production — see B11 (`deploy/postmark-live-check.md` run-notice + missed-run checks) | Shipped in code; **deployed evidence (B11 live check) outstanding** |
 | P10 | "restoring is something you click" | `panel/components/AccountSection.tsx` "Restore from backup" button | Shipped |
 | P11 | "server knows your computer is off rather than broken" | `devices.lastSeenAt` (`backend/src/db/schema/app.ts` L88–100); awaiting-device semantics (decision-log 007) | Shipped |
 | P12 | "we never execute your workflows on our servers" | Same as L6 | Shipped |
@@ -118,5 +130,7 @@ R9–R12.
 
 Mapped claims: 54 of 54 rows map to shipped code, tests or deployed state — with rows
 that additionally depend on a gate blocker above (L3/L10 on B1, R13 on B10,
-R15 on B5, P5/P6 on B9). **Submission gate: all items in "Gate blockers" must be closed
-and this audit re-run against the tagged artefact before the item is uploaded.**
+R15 on B5, P5/P6 on B9, L21/P9 on B11 — the **[deployed]** rows count as mapped only
+once the production live check passes). **Submission gate: all items in "Gate blockers"
+must be closed and this audit re-run against the tagged artefact — including its DEPLOYED
+configuration (the tightened task 2.3 rule) — before the item is uploaded.**

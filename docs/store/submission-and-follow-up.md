@@ -18,11 +18,12 @@ Date submitted:
 Item ID:                 (from the developer dashboard, after first upload)
 Visibility:              Unlisted (decision-log 008; public only at launch, phase 4)
 Artefact tag/branch:     (store build tag per task 1.5; the same artefact runs in the soak)
-Build variant:           default (.output/chrome-mv3) — NOT the e2e variant, NOT OFFSCREEN_HOST
+Build variant:           store (STORE_THIN=1 → .output/chrome-mv3-store, recorder-free) — NOT the default, NOT the e2e variant, NOT OFFSCREEN_HOST
 Build env:               PROD_WEB_ORIGIN=https://bwa.pagepocket.app
                          BWA_DEFAULT_BACKEND_URL=https://bwa.pagepocket.app
 Manifest name/version:   Browser Workflow Automation / (version from the build)
-Pre-submission gates:    docs/store/claims-audit.md gate blockers — all closed (date: )
+Pre-submission gates:    docs/store/claims-audit.md gate blockers — all closed, INCLUDING the deployed-configuration checks (date: )
+                         Email live in production — deploy/postmark-live-check.md all boxes ticked (date: )  [tasks 1.7, 2.3; B11]
                          Extension Update Testing Tool pass — clean (date: )   [task 2.4]
                          getPermissionWarningsByManifest — no warnings (date: ) [task 2.4]
                          Sample walkthrough executed on the tagged artefact     [B10]

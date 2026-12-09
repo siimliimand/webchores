@@ -60,7 +60,7 @@ the API — they are both under `/api`, so exactly one proxy rule covers them.
 - [ ] **Node 22**: `nvm`/nodesource — engines pin `>=22` (`package.json`).
 - [ ] **pnpm 9**: `corepack enable && corepack prepare pnpm@9.15.9 --activate` (the repo pins `packageManager`).
 - [ ] **Secrets**: `AUTH_SECRET` (`openssl rand -base64 32`), Postmark server token.
-- [ ] **Postmark**: verify the sending domain (SPF/DKIM records — Postmark shows the DNS records), create the sender `no-reply@<your-domain>` → `POSTMARK_FROM`.
+- [ ] **Postmark**: verify the sending domain (SPF/DKIM records — Postmark shows the DNS records), create the sender `no-reply@<your-domain>` → `POSTMARK_FROM`. Full DNS records + the mandatory live inbox check (task 1.7): **`postmark-live-check.md`** in this directory.
 - [ ] **Firewall**: allow 80 + 443 (Caddy ACME + traffic). Postgres is remote (Ubicloud) — the VM needs no local 5432.
 
 ## 2. Step-by-step deploy
