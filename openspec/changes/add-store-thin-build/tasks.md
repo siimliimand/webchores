@@ -6,12 +6,13 @@
 - [x] 1.4 Local-only mode: pairing offered and skippable; verify the full loop (schedule, run, file, sign-in badge, away summary after a missed due time) makes no backend call
 - [x] 1.5 Tag and branch the store build; confirm the same artefact runs in the soak <!-- branch store-build + tag store/v1; soak parity = same-SHA check in docs/store/build-and-submission.md §4 + ci.yml e2e on the same commit -->
 - [ ] 1.6 Keep paired backup restore enabled in the build; create a reviewer test account with one backed-up workflow, and verify restore arrives as an unapproved draft <!-- restore-as-draft proven (src/restore-review.test.ts); seed script ready (apps/backend/scripts/) — the staging account creation itself is outstanding -->
+- [ ] 1.7 Switch production email from `MAILER=console` to Postmark before submission: SPF and DKIM on the product domain, the server token in `/etc/bwa/bwa.env`, then a live check that sign-up verification, a run notice and a missed-run email reach a real inbox. Sign-up requires email verification (`apps/backend/src/auth/auth.ts`), so with the console mailer nobody outside the team can create an account, and pairing, backup, restore and every email notice fail for real users; only the seeded reviewer account works around it
 
 ## 2. Review materials
 
 - [ ] 2.1 Write the reviewer notes: design summary, policy mapping, the import/edit/run walkthrough, and the pair/restore/approve walkthrough with the test account, with screenshots
 - [ ] 2.2 Ask Chrome Web Store support for guidance on the design, in parallel with submission
-- [ ] 2.3 Listing text, privacy policy URL and store assets (R3), stating that runs happen only while the computer and Chrome are on and catch up on return; audit every claim against a shipped feature
+- [ ] 2.3 Listing text, privacy policy URL and store assets (R3), stating that runs happen only while the computer and Chrome are on and catch up on return; audit every claim against a shipped feature and against the deployed configuration (a claim backed by code that production has switched off, such as email under the console mailer, is not shipped)
 - [ ] 2.4 Run the Extension Update Testing Tool and `getPermissionWarningsByManifest`; fix every finding
 
 ## 3. Submission and follow-up
