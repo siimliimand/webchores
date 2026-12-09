@@ -257,6 +257,18 @@ export interface SignInRequestRow {
   /** Waiting runs joined to this request right now. */
   waitingRunCount: number
   sourceLabel: string
+  /**
+   * The waiting runs joined to this request (add-waiting-run-stop task 2.1):
+   * one Stop action renders per run, so a shared-site request can be
+   * answered run by run. Snapshot order.
+   */
+  runs: SignInRequestRunRow[]
+}
+
+/** One waiting run inside a sign-in request, as its Stop row renders it. */
+export interface SignInRequestRunRow {
+  runId: string
+  workflowName: string
 }
 
 export interface SignInRequestsView {
@@ -276,9 +288,12 @@ export interface SignInRequestsView {
  * The open sign-in requests as the section renders them (task 6.2): oldest
  * first regardless of the snapshot's array order (ties keep that order —
  * Array.sort is stable), grouped as soon as two are open, relative times on
- * the shared panel clock. No browser, no react — plain Node-testable.
+ * the shared panel clock. `runsBySite` (add-waiting-run-stop task 2.1) maps
+ * each site to its joined waiting runs — build it with `toWaitingRunsBySite`
+ * from the same snapshot; rows without an entry render no run rows. No
+ * browser, no react — plain Node-testable.
  */
-export function toSignInRequestRows(requests: SignInRequestStatus[], now: Date): SignInRequestsView {
+export function toSignInRequestRows(requests: SignInRequestStatus[], now: Date, runsBySite: Record<string, SignInRequestRunRow[]> = {}): SignInRequestsView {
   const sites = [...requests]
     .map((request, index) => ({ request, index, openedMs: Date.parse(request.openedAt) }))
     .sort((a, b) => {
@@ -291,6 +306,7 @@ export function toSignInRequestRows(requests: SignInRequestStatus[], now: Date):
       openedAtLabel: formatRelativeTime(request.openedAt, now),
       waitingRunCount: request.waitingRunCount,
       sourceLabel: SOURCE_LABELS[request.source],
+      runs: runsBySite[request.site] ?? [],
     }))
   return {
     grouped: sites.length >= 2,
@@ -302,6 +318,28 @@ export function toSignInRequestRows(requests: SignInRequestStatus[], now: Date):
           : `${sites.length} sites need you to sign in`,
     sites,
   }
+}
+
+/**
+ * The sign-in-waiting runs joined to each open request, keyed by site
+ * (add-waiting-run-stop task 2.1): a run in `sign-in-requested` belongs to
+ * its workflow's primary site (the same rule the host's `primarySiteOf`
+ * applies, read here from the snapshot's approval origins). Runs whose site
+ * cannot be named have no request to join — skipped.
+ */
+export function toWaitingRunsBySite(snapshot: StatusSnapshot): Record<string, SignInRequestRunRow[]> {
+  const siteByWorkflow = toSiteByWorkflow(snapshot)
+  const bySite: Record<string, SignInRequestRunRow[]> = {}
+  for (const run of snapshot.waitingRuns) {
+    if (run.status !== 'sign-in-requested') continue
+    const site = siteByWorkflow[run.workflowId]
+    if (site === undefined) continue
+    const row: SignInRequestRunRow = { runId: run.runId, workflowName: resolveName(snapshot, run.workflowId) }
+    const existing = bySite[site]
+    if (existing === undefined) bySite[site] = [row]
+    else existing.push(row)
+  }
+  return bySite
 }
 
 /**

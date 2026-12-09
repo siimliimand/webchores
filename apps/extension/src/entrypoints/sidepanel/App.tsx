@@ -250,6 +250,20 @@ export function App() {
     [refresh],
   )
 
+  // add-waiting-run-stop (task 2.1): the per-run Stop on waiting, queued,
+  // held rows and each run inside a sign-in request. `ok: false` = the run
+  // already ended or resumed — the honest inline text, not an error popup;
+  // the refresh that follows removes the row (and the whole request when it
+  // was the last run on the site).
+  const handleStopRun = useCallback(
+    async (runId: string): Promise<OperationResult | null> => {
+      const reply = await api.stopRun(runId)
+      void refresh()
+      return reply
+    },
+    [refresh],
+  )
+
   // From a version's Approve button: load the stored document (the status
   // snapshot does not carry docs) and open the approval screen. Task 2.2
   // (design decision 5): the diff baseline is the last version approved on
@@ -490,6 +504,7 @@ export function App() {
             snapshot={snapshot}
             now={now}
             onBringForward={(site) => handleBringForward(site)}
+            onStopRun={(runId) => handleStopRun(runId)}
           />
 
           {/* Device notices (tasks 3.3/5.2): schedule pauses and ownership
@@ -560,7 +575,12 @@ export function App() {
             />
           </section>
 
-          <StatusSections snapshot={snapshot} now={now} onEngageHold={() => void handleEngageHold()} />
+          <StatusSections
+            snapshot={snapshot}
+            now={now}
+            onEngageHold={() => void handleEngageHold()}
+            onStopRun={(runId) => void handleStopRun(runId)}
+          />
         </>
       )}
 

@@ -29,6 +29,7 @@ import {
   startRun,
   type MachineEvent,
   type RunState,
+  type StepLogEntry,
 } from '@bwa/interpreter'
 import { defaultTimeoutMs, lateWindowEnd, resolveInputs, type WorkflowDocument, type WorkflowStep } from '@bwa/workflow-schema'
 import { applyBadge, deriveBadge } from '../lib/badge'
@@ -223,6 +224,18 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
    */
   function clearResumedOnce(state: RunState): RunState {
     return state.resumedOnce === undefined ? state : { ...state, resumedOnce: undefined }
+  }
+
+  /**
+   * The closing step-log entry a USER stop appends (add-waiting-run-stop
+   * design decision 1: "step log entry 'stopped by user'"). `type: 'stop'`
+   * is the host's own annotation, not a workflow step type, and
+   * `status: 'skipped'` reads "never executed"; the human-readable warning
+   * names who ended the run. Never page content (task 8.1).
+   */
+  function stoppedByUserEntry(stepId: string): StepLogEntry {
+    const iso = deps.now().toISOString()
+    return { stepId, type: 'stop', status: 'skipped', startedAt: iso, endedAt: iso, warnings: ['stopped by user'] }
   }
 
   async function recomputeBadge(): Promise<void> {
@@ -790,6 +803,98 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
   }
 
   /* ---------------------------------------------------------------- */
+  /* The per-run user stop (add-waiting-run-stop, tasks 1.1 + 1.2)     */
+  /* ---------------------------------------------------------------- */
+
+  /**
+   * The user-stop terminal for a run already REMOVED from the waiting set:
+   * `stopped-by-user` with the closing step-log entry, reported exactly like
+   * any terminal state (history + outbox; the backend applies results
+   * last-write-wins per (device, runId), so the terminal entry wins over the
+   * earlier waiting one). The late-window alarm is cleared, the run's tab is
+   * closed and forgotten, and the sign-in request membership is RECOMPUTED,
+   * not decremented (design decision 2): `detachRun` drops the run id from
+   * every request — the request stays open while another run still waits on
+   * the site and closes, with its badge contribution, when none does.
+   */
+  async function finalizeStoppedWaiting(run: RunState): Promise<void> {
+    if (!canTransition(run.status, 'stopped-by-user')) return // never, but stay honest
+    await clearSignInExpiry(deps.alarms, run.runId) // the late-window alarm dies with the wait
+    waveTouched.delete(run.runId) // it can never resume again
+    const stopped: RunState = {
+      ...run,
+      status: 'stopped-by-user',
+      waiting: undefined,
+      // The waiting state always knows the step it paused at (`waitForUser`
+      // pins `waiting.stepId`) — the closing log entry names it.
+      ...(run.waiting !== undefined ? { log: [...run.log, stoppedByUserEntry(run.waiting.stepId)] } : {}),
+    }
+    await recordOutcome(clearResumedOnce(stopped))
+    // Close the tab + forget the registry entry in ONE step (closeRunTab
+    // forgets BEFORE closing, so tabs.onRemoved reads no interruption).
+    await automation.closeRunTab(run.runId)
+    await signIn.detachRun(run.runId) // the request closes when no joined runs remain
+    await recomputeBadge()
+  }
+
+  /**
+   * The user-stop terminal for a QUEUED run (possibly HELD by the kill
+   * switch — held entries live in the same queue store): dequeued and
+   * recorded `stopped-by-user`. The history + outbox record carries the
+   * occurrence identity, so the scheduler's catch-up `known` set already
+   * contains it and a stopped scheduled occurrence is neither re-enqueued on
+   * catch-up nor reported missed later (design decision 3).
+   */
+  async function recordStoppedQueued(entry: QueueEntry): Promise<void> {
+    const state = queuedRunState(entry)
+    if (!canTransition(state.status, 'stopped-by-user')) return // never, but stay honest
+    // The FIRST step is the one the run never executed — the closing log
+    // entry names it when the doc is still loadable; without one the
+    // terminal state alone is honest (a doc-less queued entry could never
+    // have started anyway).
+    const doc = await loadDocForEntry(entry)
+    const firstStepId = doc?.steps[0]?.id
+    const stopped: RunState = {
+      ...state,
+      status: 'stopped-by-user',
+      ...(firstStepId !== undefined ? { log: [stoppedByUserEntry(firstStepId)] } : {}),
+    }
+    await recordOutcome(stopped)
+    await recomputeBadge()
+  }
+
+  /**
+   * `stopRun(runId)` — the one host operation for every waiting, queued and
+   * held run the panel shows a Stop button on (design decision 1). Each
+   * branch's removal primitive is the atomic membership test: a resume (or
+   * a start) racing the stop removes the run first, the stop finds nothing
+   * and reports false — and a resume that loses the race is refused by the
+   * machine (terminal states swallow every event).
+   */
+  async function stopRunById(runId: string): Promise<boolean> {
+    // The ACTIVE run (a stop that raced a resume): the machine's own stop
+    // path, the same one the kill switch drives — it refuses the transition
+    // when the run already ended, so a late stop cannot corrupt a finalized
+    // run (design risk note).
+    const active = await loadActiveRun()
+    if (active !== null && active.runId === runId) {
+      if (!isTerminal(active.status)) await advanceActive({ type: 'stop-request' })
+      return true
+    }
+    const run = await removeWaitingRun(runId)
+    if (run !== undefined) {
+      await finalizeStoppedWaiting(run)
+      return true
+    }
+    const entry = await dequeueRun(runId)
+    if (entry !== undefined) {
+      await recordStoppedQueued(entry)
+      return true
+    }
+    return false // terminal already (or unknown): a stale stop is a no-op
+  }
+
+  /* ---------------------------------------------------------------- */
   /* Public surface                                                   */
   /* ---------------------------------------------------------------- */
 
@@ -862,6 +967,11 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
 
     async resumeWaiting(runId: string): Promise<boolean> {
       return resumeWaitingById(runId)
+    },
+
+    /** add-waiting-run-stop: the panel's per-run Stop (waiting, queued and held runs). */
+    async stopRun(runId: string): Promise<boolean> {
+      return stopRunById(runId)
     },
 
     async engageKillSwitch(): Promise<void> {

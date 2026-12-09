@@ -4,8 +4,16 @@
  * "needs sign-in" entries), and the queued runs in arrival order with the
  * "Engage hold" button (`engage-kill-switch`). While the device is held the
  * KillSwitchBanner above carries the Release button instead.
+ *
+ * ADD-WAITING-RUN-STOP (task 2.1): every waiting question row and every
+ * queued row (held rows included — a held entry lives in the same queue)
+ * carries a Stop action with the two-click inline confirm of design
+ * decision 4, sent as `stop-run` through App (which owns the api call +
+ * refresh). The current-run card is deliberately NOT stoppable here — the
+ * kill switch banner owns the running run.
  */
 
+import { useState, type JSX } from 'react'
 import type { StatusSnapshot } from '../../../lib/protocol'
 import { toActiveRunView, toPendingQuestions, toQueuedRuns, toSiteByWorkflow } from '../view-model'
 
@@ -13,14 +21,48 @@ export interface StatusSectionsProps {
   snapshot: StatusSnapshot
   now: Date
   onEngageHold: () => void
+  /** Sends `stop-run` for one waiting/queued run (App → api.ts → refresh). */
+  onStopRun: (runId: string) => void
 }
 
-export function StatusSections({ snapshot, now, onEngageHold }: StatusSectionsProps) {
+export function StatusSections({ snapshot, now, onEngageHold, onStopRun }: StatusSectionsProps) {
   const activeRun = toActiveRunView(snapshot)
   // workflowId → primary site, so sign-in waits can say which site they are
   // joined to (task 6.2). Derived from the same snapshot, no extra I/O.
   const questions = toPendingQuestions(snapshot, toSiteByWorkflow(snapshot))
   const queued = toQueuedRuns(snapshot, now)
+  // Two-click inline confirm, keyed by run id (one confirming row at a time).
+  const [confirmingStopRunId, setConfirmingStopRunId] = useState<string | null>(null)
+
+  /** The stop actions of design decision 4: Stop → Confirm stop / Keep. */
+  const stopActions = (runId: string): JSX.Element =>
+    confirmingStopRunId === runId ? (
+      <span className="row-actions">
+        <button
+          type="button"
+          className="btn btn--small btn--hold"
+          onClick={() => {
+            setConfirmingStopRunId(null)
+            onStopRun(runId)
+          }}
+          title="End this run as stopped — it will not run again and will be reported as stopped by you"
+        >
+          Confirm stop
+        </button>
+        <button type="button" className="btn btn--small" onClick={() => setConfirmingStopRunId(null)}>
+          Keep
+        </button>
+      </span>
+    ) : (
+      <button
+        type="button"
+        className="btn btn--small btn--hold"
+        onClick={() => setConfirmingStopRunId(runId)}
+        title="End this run — it will not run again and is reported as stopped by you"
+      >
+        Stop
+      </button>
+    )
 
   return (
     <>
@@ -70,6 +112,7 @@ export function StatusSections({ snapshot, now, onEngageHold }: StatusSectionsPr
                       : 'Answer below once the panel supports answering; the run keeps its tab meanwhile.'}
                   </p>
                 </div>
+                {stopActions(question.runId)}
               </li>
             ))}
           </ul>
@@ -94,6 +137,7 @@ export function StatusSections({ snapshot, now, onEngageHold }: StatusSectionsPr
                 <span className="muted queue-position">#{index + 1}</span>
                 <strong>{run.workflowName}</strong>
                 <span className="muted"> · {run.trigger} · queued {run.enqueuedLabel}</span>
+                {stopActions(run.runId)}
               </li>
             ))}
           </ol>

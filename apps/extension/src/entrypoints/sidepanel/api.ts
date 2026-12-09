@@ -199,6 +199,18 @@ export async function releaseKillSwitch(): Promise<OperationResult | null> {
 }
 
 /**
+ * Stop one waiting, queued or held run (add-waiting-run-stop). The shared
+ * `operation-result` envelope answers; a reply for a DIFFERENT request reads
+ * as "no answer" (the stale-reply rule), and `ok: false` means the run
+ * already ended or resumed — the next status poll shows the truth.
+ */
+export async function stopRun(runId: string): Promise<OperationResult | null> {
+  const reply = await send({ type: 'stop-run', runId })
+  const result = replyOf<OperationResult>(reply, 'operation-result')
+  return result !== null && result.request === 'stop-run' ? result : null
+}
+
+/**
  * Bring the automation window forward (task 6.3, design.md decision 10) —
  * the panel button next to every open sign-in request. The background
  * answers with the shared `operation-result` envelope (`request` names this

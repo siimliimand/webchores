@@ -315,6 +315,25 @@ ol {
   margin: 2px 0 0;
 }
 
+/* add-waiting-run-stop (task 2.1): the joined runs of a request, one Stop
+   row each, nested inside their site row. */
+.signin-runs {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.signin-run {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+
 .signin-actions {
   display: inline-flex;
   align-items: center;

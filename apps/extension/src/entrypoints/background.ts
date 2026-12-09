@@ -588,6 +588,19 @@ async function routePanelMessage(
     case 'release-kill-switch':
       await host.releaseKillSwitch()
       return { type: 'operation-result', request: raw.type, ok: true }
+    case 'stop-run': {
+      // add-waiting-run-stop (task 1.3): the panel's per-run Stop on
+      // waiting, queued and held rows. `ok: false` = nothing to stop — the
+      // run already ended or resumed between the panel's render and the
+      // click; the next status poll shows the truth.
+      const stopped = await host.stopRun(raw.runId)
+      return {
+        type: 'operation-result',
+        request: raw.type,
+        ok: stopped,
+        ...(stopped ? {} : { error: 'This run is not waiting or queued anymore — nothing to stop.' }),
+      }
+    }
     case 'bring-window-forward':
       // Bring the automation window forward (decision 10, task 6.3). The
       // `site` refinement is the sign-in flow's business; the whole window

@@ -20,6 +20,7 @@ import {
   toQueuedRuns,
   toSignInRequestRows,
   toSiteByWorkflow,
+  toWaitingRunsBySite,
   toWorkflowRows,
 } from './view-model'
 
@@ -285,6 +286,8 @@ describe('toSignInRequestRows', () => {
         openedAtLabel: '20 min ago',
         waitingRunCount: 1,
         sourceLabel: 'raised by a run',
+        // add-waiting-run-stop: joined runs default to none (additive field).
+        runs: [],
       },
     ])
   })
@@ -327,6 +330,71 @@ describe('toSignInRequestRows', () => {
   test('waitingRunCount passes through unchanged (the card reports it per site)', () => {
     const view = toSignInRequestRows([request({ waitingRunCount: 3 })], NOW)
     expect(view.sites[0]?.waitingRunCount).toBe(3)
+  })
+
+  test('runsBySite joins the joined waiting runs onto their site row (add-waiting-run-stop)', () => {
+    const view = toSignInRequestRows([request()], NOW, {
+      'portal.supplier.example': [
+        { runId: 'run-a', workflowName: 'Portal statements' },
+        { runId: 'run-b', workflowName: 'Portal invoices' },
+      ],
+    })
+    expect(view.sites[0]?.runs).toEqual([
+      { runId: 'run-a', workflowName: 'Portal statements' },
+      { runId: 'run-b', workflowName: 'Portal invoices' },
+    ])
+  })
+
+  test('a site without joined runs renders none (defaults to an empty list)', () => {
+    const view = toSignInRequestRows([request({ site: 'lonely.example' })], NOW, {
+      'portal.supplier.example': [{ runId: 'run-a', workflowName: 'X' }],
+    })
+    expect(view.sites[0]?.runs).toEqual([])
+  })
+})
+
+describe('toWaitingRunsBySite (add-waiting-run-stop)', () => {
+  test('sign-in-waiting runs join by their workflow\'s primary site, named', () => {
+    const snap = snapshot({
+      workflows: [
+        entry({
+          id: 'wf-portal',
+          name: 'Portal statements',
+          activeVersion: 1,
+          versions: [version({ version: 1, approved: true, active: true, requestedOrigins: ['*://*.portal.supplier.example/*'] })],
+        }),
+        entry({
+          id: 'wf-mail',
+          name: 'Mail fetch',
+          activeVersion: 1,
+          versions: [version({ version: 1, approved: true, active: true, requestedOrigins: ['*://*.mail.corp.example/*'] })],
+        }),
+      ],
+      waitingRuns: [
+        run({ runId: 'run-a', workflowId: 'wf-portal', status: 'sign-in-requested', waiting: { reason: 'sign-in', stepId: 's1', sinceIso: '2026-03-01T11:50:00.000Z' } }),
+        run({ runId: 'run-b', workflowId: 'wf-portal', status: 'sign-in-requested', waiting: { reason: 'sign-in', stepId: 's1', sinceIso: '2026-03-01T11:51:00.000Z' } }),
+        run({ runId: 'run-c', workflowId: 'wf-mail', status: 'sign-in-requested', waiting: { reason: 'sign-in', stepId: 's1', sinceIso: '2026-03-01T11:52:00.000Z' } }),
+      ],
+      signInRequests: [request({ waitingRunCount: 2 })],
+    })
+    expect(toWaitingRunsBySite(snap)).toEqual({
+      'portal.supplier.example': [
+        { runId: 'run-a', workflowName: 'Portal statements' },
+        { runId: 'run-b', workflowName: 'Portal statements' },
+      ],
+      'mail.corp.example': [{ runId: 'run-c', workflowName: 'Mail fetch' }],
+    })
+  })
+
+  test('ask-human runs and unknown-site runs are not joined (no request to stop from)', () => {
+    const snap = snapshot({
+      workflows: [],
+      waitingRuns: [
+        run({ runId: 'run-q', workflowId: 'wf-portal', status: 'ask-human', waiting: { reason: 'question', stepId: 's1', sinceIso: '2026-03-01T11:50:00.000Z' } }),
+        run({ runId: 'run-x', workflowId: 'wf-unknown', status: 'sign-in-requested', waiting: { reason: 'sign-in', stepId: 's1', sinceIso: '2026-03-01T11:51:00.000Z' } }),
+      ],
+    })
+    expect(toWaitingRunsBySite(snap)).toEqual({})
   })
 })
 

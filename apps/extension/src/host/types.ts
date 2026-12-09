@@ -160,6 +160,19 @@ export interface Host {
   advanceActive(event: import('@bwa/interpreter').MachineEvent): Promise<void>
   /** Resume a waiting run — only when no other run is active and no hold. */
   resumeWaiting(runId: string): Promise<boolean>
+  /**
+   * add-waiting-run-stop (task 1.1): stop one WAITING, QUEUED or HELD run by
+   * id — the terminal `stopped-by-user` with a closing step-log entry,
+   * reported like any terminal state (history + outbox), its expiry alarm
+   * cleared, its tab closed and its queue entry removed. A stopped run's
+   * sign-in request membership is recomputed (stays open for joined runs,
+   * closes with its badge when none remains). Returns false when the run is
+   * neither waiting nor queued anymore — already terminal, or it resumed
+   * between the panel's render and the click: a stale stop is a no-op, and a
+   * resume that races a lost stop proceeds (the stop only wins when it is
+   * written first).
+   */
+  stopRun(runId: string): Promise<boolean>
   /** Kill switch (task 4.11): stop the active run, hold queued and waiting runs. */
   engageKillSwitch(): Promise<void>
   /** Release the hold; queued runs may start again. */

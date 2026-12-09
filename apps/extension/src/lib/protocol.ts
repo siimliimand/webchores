@@ -50,6 +50,13 @@ export type PanelToBackground =
   | { type: 'restore-version'; workflowId: string; version: number }
   | { type: 'engage-kill-switch' }
   | { type: 'release-kill-switch' }
+  /**
+   * Stop one waiting, queued or held run (add-waiting-run-stop): the
+   * terminal `stopped-by-user`, reported like any terminal state. The reply
+   * is `ok: false` when the run is neither waiting nor queued anymore — a
+   * stale Stop click, never an error surface.
+   */
+  | { type: 'stop-run'; runId: string }
   /** Bring the automation window forward for this site's sign-in (task 6.3). */
   | { type: 'bring-window-forward'; site?: string }
   /**
@@ -456,6 +463,7 @@ export interface BackgroundToPanelMap {
   'restore-version': OperationResult
   'engage-kill-switch': OperationResult
   'release-kill-switch': OperationResult
+  'stop-run': OperationResult
   'run-on-demand': RunAcceptedReply
   'resume-schedule': OperationResult
   'set-success-notices': OperationResult
@@ -633,6 +641,7 @@ const PANEL_MESSAGE_TYPES = [
   'restore-version',
   'engage-kill-switch',
   'release-kill-switch',
+  'stop-run',
   'run-on-demand',
   'resume-schedule',
   'set-success-notices',
