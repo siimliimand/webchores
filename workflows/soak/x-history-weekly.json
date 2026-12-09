@@ -1,10 +1,15 @@
 {
   "id": "x_history_weekly",
   "schema": "1.0",
-  "version": 4,
+  "version": 5,
   "name": "X history weekly snapshot",
   "kind": "fetch",
-  "permissions": { "domains": ["x.com"], "writes": false },
+  "permissions": {
+    "domains": [
+      "x.com"
+    ],
+    "writes": false
+  },
   "inputs": {},
   "trigger": {
     "type": "schedule",
@@ -17,21 +22,42 @@
       "id": "s1",
       "type": "navigate",
       "url": "https://x.com/i/history",
-      "expect": { "textVisible": "History" },
+      "expect": {
+        "textVisible": "History"
+      },
       "onFail": "request_sign_in"
     },
     {
       "id": "s2",
-      "type": "assert",
-      "target": { "locators": ["role=tab[name=Bookmarks]", "css=[data-testid=ScrollSnap-List]"] },
-      "expect": { "elementPresent": "css=[data-testid=tweet]", "timeoutMs": 30000 }
+      "type": "save_page",
+      "kind": "text",
+      "saveAs": "Twitter/diag.txt",
+      "expect": {}
     },
     {
       "id": "s3",
+      "type": "assert",
+      "target": {
+        "locators": [
+          "role=tab[name=Bookmarks]",
+          "text=Bookmarks",
+          "css=[data-testid=ScrollSnap-List]"
+        ]
+      },
+      "expect": {
+        "elementPresent": "css=[data-testid=tweet]",
+        "timeoutMs": 30000
+      }
+    },
+    {
+      "id": "s4",
       "type": "save_page",
       "kind": "text",
       "saveAs": "Twitter/history.txt",
-      "expect": { "mime": "text/plain", "minBytes": 2000 }
+      "expect": {
+        "mime": "text/plain",
+        "minBytes": 2000
+      }
     }
   ]
 }
