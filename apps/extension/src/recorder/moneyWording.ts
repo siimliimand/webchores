@@ -9,12 +9,33 @@
  *
  * Matching is deliberately conservative and legible: case-insensitive
  * WHOLE-PHRASE matches on non-alphanumeric word boundaries, so `pay` does
- * not match `payload` or `paypal`, but `Pay now`, `pre-pay` and `PAYMENT`
- * (via no word — `payment` is not in the list; add it when soak evidence
- * demands) behave as the boundary rules imply.
+ * not match `payload`, `paypal` or `copayment`, but `Pay now`, `pre-pay`,
+ * `Submit payment` and `Wire funds` behave as the boundary rules imply.
+ *
+ * The list is deliberately WIDE (fix task 3.2, design decision 4 of
+ * fix-offline-and-recorder-review): a false lock is loud and fixable by
+ * re-recording, a missed one is silent — so a page that only shows a
+ * "Payment history" link locking too is accepted, not a bug.
  */
 
-export const MONEY_WORDS = ['pay', 'transfer', 'place order', 'confirm payment', 'checkout', 'purchase', 'buy now', 'subscribe'] as const
+export const MONEY_WORDS = [
+  'pay',
+  'transfer',
+  'place order',
+  'confirm payment',
+  'checkout',
+  'purchase',
+  'buy now',
+  'subscribe',
+  // The widened phrasings (fix task 3.2): `payment` alone covers "Submit
+  // payment", "Make a payment" and "Payment details" as whole words; the
+  // multi-word phrases stay literal ("send money" needs both words).
+  'payment',
+  'send money',
+  'wire',
+  'pay bill',
+  'donate',
+] as const
 
 /** True when any text contains any money word/phrase as whole words. */
 export function matchesMoneyWording(texts: Iterable<string>): boolean {

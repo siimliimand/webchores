@@ -1,7 +1,8 @@
 /**
- * Money-wording detection tests (task 3.3, detection half): every list
- * entry matches as a whole phrase, case-insensitively; the false-positive
- * guard keeps `pay` away from `payload`/`paypal`/`payment`.
+ * Money-wording detection tests (task 3.3, detection half; fix tasks 3.2
+ * and 3.3): every list entry matches as a whole phrase, case-insensitively;
+ * the false-positive guard keeps `pay` away from `payload`/`paypal` while
+ * the widened list locks the common payment phrasings.
  */
 
 import { describe, expect, test } from 'vitest'
@@ -20,11 +21,23 @@ describe('matchesMoneyWording', () => {
     expect(matchesMoneyWording(['Please  place   order today'])).toBe(true)
   })
 
-  test('the false-positive guard: pay does not match payload, paypal or payment', () => {
+  test('the false-positive guard: pay does not match payload, Paypal or copayment', () => {
     expect(matchesMoneyWording(['payload'])).toBe(false)
-    expect(matchesMoneyWording(['paypal'])).toBe(false)
-    expect(matchesMoneyWording(['Payment history'])).toBe(false)
+    expect(matchesMoneyWording(['Paypal'])).toBe(false)
     expect(matchesMoneyWording(['copayment'])).toBe(false)
+  })
+
+  test('the widened list locks the common payment phrasings (fix tasks 3.2/3.3)', () => {
+    expect(matchesMoneyWording(['Submit payment'])).toBe(true)
+    expect(matchesMoneyWording(['Make a payment'])).toBe(true)
+    expect(matchesMoneyWording(['Send money'])).toBe(true)
+    expect(matchesMoneyWording(['Wire funds'])).toBe(true)
+    expect(matchesMoneyWording(['Pay bill'])).toBe(true)
+    expect(matchesMoneyWording(['Donate'])).toBe(true)
+  })
+
+  test('a "Payment history" link locks too — accepted (design decision 4: a false lock is loud, a missed one is silent)', () => {
+    expect(matchesMoneyWording(['Payment history'])).toBe(true)
   })
 
   test('other glued words do not match either', () => {

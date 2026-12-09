@@ -27,20 +27,30 @@ import type { AutomationWindowManager } from './windowManager'
 export class FakeAlarms implements AlarmsDep {
   readonly created = new Map<string, { when?: number; periodInMinutes?: number }>()
   readonly cleared: string[] = []
+  /**
+   * The pending alarm's next fire instant per name — what chrome.alarms.get
+   * would report as `scheduledTime`: the one-shot's `when`, else (a periodic
+   * like the heartbeat) creation + period, approximated at create time.
+   */
+  private readonly scheduledAt = new Map<string, number>()
 
   create(name: string, info: { when?: number; periodInMinutes?: number }): void {
     this.created.set(name, { ...info })
+    this.scheduledAt.set(name, info.when ?? Date.now() + (info.periodInMinutes ?? 0) * 60_000)
   }
 
   async clear(name: string): Promise<boolean> {
     this.cleared.push(name)
-    return this.created.delete(name)
+    const removed = this.created.delete(name)
+    this.scheduledAt.delete(name)
+    return removed
   }
 
-  /** chrome.alarms.get: the pending alarm with this name, if any (task 8.3's arm-if-absent). */
-  async get(name: string): Promise<{ name: string } | undefined> {
+  /** chrome.alarms.get: the pending alarm with this name, if any (the arm-if-absent debounce + the heartbeat's alarm read). */
+  async get(name: string): Promise<{ name: string; scheduledTime: number } | undefined> {
     const found = this.created.get(name)
-    return found === undefined ? undefined : { name }
+    if (found === undefined) return undefined
+    return { name, scheduledTime: this.scheduledAt.get(name) ?? found.when ?? 0 }
   }
 
   /** The watchdog deadline armed for a run/step, if any. */

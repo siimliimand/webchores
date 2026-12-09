@@ -21,11 +21,14 @@
  * re-raises/joins (never a second email — `resumedOnce`) and waits again;
  * the per-wave guard (`waveTouched`) keeps that self-correction bounded.
  *
- * EXPIRY: every sign-in wait arms `signin-expire:<runId>` at its
- * occurrence's late-window end (decision 002: `lateRunDays` XOR
- * `lateRunHours`, default 2 days — the window length comes from
- * `lateWindowMs`); the transition to `expired-missed` happens OUTSIDE the
- * machine slot exactly like the scheduler's catch-up expired states.
+ * EXPIRY: an OCCURRENCE-BEARING sign-in wait arms `signin-expire:<runId>`
+ * at its occurrence's late-window end (decision 002: `lateRunDays` XOR
+ * `lateRunHours`; with neither declared, the window is the gap to the NEXT
+ * occurrence, capped — `lateWindowEnd`). An on-demand run has no occurrence
+ * and no window, so it arms NOTHING: it waits until the user responds or
+ * stops it (run-observability). The transition to `expired-missed` happens
+ * OUTSIDE the machine slot exactly like the scheduler's catch-up expired
+ * states.
  *
  * Like the other host modules this file never touches `chrome.*`: storage
  * through the stores (locked with the windowManager-style per-key mutex),

@@ -238,20 +238,29 @@ export function resolveScheduleOwner(
 
 /**
  * One schedule's next due instant, as the device heartbeat (design decision
- * 1 of add-offline-aware-scheduling) reports it. The array carries an entry
- * ONLY for schedules the device holds an armed alarm for — a registered
- * schedule absent from the list tells the backend the device lost its
- * alarm, which is the discrepancy signal compared server-side.
+ * 1 of add-offline-aware-scheduling) reports it. Since
+ * fix-offline-and-recorder-review the time is the pending alarm's
+ * `scheduledTime` — the alarm Chrome ACTUALLY holds, not a recomputation
+ * from the schedule store, which would paper over a deleted alarm.
  */
 export interface HeartbeatNextDueEntry {
   workflowClientId: string
-  /** The NEXT due occurrence's instant, ISO UTC. */
+  /** The pending alarm's next fire instant, ISO UTC. */
   nextDueTime: string
 }
 
-/** The `POST /api/v1/sync/heartbeat` body — exactly `{ nextDue: [...] }`. */
+/** The `POST /api/v1/sync/heartbeat` body — `{ nextDue: [...], missing: [...] }`. */
 export interface HeartbeatWirePayload {
   nextDue: HeartbeatNextDueEntry[]
+  /**
+   * The clientIds of schedules that SHOULD hold an alarm (locally approved,
+   * trigger declared, not paused) but where `AlarmsDep.get` found none — the
+   * device-lost-its-alarm signal, named explicitly instead of left to
+   * absence-inference. The backend alerts each entry
+   * (`missing-schedule-alarm`) and the device re-arms them right after this
+   * contact, so `missing` is observed first, then healed.
+   */
+  missing: string[]
 }
 
 /* ------------------------------------------------------------------ */

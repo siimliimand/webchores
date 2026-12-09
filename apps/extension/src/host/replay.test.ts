@@ -91,7 +91,15 @@ function makeRecording(overrides: Partial<RecordingDocument> = {}): RecordingDoc
 }
 
 /** One acting (click) step with the given capture classification. */
-function actingStep(id: string, capture: { effect?: 'read' | 'write'; moneyLocked?: true }): RecordingDocument['steps'] {
+function actingStep(
+  id: string,
+  capture: {
+    effect?: 'read' | 'write'
+    moneyLocked?: true
+    dataSent?: boolean
+    effectAnswer?: 'changes' | 'show-only'
+  },
+): RecordingDocument['steps'] {
   return [
     {
       id,
@@ -211,6 +219,55 @@ describe('task 4.2: only all-read-only recordings replay', () => {
     expect(result.ok ? '' : result.error).toContain('pay-now')
     expect(h.enqueued).toHaveLength(0)
     expect(await loadRunQueue()).toHaveLength(0)
+  })
+})
+
+/* ------------------------------------------------------------------ */
+/* The unanswered effect question gates the replay too (fix tasks      */
+/* 3.1/3.3; design decision 3 of fix-offline-and-recorder-review)      */
+/* ------------------------------------------------------------------ */
+
+describe('the unanswered effect question blocks the replay', () => {
+  test('a data-sent acting step with no answer gets its own refusal kind — decided by needsEffectAnswer', () => {
+    expect(refuseNonReadOnly({ steps: actingStep('search', { dataSent: true }) })).toEqual({
+      kind: 'unanswered-effect',
+      stepId: 'search',
+    })
+    // The answer settles it: the same step with "show-only" is read-only.
+    expect(refuseNonReadOnly({ steps: actingStep('search', { dataSent: true, effectAnswer: 'show-only' }) })).toBeNull()
+    // A money lock still reports itself, never the missing answer.
+    expect(refuseNonReadOnly({ steps: actingStep('search', { dataSent: true, moneyLocked: true }) })).toEqual({
+      kind: 'money-locked',
+      stepId: 'search',
+    })
+  })
+
+  test('a data-sent step with no answer refuses the replay, naming the step and the review screen; nothing is enqueued', async () => {
+    const recording = makeRecording({ steps: actingStep('search', { dataSent: true }) })
+    const h = await makeReplayHarness({ recording })
+    const result = await startReplayRun(recording.workflowId, h.deps)
+    expect(result.ok).toBe(false)
+    expect(result.ok ? '' : result.error).toContain('"search"')
+    expect(result.ok ? '' : result.error).toContain('review screen')
+    expect(h.enqueued).toHaveLength(0)
+    expect(await loadRunQueue()).toHaveLength(0)
+    expect(await loadActiveRun()).toBeNull()
+  })
+
+  test('the same step after a "show-only" answer replays and succeeds', async () => {
+    // The navigate first (slice keeps the type honest), then the answered click.
+    const recording = makeRecording({
+      steps: [...makeRecording().steps.slice(0, 1), ...actingStep('search', { dataSent: true, effectAnswer: 'show-only' })],
+    })
+    expect(refuseNonReadOnly(recording)).toBeNull()
+    const h = await makeReplayHarness({ recording })
+    const result = await startReplayRun(recording.workflowId, h.deps)
+    expect(result.ok, result.ok ? '' : result.error).toBe(true)
+    // startRun executed step 0 (navigate); one more step to drive.
+    await h.host.advanceActive({ type: 'step-completed' })
+    const state = (await loadRunHistory())[0]?.state
+    expect(state?.status).toBe('succeeded')
+    expect(state?.log.map((step) => step.stepId)).toEqual(['nav', 'search'])
   })
 })
 

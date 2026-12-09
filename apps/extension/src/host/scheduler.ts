@@ -645,7 +645,21 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
         return
       }
       if (entry.paused === true) return // task 3.3: paused — no occurrences until the user resumes
+      // ARM FIRST (fix-offline-and-recorder-review task 1.2 — design decision
+      // 1's race note): between an alarm firing and the scheduler arming the
+      // next one there is NO alarm, and `catchUp` below awaits storage reads
+      // and enqueues — exactly the kind of yield a heartbeat beat can slip
+      // into and report the schedule as missing. Normally the fire is AT its
+      // due instant, so `nextOccurrence` from `now` returns the FOLLOWING
+      // occurrence and this first arm is already final. In the early-fire
+      // skew case (now still before the due time) this arm re-arms the
+      // just-fired instant — harmless, because the catch-up below advances
+      // the watermark and the arm AFTER it recomputes from that watermark.
+      await armAlarm(workflowId, entry.version)
       await catchUp(workflowId, entry.version)
+      // Final arm (idempotent): recomputes from the post-catch-up watermark,
+      // which in the skew case sits past `now` — the pre-catch-up arm cannot
+      // distinguish that case, so this one corrects it.
       await armAlarm(workflowId, entry.version)
     },
 
@@ -731,5 +745,41 @@ export async function pauseWorkflowScheduleNow(workflowId: string, alarms: Alarm
     },
     now,
   )
+  return true
+}
+
+/**
+ * Storage-driven re-arm of ONE schedule's occurrence alarm (the heartbeat's
+ * missing-alarm healing — fix-offline-and-recorder-review design decision
+ * 1): after a contact REPORTED the schedule as missing an alarm, the device
+ * re-arms it straight from the stores, so the schedule is healthy again
+ * before its next due time. Module-level like `pauseWorkflowScheduleNow` —
+ * the heartbeat module has no Scheduler instance.
+ *
+ * The eligibility filters mirror the heartbeat payload builder exactly
+ * (scheduled, not paused, doc + version exist, locally approved, trigger
+ * declared) — a schedule that holds no alarm BY CONTRACT (paused, approval
+ * missing, no trigger) is not healed, so the next contact honestly reports
+ * it again only when the contract expects an alarm. The arming mirrors the
+ * private `armAlarm`: a watermark still in the future (an early-fire skew
+ * catch-up that moved past `now`) wins as the window start, else `now` —
+ * a re-arm can never resurrect an occurrence the host already handled.
+ * Returns false when nothing was armed (the entry holds no alarm by
+ * contract, or the cron cannot expand); the caller does not distinguish.
+ */
+export async function rearmScheduleAlarmFromStores(workflowId: string, alarms: AlarmsDep, now: Date): Promise<boolean> {
+  const entry = (await loadSchedules())[workflowId]
+  if (entry === undefined || entry.paused === true) return false
+  const record = await loadWorkflowRecord(workflowId)
+  const doc = record?.versions[entry.version]?.doc
+  if (record === undefined || doc === undefined) return false
+  if (record.approvals[entry.version] === undefined) return false // never claimed without a local approval
+  if (doc.trigger === undefined) return false // no trigger → no alarm to re-arm
+  const stored = (await loadScheduleWatermarks())[workflowId]
+  const watermark = stored !== undefined ? new Date(Date.parse(stored)) : null
+  const after = watermark !== null && watermark.getTime() > now.getTime() ? watermark : now
+  const next = nextOccurrence(doc.trigger, workflowId, after)
+  if (next === null) return false // unexpandable cron → nothing to arm
+  alarms.create(workflowAlarmName(workflowId), { when: next.dueTime.getTime() })
   return true
 }

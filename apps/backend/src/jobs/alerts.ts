@@ -10,9 +10,12 @@
  *                             the detector missed it or its enqueue was lost.
  * - 'stuck-expected-run'      an expected run sat in a state that should have
  *                             moved: 'awaiting-device' whose device has been
- *                             contactable for over an hour (design decision 3
- *                             of add-offline-aware-scheduling), or an unknown
- *                             state past the window.
+ *                             back (first contact after the row began
+ *                             awaiting) for over an hour with still no state
+ *                             (design decision 3 of add-offline-aware-
+ *                             scheduling; measured from `device_returned_at`
+ *                             per fix-offline-and-recorder-review), or an
+ *                             unknown state past the window.
  * - 'notice-undelivered'      detector claimed a notice, but no email_log
  *                             'sent' row exists for it (enqueue lost or
  *                             delivery kept failing).

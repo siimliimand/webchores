@@ -33,7 +33,7 @@ import type { TabsMessagingDep } from '../adapter/chromeAdapter'
  */
 export const BRIDGE_METHODS = {
   storage: ['get', 'set', 'remove'],
-  alarms: ['create', 'clear'],
+  alarms: ['create', 'clear', 'get'],
   permissions: ['contains'],
   windows: ['create', 'get', 'update'],
   tabs: ['create', 'get', 'sendMessage', 'remove'],
@@ -106,6 +106,10 @@ export async function executeBridgeCall(deps: BridgeWorkerDeps, namespace: strin
       return deps.alarms.create(str(first, 'alarms.create name'), obj(second, 'alarms.create info'))
     case 'alarms.clear':
       return deps.alarms.clear(str(first, 'alarms.clear name'))
+    case 'alarms.get':
+      // The heartbeat's alarm read (design decision 1 of
+      // fix-offline-and-recorder-review) — the SW answers for the offscreen host.
+      return deps.alarms.get(str(first, 'alarms.get name'))
     // permissions (check-only across the bridge — requests need a user gesture in a visible context)
     case 'permissions.contains':
       return deps.permissions.contains(obj(first, 'permissions.contains request'))

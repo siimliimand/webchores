@@ -53,6 +53,11 @@ While a run waits for the user it MUST be in one of two waiting states, `sign-in
 - **WHEN** the late-run window ends while a scheduled run is still waiting
 - **THEN** the run becomes `expired-missed` and the user is told
 
+#### Scenario: On-demand sign-in wait does not expire
+
+- **WHEN** an on-demand run has waited for a sign-in for three days
+- **THEN** it is still waiting, and it ends only when the user signs in or stops it
+
 ### Requirement: Status is visible in the side panel and the badge
 
 The side panel MUST show each workflow's last run, the current run and pending questions. The toolbar badge MUST reflect the device state: idle, running, needs sign-in, or needs attention.
@@ -98,3 +103,17 @@ When Chrome starts after one or more due times were missed, the extension MUST s
 
 - **WHEN** an unpaired device returns after a monthly occurrence expired
 - **THEN** the summary shows the expired occurrence, though no email exists
+
+### Requirement: Success notices are limited by default
+
+For each approved version of a workflow, success notices MUST be sent for the first two successful runs only, unless the user turns them on for that workflow. Failure, sign-in and missed-run notices MUST always be sent.
+
+#### Scenario: Daily job after two runs
+
+- **WHEN** a daily workflow succeeds for the third time under the same version and the user has not turned success notices on
+- **THEN** no success email is sent and the run appears in the run history
+
+#### Scenario: Failure still notifies
+
+- **WHEN** the same workflow later fails
+- **THEN** a failure notice is sent

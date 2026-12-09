@@ -8,10 +8,12 @@
  *
  * What version 1 allows shapes every decision here:
  *
- * - MONEY/WRITE REFUSAL (spec "Pay button"): a step whose capture effect is
- *   `write`, whose money wording locked it (`moneyLocked`), or which the
- *   user answered "changes" refuses the draft — version 1 cannot repeat an
- *   action that changes anything. The refusal TELLS the user this.
+ * - MONEY/WRITE/UNANSWERED REFUSAL (spec "Pay button"; fix task 3.1): a
+ *   step whose capture effect is `write`, whose money wording locked it
+ *   (`moneyLocked`), which the user answered "changes", or which sent data
+ *   with the effect question UNANSWERED refuses the draft — version 1
+ *   cannot repeat an action that changes anything, and an unanswered
+ *   question is not a "no". The refusal TELLS the user this.
  * - EXPECT SYNTHESIS: `validateWorkflow` requires `expect` on page steps
  *   (EXPECT_MISSING) and `effect` on acting steps (EFFECT_MISSING);
  *   recordings carry neither (validate.ts deliberately skips those passes —
@@ -55,7 +57,7 @@ import {
   type WorkflowDocument,
   type WorkflowStep,
 } from '@bwa/workflow-schema'
-import { MONEY_LOCK_NOTICE } from './review'
+import { MONEY_LOCK_NOTICE, needsEffectAnswer } from './review'
 
 /** One captured value in the device-only mapping store (design decision 6). */
 export type DraftMappingEntry = { value: string; type: InputType }
@@ -76,9 +78,14 @@ export type DraftResult =
 
 /**
  * The honest refusal, one message per offending step: a capture effect of
- * `write`, a money-wording lock, or a "changes" answer all mean the action
- * changes the page — version 1 cannot include it in a draft. Exported so
- * the review screen can preview the refusal with the same words the create
+ * `write`, a money-wording lock, a "changes" answer, or a data-sent step
+ * whose effect question is still UNANSWERED (fix task 3.1 — without the
+ * answer the step would sneak into the draft as `effect: 'read'`, counting
+ * as read-only when nobody said so) all block the draft. The unanswered
+ * case is decided by the SAME predicate the review screen asks with
+ * (`needsEffectAnswer`, design decision 3 of fix-offline-and-recorder-
+ * review), so the gate and the question cannot disagree. Exported so the
+ * review screen can preview the refusal with the same words the create
  * attempt will report.
  */
 export function draftBlockers(recording: RecordingDocument): string[] {
@@ -96,6 +103,10 @@ export function draftBlockers(recording: RecordingDocument): string[] {
     } else if (capture.effectAnswer === 'changes') {
       errors.push(
         `Step "${step.id}" changes the page (you answered "changes") — version 1 cannot repeat it, so this workflow cannot include this action and the draft is refused.`,
+      )
+    } else if (needsEffectAnswer(step)) {
+      errors.push(
+        `Step "${step.id}" made the page send data but the effect question is unanswered — answer whether this action changes anything on the review screen first; the draft is refused until it is answered.`,
       )
     }
   }

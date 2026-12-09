@@ -13,7 +13,7 @@
 import { beforeEach, describe, expect, test } from 'vitest'
 import { loadActiveRun, loadResultOutbox, loadRunHistory, loadRunQueue, loadScheduleWatermarks, loadSchedules, loadWaitingRuns, isRunResultOutboxEntry } from '../lib/stores'
 import { FakeAlarms, makeDoc, makeHarness, portalDomain, type HostHarness } from './fakes'
-import { createScheduler, parseWorkflowAlarmName, workflowAlarmName, type Scheduler } from './scheduler'
+import { createScheduler, parseWorkflowAlarmName, rearmScheduleAlarmFromStores, workflowAlarmName, type Scheduler } from './scheduler'
 import type { ScheduleTrigger, WorkflowDocument } from '@bwa/workflow-schema'
 
 let h: HostHarness
@@ -304,6 +304,88 @@ describe('watermark correctness (task 5.6)', () => {
     expect(await loadRunQueue()).toEqual(queueAfterCatchUp)
     expect(await loadRunHistory()).toEqual(historyAfterCatchUp)
     expect((await loadActiveRun())?.runId).toBe(activeAfterCatchUp?.runId)
+  })
+})
+
+/* ------------------------------------------------------------------ */
+/* Arm-before-yield + missing-alarm re-arm (fix-offline-and-recorder-   */
+/* review tasks 1.2/1.3 — design decision 1's heartbeat race note)      */
+/* ------------------------------------------------------------------ */
+
+describe('the heartbeat race (fix-offline-and-recorder-review tasks 1.2/1.3)', () => {
+  test('the next occurrence is armed BEFORE the catch-up yields — a beat slipping into the catch-up never sees an alarm-free schedule', async () => {
+    const doc = makeScheduledDoc('wf_arm_first', daily())
+    h.clock.set('2026-04-28T12:00:00Z')
+    await h.activate(doc)
+    await scheduler.scheduleWorkflow('wf_arm_first', 1)
+
+    // Fire the alarm just past a due time and observe the pending alarm at
+    // the moment the catch-up's FIRST enqueue runs — the exact yield a
+    // heartbeat beat can slip into and read the alarms through.
+    const observedAtEnqueue: Array<number | undefined> = []
+    const schedulerRacing = createScheduler({
+      now: () => h.clock.now(),
+      alarms: h.alarms,
+      host: {
+        enqueue: async (entry) => {
+          observedAtEnqueue.push(h.alarms.created.get('workflow:wf_arm_first')?.when)
+          await h.host.enqueue(entry)
+        },
+      },
+    })
+    h.clock.set('2026-04-29T08:05:00Z')
+    await schedulerRacing.handleWorkflowAlarm('wf_arm_first')
+
+    // Already pointed at the FOLLOWING occurrence when the catch-up
+    // yielded — not only after it settled.
+    expect(observedAtEnqueue).toEqual([Date.parse('2026-04-30T08:00:00Z')])
+  })
+
+  test('an early-fire (skew) alarm still ends up pointing at the FOLLOWING occurrence', async () => {
+    const doc = makeScheduledDoc('wf_arm_skew', daily({ lateRunDays: 5 }))
+    h.clock.set('2026-04-01T12:00:00Z')
+    await h.activate(doc)
+    await scheduler.scheduleWorkflow('wf_arm_skew', 1)
+
+    // Delivered 30 s before the due time: the pre-catch-up arm cannot know
+    // the occurrence is about to be handled, so the post-catch-up arm (from
+    // the watermark it advanced) must fix the pointer.
+    h.clock.set('2026-04-30T07:59:30Z')
+    await scheduler.handleWorkflowAlarm('wf_arm_skew')
+
+    expect((await loadScheduleWatermarks())['wf_arm_skew']).toBe('2026-04-30T08:00:00.000Z')
+    expect(h.alarms.created.get('workflow:wf_arm_skew')?.when).toBe(Date.parse('2026-05-01T08:00:00Z'))
+  })
+
+  test('rearmScheduleAlarmFromStores re-arms from storage at the next occurrence and refuses contract-no-alarm entries', async () => {
+    const doc = makeScheduledDoc('wf_rearm', daily())
+    h.clock.set('2026-04-28T12:00:00Z')
+    await h.activate(doc)
+    // The helper mirrors the payload builder's filters, approval included —
+    // record one (the approval flow's click) so the schedule is healable.
+    const { recordApproval } = await import('../lib/stores')
+    await recordApproval('wf_rearm', 1, { requestedOrigins: [], requestedOptionalPermissions: [] })
+    await scheduler.scheduleWorkflow('wf_rearm', 1)
+    h.alarms.created.delete('workflow:wf_rearm') // the lost-alarm state the heartbeat reported
+
+    // Healed from storage: the next occurrence after now.
+    expect(await rearmScheduleAlarmFromStores('wf_rearm', h.alarms, h.clock.now())).toBe(true)
+    expect(h.alarms.created.get('workflow:wf_rearm')?.when).toBe(Date.parse('2026-04-29T08:00:00Z'))
+
+    // A future watermark (an early-fire skew catch-up) wins as the window
+    // start — the re-arm never resurrects a handled occurrence.
+    h.alarms.created.delete('workflow:wf_rearm')
+    const { saveScheduleWatermark } = await import('../lib/stores')
+    await saveScheduleWatermark('wf_rearm', '2026-04-29T08:00:00.000Z')
+    expect(await rearmScheduleAlarmFromStores('wf_rearm', h.alarms, h.clock.now())).toBe(true)
+    expect(h.alarms.created.get('workflow:wf_rearm')?.when).toBe(Date.parse('2026-04-30T08:00:00Z'))
+
+    // Contract-no-alarm entries arm nothing: paused, unscheduled, or
+    // approval-less schedules are not healed (the next contact reports them
+    // honestly again only when the contract expects an alarm).
+    await scheduler.unscheduleWorkflow('wf_rearm', 1)
+    expect(await rearmScheduleAlarmFromStores('wf_rearm', h.alarms, h.clock.now())).toBe(false)
+    expect(h.alarms.created.has('workflow:wf_rearm')).toBe(false)
   })
 })
 

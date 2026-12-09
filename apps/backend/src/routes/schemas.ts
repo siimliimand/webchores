@@ -150,11 +150,15 @@ export type SyncBackupBody = z.infer<typeof syncBackupBodySchema>
 
 /**
  * POST /api/v1/sync/heartbeat (pinned wire contract, add-offline-aware-
- * scheduling): the regular device contact. `nextDueTime` is the ISO UTC
- * instant of the next due occurrence the device holds an armed alarm for —
- * a REGISTERED schedule missing from the list, or a listed clientId with no
- * active registration, is a scheduler-health discrepancy (surfaced at once,
- * not after a late window). Pinned EXACTLY — the extension implements the
+ * scheduling): the regular device contact. `nextDueTime` is the instant of
+ * the alarm the device ACTUALLY holds for the schedule (read through
+ * chrome.alarms since fix-offline-and-recorder-review — not recomputed from
+ * the schedule store, which would paper over a deleted alarm). A REGISTERED
+ * schedule missing from the list, or a listed clientId with no active
+ * registration, is a scheduler-health discrepancy (surfaced at once, not
+ * after a late window). `missing` names the schedules the device ITSELF
+ * found no alarm for — alerted with the same kind; the device re-arms them
+ * right after this contact. Pinned EXACTLY — the extension implements the
  * other side of this shape.
  */
 export const heartbeatBodySchema = z.strictObject({
@@ -166,6 +170,8 @@ export const heartbeatBodySchema = z.strictObject({
       }),
     )
     .max(1000),
+  /** Schedules the device expects an alarm for but Chrome does not hold. Default empty — payloads predating the field stay valid. */
+  missing: z.array(z.string().min(1)).max(1000).default([]),
 })
 
 export type HeartbeatBody = z.infer<typeof heartbeatBodySchema>

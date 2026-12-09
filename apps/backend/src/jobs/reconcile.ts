@@ -1,6 +1,6 @@
 import { and, asc, eq, isNull, lt } from 'drizzle-orm'
 import type { Db } from '../db/client.js'
-import { devices, emailLog, expectedRuns, runs, workflows } from '../db/schema.js'
+import { emailLog, expectedRuns, runs, workflows } from '../db/schema.js'
 import { missedRunDedupeKey } from './payloads.js'
 import type { Alerts } from './alerts.js'
 import type { HorizonExtender } from './horizon.js'
@@ -20,12 +20,20 @@ import type { HorizonExtender } from './horizon.js'
  *   status 'sent').
  *
  * Rows held as 'awaiting-device' (design decisions 2–3 of
- * add-offline-aware-scheduling) follow their own rule per the spec:
- * - device lastSeenAt <= dueTime (no contact since the due time) → NOT a
- *   discrepancy — the computer is simply still off;
- * - contacted (lastSeenAt > dueTime) but the state still missing after the
- *   device has been contactable for over STUCK_LAG_MS → discrepancy
+ * add-offline-aware-scheduling) follow their own rule per the spec
+ * ("Expected runs are reconciled against received results"):
+ * - the device has made NO contact since the run began awaiting it
+ *   (device_returned_at is null — the device-auth path stamps it on the
+ *   first contact) → NOT a discrepancy — the computer is simply still off;
+ * - the device DID return (device_returned_at set) but the state is still
+ *   missing more than STUCK_LAG_MS after that FIRST return → discrepancy
  *   ('stuck-expected-run'): the device had more than an hour to deliver.
+ *   (The old rule measured from devices.lastSeenAt — the server-recorded
+ *   latest contact — which is inverted: a device back and heartbeating for
+ *   hours without delivering was never flagged, while one that returned
+ *   briefly and went off again was.)
+ *   The stamp is set once per awaiting row, so a device that returns, goes
+ *   off again and never delivers is still flagged — it had its chance.
  *
  * Everything else is a discrepancy, alerted through the Alerts channel:
  * - state 'expected' long past the window → the detector never caught it
@@ -88,8 +96,8 @@ export async function runReconciliation(deps: ReconcilerDeps, options: Reconcili
   }
 
   // 2. Sweep: expected runs past window + grace + stuck-lag, not withdrawn.
-  //    The device join carries lastSeenAt — the awaiting-device rule below
-  //    needs the server-recorded contact instant.
+  //    The awaiting-device rule below reads the row's device_returned_at —
+  //    the first post-offline contact the device-auth path stamped.
   const cutoff = new Date(now.getTime() - graceMs - STUCK_LAG_MS)
   const candidates = await deps.db
     .select({
@@ -99,29 +107,29 @@ export async function runReconciliation(deps: ReconcilerDeps, options: Reconcili
       runId: expectedRuns.runId,
       workflowName: workflows.name,
       dueTime: expectedRuns.dueTime,
-      lastSeenAt: devices.lastSeenAt,
+      deviceReturnedAt: expectedRuns.deviceReturnedAt,
     })
     .from(expectedRuns)
     .innerJoin(workflows, eq(workflows.id, expectedRuns.workflowId))
-    .innerJoin(devices, eq(devices.id, expectedRuns.deviceId))
     .where(and(isNull(expectedRuns.withdrawnAt), lt(expectedRuns.lateWindowEnd, cutoff)))
     .orderBy(asc(expectedRuns.dueTime))
     .limit(1000)
 
   let flagged = 0
   for (const row of candidates) {
-    // Awaiting rows follow the device-contact rule (device-sync spec):
-    // offline since before the due time is normal life, not a discrepancy.
+    // Awaiting rows follow the device-return rule (device-sync spec): the
+    // device not having come back at all is normal life, not a discrepancy.
     if (row.state === 'awaiting-device') {
-      if (row.lastSeenAt.getTime() <= row.dueTime.getTime()) continue
-      // The device has been contactable since the due time — if it has been
-      // MORE than STUCK_LAG_MS since that first contact and the row still
-      // holds no state, the outbox delivery is stuck.
-      if (now.getTime() - row.lastSeenAt.getTime() <= STUCK_LAG_MS) continue
+      // No return recorded → the device has not made contact since the run
+      // began awaiting it. Stay quiet.
+      if (row.deviceReturnedAt === null) continue
+      // The device IS back — if it has been MORE than STUCK_LAG_MS since its
+      // first return and the row still holds no state, the delivery is stuck.
+      if (now.getTime() - row.deviceReturnedAt.getTime() <= STUCK_LAG_MS) continue
       flagged += 1
       await deps.alerts.alert({
         kind: 'stuck-expected-run',
-        message: `Expected run of "${row.workflowName}" (due ${row.dueTime.toISOString()}) is held as awaiting-device but the device has been contactable for over an hour and no state arrived`,
+        message: `Expected run of "${row.workflowName}" (due ${row.dueTime.toISOString()}) is held as awaiting-device but the device returned over an hour ago and no state arrived`,
         details: { expectedRunId: row.id, identity: row.identity, state: row.state },
       })
       continue

@@ -30,7 +30,7 @@ import {
   type MachineEvent,
   type RunState,
 } from '@bwa/interpreter'
-import { defaultTimeoutMs, lateWindowEnd, lateWindowMs, resolveInputs, type WorkflowDocument, type WorkflowStep } from '@bwa/workflow-schema'
+import { defaultTimeoutMs, lateWindowEnd, resolveInputs, type WorkflowDocument, type WorkflowStep } from '@bwa/workflow-schema'
 import { applyBadge, deriveBadge } from '../lib/badge'
 import { computeApprovalRequest } from '../lib/approval'
 import {
@@ -249,10 +249,13 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
    * task 2.1 of add-offline-aware-scheduling): a run WITH an occurrence uses
    * the contractual occurrence-based `lateWindowEnd` (design decision 7 —
    * the default window is the gap to the NEXT occurrence, capped at 7 days,
-   * not a flat 2 days); an on-demand run has NO occurrence, so the legacy
-   * static fallback stands (`lateWindowMs`, its documented honest limit).
+   * not a flat 2 days). An on-demand run has NO occurrence and therefore NO
+   * late-run window: `null` — the caller must not arm an expiry, because the
+   * run-observability spec requires an on-demand run to wait until the user
+   * responds or stops it. (The former flat 2-day static fallback expired the
+   * wait behind the user's back — defect 5 of fix-offline-and-recorder-review.)
    */
-  function signInExpiryWhen(run: Pick<RunState, 'workflowId' | 'occurrence'>, doc: WorkflowDocument | undefined, due: Date): number {
+  function signInExpiryWhen(run: Pick<RunState, 'workflowId' | 'occurrence'>, doc: WorkflowDocument | undefined, due: Date): number | null {
     const trigger = doc?.trigger
     if (run.occurrence !== null && trigger !== undefined) {
       return lateWindowEnd(
@@ -262,7 +265,7 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
         trigger,
       ).getTime()
     }
-    return due.getTime() + lateWindowMs(trigger ?? {})
+    return null
   }
 
   /**
@@ -270,8 +273,9 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
    * service-worker restart path): alarms are wiped on extension updates, so
    * the window ends are rebuilt from the waiting runs' occurrence due times
    * + the contractual window (occurrence-based default where the occurrence
-   * is in hand — see `signInExpiryWhen`). Idempotent — chrome.alarms
-   * replaces same-named alarms.
+   * is in hand — see `signInExpiryWhen`). Occurrence-less waits arm NOTHING
+   * (they never expire), so a restart cannot resurrect an expiry for them.
+   * Idempotent — chrome.alarms replaces same-named alarms.
    */
   async function rearmWaitingExpiryAlarms(): Promise<void> {
     for (const run of await loadWaitingRuns()) {
@@ -279,7 +283,9 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
       const due = runDueInstant(run)
       if (due === null) continue
       const doc = await loadRunDoc(run)
-      armSignInExpiry(deps.alarms, run.runId, signInExpiryWhen(run, doc, due))
+      const expiryMs = signInExpiryWhen(run, doc, due)
+      if (expiryMs === null) continue // on-demand: no window, no expiry — the wait ends only by user action
+      armSignInExpiry(deps.alarms, run.runId, expiryMs)
     }
   }
 
@@ -330,7 +336,9 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
    * Sign-in waits (task 6.2/6.4): raise-or-join the site's request (a
    * resumed run that waits again joins/re-raises WITHOUT a second email),
    * and arm the late-window expiry at the occurrence's window end — the
-   * resume path clears the alarm, and a wait re-arms it.
+   * resume path clears the alarm, and a wait re-arms it. An occurrence-less
+   * (on-demand) wait arms NOTHING: with no occurrence there is no window,
+   * and the run waits until the user responds or stops it.
    */
   async function finalizeWaiting(next: RunState, doc: WorkflowDocument | undefined): Promise<void> {
     await addWaitingRun(next)
@@ -347,7 +355,8 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
       })
       const due = runDueInstant(next)
       if (due !== null) {
-        armSignInExpiry(deps.alarms, next.runId, signInExpiryWhen(next, doc, due))
+        const expiryMs = signInExpiryWhen(next, doc, due)
+        if (expiryMs !== null) armSignInExpiry(deps.alarms, next.runId, expiryMs)
       }
     }
     await setActiveRun(null)

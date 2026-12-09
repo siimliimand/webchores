@@ -236,8 +236,8 @@ describe('allowlist parity', () => {
     }
   })
 
-  test('the allowlist table is exactly the documented surface (16 pairs)', () => {
+  test('the allowlist table is exactly the documented surface (17 pairs)', () => {
     const total = Object.values(BRIDGE_METHODS).reduce((sum, methods) => sum + methods.length, 0)
-    expect(total).toBe(16)
+    expect(total).toBe(17)
   })
 })

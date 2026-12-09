@@ -7,14 +7,16 @@
  * fresh on a running Chrome (a switched-off computer sends nothing and reads
  * as offline, which is exactly the signal the backend classifies with).
  *
- * THE PAYLOAD IS THE POINT: per registered schedule, the NEXT due instant
- * the device's scheduler holds, computed with `nextOccurrence` from
- * @bwa/workflow-schema (the ONE occurrence computation both ends share).
- * Alarms are rebuilt from the schedules store on every worker start, so a
- * schedule in the store with a computable next occurrence IS one the device
- * holds an armed alarm for — an unexpandable cron (or a straggler without
- * doc/approval/trigger) is OMITTED, which is the device-lost-its-alarm
- * discrepancy signal the backend compares against its own expected runs.
+ * THE PAYLOAD IS THE POINT: per locally approved schedule, the time of the
+ * alarm Chrome ACTUALLY holds, read through `AlarmsDep.get(workflowAlarmName(id))`
+ * (fix-offline-and-recorder-review design decision 1) — a stored schedule is
+ * NOT proof of an armed alarm, so the payload reads chrome.alarms instead of
+ * recomputing from the schedules store. Schedules the filter chain expects an
+ * alarm for but Chrome does not hold are listed in `missing`; after the
+ * contact is SENT, `beatNow` re-arms them from storage (the backend must
+ * learn the alarm was lost BEFORE the device heals it, or a lost alarm could
+ * never be observed). The backend compares the contact against its own
+ * expected runs and alerts the missing ones at once.
  *
  * STRUCTURE follows schedule-sync.ts: alarm-name constants, a pure payload
  * builder (unit-tested), an outcome union, never-throws handlers. Unpaired →
@@ -27,7 +29,6 @@
  * even when an attempt dies with the service worker.
  */
 
-import { nextOccurrence } from '@bwa/workflow-schema'
 import {
   createBackendClient,
   backendErrorText,
@@ -38,6 +39,7 @@ import {
 import { DEFAULT_BACKEND_URL } from '../lib/config'
 import { isPairedSettings, loadSchedules, loadSettings, loadWorkflows, updateSettings, type ScheduleStore, type WorkflowStore } from '../lib/stores'
 import { applyWithdrawnWorkflows } from './withdrawals'
+import { rearmScheduleAlarmFromStores, workflowAlarmName } from './scheduler'
 import type { AlarmsDep } from './types'
 
 /* ------------------------------------------------------------------ */
@@ -51,20 +53,26 @@ export const HEARTBEAT_ALARM = 'heartbeat'
 export const HEARTBEAT_INTERVAL_MINUTES = 15
 
 /* ------------------------------------------------------------------ */
-/* Payload builder (pure — the schedules store IS the armed set)        */
+/* Payload builder (reads the alarms — the store is NOT the armed set)  */
 /* ------------------------------------------------------------------ */
 
 /**
- * The heartbeat payload from a workflow-store + schedules-store snapshot.
- * One entry per scheduled workflow whose scheduled version still exists, is
- * approved and declares a trigger — exactly the set an armed alarm exists
- * for (the same filters as the registration payload, since the backend
- * compares against what it registered). `nextOccurrence` decides the due
- * instant; a workflow whose cron cannot expand has no armed alarm and is
- * honestly omitted.
+ * The heartbeat payload from a workflow-store + schedules-store snapshot and
+ * the alarms Chrome holds. One entry per scheduled workflow whose scheduled
+ * version still exists, is approved and declares a trigger — exactly the set
+ * an armed alarm EXISTS for (the same filters as the registration payload,
+ * since the backend compares against what it registered). For each such
+ * schedule the due time is the pending alarm's `scheduledTime` — NOT a
+ * `nextOccurrence` recomputation, which would paper over a deleted alarm
+ * (the defect this fixes). A schedule in that set WITHOUT a pending alarm is
+ * reported in `missing` instead: honest absence, alerted by the backend and
+ * re-armed by `beatNow` once the contact is through. Entries outside the
+ * filter set (paused, unapproved, no doc, no trigger) hold no alarm by
+ * contract and appear in neither list.
  */
-export function buildHeartbeatNextDue(workflows: WorkflowStore, schedules: ScheduleStore, now: Date): HeartbeatWirePayload {
+export async function buildHeartbeatNextDue(workflows: WorkflowStore, schedules: ScheduleStore, alarms: AlarmsDep): Promise<HeartbeatWirePayload> {
   const nextDue: HeartbeatNextDueEntry[] = []
+  const missing: string[] = []
   for (const [workflowId, entry] of Object.entries(schedules)) {
     if (entry.paused === true) continue // paused: no armed alarm exists (task 3.3 of harden-run-correctness)
     const record = workflows[workflowId]
@@ -72,11 +80,16 @@ export function buildHeartbeatNextDue(workflows: WorkflowStore, schedules: Sched
     if (record === undefined || doc === undefined) continue
     if (record.approvals[entry.version] === undefined) continue // never claimed without a local approval
     if (doc.trigger === undefined) continue // no trigger → no armed alarm to report
-    const next = nextOccurrence(doc.trigger, workflowId, now)
-    if (next === null) continue // unexpandable cron → no alarm armed → the honest omission
-    nextDue.push({ workflowClientId: workflowId, nextDueTime: next.dueTime.toISOString() })
+    const alarm = await alarms.get(workflowAlarmName(workflowId))
+    if (alarm === undefined) {
+      // The schedule expects an alarm and Chrome holds none: name it (the
+      // backend alerts it; the beat re-arms it after this contact).
+      missing.push(workflowId)
+      continue
+    }
+    nextDue.push({ workflowClientId: workflowId, nextDueTime: new Date(alarm.scheduledTime).toISOString() })
   }
-  return { nextDue }
+  return { nextDue, missing }
 }
 
 /* ------------------------------------------------------------------ */
@@ -94,7 +107,7 @@ export type HeartbeatOutcome =
 /* ------------------------------------------------------------------ */
 
 export interface HeartbeatDeps {
-  /** Injected clock — the payload's `now` for `nextOccurrence`. */
+  /** Injected clock — re-arms healed schedules from "now" (the payload no longer computes occurrences). */
   now(): Date
   alarms: AlarmsDep
   /** Injectable fetch (tests). Default: the ambient fetch (the service worker). */
@@ -141,12 +154,24 @@ export function createHeartbeat(deps: HeartbeatDeps): Heartbeat {
       return { outcome: 'unpaired' }
     }
     const [workflows, schedules] = await Promise.all([loadWorkflows(), loadSchedules()])
-    const payload = buildHeartbeatNextDue(workflows, schedules, deps.now())
+    const payload = await buildHeartbeatNextDue(workflows, schedules, deps.alarms)
     const backendUrl = deps.backendUrl ?? settings.backendUrl ?? DEFAULT_BACKEND_URL
     const backend = createBackendClient({ backendUrl, fetch: deps.fetch, token: async () => settings.deviceToken ?? null })
     try {
       const result = await backend.heartbeat(payload)
       await updateSettings({ heartbeatError: undefined })
+      // The contact is THROUGH: heal the alarms it just reported missing
+      // (fix-offline-and-recorder-review design decision 1). Strictly AFTER
+      // the contact by contract — re-arming first would let a lost alarm
+      // heal before the backend ever learned about it, and the defect this
+      // fixes is exactly such a silent heal. The re-arm reads the schedule
+      // from storage (the same eligibility filters the builder applies), so
+      // a schedule paused or unscheduled since the snapshot arms nothing and
+      // the next contact simply stops listing it. Failures arm nothing and
+      // are retried by the next beat's report.
+      for (const workflowId of payload.missing) {
+        await rearmScheduleAlarmFromStores(workflowId, deps.alarms, deps.now())
+      }
       // Harden-run-correctness task 5.2 (design decision 8): the contact
       // response lists schedules withdrawn from this device by ownership
       // moves — disable them locally (+ side-panel notice). The list

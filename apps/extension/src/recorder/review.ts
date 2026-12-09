@@ -45,6 +45,14 @@ export const SCREENSHOT_CAPTURED = 'screenshot captured'
  * heuristic fired, the step is NOT money-locked (task 3.3 — the question
  * must not offer the read-only answer for money steps, and never renders
  * for them) and the user has not answered yet.
+ *
+ * This is ALSO the one shared gate predicate (fix task 3.1, design
+ * decision 3 of fix-offline-and-recorder-review): `draftBlockers`
+ * (recorder/draft.ts) and `refuseNonReadOnly` (host/replay.ts) both refuse
+ * through it, so the draft/replay gate and the question on the review
+ * screen are decided by the SAME function and can never disagree — a step
+ * that is never asked can never be blocked for not answering, and a step
+ * that is asked can never pass as read-only unanswered.
  */
 export function needsEffectAnswer(step: RecordingStep): boolean {
   return step.capture.dataSent === true && step.capture.moneyLocked !== true && step.capture.effectAnswer === undefined

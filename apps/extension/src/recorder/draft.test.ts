@@ -286,6 +286,56 @@ describe('createDraftFromRecording — version-1 refusals', () => {
 })
 
 /* ------------------------------------------------------------------ */
+/* The unanswered effect question is a gate (fix tasks 3.1/3.3;        */
+/* design decision 3 of fix-offline-and-recorder-review)               */
+/* ------------------------------------------------------------------ */
+
+describe('createDraftFromRecording — unanswered effect question blocks the draft', () => {
+  test('a data-sent step with no answer blocks the draft and points back to the review screen', async () => {
+    const recording = statementsRecording()
+    recording.steps.push(
+      step({
+        id: 'export',
+        type: 'click',
+        target: { locators: ['role=button[name=Export]'] },
+        capture: capture({ dataSent: true, a11y: { role: 'button', name: 'Export' } }),
+      }),
+    )
+    // The pure preview names the step and sends the user back to the
+    // question — it refuses through the SAME predicate the review screen
+    // asks with (needsEffectAnswer).
+    const blockers = draftBlockers(recording)
+    expect(blockers).toHaveLength(1)
+    expect(blockers[0]).toContain('"export"')
+    expect(blockers[0]).toContain('unanswered')
+    expect(blockers[0]).toContain('review screen')
+
+    // The create attempt refuses with the very same words.
+    const result = await createDraftFromRecording(recording, mapping(DEFAULT_MAPPING))
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.errors).toEqual(blockers)
+  })
+
+  test('the same step after a "show-only" answer passes — the gate is the question, answered', async () => {
+    const recording = statementsRecording()
+    recording.steps.push(
+      step({
+        id: 'export',
+        type: 'click',
+        target: { locators: ['role=button[name=Export]'] },
+        capture: capture({ dataSent: true, effectAnswer: 'show-only' }),
+      }),
+    )
+    expect(draftBlockers(recording)).toEqual([])
+    const result = await createDraftFromRecording(recording, mapping(DEFAULT_MAPPING))
+    if (!result.ok) throw new Error(`expected ok, got errors: ${result.errors.join(' | ')}`)
+    // The answered step survives as an honest read step.
+    expect(result.doc.steps.at(-1)).toMatchObject({ id: 'export', type: 'click', effect: 'read' })
+  })
+})
+
+/* ------------------------------------------------------------------ */
 /* Value inlining failures                                             */
 /* ------------------------------------------------------------------ */
 

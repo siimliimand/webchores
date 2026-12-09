@@ -104,6 +104,9 @@ export function createBridgedDeps(send: BridgeSend): BridgedDeps {
   const alarms: AlarmsDep = {
     create: (name, info) => callBridge(send, 'alarms', 'create', [name, info]),
     clear: async (name) => (await callBridge(send, 'alarms', 'clear', [name])) as boolean,
+    // The heartbeat's alarm read (fix-offline-and-recorder-review design
+    // decision 1) — forwarded like every other alarms.* call.
+    get: async (name) => (await callBridge(send, 'alarms', 'get', [name])) as { name: string; scheduledTime: number } | undefined,
   }
 
   const permissions: PermissionsDep = {

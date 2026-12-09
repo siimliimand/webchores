@@ -75,6 +75,8 @@ export async function createExpectedRun(
     identitySuffix?: string
     /** Overrides the default `${workflowId}@${dueIso}` identity — ingest-matching tests pass occurrenceIdentity(clientId, dueIso). */
     identity?: string
+    /** The device's first post-offline contact (reconciliation's stuck rule). Absent → null (device never returned). */
+    deviceReturnedAt?: Date
   },
 ): Promise<ExpectedRunFixture> {
   const id = randomUUID()
@@ -91,6 +93,7 @@ export async function createExpectedRun(
     lateWindowEnd: opts.lateWindowEnd,
     state: opts.state ?? 'expected',
     withdrawnAt: opts.withdrawnAt ?? null,
+    ...(opts.deviceReturnedAt !== undefined ? { deviceReturnedAt: opts.deviceReturnedAt } : {}),
   })
   return { id, dueTime, lateWindowEnd: opts.lateWindowEnd }
 }

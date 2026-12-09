@@ -1,14 +1,16 @@
 /**
  * The device heartbeat's unit tests (task 2.2 — design decision 1 of
- * add-offline-aware-scheduling): the pure payload builder (armed schedules
- * only, honest omissions), the unpaired no-op, the paired POST carrying
- * exactly `{ nextDue: [...] }`, the `200 { withdrawnWorkflows }` success vs
- * the typed failures (harden-run-correctness task 5.2 tests the withdrawal
- * duty), the
- * persisted `heartbeatError` (cleared on success), the 401 revocation, and
- * the worker-start arming of the 15-minute PERIODIC alarm. Fake alarms +
- * fake fetch + the REAL stores over MemoryDriver — the schedule-sync.test
- * harness pattern.
+ * add-offline-aware-scheduling; the alarm-reading payload per
+ * fix-offline-and-recorder-review design decision 1): the payload builder
+ * (reads the ALARMS Chrome holds — armed schedules report the alarm's
+ * `scheduledTime`, schedules without one land in `missing`), the unpaired
+ * no-op, the paired POST carrying exactly `{ nextDue: [...], missing: [...] }`,
+ * the `200 { withdrawnWorkflows }` success vs the typed failures
+ * (harden-run-correctness task 5.2 tests the withdrawal duty), the persisted
+ * `heartbeatError` (cleared on success), the 401 revocation, the worker-start
+ * arming of the 15-minute PERIODIC alarm, and the post-contact re-arm of the
+ * reported-missing schedules. Fake alarms + fake fetch + the REAL stores over
+ * MemoryDriver — the schedule-sync.test harness pattern.
  */
 
 import { beforeEach, describe, expect, test } from 'vitest'
@@ -110,21 +112,42 @@ beforeEach(() => {
 /* ------------------------------------------------------------------ */
 
 describe('buildHeartbeatNextDue', () => {
-  test('one entry per armed schedule: workflowClientId + the next occurrence ISO', async () => {
+  test('one entry per armed schedule: the ALARM\'s scheduledTime, not a recomputation', async () => {
     await seedScheduledWorkflow('wf_daily', DAILY_TRIGGER)
     await seedScheduledWorkflow('wf_weekly', WEEKLY_TRIGGER)
     const { loadWorkflows, loadSchedules } = await import('../lib/stores')
-    const payload = buildHeartbeatNextDue(await loadWorkflows(), await loadSchedules(), new Date('2026-11-25T08:00:00.000Z'))
+    // Armed exactly where the scheduler would place them (the next daily /
+    // weekly occurrences from the snapshot moment).
+    t.alarms.create('workflow:wf_daily', { when: Date.parse('2026-11-26T08:00:00.000Z') })
+    t.alarms.create('workflow:wf_weekly', { when: Date.parse('2026-11-30T12:30:00.000Z') })
+    const payload = await buildHeartbeatNextDue(await loadWorkflows(), await loadSchedules(), t.alarms)
 
     expect(payload.nextDue).toEqual([
       { workflowClientId: 'wf_daily', nextDueTime: '2026-11-26T08:00:00.000Z' },
       { workflowClientId: 'wf_weekly', nextDueTime: '2026-11-30T12:30:00.000Z' },
     ])
+    expect(payload.missing).toEqual([])
   })
 
-  test('a schedule without a doc or approval — or without a trigger — is OMITTED (the discrepancy signal)', async () => {
+  test('the payload reports the alarm Chrome HOLDS — a drifted alarm wins over the store', async () => {
     await seedScheduledWorkflow('wf_daily', DAILY_TRIGGER)
-    // Scheduled but NOT approved: the device holds no armed alarm for it.
+    const { loadWorkflows, loadSchedules } = await import('../lib/stores')
+    // The pending alarm disagrees with what `nextOccurrence` would compute
+    // (an armed-then-trigger-changed alarm is stale until the rebuild): the
+    // contact must say what Chrome actually holds — that is the whole point
+    // of reading the alarms (fix-offline-and-recorder-review decision 1).
+    t.alarms.create('workflow:wf_daily', { when: Date.parse('2026-11-26T07:00:00.000Z') })
+    const payload = await buildHeartbeatNextDue(await loadWorkflows(), await loadSchedules(), t.alarms)
+    expect(payload.nextDue).toEqual([{ workflowClientId: 'wf_daily', nextDueTime: '2026-11-26T07:00:00.000Z' }])
+  })
+
+  test('an approved+triggered schedule without a pending alarm lands in `missing`; contract-no-alarm entries appear in neither list', async () => {
+    await seedScheduledWorkflow('wf_daily', DAILY_TRIGGER)
+    // Its alarm was lost (cleared on a running Chrome — the drill): no
+    // nextDue entry, but the schedule is NAMED.
+    t.alarms.created.delete('workflow:wf_daily')
+    // Scheduled but NOT approved: the device holds no alarm AND must not —
+    // contract-no-alarm → omitted from both lists.
     const { importWorkflow, saveSchedule, loadWorkflows, loadSchedules } = await import('../lib/stores')
     const doc: WorkflowDocument = makeDoc({
       id: 'wf_unapproved',
@@ -140,8 +163,9 @@ describe('buildHeartbeatNextDue', () => {
     await importWorkflow(doc)
     await saveSchedule('wf_unapproved', { version: 1 })
 
-    const payload = buildHeartbeatNextDue(await loadWorkflows(), await loadSchedules(), new Date('2026-11-25T08:00:00.000Z'))
-    expect(payload.nextDue.map((entry) => entry.workflowClientId)).toEqual(['wf_daily'])
+    const payload = await buildHeartbeatNextDue(await loadWorkflows(), await loadSchedules(), t.alarms)
+    expect(payload.missing).toEqual(['wf_daily'])
+    expect(payload.nextDue).toEqual([])
   })
 })
 
@@ -158,9 +182,10 @@ describe('beatNow / handleHeartbeatAlarm / onWorkerStart', () => {
     expect((await loadSettings()).heartbeatError).toBeUndefined()
   })
 
-  test('paired: POSTs exactly `{ nextDue: [...] }` with the bearer token and clears the error on success', async () => {
+  test('paired: POSTs exactly `{ nextDue: [...], missing: [...] }` with the bearer token and clears the error on success', async () => {
     await updateSettings({ heartbeatError: 'stale failure from an earlier beat' })
     await seedScheduledWorkflow('wf_daily', DAILY_TRIGGER)
+    t.alarms.create('workflow:wf_daily', { when: Date.parse('2026-11-26T08:00:00.000Z') })
     await pair()
 
     const outcome = await t.heartbeat.beatNow()
@@ -172,8 +197,68 @@ describe('beatNow / handleHeartbeatAlarm / onWorkerStart', () => {
     expect((t.fetch.calls[0]?.init?.headers as Record<string, string>).authorization).toBe('Bearer tok-1')
     expect(JSON.parse(String(t.fetch.calls[0]?.init?.body))).toEqual({
       nextDue: [{ workflowClientId: 'wf_daily', nextDueTime: '2026-11-26T08:00:00.000Z' }],
+      missing: [],
     })
     expect((await loadSettings()).heartbeatError).toBeUndefined()
+  })
+
+  test('an alarm cleared on a running Chrome: the contact names it `missing` FIRST, then the beat re-arms it', async () => {
+    await seedScheduledWorkflow('wf_daily', DAILY_TRIGGER)
+    await pair()
+    // Arm, then lose the alarm the way a running Chrome can (a drill, an
+    // extension page, a bug): schedule stays, alarm is gone.
+    t.alarms.create('workflow:wf_daily', { when: Date.parse('2026-11-26T08:00:00.000Z') })
+    t.alarms.created.delete('workflow:wf_daily')
+
+    // Observe the alarm state DURING the contact: the heal must not have
+    // happened yet, or the backend could never learn of a lost alarm.
+    let alarmPresentAtContact: boolean | undefined
+    t.respond(() => {
+      alarmPresentAtContact = t.alarms.created.has('workflow:wf_daily')
+      return jsonResponse(200, { withdrawnWorkflows: [] })
+    })
+
+    const outcome = await t.heartbeat.beatNow()
+
+    expect(outcome).toEqual({ outcome: 'sent', schedules: 0 })
+    const body = JSON.parse(String(t.fetch.calls[0]?.init?.body))
+    expect(body).toEqual({ nextDue: [], missing: ['wf_daily'] })
+    expect(alarmPresentAtContact).toBe(false)
+    // After the contact: re-armed from storage at the next occurrence.
+    expect(t.alarms.created.get('workflow:wf_daily')?.when).toBe(Date.parse('2026-11-26T08:00:00.000Z'))
+    // And the healed schedule is reported normally by the next beat.
+    const next = await t.heartbeat.beatNow()
+    expect(next).toEqual({ outcome: 'sent', schedules: 1 })
+    expect(JSON.parse(String(t.fetch.calls[1]?.init?.body)).missing).toEqual([])
+  })
+
+  test('a failed contact re-arms nothing: the missing list survives for the retry', async () => {
+    await seedScheduledWorkflow('wf_daily', DAILY_TRIGGER)
+    await pair()
+    t.alarms.created.delete('workflow:wf_daily') // seeded without an alarm
+    t.respond(() => jsonResponse(500, { error: 'overloaded' }))
+
+    const outcome = await t.heartbeat.beatNow()
+
+    expect(outcome.outcome).toBe('failed')
+    expect(t.alarms.created.has('workflow:wf_daily')).toBe(false)
+  })
+
+  test('an alarm that just fired is not reported missing: a pending alarm counts even when its `when` is past', async () => {
+    await seedScheduledWorkflow('wf_daily', DAILY_TRIGGER)
+    await pair()
+    // The scheduler arms the next occurrence the moment the alarm fires
+    // (task 1.2 — before the catch-up yields), so a beat racing the handler
+    // sees a PENDING alarm. Simulated with an already-overdue `when`: still
+    // held by Chrome, still an honest due time — never `missing`.
+    t.alarms.create('workflow:wf_daily', { when: Date.parse('2026-11-25T08:00:00.000Z') })
+
+    const outcome = await t.heartbeat.beatNow()
+
+    expect(outcome).toEqual({ outcome: 'sent', schedules: 1 })
+    const body = JSON.parse(String(t.fetch.calls[0]?.init?.body))
+    expect(body.nextDue).toEqual([{ workflowClientId: 'wf_daily', nextDueTime: '2026-11-25T08:00:00.000Z' }])
+    expect(body.missing).toEqual([])
   })
 
   test('a non-2xx reply is a typed failure and persists the honest text', async () => {
@@ -228,18 +313,19 @@ describe('beatNow / handleHeartbeatAlarm / onWorkerStart', () => {
     const ok = new FakeFetch(() => jsonResponse(200, { withdrawnWorkflows: [] }))
     const client = createBackendClient({ backendUrl: 'https://backend.test', token: async () => 'tok', fetch: ok.fetch })
     await expect(
-      client.heartbeat({ nextDue: [{ workflowClientId: 'wf', nextDueTime: '2026-11-26T08:00:00.000Z' }] }),
+      client.heartbeat({ nextDue: [{ workflowClientId: 'wf', nextDueTime: '2026-11-26T08:00:00.000Z' }], missing: [] }),
     ).resolves.toEqual({ ok: true, withdrawnWorkflows: [] })
     expect(ok.calls[0]?.url).toBe('https://backend.test/api/v1/sync/heartbeat')
 
     const bad = new FakeFetch(() => jsonResponse(400, { error: 'bad' }))
     const strict = createBackendClient({ backendUrl: 'https://backend.test', token: async () => 'tok', fetch: bad.fetch })
-    await expect(strict.heartbeat({ nextDue: [] })).rejects.toMatchObject({ name: 'BackendError', status: 400 } satisfies Partial<BackendError>)
+    await expect(strict.heartbeat({ nextDue: [], missing: [] })).rejects.toMatchObject({ name: 'BackendError', status: 400 } satisfies Partial<BackendError>)
   })
 
   test('a withdrawn-workflow list in the contact response disables the local schedule with a notice (task 5.2)', async () => {
     const record = await seedScheduledWorkflow('wf_moved', DAILY_TRIGGER)
     await pair()
+    t.alarms.create('workflow:wf_moved', { when: Date.parse('2026-11-26T08:00:00.000Z') })
     t.respond(() =>
       jsonResponse(200, {
         withdrawnWorkflows: [{ clientId: 'wf_moved', name: record.name, withdrawnAtIso: '2026-11-25T09:00:00.000Z' }],

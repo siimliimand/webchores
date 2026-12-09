@@ -27,13 +27,22 @@ export interface AlarmsDep {
   create(name: string, info: { when?: number; periodInMinutes?: number }): unknown
   clear(name: string): Promise<boolean> | boolean
   /**
-   * Look up a PENDING alarm by name (task 8.3's arm-if-absent debounce —
-   * re-creating a pending alarm would reset its fire time and a burst of
-   * enqueues could postpone a flush forever). Optional so existing fakes
-   * keep compiling; absent → callers just create (worst case: a replaced
-   * alarm fires one debounce interval later).
+   * Look up a PENDING alarm by name. Two consumers:
+   *
+   * - the arm-if-absent debounce (task 8.3 — re-creating a pending alarm
+   *   would reset its fire time and a burst of enqueues could postpone a
+   *   flush forever);
+   * - the device heartbeat's contact payload (fix-offline-and-recorder-review
+   *   design decision 1): `get(workflowAlarmName(id))` tells whether Chrome
+   *   ACTUALLY holds the schedule's alarm — a stored schedule is not proof
+   *   of one — and its `scheduledTime` is the reported next due instant.
+   *
+   * REQUIRED since the heartbeat reads it: the contact is only honest when
+   * every implementation answers the lookup. `scheduledTime` mirrors
+   * chrome.alarms' pending-alarm shape (every pending alarm carries its next
+   * fire instant — `when` for one-shots, creation + period for periodics).
    */
-  get?(name: string): Promise<{ name: string } | undefined>
+  get(name: string): Promise<{ name: string; scheduledTime: number } | undefined>
 }
 
 /** The `chrome.permissions` slice the pre-run gate uses (decision 8). */

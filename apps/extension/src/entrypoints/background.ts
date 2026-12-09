@@ -117,10 +117,13 @@ const alarms: AlarmsDep = {
       ? browser.alarms.create(name, { when: info.when })
       : browser.alarms.create(name, { periodInMinutes: info.periodInMinutes ?? HEARTBEAT_INTERVAL_MINUTES }),
   clear: (name) => browser.alarms.clear(name),
-  // The delivery loop's arm-if-absent debounce reads pending alarms (task 8.3).
+  // The arm-if-absent debounce (task 8.3) and the heartbeat's alarm read
+  // (fix-offline-and-recorder-review design decision 1): the pending alarm's
+  // name plus its next fire instant (`scheduledTime` — chrome computes it
+  // for periodic alarms too).
   get: async (name) => {
     const found = await browser.alarms.get(name)
-    return found ? { name: found.name } : undefined
+    return found ? { name: found.name, scheduledTime: found.scheduledTime } : undefined
   },
 }
 

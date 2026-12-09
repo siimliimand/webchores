@@ -21,10 +21,11 @@
  * replay runs neither hit the succeeded-keys duplicate gate nor record a
  * succeeded key themselves.
  *
- * Read-only enforcement (task 4.2): a recording with any acting step that
- * is not read-only (`capture.effect === 'write'` or `moneyLocked === true`)
- * cannot replay — refused with an error naming the step, before anything is
- * enqueued.
+ * Read-only enforcement (task 4.2, widened by fix task 3.1): a recording
+ * with any acting step that is not read-only (`capture.effect === 'write'`
+ * or `moneyLocked === true`, or data sent with the effect question
+ * unanswered) cannot replay — refused with an error naming the step, before
+ * anything is enqueued.
  *
  * Values (design decision 6): EVERY captured value is masked into a
  * `{{name}}` placeholder at storage time; only values the user MARKED as
@@ -59,6 +60,7 @@ import {
   type WorkflowStep,
 } from '@bwa/workflow-schema'
 import type { QueueEntry } from '../lib/stores'
+import { needsEffectAnswer } from '../recorder/review'
 import { newRunId } from './ids'
 import { makeQueueEntry } from './queue'
 
@@ -146,13 +148,26 @@ export interface ReplayDeps {
 /* Task 4.2: read-only refusal                                         */
 /* ------------------------------------------------------------------ */
 
-export type ReadOnlyRefusal = { kind: 'write' | 'money-locked'; stepId: string }
+/**
+ * Why ONE acting step is not read-only: a captured or stored `write`
+ * effect, the money-wording lock, or (fix task 3.1) a data-sent step whose
+ * effect question is unanswered — without the answer the step would replay
+ * as `effect: 'read'` when nobody said it is.
+ */
+export type ReadOnlyRefusal = { kind: 'write' | 'money-locked' | 'unanswered-effect'; stepId: string }
 
 /**
  * The first acting step (click/type/select/check/download) that is not
- * read-only, or null when every acting step is read-only (task 4.2). A step
- * whose stored `effect` is `write` refuses as a write step even when its
- * capture metadata disagrees — the interpreter would refuse it anyway.
+ * read-only, or null when every acting step is read-only (task 4.2; fix
+ * task 3.1 widens what "read-only" means). A step whose stored `effect` is
+ * `write` refuses as a write step even when its capture metadata disagrees
+ * — the interpreter would refuse it anyway. A data-sent step whose effect
+ * question is unanswered refuses too: only the user's answer can settle
+ * whether the action changes anything, and the SAME predicate the review
+ * screen asks with (`needsEffectAnswer`, design decision 3 of
+ * fix-offline-and-recorder-review) decides it here, so the gate and the
+ * question cannot disagree. (Money-locked steps never reach that check:
+ * the lock returns above, and `needsEffectAnswer` is false for them.)
  */
 export function refuseNonReadOnly(recording: Pick<RecordingDocument, 'steps'>): ReadOnlyRefusal | null {
   for (const step of recording.steps) {
@@ -164,6 +179,9 @@ export function refuseNonReadOnly(recording: Pick<RecordingDocument, 'steps'>): 
     if (step.capture.moneyLocked === true) {
       return { kind: 'money-locked', stepId: step.id }
     }
+    if (needsEffectAnswer(step)) {
+      return { kind: 'unanswered-effect', stepId: step.id }
+    }
   }
   return null
 }
@@ -172,7 +190,9 @@ export function refuseNonReadOnly(recording: Pick<RecordingDocument, 'steps'>): 
 export function replayRefusalMessage(refusal: ReadOnlyRefusal): string {
   return refusal.kind === 'write'
     ? `Recording contains a write step "${refusal.stepId}"; only all-read-only recordings can replay.`
-    : `Recording contains a money-moving step "${refusal.stepId}"; only all-read-only recordings can replay.`
+    : refusal.kind === 'money-locked'
+      ? `Recording contains a money-moving step "${refusal.stepId}"; only all-read-only recordings can replay.`
+      : `Recording contains a data-sent step "${refusal.stepId}" with an unanswered effect question — answer whether this action changes anything on the review screen first; only answered recordings can replay.`
 }
 
 /* ------------------------------------------------------------------ */
@@ -251,7 +271,8 @@ function isPageStep(step: WorkflowStep): step is Extract<WorkflowStep, { type: (
  *   steps unless the money wording locked them (session.ts buildActionStep),
  *   so "absent" is the shape a fresh recording actually has; anything that
  *   must not run read-only (`capture.effect === 'write'`, a stored
- *   `effect: 'write'`, or `moneyLocked`) is refused upstream by task 4.2's
+ *   `effect: 'write'`, `moneyLocked`, or data sent with the effect question
+ *   unanswered — fix task 3.1) is refused upstream by task 4.2's
  *   `refuseNonReadOnly` before this runs;
  * - a page step without `expect` gets an empty one (`{}`), which the
  *   executors treat as "no declared checks" (machine.ts skips

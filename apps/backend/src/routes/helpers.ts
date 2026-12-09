@@ -1,8 +1,10 @@
 import type { FastifyReply, FastifyRequest } from 'fastify'
 import { z } from 'zod'
 import { fromNodeHeaders } from 'better-auth/node'
+import { and, eq, isNull } from 'drizzle-orm'
 import type { Auth, SessionUser } from '../auth/auth.js'
 import { authenticateDeviceToken, type AuthenticatedDevice } from '../pairing.js'
+import { expectedRuns } from '../db/schema.js'
 import type { Db } from '../db/client.js'
 
 declare module 'fastify' {
@@ -82,16 +84,45 @@ export interface DeviceAuthDeps {
   db: Db
 }
 
-/** Device-token guard: Authorization: Bearer <deviceToken> (sha256 lookup). */
+/**
+ * Device-token guard: Authorization: Bearer <deviceToken> (sha256 lookup).
+ *
+ * Also stamps the device's return on its awaiting runs (defect 2 of
+ * fix-offline-and-recorder-review, device-sync spec "Expected runs are
+ * reconciled against received results"): ONE statement sets
+ * `expected_runs.device_returned_at = now` on the device's rows held as
+ * 'awaiting-device' whose column is still null — the first contact after the
+ * run started awaiting. Reconciliation measures its one-hour stuck rule from
+ * that instant and stays quiet while it is null, so "back but never
+ * delivering" and "still off" finally look different. The stamp is set ONCE
+ * per awaiting row (the IS NULL guard): a device that returns, goes off
+ * again and never delivers is still flagged an hour after that first return
+ * — it had its chance.
+ *
+ * Awaited (like the lastSeenAt write inside authenticateDeviceToken, which
+ * receives the same `now`) so a reconciliation sweep running right after a
+ * contact sees the stamp deterministically instead of racing it.
+ */
 export function requireDevice(deps: DeviceAuthDeps) {
   return async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
     const header = request.headers.authorization
     const token = header?.startsWith('Bearer ') ? header.slice('Bearer '.length).trim() : null
-    const device = token ? await authenticateDeviceToken(deps.db, token) : null
+    const now = new Date()
+    const device = token ? await authenticateDeviceToken(deps.db, token, { now }) : null
     if (!device) {
       await reply.code(401).send({ error: 'unauthorized' })
       return
     }
+    await deps.db
+      .update(expectedRuns)
+      .set({ deviceReturnedAt: now })
+      .where(
+        and(
+          eq(expectedRuns.deviceId, device.id),
+          eq(expectedRuns.state, 'awaiting-device'),
+          isNull(expectedRuns.deviceReturnedAt),
+        ),
+      )
     request.device = device
   }
 }

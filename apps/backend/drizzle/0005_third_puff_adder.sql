@@ -1,0 +1,1 @@
+ALTER TABLE "expected_runs" ADD COLUMN "device_returned_at" timestamp with time zone;

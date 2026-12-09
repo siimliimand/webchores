@@ -79,7 +79,11 @@ describe('extension update (onInstalled, reason "update"): alarms wiped, storage
     await schedulerBefore.scheduleWorkflow('wf_rec_sched', 1)
     expect(h.alarms.created.get('workflow:wf_rec_sched')?.when).toBe(Date.parse('2026-04-30T08:00:00Z'))
 
-    // 2. A sign-in run waits (keeps its tab, expiry alarm armed).
+    // 2. A sign-in run waits (keeps its tab). It is an ON-DEMAND run: no
+    // occurrence → no late-run window → NO expiry alarm, ever (task 4.1 of
+    // fix-offline-and-recorder-review). The occurrence-bearing recovery
+    // re-arm lives in signInFlow.test.ts ("a worker restart RE-ARMS the
+    // expiry alarms from the persisted waiting runs").
     const waiting = makeDoc({
       id: 'wf_rec_wait',
       schema: '1.0',
@@ -96,8 +100,7 @@ describe('extension update (onInstalled, reason "update"): alarms wiped, storage
     const waited = await h.host.runOnDemand('wf_rec_wait')
     const waitRunId = waited.ok ? waited.runId : ''
     expect((await loadWaitingRuns()).map((run) => run.runId)).toEqual([waitRunId])
-    const expiryWhen = h.alarms.created.get(signInExpireAlarmName(waitRunId))?.when
-    expect(expiryWhen).toBeDefined()
+    expect(h.alarms.created.get(signInExpireAlarmName(waitRunId))).toBeUndefined()
 
     // 3. A two-step run occupies the slot (tab open) with a run queued behind it.
     const runner = twoStepDoc('wf_rec_runner')
@@ -130,11 +133,12 @@ describe('extension update (onInstalled, reason "update"): alarms wiped, storage
     expect(alarmsAfterUpdate.created.get('workflow:wf_rec_sched')?.when).toBe(Date.parse('2026-04-30T08:00:00Z'))
     expect(alarmsAfterUpdate.created.get('early-check:wf_rec_sched')?.when).toBe(Date.parse('2026-04-30T06:00:00Z'))
 
-    // Runs recovered: the waiting run stays waiting with its expiry re-armed;
-    // the active run resumed (tab alive) and finished; the queued run started.
+    // Runs recovered: the waiting run stays waiting with still NO expiry
+    // alarm (on-demand — it never expires by itself); the active run
+    // resumed (tab alive) and finished; the queued run started.
     expect(result.resumed).toBe(1)
     expect((await loadWaitingRuns()).map((run) => run.runId)).toEqual([waitRunId])
-    expect(alarmsAfterUpdate.created.get(signInExpireAlarmName(waitRunId))?.when).toBe(expiryWhen)
+    expect(alarmsAfterUpdate.created.get(signInExpireAlarmName(waitRunId))).toBeUndefined()
     expect((await loadRunQueue())).toHaveLength(0)
     expect((await loadActiveRun())?.runId).toBe('run-rec-next')
     expect((await loadRunHistory()).find((record) => record.runId === activeRunId)?.state.status).toBe('succeeded')

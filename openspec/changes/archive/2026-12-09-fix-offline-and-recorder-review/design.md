@@ -21,7 +21,7 @@ Five defects found by reviewing the archived `add-offline-aware-scheduling` and 
 
 4. **Money wording: wider list, same matcher.** Add `payment`, `send money`, `wire`, `pay bill`, `donate`. Keep whole-phrase matching. `payment` also catches "Submit payment", "Make a payment" and "Payment details". A page that only shows a "Payment history" link will now ask the user to re-record without that click; this is accepted, because a false lock is loud and a missed one is silent.
 
-5. **On-demand sign-in waits get no expiry alarm.** `signInExpiryWhen` returns `null` for runs without an occurrence, and both arming sites skip `null`. The side panel already lists waiting runs with stop. The run sits there until the user signs in or stops it, as the spec says. The legacy `lateWindowMs` fallback loses its last caller and `defaultLateWindowDays` is deleted.
+5. **On-demand sign-in waits get no expiry alarm.** `signInExpiryWhen` returns `null` for runs without an occurrence, and both arming sites skip `null`. The run sits there until the user signs in or stops it, as the spec says. The legacy `lateWindowMs` fallback loses its last caller and `defaultLateWindowDays` is deleted. Correction found during implementation: the side panel lists waiting runs but has NO stop control for them today (the kill switch deliberately holds waiting runs) — "ends on stop" is pinned at the machine level (`@bwa/interpreter` machine.test.ts) but no user surface drives it yet. Surfacing a waiting-run stop is a follow-up, out of this fix's scope.
 
 ## Baseline Coverage
 

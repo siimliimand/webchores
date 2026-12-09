@@ -355,6 +355,75 @@ describe.skipIf(!hasTestDatabase)('offline-aware scheduling (integration)', () =
     expect(anon.statusCode).toBe(401)
   })
 
+  it('heartbeat `missing` list → missing-schedule-alarm per reported entry, never ALSO as absent-from-list', async () => {
+    // Two fresh registrations on the same device, through the real sync route.
+    const sync = await app.app.inject({
+      method: 'POST',
+      url: '/api/v1/sync/schedules',
+      headers: withBearer(deviceA.token),
+      payload: {
+        schedules: [
+          { workflowClientId: 'mb-wf-1', workflowName: 'Missing one', trigger: { type: 'schedule', cron: '0 9 * * *', timezone: 'UTC' }, workflowVersion: 1 },
+          { workflowClientId: 'mb-wf-2', workflowName: 'Missing two', trigger: { type: 'schedule', cron: '0 10 * * *', timezone: 'UTC' }, workflowVersion: 1 },
+        ],
+        withdrawn: [],
+      },
+    })
+    expect(sync.statusCode).toBe(200)
+
+    // The device reports mb-wf-1 missing (the deleted-alarm drill) while
+    // still listing mb-wf-2's alarm: exactly ONE missing-schedule-alarm
+    // alert — for the DEVICE'S OWN report — and never a second "absent from
+    // the list" alert for the same schedule.
+    const before = alerts().sent.length
+    const contact = await app.app.inject({
+      method: 'POST',
+      url: '/api/v1/sync/heartbeat',
+      headers: withBearer(deviceA.token),
+      payload: {
+        nextDue: [{ workflowClientId: 'mb-wf-2', nextDueTime: '2026-11-27T10:00:00.000Z' }],
+        missing: ['mb-wf-1'],
+      },
+    })
+    expect(contact.statusCode).toBe(200)
+    const fresh = alerts().sent.slice(before)
+    expect(fresh).toHaveLength(1)
+    expect(fresh[0]!.kind).toBe('missing-schedule-alarm')
+    expect(fresh[0]!.message).toContain('mb-wf-1')
+    expect(fresh[0]!.message).toContain('re-arms it from storage')
+
+    // mb-wf-2 (registered, named in NEITHER list) still alerts through the
+    // classic absent-from-list check.
+    const beforeAbsent = alerts().sent.length
+    const absentContact = await app.app.inject({
+      method: 'POST',
+      url: '/api/v1/sync/heartbeat',
+      headers: withBearer(deviceA.token),
+      payload: { nextDue: [{ workflowClientId: 'mb-wf-1', nextDueTime: '2026-11-27T09:00:00.000Z' }], missing: [] },
+    })
+    expect(absentContact.statusCode).toBe(200)
+    const freshAbsent = alerts().sent.slice(beforeAbsent)
+    expect(freshAbsent).toHaveLength(1)
+    expect(freshAbsent[0]!.kind).toBe('missing-schedule-alarm')
+    expect(freshAbsent[0]!.message).toContain('mb-wf-2')
+
+    // Healed (the device re-armed): everything listed again → silent.
+    const healed = await app.app.inject({
+      method: 'POST',
+      url: '/api/v1/sync/heartbeat',
+      headers: withBearer(deviceA.token),
+      payload: {
+        nextDue: [
+          { workflowClientId: 'mb-wf-1', nextDueTime: '2026-11-27T09:00:00.000Z' },
+          { workflowClientId: 'mb-wf-2', nextDueTime: '2026-11-27T10:00:00.000Z' },
+        ],
+        missing: [],
+      },
+    })
+    expect(healed.statusCode).toBe(200)
+    expect(alerts().sent.length).toBe(beforeAbsent + 1)
+  })
+
   // -------------------------------------------------------------------------
   // Settings routes (threshold source of truth for the offline job)
   // -------------------------------------------------------------------------

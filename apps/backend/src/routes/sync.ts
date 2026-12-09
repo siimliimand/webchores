@@ -73,6 +73,10 @@ export function registerSyncRoutes(app: FastifyInstance, deps: SyncRoutesDeps): 
       await checkSchedulerHealth(deps.db, deps.alerts ?? new LogAlerts(), {
         deviceId: device.id,
         nextDue: body.nextDue,
+        // The schedules the device ITSELF reported holding no alarm for
+        // (fix-offline-and-recorder-review design decision 1) — alerted as
+        // `missing-schedule-alarm` and excluded from the absent-from-list check.
+        missing: body.missing,
       })
       const withdrawnWorkflows = await listPendingWithdrawals(deps.db, { deviceId: device.id })
       return reply.code(200).send({ withdrawnWorkflows })

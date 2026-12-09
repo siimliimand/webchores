@@ -121,6 +121,11 @@ class FakeAlarms implements AlarmsDep {
   async clear(name: string): Promise<boolean> {
     return this.created.delete(name)
   }
+  /** The pending alarm lookup (required since the heartbeat reads it): the one-shot's `when` is its scheduledTime. */
+  async get(name: string): Promise<{ name: string; scheduledTime: number } | undefined> {
+    const found = this.created.get(name)
+    return found === undefined ? undefined : { name, scheduledTime: found.when }
+  }
 }
 
 interface HarnessDeps {

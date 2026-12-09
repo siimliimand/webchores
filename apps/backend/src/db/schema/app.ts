@@ -336,6 +336,18 @@ export const expectedRuns = pgTable(
     /** Past this instant (plus the detector's grace) the run counts as missed. */
     lateWindowEnd: timestamp('late_window_end', { withTimezone: true }).notNull(),
     state: text('state').$type<ExpectedRunState>().notNull().default('expected'),
+    /**
+     * The device's FIRST contact after the row flipped to 'awaiting-device'
+     * (defect 2 of fix-offline-and-recorder-review, device-sync spec). The
+     * device-auth path (requireDevice) stamps it once — while the row is
+     * awaiting and the column is still null. Reconciliation measures its
+     * one-hour stuck rule from this instant and stays quiet while it is null
+     * (the device has not come back): lastSeenAt alone cannot tell "still
+     * off" from "back but never delivering". Set once per awaiting row: a
+     * device that returns, goes off again and never delivers is still
+     * flagged an hour after that first return — it had its chance.
+     */
+    deviceReturnedAt: timestamp('device_returned_at', { withTimezone: true }),
     /** Set when the matching run result is ingested (9.6). */
     runId: uuid('run_id').references(() => runs.id, { onDelete: 'set null' }),
     /** Set when the owning schedule registration (or device) is withdrawn. */

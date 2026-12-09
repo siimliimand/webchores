@@ -302,7 +302,7 @@ describe('pair', () => {
 /* ------------------------------------------------------------------ */
 
 describe('heartbeat', () => {
-  const payload = { nextDue: [{ workflowClientId: 'wf_daily', nextDueTime: '2026-11-26T08:00:00.000Z' }] }
+  const payload = { nextDue: [{ workflowClientId: 'wf_daily', nextDueTime: '2026-11-26T08:00:00.000Z' }], missing: [] }
 
   test('POSTs exactly `{ nextDue: [...] }` with the bearer token; the pinned `200 { withdrawnWorkflows }` reply', async () => {
     const fake = new FakeFetch(() => jsonResponse(200, { withdrawnWorkflows: [] }))

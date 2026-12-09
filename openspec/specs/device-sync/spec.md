@@ -68,7 +68,7 @@ The backend MUST know when each scheduled result is due. If none has arrived by 
 
 ### Requirement: Expected runs are reconciled against received results
 
-The backend MUST regularly compare expected runs against received states and sent notices, and surface discrepancies for the user and for us. A run awaiting a device that has not made contact since its due time is not a discrepancy. It becomes one if the device has made contact for over one hour and still no state arrived.
+The backend MUST regularly compare expected runs against received states and sent notices, and surface discrepancies for the user and for us. A run awaiting a device that has not made contact since the run began awaiting it is not a discrepancy. It becomes one once more than one hour has passed since the device's first contact after that, with still no state.
 
 #### Scenario: Discrepancy found
 
@@ -80,14 +80,24 @@ The backend MUST regularly compare expected runs against received states and sen
 - **WHEN** reconciliation finds a run awaiting a device that has made no contact since the due time
 - **THEN** nothing is surfaced
 
+#### Scenario: Returned device keeps contact but never delivers
+
+- **WHEN** a device returns, keeps making contact every 15 minutes, and after 61 minutes has still not delivered a state for a run awaiting it
+- **THEN** the discrepancy is surfaced
+
 ### Requirement: Devices make regular contact
 
-While Chrome runs, a paired extension MUST contact the backend when its service worker starts and at least every 15 minutes, and the backend MUST record the time of every authenticated device contact. Each regular contact MUST list the next due time the device holds for every registered schedule, and the backend MUST surface a registered schedule missing from that list. Missed-run decisions MUST use this server-recorded time, never a time reported by the device.
+While Chrome runs, a paired extension MUST contact the backend at service-worker start and at least every 15 minutes, and the backend MUST record the time of every authenticated contact. Each contact MUST list, per locally approved schedule, the time of the alarm Chrome actually holds, and MUST name schedules without an alarm. The backend MUST surface those at once. Missed-run decisions MUST use the server-recorded time.
 
 #### Scenario: Missing alarm on a running device
 
-- **WHEN** a device keeps making contact but its contact no longer lists a next due time for one of its registered schedules
-- **THEN** the backend surfaces a discrepancy for that schedule without waiting for its late-run window to end
+- **WHEN** a schedule's alarm is deleted while Chrome keeps running
+- **THEN** the next contact names that schedule as missing, the backend surfaces a discrepancy at once, and the device re-arms the alarm
+
+#### Scenario: Stored schedule is not proof of an alarm
+
+- **WHEN** a schedule is stored and approved on the device but Chrome holds no alarm for it
+- **THEN** the contact does not report a next due time for it
 
 #### Scenario: Idle Chrome is seen
 
@@ -116,3 +126,17 @@ Scheduling, execution, sign-in handling and file capture MUST work while the bac
 
 - **WHEN** the backend is down at a workflow's due time
 - **THEN** the run still starts on the device and its result is delivered later
+
+### Requirement: A workflow is scheduled on one device at a time
+
+The backend MUST record one owning device per workflow schedule. When another paired device approves the same workflow, its approval screen MUST name the current owner, the schedule MUST move to the approving device, and the former owner MUST disable its local schedule at its next contact and tell the user. A result from a device that no longer owns the schedule MUST be stored and flagged.
+
+#### Scenario: Restore on a new laptop
+
+- **WHEN** a workflow scheduled on laptop A is restored and approved on laptop B
+- **THEN** the backend expects runs only from B, and A disables its schedule at its next contact with a notice
+
+#### Scenario: Late run from the former owner
+
+- **WHEN** laptop A delivers a result for the workflow after ownership moved to B
+- **THEN** the result is stored and flagged as coming from a non-owning device

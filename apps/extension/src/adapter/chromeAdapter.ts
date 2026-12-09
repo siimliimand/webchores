@@ -176,6 +176,10 @@ export function createObservedAlarms(base: AlarmsDep): ObservedAlarms {
         return result
       },
       clear: (name) => base.clear(name),
+      // The heartbeat reads the pending alarm through the SAME dep the host
+      // holds (`observed.alarms`), so the wrapper must forward the lookup —
+      // a wrapper without `get` would report every schedule missing.
+      get: (name) => base.get(name),
     },
     onCreated(listener) {
       listeners.add(listener)
