@@ -56,6 +56,12 @@ For each file:
 - [ ] Cron/timezone — adjusted to when the portal actually publishes the
       document (a monthly statement fetched on the 15th assumes mid-month
       publishing).
+- [ ] `version` bumped + a `changeNote` (plain text, ≤500 chars) describing
+      what changed and why — the version-bump rule (agents.md #5) and
+      add-version-history-and-diff task 3.1: the approval screen shows the
+      note as "the author's words" next to the computed diff, so the user
+      approving the fix can tell what we changed without re-reading the
+      whole workflow.
 - [ ] Validated: `pnpm --filter @bwa/workflow-schema test` still green and
       the file passes `validateWorkflow` (script below).
 

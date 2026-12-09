@@ -34,6 +34,8 @@ import {
   type ApprovalFlowState,
   type PermissionOutcome,
 } from '../approval-logic'
+import { buildApprovalDiff } from '../view-model'
+import { ApprovalDiff, hasApprovalDiffContent } from './ApprovalDiff'
 import * as api from '../api'
 
 export interface ApprovalScreenProps {
@@ -48,6 +50,14 @@ export interface ApprovalScreenProps {
    * step list renders exactly as before.
    */
   effectByStep?: EffectByStep
+  /**
+   * add-version-history-and-diff (task 2.2, design decision 5): the LAST
+   * version approved ON THIS DEVICE, against which the diff is computed.
+   * Absent (no prior approval on this device — e.g. a restored backup) →
+   * the screen shows the full view WITHOUT a diff section (spec: first
+   * approval on a device).
+   */
+  baseline?: { version: number; doc: WorkflowDocument }
   /** Back to the status view (after scheduled, or via Back). */
   onDone: () => void
 }
@@ -64,11 +74,17 @@ function phaseMessage(flow: ApprovalFlowState): { text: string; kind: 'info' | '
   }
 }
 
-export function ApprovalScreen({ workflowId, version, doc, effectByStep, onDone }: ApprovalScreenProps) {
+export function ApprovalScreen({ workflowId, version, doc, effectByStep, baseline, onDone }: ApprovalScreenProps) {
   const [flow, setFlow] = useState<ApprovalFlowState>(initialApprovalFlowState)
   const [ownerWarning, setOwnerWarning] = useState<string | null>(null)
   const view = buildApprovalView(doc)
   const plan = planPermissionRequest(doc)
+  // Task 2.2: the diff against the last version approved on this device.
+  // The note is the NEWER document's changeNote and shows even when the
+  // diff is empty (a note-only update still renders the section).
+  const note = doc.changeNote ?? null
+  const diff = baseline === undefined ? null : buildApprovalDiff(doc, baseline)
+  const showDiff = diff !== null && hasApprovalDiffContent(diff.changes, note)
 
   // Task 5.2 (design decision 8): name the CURRENT owning device BEFORE the
   // approve button — approving on this device moves the schedule here, and
@@ -189,6 +205,11 @@ export function ApprovalScreen({ workflowId, version, doc, effectByStep, onDone 
         Approve “{view.name}” <span className="muted">version {version}</span>
       </h1>
       <p className="approval-summary">{view.summary}</p>
+
+      {/* Task 2.2 (spec: approval leads with what changed): the diff BEFORE
+          the full view. Warnings first comes from the diff ordering; the
+          note rides the section even without changes. */}
+      {showDiff && diff !== null && <ApprovalDiff baselineVersion={diff.baselineVersion} changes={diff.changes} note={note} />}
 
       <h2 className="section-title">What it will do</h2>
       <ol className="steps">

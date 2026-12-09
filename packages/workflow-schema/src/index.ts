@@ -34,3 +34,6 @@ export * from './occurrence'
 
 // recording document: added by task 1.1 (add-recorder)
 export * from './recording'
+
+// version diff for history + approval screen: added by task 1.2 (add-version-history-and-diff)
+export * from './diff'

@@ -40,6 +40,14 @@ export type PanelToBackground =
   | { type: 'export-workflow'; workflowId: string; version?: number }
   | { type: 'schedule-version'; workflowId: string; version: number }
   | { type: 'unschedule-version'; workflowId: string; version: number }
+  /**
+   * Restore an earlier version as the active one (task 2.3 of
+   * add-version-history-and-diff): the store's `restoreVersion` — refused
+   * with `restore-without-approval` when the version has no approval record
+   * on this device, which the panel answers by opening its approval screen
+   * instead. Answered by the shared `OperationResult` envelope.
+   */
+  | { type: 'restore-version'; workflowId: string; version: number }
   | { type: 'engage-kill-switch' }
   | { type: 'release-kill-switch' }
   /** Bring the automation window forward for this site's sign-in (task 6.3). */
@@ -445,6 +453,7 @@ export interface BackgroundToPanelMap {
   'export-workflow': ExportWorkflowReply
   'schedule-version': OperationResult
   'unschedule-version': OperationResult
+  'restore-version': OperationResult
   'engage-kill-switch': OperationResult
   'release-kill-switch': OperationResult
   'run-on-demand': RunAcceptedReply
@@ -621,6 +630,7 @@ const PANEL_MESSAGE_TYPES = [
   'export-workflow',
   'schedule-version',
   'unschedule-version',
+  'restore-version',
   'engage-kill-switch',
   'release-kill-switch',
   'run-on-demand',

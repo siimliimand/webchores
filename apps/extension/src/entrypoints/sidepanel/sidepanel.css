@@ -872,3 +872,118 @@ ol {
   color: var(--warn);
   border-color: var(--warn);
 }
+
+/* Approval diff (add-version-history-and-diff task 2.2) -------------- */
+
+.approval-diff {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.approval-diff-item {
+  margin: 0;
+}
+
+.approval-diff-item--warning {
+  border: 1px solid #b45309;
+  color: #b45309;
+  border-radius: 6px;
+  padding: 4px 8px;
+}
+
+.approval-diff-warning-mark {
+  font-weight: 600;
+  margin-right: 6px;
+}
+
+.approval-diff-note {
+  border-top: 1px solid var(--border);
+  padding-top: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.approval-diff-note-label {
+  margin: 0;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.approval-diff-note-text {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+/* Version history (add-version-history-and-diff task 2.3) ------------- */
+
+.history {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.history-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.history-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.history-version {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.history-note {
+  margin: 6px 0 0;
+  white-space: pre-wrap;
+}
+
+.history-log {
+  margin: 4px 0 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 11.5px;
+}
+
+.history-compare {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.history-compare-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+
+.history-compare-controls .field-input {
+  width: auto;
+}
+
+.history-compare-results {
+  margin: 2px 0 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+}

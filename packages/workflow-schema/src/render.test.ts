@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'vitest'
-import { renderWorkflow } from './render'
-import { SCHEMA_VERSION, type WorkflowDocument } from './schema'
+import { renderWorkflow, describeChange } from './render'
+import type { WorkflowChange } from './diff'
+import { SCHEMA_VERSION, type WorkflowDocument, type WorkflowStep } from './schema'
 
 /** One step of every type in the fixed vocabulary (compare included). */
 const allTypesDoc: WorkflowDocument = {
@@ -154,3 +155,166 @@ describe('renderWorkflow', () => {
     expect(renderWorkflow(onDemand).summary).not.toContain('sign-in check')
   })
 })
+describe('describeChange', () => {
+  const doc = allTypesDoc
+
+  const addedTypeStep: WorkflowStep = {
+    id: 'sx',
+    type: 'type',
+    effect: 'read',
+    target: { locators: ['label=Query'] },
+    value: '{{month}}',
+    expect: {},
+  }
+
+  test('every one of the 16 change kinds renders a non-empty sentence', () => {
+    const changes: WorkflowChange[] = [
+      { kind: 'site-added', host: 'reports.supplier.example' },
+      { kind: 'site-removed', host: 'old.supplier.example' },
+      { kind: 'step-added', id: 'sx', step: addedTypeStep, acting: true },
+      { kind: 'step-removed', id: 's9' },
+      { kind: 'step-moved', id: 's2', from: 1, to: 4 },
+      {
+        kind: 'step-changed',
+        id: 's2',
+        fields: [{ field: 'effect', before: 'read', after: 'write' }],
+      },
+      { kind: 'trigger-added' },
+      { kind: 'trigger-removed' },
+      {
+        kind: 'trigger-changed',
+        fields: [{ field: 'cron', before: '0 8 1 * *', after: '0 7 1 * *' }],
+      },
+      { kind: 'catch-up-changed', from: 'latest', to: 'each' },
+      { kind: 'input-added', name: 'month' },
+      { kind: 'input-removed', name: 'account' },
+      {
+        kind: 'input-changed',
+        name: 'month',
+        fields: [{ field: 'default', before: 'previous_month', after: 'January' }],
+      },
+      { kind: 'failure-added', after: { retry: 2, then: 'stop' } },
+      { kind: 'failure-removed', before: { retry: 1, then: 'pause_and_notify' } },
+      {
+        kind: 'failure-changed',
+        fields: [
+          { field: 'retry', before: 1, after: 2 },
+          { field: 'then', before: 'pause_and_notify', after: 'stop' },
+        ],
+      },
+    ]
+    expect(changes).toHaveLength(16)
+    for (const change of changes) {
+      expect(describeChange(change, doc).trim().length).toBeGreaterThan(0)
+    }
+  })
+
+  test('the sentences are pinned in the renderer’s exact voice', () => {
+    expect(describeChange({ kind: 'site-added', host: 'reports.supplier.example' }, doc)).toBe('It may now also open "reports.supplier.example".')
+    expect(describeChange({ kind: 'site-removed', host: 'old.supplier.example' }, doc)).toBe('It no longer opens "old.supplier.example".')
+    expect(describeChange({ kind: 'step-removed', id: 's9' }, doc)).toBe('It removes the step "s9".')
+    expect(describeChange({ kind: 'step-moved', id: 's2', from: 1, to: 4 }, doc)).toBe('Step 2 moves from position 2 to position 5.')
+    expect(describeChange({ kind: 'step-moved', id: 's2', from: 2, to: 2 }, doc)).toBe('Step 2 stays in place while the steps around it move.')
+    expect(
+      describeChange(
+        {
+          kind: 'step-changed',
+          id: 's2',
+          fields: [{ field: 'effect', before: 'read', after: 'write' }],
+        },
+        doc,
+      ),
+    ).toBe('Step 2 changes: it now writes to the page.')
+    expect(describeChange({ kind: 'trigger-added' }, doc)).toBe('It now runs on a schedule (cron "0 8 1 * *", Europe/Berlin).')
+    expect(describeChange({ kind: 'trigger-removed' }, doc)).toBe('It no longer runs on a schedule — it runs only when you start it.')
+    expect(
+      describeChange(
+        {
+          kind: 'trigger-changed',
+          fields: [{ field: 'cron', before: '0 8 1 * *', after: '0 7 1 * *' }],
+        },
+        doc,
+      ),
+    ).toBe('The schedule changes: its schedule changes from cron "0 8 1 * *" to cron "0 7 1 * *".')
+    expect(describeChange({ kind: 'catch-up-changed', from: 'latest', to: 'each' }, doc)).toBe('If your computer was off, each missed run is fetched.')
+    expect(describeChange({ kind: 'catch-up-changed', from: 'each', to: 'latest' }, doc)).toBe('If your computer was off, it now runs once when you return.')
+    expect(describeChange({ kind: 'input-added', name: 'month' }, doc)).toBe('It now asks you for the month.')
+    expect(describeChange({ kind: 'input-removed', name: 'account' }, doc)).toBe('It no longer asks you for the "account" value.')
+    expect(
+      describeChange(
+        {
+          kind: 'input-changed',
+          name: 'month',
+          fields: [{ field: 'default', before: 'previous_month', after: 'January' }],
+        },
+        doc,
+      ),
+    ).toBe('The "month" input changes: its suggested value changes from "previous_month" to "January".')
+    expect(describeChange({ kind: 'failure-added', after: { retry: 2, then: 'stop' } }, doc)).toBe('When a run fails, it now retries up to 2 times and then stops.')
+    expect(describeChange({ kind: 'failure-removed', before: { retry: 1, then: 'pause_and_notify' } }, doc)).toBe('It no longer declares what happens when a run fails.')
+    expect(
+      describeChange(
+        {
+          kind: 'failure-changed',
+          fields: [
+            { field: 'retry', before: 1, after: 2 },
+            { field: 'then', before: 'pause_and_notify', after: 'stop' },
+          ],
+        },
+        doc,
+      ),
+    ).toBe('When a run fails: its retry count changes from 1 to 2; it then stops instead of pauses and notifies you.')
+  })
+
+  test('a locator change is summarised as one sentence, whatever the list size (design risk note)', () => {
+    // allTypesDoc: s3 is the third step. Two locators differ — still one sentence.
+    const sentence = describeChange(
+      {
+        kind: 'step-changed',
+        id: 's3',
+        fields: [
+          {
+            field: 'locators',
+            before: ['role=combobox[name=Month]', 'label=Month'],
+            after: ['label=Month pick', 'role=combobox[name=Month]', 'css=#month'],
+          },
+        ],
+      },
+      doc,
+    )
+    expect(sentence).toBe('The way step 3 finds its target changed.')
+  })
+
+  test('multiple changed fields join with "; "', () => {
+    const sentence = describeChange(
+      {
+        kind: 'input-changed',
+        name: 'month',
+        fields: [
+          { field: 'default', before: 'previous_month', after: 'January' },
+          { field: 'required', after: true },
+        ],
+      },
+      doc,
+    )
+    expect(sentence).toBe('The "month" input changes: its suggested value changes from "previous_month" to "January"; it can no longer be left empty.')
+  })
+
+  test('placeholder phrasing flows through change sentences', () => {
+    // An added step sentence embeds the rendered step: {{month}} → "the month you pick".
+    const added = describeChange({ kind: 'step-added', id: 'sx', step: addedTypeStep, acting: true }, doc)
+    expect(added).toBe('It adds a step: Type "the month you pick" into the field labelled "Query".')
+    // Same flow inside a step-changed field sentence.
+    const changed = describeChange(
+      {
+        kind: 'step-changed',
+        id: 's3',
+        fields: [{ field: 'value', before: 'x', after: '{{month}}' }],
+      },
+      doc,
+    )
+    expect(changed).toBe('Step 3 changes: its value changes from "x" to "the month you pick".')
+  })
+})
+
+

@@ -54,7 +54,8 @@ import { createChromeDownloadHooks, type DownloadsApiSlice } from '../adapter/do
 import { saveCapturedFile, type DownloadsSaverDeps } from '../adapter/downloadsSaver'
 import { readActiveRunSnapshot, readRunCorrelation } from '../adapter/runReaders'
 import { ensureOffscreenDocument } from '../offscreen/ensure'
-import { loadWorkflowRecord, importWorkflow, recordApproval, recordDecline, recordScheduleChange, resolveExportVersion, setActiveVersion } from '../lib/stores'
+import { loadWorkflowRecord, importWorkflow, recordApproval, recordDecline, recordScheduleChange, resolveExportVersion, restoreVersion, setActiveVersion } from '../lib/stores'
+import { StoreError } from '../lib/errors'
 import { getStorageDriver } from '../lib/storage'
 import { computeApprovalRequest } from '../lib/approval'
 import { containsWithRecordedApprovals } from '../lib/e2eGrant'
@@ -371,6 +372,31 @@ async function approveVersion(raw: Extract<PanelToBackground, { type: 'approve-v
 }
 
 /**
+ * Restore an earlier version as the active one (task 2.3 of
+ * add-version-history-and-diff): the store's `restoreVersion` makes the
+ * version current and appends the `restored` change-log entry — scheduling
+ * is deliberately untouched (the spec's restore scenario only makes the
+ * version current + logs it). A version without an approval record on this
+ * device is refused with `restore-without-approval`; its honest message
+ * rides the reply so the panel can route to the approval screen instead.
+ */
+async function restoreWorkflowVersion(raw: Extract<PanelToBackground, { type: 'restore-version' }>): Promise<OperationResult> {
+  try {
+    await restoreVersion(raw.workflowId, raw.version)
+  } catch (error) {
+    if (error instanceof StoreError && error.code === 'restore-without-approval') {
+      return { type: 'operation-result', request: raw.type, ok: false, error: error.message }
+    }
+    throw error
+  }
+  // Task 9.13: the active version is backed-up state — the account backup
+  // push must follow (mirrors approveVersion; fire-and-forget, the sync owns
+  // its retries).
+  backupSync.onWorkflowsChanged()
+  return { type: 'operation-result', request: raw.type, ok: true }
+}
+
+/**
  * Pairing (task 8.3): exchange the web app's one-time code for a device
  * token, store it (+ the backend's device id), then flush everything the
  * outbox accumulated while unpaired (the pair-then-flush path). Honest
@@ -635,6 +661,8 @@ async function routePanelMessage(
       await scheduler.unscheduleWorkflow(raw.workflowId, raw.version)
       return { type: 'operation-result', request: raw.type, ok: true }
     }
+    case 'restore-version':
+      return restoreWorkflowVersion(raw)
     case 'pair-device':
       return pairDevice(raw, delivery)
     case 'sync-now':

@@ -129,6 +129,21 @@ export async function unscheduleVersion(workflowId: string, version: number): Pr
 }
 
 /**
+ * Restore an earlier version as the active one (task 2.3 of
+ * add-version-history-and-diff). The background answers with the shared
+ * `operation-result` envelope (`request` names this message); a reply for a
+ * DIFFERENT request reads as "no answer" so a stale reply can never pass as
+ * a restore. `ok: false` carries the store's honest reason — notably
+ * `restore-without-approval`, which the caller answers by opening the
+ * version's approval screen instead.
+ */
+export async function restoreVersion(workflowId: string, version: number): Promise<OperationResult | null> {
+  const reply = await send({ type: 'restore-version', workflowId, version })
+  const result = replyOf<OperationResult>(reply, 'operation-result')
+  return result !== null && result.request === 'restore-version' ? result : null
+}
+
+/**
  * Run on demand (task 3.4, design decision 5): `inputs` carries the
  * on-demand form's values; `rerun` is the confirmed "Fetch again" answer.
  */

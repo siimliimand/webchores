@@ -1,0 +1,18 @@
+{
+  "id": "wf_quick_lookup",
+  "schema": "1.0",
+  "version": 3,
+  "name": "Look up one order",
+  "kind": "fetch",
+  "changeNote": "Fixed: the order link moved to the account page, so step 1 now opens there instead. Nothing else changed.",
+  "permissions": { "domains": ["shop.example"], "writes": false },
+  "inputs": { "order": { "type": "text", "required": true } },
+  "steps": [
+    {
+      "id": "q1",
+      "type": "navigate",
+      "url": "https://shop.example/account/orders/{{order}}",
+      "expect": { "textVisible": "Order" }
+    }
+  ]
+}

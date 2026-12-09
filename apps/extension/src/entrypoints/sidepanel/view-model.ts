@@ -9,9 +9,10 @@
  */
 
 import type { RunState, StepLogEntry } from '@bwa/interpreter'
+import { describeChange, diffWorkflows, isWarningChange, type WorkflowChange, type WorkflowDocument } from '@bwa/workflow-schema'
 import { deriveBadge, type BadgeKind } from '../../lib/badge'
 import type { DeviceNotice, RecorderListRow, SignInRequestStatus, StatusSnapshot, WorkflowStatusEntry } from '../../lib/protocol'
-import type { AwaySummary, AwaySummaryItem, DevFlags, QueueEntry, RunRecord } from '../../lib/stores'
+import type { AwaySummary, AwaySummaryItem, ChangeLogKind, DevFlags, QueueEntry, RunRecord, WorkflowRecord } from '../../lib/stores'
 
 /* ------------------------------------------------------------------ */
 /* Workflow list rows (task 4.12)                                      */
@@ -606,4 +607,147 @@ export function toReplayReportRows(log: StepLogEntry[]): ReplayReportRow[] {
     })),
     warnings: entry.warnings === undefined ? [] : [...entry.warnings],
   }))
+}
+
+/* ------------------------------------------------------------------ */
+/* Version history (add-version-history-and-diff, tasks 2.1–2.3)        */
+/* ------------------------------------------------------------------ */
+
+/**
+ * The LAST version approved ON THIS DEVICE (design decision 5): the max
+ * `approvedAt` among the record's approvals, ties → the higher version. This
+ * is the approval-screen diff's baseline — deliberately NOT "the previous
+ * version number": a restored backup on a new device with no approvals must
+ * show no diff, only the full view. Keys are Number()-ed first (JSON storage
+ * serialises numeric keys to strings — the stores.ts header caveat).
+ */
+export function lastApprovedVersionOf(record: WorkflowRecord): number | undefined {
+  let best: { version: number; approvedAtMs: number } | undefined
+  for (const key of Object.keys(record.approvals)) {
+    const version = Number(key)
+    const approval = record.approvals[version]
+    if (approval === undefined) continue
+    const parsed = Date.parse(approval.approvedAt)
+    // An unparseable moment can never beat a real one, but still counts as
+    // "approved some time" so the tie-break stays deterministic.
+    const approvedAtMs = Number.isNaN(parsed) ? Number.NEGATIVE_INFINITY : parsed
+    if (
+      best === undefined ||
+      approvedAtMs > best.approvedAtMs ||
+      (approvedAtMs === best.approvedAtMs && version > best.version)
+    ) {
+      best = { version, approvedAtMs }
+    }
+  }
+  return best?.version
+}
+
+/** One diff row of the approval screen's "What changed" section. */
+export interface ApprovalDiffRow {
+  change: WorkflowChange
+  /** The plain-language sentence the screen renders (`describeChange`). */
+  sentence: string
+  /** Site additions and effect changes get the warning style. */
+  warning: boolean
+}
+
+export interface ApprovalDiffView {
+  baselineVersion: number
+  /**
+   * In `diffWorkflows` order — already risk-ordered with the warnings first
+   * (schema diff design decision 3), so the screen renders it as-is.
+   */
+  changes: ApprovalDiffRow[]
+}
+
+/**
+ * The approval screen's diff of `doc` (the NEWER document) against an
+ * earlier-approved baseline: every change as a typed record plus the same
+ * plain-language sentence the renderer uses, so the approval screen and the
+ * history's compare view say the same thing. Pure — computed on the device
+ * from two documents (the approval rule forbids server-sent text here).
+ */
+export function buildApprovalDiff(doc: WorkflowDocument, baseline: { version: number; doc: WorkflowDocument }): ApprovalDiffView {
+  const changes = diffWorkflows(baseline.doc, doc).map((change) => ({
+    change,
+    sentence: describeChange(change, doc),
+    warning: isWarningChange(change),
+  }))
+  return { baselineVersion: baseline.version, changes }
+}
+
+/**
+ * The restore decision for one version (task 2.3): `'restore'` iff the
+ * version has an approval record on this device — the same guard the
+ * store's `restoreVersion` enforces — otherwise `'needs-approval'`, which
+ * routes to the approval screen instead (spec: restoring a version never
+ * approved here opens its approval screen and schedules nothing).
+ */
+export function planRestore(record: WorkflowRecord, version: number): 'restore' | 'needs-approval' {
+  return record.approvals[version] !== undefined ? 'restore' : 'needs-approval'
+}
+
+/**
+ * The approval screen's diff baseline for `version`, or undefined when
+ * there is nothing to compare against: no version approved on this device
+ * yet, or the newest approval IS `version` (re-approval). The doc travels
+ * with the version — the status snapshot does not carry documents.
+ */
+export function approvalBaselineFor(record: WorkflowRecord, version: number): { version: number; doc: WorkflowDocument } | undefined {
+  const baselineVersion = lastApprovedVersionOf(record)
+  if (baselineVersion === undefined || baselineVersion === version) return undefined
+  const doc = record.versions[baselineVersion]?.doc
+  return doc === undefined ? undefined : { version: baselineVersion, doc }
+}
+
+/** One change-log entry, as a history row renders it. */
+export interface ChangeLogRow {
+  kind: ChangeLogKind
+  detail: string | null
+  whenLabel: string
+}
+
+/** One stored version, as the VersionHistory view renders it (newest first). */
+export interface VersionHistoryRow {
+  version: number
+  /** The document's `changeNote` (the author's words), null when absent. */
+  note: string | null
+  approved: boolean
+  active: boolean
+  /** Relative approval time on the shared panel clock; null while unapproved here. */
+  approvedLabel: string | null
+  importedLabel: string
+  /** The record's change-log entries for THIS version, in log order. */
+  changes: ChangeLogRow[]
+}
+
+/**
+ * The version-history rows for one workflow record (task 2.1): newest
+ * version first, each with its note, approval state + relative time, and
+ * the change-log entries whose `version` matches the row. Pure over the
+ * record — the VersionHistory component stays a renderer.
+ */
+export function toVersionHistoryRows(record: WorkflowRecord, now: Date): VersionHistoryRow[] {
+  const versions = Object.keys(record.versions)
+    .map(Number)
+    .sort((a, b) => b - a)
+  return versions.map((version) => {
+    const entry = record.versions[version]
+    const approval = record.approvals[version]
+    return {
+      version,
+      note: entry?.doc.changeNote ?? null,
+      approved: approval !== undefined,
+      active: record.activeVersion === version,
+      approvedLabel: approval === undefined ? null : formatRelativeTime(approval.approvedAt, now),
+      importedLabel: entry === undefined ? 'unknown time' : formatRelativeTime(entry.importedAt, now),
+      changes: record.changeLog
+        .filter((logEntry) => logEntry.version === version)
+        .map((logEntry) => ({
+          kind: logEntry.kind,
+          detail: logEntry.detail ?? null,
+          whenLabel: formatRelativeTime(logEntry.at, now),
+        })),
+    }
+  })
 }

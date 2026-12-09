@@ -12,6 +12,12 @@
  * inspect view (task 4.4) and the replay report (task 4.1). The dev-flag
  * also gates the delete-with-recording workflow action (task 4.5).
  *
+ * ADD-VERSION-HISTORY-AND-DIFF: the approval screen gains the diff baseline
+ * (task 2.2 — the last version approved on this device) and a History
+ * action on each workflow row opens the version history view (task 2.3),
+ * whose restore routing lands here: approved versions restore through
+ * `restore-version`, unapproved ones open their approval screen.
+ *
  * I/O lives in api.ts, pure view mapping in view-model.ts and the approval
  * state machine in approval-logic.ts; this file only holds state and wires
  * callbacks. Everything the user must read renders inline; no alert().
@@ -25,11 +31,12 @@ import {
   loadSucceededKeys,
   loadWorkflowRecord,
   type DevFlags,
+  type WorkflowRecord,
 } from '../../lib/stores'
 import type { DeliveryStatus, OperationResult, StatusSnapshot } from '../../lib/protocol'
 import type { EffectByStep } from '../../recorder/review'
 import * as api from './api'
-import { isRecorderInspectEnabled, toDeviceNoticeRows, toExportWorkflowRows, toWorkflowRows } from './view-model'
+import { approvalBaselineFor, isRecorderInspectEnabled, toDeviceNoticeRows, toExportWorkflowRows, toWorkflowRows } from './view-model'
 import { prefillValues } from './onDemand'
 import { ApprovalScreen } from './components/ApprovalScreen'
 import { AccountSection } from './components/AccountSection'
@@ -47,6 +54,7 @@ import { RecordingReview } from './components/RecordingReview'
 import { ReplayReport } from './components/ReplayReport'
 import { SignInRequestsSection } from './components/SignInRequestsSection'
 import { StatusSections } from './components/StatusSections'
+import { VersionHistory } from './components/VersionHistory'
 import { WorkflowList } from './components/WorkflowList'
 
 /**
@@ -64,7 +72,26 @@ declare const STORE_THIN: boolean
 
 type Screen =
   | { kind: 'status' }
-  | { kind: 'approval'; workflowId: string; version: number; doc: WorkflowDocument; /** ADD-RECORDER (task 3.2): effect annotations when opened from the draft-created flow; absent otherwise. */ effectByStep?: EffectByStep }
+  | {
+      kind: 'approval'
+      workflowId: string
+      version: number
+      doc: WorkflowDocument
+      /** ADD-RECORDER (task 3.2): effect annotations when opened from the draft-created flow; absent otherwise. */
+      effectByStep?: EffectByStep
+      /**
+       * add-version-history-and-diff (task 2.2): the approval diff's
+       * baseline — the last version approved ON THIS DEVICE (design
+       * decision 5). Absent when there is nothing to compare against (no
+       * prior approval here, or the baseline IS this version): the screen
+       * then shows the full view without a diff section.
+       */
+      baseline?: { version: number; doc: WorkflowDocument }
+    }
+  // add-version-history-and-diff (task 2.3): opened from a workflow row's
+  // History action; the record travels with the screen (it was read from
+  // storage when the screen opened — the snapshot carries no docs).
+  | { kind: 'history'; workflowId: string; record: WorkflowRecord }
   // add-recorder screens (opened from a recording row):
   | { kind: 'recording-review'; workflowId: string }
   | { kind: 'inspect'; workflowId: string }
@@ -224,49 +251,120 @@ export function App() {
   )
 
   // From a version's Approve button: load the stored document (the status
-  // snapshot does not carry docs) and open the approval screen.
+  // snapshot does not carry docs) and open the approval screen. Task 2.2
+  // (design decision 5): the diff baseline is the last version approved on
+  // this device — computed only when it exists and differs from the version
+  // being approved; absent = the full view without a diff section.
   const handleApproveFromList = useCallback(async (workflowId: string, version: number): Promise<void> => {
     try {
       const record = await loadWorkflowRecord(workflowId)
       const doc = record?.versions[version]?.doc
-      if (doc === undefined) {
+      if (record === undefined || doc === undefined) {
         setNotice({ kind: 'error', text: `Could not load workflow ${workflowId} version ${version} from storage.` })
         return
       }
+      const baseline = approvalBaselineFor(record, version)
       setNotice(null)
-      setScreen({ kind: 'approval', workflowId, version, doc })
+      setScreen({ kind: 'approval', workflowId, version, doc, ...(baseline !== undefined ? { baseline } : {}) })
     } catch {
       setNotice({ kind: 'error', text: 'Could not read the workflow from storage.' })
     }
   }, [])
 
-  // Straight from a successful import: the parsed doc is already in hand.
-  const handleImported = useCallback((workflowId: string, version: number, doc: WorkflowDocument): void => {
+  // Straight from a successful import: the parsed doc is already in hand,
+  // and the import STORED the doc before the reply — so the record is read
+  // here to compute the approval baseline (a re-import of an already-
+  // approved lineage then still leads with what changed).
+  const handleImported = useCallback(async (workflowId: string, version: number, doc: WorkflowDocument): Promise<void> => {
+    let baseline: { version: number; doc: WorkflowDocument } | undefined
+    try {
+      const record = await loadWorkflowRecord(workflowId)
+      baseline = record === undefined ? undefined : approvalBaselineFor(record, version)
+    } catch {
+      baseline = undefined // no baseline beats blocking the approval screen
+    }
     setNotice({ kind: 'info', text: `Imported “${doc.name}” version ${version} — review and approve it below.` })
-    setScreen({ kind: 'approval', workflowId, version, doc })
+    setScreen({ kind: 'approval', workflowId, version, doc, ...(baseline !== undefined ? { baseline } : {}) })
   }, [])
 
   // ADD-RECORDER (task 3.2) — straight from the review screen's successful
   // Create draft: load the stored draft document (the background imported
   // it) and open the approval screen WITH the recording's effect map, so
-  // the step list annotates the data-sent steps. The workflow-list and
-  // import paths keep opening the screen WITHOUT a map (renders as before).
+  // the step list annotates the data-sent steps. The diff baseline follows
+  // the same rule as the workflow-list path (task 2.2).
   const handleDraftCreated = useCallback(
     async (workflowId: string, version: number, effectByStep: EffectByStep): Promise<void> => {
       try {
         const record = await loadWorkflowRecord(workflowId)
         const doc = record?.versions[version]?.doc
-        if (doc === undefined) {
+        if (record === undefined || doc === undefined) {
           setNotice({ kind: 'error', text: `Could not load workflow ${workflowId} version ${version} from storage.` })
           return
         }
+        const baseline = approvalBaselineFor(record, version)
         setNotice(null)
-        setScreen({ kind: 'approval', workflowId, version, doc, effectByStep })
+        setScreen({
+          kind: 'approval',
+          workflowId,
+          version,
+          doc,
+          effectByStep,
+          ...(baseline !== undefined ? { baseline } : {}),
+        })
       } catch {
         setNotice({ kind: 'error', text: 'Could not read the workflow from storage.' })
       }
     },
     [],
+  )
+
+  // Task 2.3: a row's History action — read the whole record (versions,
+  // approvals, change log, docs) from storage and open the history screen.
+  const handleHistory = useCallback(async (workflowId: string): Promise<void> => {
+    try {
+      const record = await loadWorkflowRecord(workflowId)
+      if (record === undefined) {
+        setNotice({ kind: 'error', text: `Could not load workflow ${workflowId} from storage.` })
+        return
+      }
+      setNotice(null)
+      setScreen({ kind: 'history', workflowId, record })
+    } catch {
+      setNotice({ kind: 'error', text: 'Could not read the workflow from storage.' })
+    }
+  }, [])
+
+  // Task 2.3: the history screen's per-version action. 'restore' → the
+  // store makes the version current and logs it (scheduling untouched);
+  // 'needs-approval' → the version was never approved on this device, so
+  // its approval screen opens instead (spec: nothing is scheduled until it
+  // is approved) — with the same diff baseline the list path computes.
+  const handleRestore = useCallback(
+    async (workflowId: string, version: number, plan: 'restore' | 'needs-approval'): Promise<void> => {
+      if (plan === 'restore') {
+        const reply = await api.restoreVersion(workflowId, version)
+        if (reply === null) setNotice({ kind: 'error', text: 'The background did not answer the restore — try again in a moment.' })
+        else if (!reply.ok) setNotice({ kind: 'error', text: reply.error ?? `Version ${version} could not be restored.` })
+        else setNotice({ kind: 'info', text: `Version ${version} is current again.` })
+        setScreen({ kind: 'status' })
+        void refresh()
+        return
+      }
+      try {
+        const record = await loadWorkflowRecord(workflowId)
+        const doc = record?.versions[version]?.doc
+        if (record === undefined || doc === undefined) {
+          setNotice({ kind: 'error', text: `Could not load workflow ${workflowId} version ${version} from storage.` })
+          return
+        }
+        const baseline = approvalBaselineFor(record, version)
+        setNotice(null)
+        setScreen({ kind: 'approval', workflowId, version, doc, ...(baseline !== undefined ? { baseline } : {}) })
+      } catch {
+        setNotice({ kind: 'error', text: 'Could not read the workflow from storage.' })
+      }
+    },
+    [refresh],
   )
 
   const backToStatus = useCallback((): void => {
@@ -307,6 +405,22 @@ export function App() {
           version={screen.version}
           doc={screen.doc}
           effectByStep={screen.effectByStep}
+          baseline={screen.baseline}
+          onDone={backToStatus}
+        />
+      </main>
+    )
+  }
+
+  // Task 2.3: the version history view — restore routing goes back through
+  // handleRestore (approved → restoreVersion; unapproved → approval screen).
+  if (screen.kind === 'history') {
+    return (
+      <main className="panel">
+        <VersionHistory
+          record={screen.record}
+          now={now}
+          onRestore={(version, plan) => void handleRestore(screen.workflowId, version, plan)}
           onDone={backToStatus}
         />
       </main>
@@ -439,6 +553,7 @@ export function App() {
               rows={toWorkflowRows(snapshot, now)}
               onRunNow={(workflowId) => void handleRunNow(workflowId)}
               onApprove={(workflowId, version) => void handleApproveFromList(workflowId, version)}
+              onHistory={(workflowId) => void handleHistory(workflowId)}
               onResumeSchedule={(workflowId) => void handleResumeSchedule(workflowId)}
               onToggleSuccessNotices={(workflowId, enabled) => void handleToggleSuccessNotices(workflowId, enabled)}
               onDeleteWorkflow={isRecorderInspectEnabled(devFlags) ? (workflowId) => void handleDeleteWorkflow(workflowId) : undefined}

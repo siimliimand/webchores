@@ -4,6 +4,7 @@ import { describe, expect, test } from 'vitest'
 import './index'
 import {
   ACTING_STEP_TYPES,
+  CHANGE_NOTE_MAX_LENGTH,
   PAGE_STEP_TYPES,
   SCHEMA_VERSION,
   STEP_TYPES,
@@ -328,6 +329,47 @@ describe('locators', () => {
   test('mirrors the resolver’s optional empty role name ([name=])', () => {
     expect(parseLocator('role=button[name=]')).toEqual({ kind: 'role', rank: 0 })
     expect(parseLocator('role=button[name=Search]')).toEqual({ kind: 'role', rank: 0 })
+  })
+})
+
+describe('changeNote (task 1.1, add-version-history-and-diff)', () => {
+  const withNote = (changeNote: unknown): Record<string, unknown> => {
+    const doc = structuredClone(finalPlanDoc) as Record<string, unknown>
+    doc.changeNote = changeNote
+    return doc
+  }
+  const note = 'Fixed: the order link moved to the account page, so step 1 now opens there instead.'
+
+  test('accepts a plain-text note, and stays optional when absent', () => {
+    const absent = structuredClone(finalPlanDoc) as Record<string, unknown>
+    delete absent.changeNote
+    expect(workflowDocumentSchema.safeParse(absent).success).toBe(true)
+    expect(workflowDocumentSchema.safeParse(withNote(note)).success).toBe(true)
+    expect(workflowDocumentSchema.safeParse(withNote('')).success).toBe(true)
+  })
+
+  test('rejects a note over the 500-character cap, naming the change note', () => {
+    const result = workflowDocumentSchema.safeParse(withNote('x'.repeat(501)))
+    expect(result.success).toBe(false)
+    if (result.success) return
+    const issue = result.error.issues.find((candidate) => candidate.path.join('.') === 'changeNote')
+    expect(issue, 'an issue at path changeNote').toBeDefined()
+    expect(issue?.message).toContain('changeNote')
+    expect(issue?.message).toContain('500')
+  })
+
+  test('accepts exactly 500 characters and rejects 501 (the cap boundary)', () => {
+    expect(workflowDocumentSchema.safeParse(withNote('x'.repeat(500))).success).toBe(true)
+    expect(workflowDocumentSchema.safeParse(withNote('x'.repeat(501))).success).toBe(false)
+  })
+
+  test('stays strict about the value type', () => {
+    expect(workflowDocumentSchema.safeParse(withNote(42)).success).toBe(false)
+    expect(workflowDocumentSchema.safeParse(withNote({ text: 'no markup objects' })).success).toBe(false)
+  })
+
+  test('the exported cap matches the schema rule', () => {
+    expect(CHANGE_NOTE_MAX_LENGTH).toBe(500)
   })
 })
 

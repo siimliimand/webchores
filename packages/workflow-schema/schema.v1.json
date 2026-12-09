@@ -123,6 +123,10 @@
     "idempotencyKey": {
       "type": "string"
     },
+    "changeNote": {
+      "type": "string",
+      "maxLength": 500
+    },
     "steps": {
       "minItems": 1,
       "type": "array",

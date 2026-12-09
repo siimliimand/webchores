@@ -1,0 +1,28 @@
+{
+  "id": "wf_quick_lookup",
+  "schema": "1.0",
+  "version": 3,
+  "name": "Look up one order",
+  "kind": "fetch",
+  "changeNote": "Fixed: the search box on the history page was renamed by the site, so step 2 now targets the new labelled field. The schedule, the sites and every other step are unchanged from version 3 — approve to keep the Monday morning fetches running with the corrected target. xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+  "permissions": {
+    "domains": ["shop.example"],
+    "writes": false
+  },
+  "inputs": {
+    "order": {
+      "type": "text",
+      "required": true
+    }
+  },
+  "steps": [
+    {
+      "id": "q1",
+      "type": "navigate",
+      "url": "https://shop.example/account/orders/{{order}}",
+      "expect": {
+        "textVisible": "Order"
+      }
+    }
+  ]
+}

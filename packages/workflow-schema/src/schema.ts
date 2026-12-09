@@ -103,6 +103,15 @@ export type CatchUpPolicy = (typeof CATCH_UP_POLICIES)[number]
 
 /** Default per-step check timeout in ms. */
 export const defaultTimeoutMs = 15_000
+/**
+ * The cap on a document's optional `changeNote` (task 1.1 of
+ * add-version-history-and-diff): a short plain-text note from the version's
+ * author, shown as text (never markup) next to the computed diff. The limit
+ * is a structural rule (`maxLength` in the generated JSON Schema), so both
+ * validator ends enforce it identically.
+ */
+export const CHANGE_NOTE_MAX_LENGTH = 500
+
 
 /** Names usable as inputs, transform variables and `{{placeholders}}`. */
 export const identifierPattern = /^[A-Za-z_][A-Za-z0-9_]*$/
@@ -485,6 +494,17 @@ export const workflowDocumentSchema = z.strictObject({
   permissions: permissionsSchema,
   inputs: z.record(z.string(), inputSchema),
   idempotencyKey: z.string().optional(),
+  /**
+   * Optional plain-text note from the author of this version (task 1.1 of
+   * add-version-history-and-diff, design decision 4): shown by the extension
+   * as TEXT labelled "Note from the author of this version" — never as
+   * markup — next to the computed diff, which stays the truth when the two
+   * disagree. Hand-authored pilot fixes carry one (agents.md authoring rule).
+   */
+  changeNote: z
+    .string()
+    .max(CHANGE_NOTE_MAX_LENGTH, { error: () => `changeNote must be at most ${CHANGE_NOTE_MAX_LENGTH} characters` })
+    .optional(),
   steps: z.array(stepSchema).min(1),
   onFailure: onFailureSchema.optional(),
 })

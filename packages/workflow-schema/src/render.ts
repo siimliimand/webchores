@@ -6,6 +6,7 @@ import {
   type WorkflowDocument,
   type WorkflowStep,
 } from './schema'
+import type { FieldChange, WorkflowChange } from './diff'
 
 /**
  * The plain-language view, built entirely from the document (users never read
@@ -240,3 +241,270 @@ export function renderWorkflow(doc: WorkflowDocument): RenderedWorkflow {
   const summary = `${doc.name}: fetches data from ${sites.join(', ')}. ${schedule}`
   return { summary, steps: doc.steps.map((step) => renderStep(step, doc)), sites }
 }
+// ---------------------------------------------------------------------------
+// Change sentences (add-version-history-and-diff, design decisions 2 and 3):
+// one plain-language sentence per diff record, in the same voice as above.
+// ---------------------------------------------------------------------------
+
+/** Raw value as display text (documents carry strings; anything else is shown as JSON). */
+function textOf(value: unknown): string {
+  if (typeof value === 'string') return value
+  return JSON.stringify(value) ?? String(value)
+}
+
+/** 1-based position of a step in the newer document, or null when the id is gone. */
+function stepPosition(id: string, doc: WorkflowDocument): number | null {
+  const index = doc.steps.findIndex((step) => step.id === id)
+  return index === -1 ? null : index + 1
+}
+
+/** "step 3" when the newer document still has the id, `step "s9"` when it does not. */
+function stepName(id: string, doc: WorkflowDocument): string {
+  const position = stepPosition(id, doc)
+  return position === null ? `step "${id}"` : `step ${position}`
+}
+
+/** Sentence-start form of `stepName`. */
+function stepLabel(id: string, doc: WorkflowDocument): string {
+  const position = stepPosition(id, doc)
+  return position === null ? `Step "${id}"` : `Step ${position}`
+}
+
+const ON_FAIL_PHRASES: Record<string, string> = {
+  request_sign_in: 'asks you to sign in again',
+  ask_human: 'asks you for help',
+  stop: 'stops',
+}
+
+function onFailPhrase(action: unknown): string {
+  return ON_FAIL_PHRASES[String(action)] ?? String(action)
+}
+
+const FAILURE_THEN_PHRASES: Record<string, string> = {
+  pause_and_notify: 'pauses and notifies you',
+  stop: 'stops',
+}
+
+function failureThenPhrase(then: unknown): string {
+  return FAILURE_THEN_PHRASES[String(then)] ?? String(then)
+}
+
+function retryPhrase(count: unknown): string {
+  if (count === 0) return 'does not retry'
+  if (count === 1) return 'retries once'
+  return `retries up to ${String(count)} times`
+}
+
+/** One fragment per changed step field; locators are handled by the caller (noise rule). */
+function describeStepField(
+  field: string,
+  before: unknown,
+  after: unknown,
+  doc: WorkflowDocument,
+): string {
+  switch (field) {
+    case 'effect':
+      if (after === 'write') return 'it now writes to the page'
+      if (after === 'read') return 'it now only reads from the page'
+      if (after === undefined) return 'it no longer declares an effect'
+      return `its effect changes to ${textOf(after)}`
+    case 'value': {
+      if (after === undefined) return `it no longer uses the value ${quote(textOf(before), doc)}`
+      if (before === undefined) return `it now uses the value ${quote(textOf(after), doc)}`
+      return `its value changes from ${quote(textOf(before), doc)} to ${quote(textOf(after), doc)}`
+    }
+    case 'expect': {
+      if (after === undefined) return 'it no longer waits before continuing'
+      if (before === undefined)
+        return `it now waits until ${renderExpectations(after as Expectations, doc)}`
+      return 'what it waits for before continuing changes'
+    }
+    case 'url': {
+      if (after === undefined) return 'its web address is removed'
+      if (before === undefined) return `it now opens ${renderValue(textOf(after), doc)}`
+      return `it now opens ${renderValue(textOf(after), doc)} instead of ${renderValue(textOf(before), doc)}`
+    }
+    case 'onFail': {
+      if (after === undefined) return `on failure it no longer ${onFailPhrase(before)}`
+      if (before === undefined) return `on failure it now ${onFailPhrase(after)}`
+      return `on failure it now ${onFailPhrase(after)} instead of ${onFailPhrase(before)}`
+    }
+    case 'saveAs': {
+      if (after === undefined) return 'it no longer chooses a file name'
+      if (before === undefined) return `it now saves as ${quote(textOf(after), doc)}`
+      return `it now saves as ${quote(textOf(after), doc)} instead of ${quote(textOf(before), doc)}`
+    }
+    case 'target': {
+      if (after === undefined) return 'it no longer names a target'
+      if (before === undefined) return `it now targets ${describeTarget(after as Target, doc)}`
+      return `its target changes from ${describeTarget(before as Target, doc)} to ${describeTarget(after as Target, doc)}`
+    }
+    case 'within':
+      return 'where it searches for its target changed'
+    default: {
+      const shown = (value: unknown): string =>
+        typeof value === 'string' ? quote(value, doc) : textOf(value)
+      if (after === undefined) return `${field} is removed`
+      if (before === undefined) return `${field} is now ${shown(after)}`
+      return `${field} changes from ${shown(before)} to ${shown(after)}`
+    }
+  }
+}
+
+function describeTriggerField(field: string, before: unknown, after: unknown): string {
+  switch (field) {
+    case 'cron':
+      if (after === undefined) return 'it no longer follows a cron schedule'
+      if (before === undefined) return `it now follows the cron "${textOf(after)}" schedule`
+      return `its schedule changes from cron "${textOf(before)}" to cron "${textOf(after)}"`
+    case 'timezone':
+      if (after === undefined) return 'it no longer declares a time zone'
+      if (before === undefined) return `it moves to the ${textOf(after)} time zone`
+      return `its time zone changes from ${textOf(before)} to ${textOf(after)}`
+    case 'lateRunDays':
+      return lateWindowFieldPhrase(before, after, 'days')
+    case 'lateRunHours':
+      return lateWindowFieldPhrase(before, after, 'hours')
+    case 'earlyCheck':
+      if (after === false) return 'it now skips the early sign-in check on the due day'
+      if (after === true) return 'it now checks early on the due day that you are signed in'
+      return 'it goes back to checking early on the due day'
+    default:
+      return `the schedule field "${field}" changed`
+  }
+}
+
+function lateWindowFieldPhrase(before: unknown, after: unknown, unit: string): string {
+  if (after === undefined) return `it no longer declares a late window in ${unit}`
+  if (before === undefined) return `it may now start up to ${textOf(after)} ${unit} late`
+  return `its late window changes from ${textOf(before)} to ${textOf(after)} ${unit}`
+}
+
+function describeInputField(
+  field: string,
+  before: unknown,
+  after: unknown,
+  doc: WorkflowDocument,
+): string {
+  switch (field) {
+    case 'type': {
+      const noun = (value: unknown): string => {
+        const name = INPUT_NOUNS[textOf(value)] ?? 'value'
+        return `${/^[aeiou]/.test(name) ? 'an' : 'a'} ${name}`
+      }
+      if (after === undefined) return `it no longer asks for ${noun(before)}`
+      if (before === undefined) return `it now asks for ${noun(after)}`
+      return `it now asks for ${noun(after)} instead of ${noun(before)}`
+    }
+    case 'default': {
+      if (after === undefined) return 'it no longer suggests a value'
+      if (before === undefined) return `its suggested value is now ${quote(textOf(after), doc)}`
+      return `its suggested value changes from ${quote(textOf(before), doc)} to ${quote(textOf(after), doc)}`
+    }
+    case 'required':
+      return after === true ? 'it can no longer be left empty' : 'it can now be left empty'
+    default:
+      return `the input field "${field}" changed`
+  }
+}
+
+function describeFailureField(field: string, before: unknown, after: unknown): string {
+  switch (field) {
+    case 'retry':
+      if (after === undefined) return 'it no longer declares a retry count'
+      if (before === undefined) return `it now ${retryPhrase(after)}`
+      return `its retry count changes from ${textOf(before)} to ${textOf(after)}`
+    case 'then':
+      if (after === undefined) return 'it no longer declares how a failed run finishes'
+      if (before === undefined) return `it then ${failureThenPhrase(after)}`
+      return `it then ${failureThenPhrase(after)} instead of ${failureThenPhrase(before)}`
+    default:
+      return `the failure policy field "${field}" changed`
+  }
+}
+
+function describeFieldChanges(
+  fields: FieldChange[],
+  prefix: (field: FieldChange) => string,
+): string {
+  return fields.map(prefix).join('; ')
+}
+
+/**
+ * One plain-language sentence per diff record. `doc` is the NEWER document:
+ * sentences are phrased against it (step positions, declared inputs feeding
+ * the placeholder wording). The switch is exhaustive over `WorkflowChange` —
+ * adding a kind without a sentence fails the typecheck here.
+ */
+export function describeChange(change: WorkflowChange, doc: WorkflowDocument): string {
+  switch (change.kind) {
+    case 'site-added':
+      return `It may now also open "${change.host}".`
+    case 'site-removed':
+      return `It no longer opens "${change.host}".`
+    case 'step-added':
+      return `It adds a step: ${renderStep(change.step, doc)}`
+    case 'step-removed':
+      return `It removes the step "${change.id}".`
+    case 'step-moved':
+      return change.from === change.to
+        ? `${stepLabel(change.id, doc)} stays in place while the steps around it move.`
+        : `${stepLabel(change.id, doc)} moves from position ${change.from + 1} to position ${change.to + 1}.`
+    case 'step-changed': {
+      // Locator noise rule (design risk note): however many locators differ,
+      // the change is summarised as one sentence; the raw lists stay on the
+      // FieldChange for the UI to expand.
+      if (change.fields.length > 0 && change.fields.every((field) => field.field === 'locators')) {
+        return `The way ${stepName(change.id, doc)} finds its target changed.`
+      }
+      const fragments = describeFieldChanges(change.fields, (field) =>
+        field.field === 'locators'
+          ? 'the way it finds its target changed'
+          : describeStepField(field.field, field.before, field.after, doc),
+      )
+      return `${stepLabel(change.id, doc)} changes: ${fragments}.`
+    }
+    case 'trigger-added': {
+      const trigger = doc.trigger
+      return trigger === undefined
+        ? 'It now runs on a schedule.'
+        : `It now runs on a schedule (cron "${trigger.cron}", ${trigger.timezone}).`
+    }
+    case 'trigger-removed':
+      return 'It no longer runs on a schedule — it runs only when you start it.'
+    case 'trigger-changed': {
+      const fragments = describeFieldChanges(change.fields, (field) =>
+        describeTriggerField(field.field, field.before, field.after),
+      )
+      return `The schedule changes: ${fragments}.`
+    }
+    case 'catch-up-changed':
+      return change.to === 'each'
+        ? 'If your computer was off, each missed run is fetched.'
+        : 'If your computer was off, it now runs once when you return.'
+    case 'input-added': {
+      const input = doc.inputs[change.name]
+      return `It now asks you for ${humanizeInput(change.name, input?.type ?? 'text')}.`
+    }
+    case 'input-removed':
+      return `It no longer asks you for the "${change.name}" value.`
+    case 'input-changed': {
+      const fragments = describeFieldChanges(change.fields, (field) =>
+        describeInputField(field.field, field.before, field.after, doc),
+      )
+      return `The "${change.name}" input changes: ${fragments}.`
+    }
+    case 'failure-added':
+      return `When a run fails, it now ${retryPhrase(change.after.retry)} and then ${failureThenPhrase(change.after.then)}.`
+    case 'failure-removed':
+      return 'It no longer declares what happens when a run fails.'
+    case 'failure-changed': {
+      const fragments = describeFieldChanges(change.fields, (field) =>
+        describeFailureField(field.field, field.before, field.after),
+      )
+      return `When a run fails: ${fragments}.`
+    }
+  }
+}
+
+

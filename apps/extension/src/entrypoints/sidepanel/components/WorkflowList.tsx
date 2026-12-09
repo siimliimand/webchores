@@ -2,13 +2,17 @@
  * Workflow list (task 4.12): one row per workflow — name, version chips with
  * approved / scheduled / active badges, last-run outcome + when, and the
  * actions: "Run now" (`run-on-demand`) and "Approve" (opens the approval
- * screen for the newest unapproved version). Restore-older-version is a
- * later concern and is intentionally absent.
+ * screen for the newest unapproved version).
  *
  * ADD-RECORDER (task 4.5): when `onDeleteWorkflow` is provided (the panel
  * passes it only under the `recorderInspect` dev flag — pilot tooling), a
  * per-row Delete action appears with an inline confirm; it deletes the
  * workflow AND the recording that belongs to it (`deleteWorkflowRecord`).
+ *
+ * add-version-history-and-diff (task 2.3): when `onHistory` is provided, a
+ * per-row History action opens the version history view (versions, notes,
+ * approvals, compare, restore) — restore-older-version now lives THERE, so
+ * this list itself still offers no restore control.
  */
 
 import { useState } from 'react'
@@ -22,6 +26,8 @@ export interface WorkflowListProps {
   onResumeSchedule?: (workflowId: string) => void
   /** Toggle the per-workflow success notices (task 6.1); absent = hidden. */
   onToggleSuccessNotices?: (workflowId: string, enabled: boolean) => void
+  /** Open the version history view (add-version-history-and-diff task 2.3); absent = hidden. */
+  onHistory?: (workflowId: string) => void
   /** Dev-flag-gated (recorderInspect) delete-with-recording action; absent = hidden. */
   onDeleteWorkflow?: (workflowId: string) => void
 }
@@ -38,7 +44,7 @@ const BADGE_LABEL: Record<WorkflowRow['versions'][number]['badges'][number], str
   approved: 'approved',
 }
 
-export function WorkflowList({ rows, onRunNow, onApprove, onResumeSchedule, onToggleSuccessNotices, onDeleteWorkflow }: WorkflowListProps) {
+export function WorkflowList({ rows, onRunNow, onApprove, onResumeSchedule, onToggleSuccessNotices, onHistory, onDeleteWorkflow }: WorkflowListProps) {
   // Two-click inline confirm for the delete-with-recording action.
   const [confirmingDeleteId, setConfirmingDeleteId] = useState<string | null>(null)
   if (rows.length === 0) {
@@ -75,6 +81,16 @@ export function WorkflowList({ rows, onRunNow, onApprove, onResumeSchedule, onTo
                 >
                   Run now
                 </button>
+                {onHistory !== undefined && (
+                  <button
+                    type="button"
+                    className="btn btn--small"
+                    onClick={() => onHistory(row.workflowId)}
+                    title="Every stored version — notes, approvals, compare and restore"
+                  >
+                    History
+                  </button>
+                )}
                 {onToggleSuccessNotices !== undefined && (
                   <button
                     type="button"

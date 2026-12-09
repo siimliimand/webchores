@@ -607,3 +607,183 @@ describe('toDeviceNoticeRows', () => {
     expect(toDeviceNoticeRows(undefined, NOW)).toEqual([])
   })
 })
+
+/* ------------------------------------------------------------------ */
+/* Version history (add-version-history-and-diff tasks 2.1–2.4)         */
+/* ------------------------------------------------------------------ */
+
+import { SCHEMA_VERSION, type WorkflowDocument } from '@bwa/workflow-schema'
+import type { ApprovalRecord, ChangeLogEntry, WorkflowRecord } from '../../lib/stores'
+import {
+  approvalBaselineFor,
+  buildApprovalDiff,
+  lastApprovedVersionOf,
+  planRestore,
+  toVersionHistoryRows,
+} from './view-model'
+
+function diffDoc(version: number, overrides: Partial<WorkflowDocument> = {}): WorkflowDocument {
+  return {
+    id: 'wf-portal',
+    schema: SCHEMA_VERSION,
+    version,
+    name: 'Portal statements',
+    kind: 'fetch',
+    permissions: { domains: ['portal.supplier.example'], writes: false },
+    inputs: {},
+    steps: [
+      { id: 's1', type: 'click', effect: 'read', target: { locators: ['role=button[name=Search]'] }, expect: {} },
+    ],
+    ...overrides,
+  }
+}
+
+function approvalAt(approvedAt: string): ApprovalRecord {
+  return { approvedAt, requestedOrigins: [], requestedOptionalPermissions: [] }
+}
+
+function historyRecord(overrides: Partial<WorkflowRecord> = {}): WorkflowRecord {
+  return {
+    id: 'wf-portal',
+    name: 'Portal statements',
+    versions: {},
+    approvals: {},
+    changeLog: [],
+    ...overrides,
+  }
+}
+
+describe('lastApprovedVersionOf', () => {
+  test('returns the LAST version approved on this device — max approvedAt, not the previous number (design decision 5)', () => {
+    const record = historyRecord({
+      approvals: {
+        1: approvalAt('2026-02-01T09:00:00.000Z'),
+        3: approvalAt('2026-03-01T10:00:00.000Z'),
+        4: approvalAt('2026-02-15T10:00:00.000Z'),
+      },
+    })
+    expect(lastApprovedVersionOf(record)).toBe(3)
+  })
+
+  test('ties on approvedAt resolve to the higher version', () => {
+    const record = historyRecord({
+      approvals: {
+        2: approvalAt('2026-03-01T10:00:00.000Z'),
+        3: approvalAt('2026-03-01T10:00:00.000Z'),
+      },
+    })
+    expect(lastApprovedVersionOf(record)).toBe(3)
+  })
+
+  test('no approvals on this device → undefined (a restored backup shows no diff)', () => {
+    expect(lastApprovedVersionOf(historyRecord())).toBeUndefined()
+  })
+})
+
+describe('approvalBaselineFor', () => {
+  test('pairs the baseline version with its stored document', () => {
+    const record = historyRecord({
+      versions: {
+        2: { doc: diffDoc(2), importedAt: '2026-02-01T09:00:00.000Z' },
+        4: { doc: diffDoc(4), importedAt: '2026-03-01T09:00:00.000Z' },
+      },
+      approvals: { 2: approvalAt('2026-02-01T09:00:00.000Z') },
+    })
+    const baseline = approvalBaselineFor(record, 4)
+    expect(baseline).toEqual({ version: 2, doc: diffDoc(2) })
+  })
+
+  test('undefined when there is no prior approval or the baseline IS the version being approved', () => {
+    const record = historyRecord({ versions: { 2: { doc: diffDoc(2), importedAt: '2026-02-01T09:00:00.000Z' } } })
+    expect(approvalBaselineFor(record, 2)).toBeUndefined()
+    const approved = { ...record, approvals: { 2: approvalAt('2026-02-01T09:00:00.000Z') } }
+    expect(approvalBaselineFor(approved, 2)).toBeUndefined()
+  })
+})
+
+describe('buildApprovalDiff', () => {
+  test('a locator-only change is exactly one row naming the target way', () => {
+    const baseline = { version: 2, doc: diffDoc(2) }
+    const doc = diffDoc(3, {
+      steps: [{ id: 's1', type: 'click', effect: 'read', target: { locators: ['role=button[name=Open menu]'] }, expect: {} }],
+    })
+    const view = buildApprovalDiff(doc, baseline)
+    expect(view.baselineVersion).toBe(2)
+    expect(view.changes).toHaveLength(1)
+    expect(view.changes[0]?.sentence).toBe('The way step 1 finds its target changed.')
+    expect(view.changes[0]?.warning).toBe(false)
+  })
+
+  test('identical documents (apart from the version number) produce an empty diff — the section stays hidden', () => {
+    const view = buildApprovalDiff(diffDoc(3), { version: 2, doc: diffDoc(2) })
+    expect(view.changes).toEqual([])
+  })
+
+  test('warnings lead: a site addition sorts before the rest, as diffWorkflows ordered it', () => {
+    const baseline = { version: 2, doc: diffDoc(2) }
+    const doc = diffDoc(3, {
+      permissions: { domains: ['portal.supplier.example', 'reports.supplier.example'], writes: false },
+      steps: [{ id: 's1', type: 'click', effect: 'read', target: { locators: ['role=button[name=Search]'] }, expect: { textVisible: 'Statements' } }],
+    })
+    const view = buildApprovalDiff(doc, baseline)
+    expect(view.changes.map((row) => row.change.kind)).toEqual(['site-added', 'step-changed'])
+    expect(view.changes[0]?.warning).toBe(true)
+    expect(view.changes[0]?.sentence).toBe('It may now also open "reports.supplier.example".')
+    expect(view.changes[1]?.warning).toBe(false)
+  })
+})
+
+describe('planRestore', () => {
+  test('an approved version restores; an unapproved one needs its approval screen', () => {
+    const record = historyRecord({ approvals: { 2: approvalAt('2026-03-01T10:00:00.000Z') } })
+    expect(planRestore(record, 2)).toBe('restore')
+    expect(planRestore(record, 3)).toBe('needs-approval')
+  })
+})
+
+describe('toVersionHistoryRows', () => {
+  function changeLog(version: number, kind: ChangeLogEntry['kind'], at: string): ChangeLogEntry {
+    return { at, kind, version }
+  }
+
+  const record = historyRecord({
+    versions: {
+      2: { doc: diffDoc(2), importedAt: '2026-03-01T11:58:00.000Z' },
+      3: { doc: diffDoc(3, { changeNote: 'Point the search button at the new menu.' }), importedAt: '2026-03-01T11:59:00.000Z' },
+    },
+    approvals: { 2: approvalAt('2026-03-01T11:58:30.000Z') },
+    activeVersion: 2,
+    changeLog: [
+      changeLog(2, 'imported', '2026-03-01T11:58:00.000Z'),
+      changeLog(3, 'imported', '2026-03-01T11:59:00.000Z'),
+      changeLog(2, 'approved', '2026-03-01T11:58:30.000Z'),
+      changeLog(2, 'scheduled', '2026-03-01T11:59:30.000Z'),
+    ],
+  })
+
+  test('rows are newest-first with note, approval state and relative labels', () => {
+    const rows = toVersionHistoryRows(record, NOW)
+    expect(rows.map((row) => row.version)).toEqual([3, 2])
+    expect(rows[0]).toMatchObject({
+      note: 'Point the search button at the new menu.',
+      approved: false,
+      approvedLabel: null,
+      active: false,
+      importedLabel: '1 min ago',
+    })
+    expect(rows[1]).toMatchObject({
+      note: null,
+      approved: true,
+      approvedLabel: '2 min ago',
+      active: true,
+      importedLabel: '2 min ago',
+    })
+  })
+
+  test('change-log entries are filtered per version, in log order', () => {
+    const rows = toVersionHistoryRows(record, NOW)
+    expect(rows[1]?.changes.map((entry) => entry.kind)).toEqual(['imported', 'approved', 'scheduled'])
+    expect(rows[1]?.changes[2]).toMatchObject({ kind: 'scheduled', detail: null, whenLabel: 'just now' })
+    expect(rows[0]?.changes.map((entry) => entry.kind)).toEqual(['imported'])
+  })
+})
