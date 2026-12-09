@@ -1,4 +1,5 @@
 import type { $ZodIssue } from 'zod/v4/core'
+import { isTimeRelativeDefault } from './catchUp'
 import { extractPlaceholderNames } from './interpolate'
 import { recordingDocumentSchema, type RecordingDocument } from './recording'
 import {
@@ -19,7 +20,8 @@ import {
  *    ones keep a `ZOD_` code.
  * 2. semantic — the rules a JSON Schema cannot express, in contractual order:
  *    unique step ids → expect on page steps → effect rules → locator order →
- *    loop cap → step references → site boundary → placeholders.
+ *    loop cap → step references → site boundary → placeholders →
+ *    idempotency key → late window → input names/defaults.
  *
  * Recordings (add-recorder tasks 1.1, design decision 1) validate through the
  * SAME two phases: `validateRecording` reuses the structural mapping and the
@@ -62,6 +64,7 @@ export const VALIDATION_CODES = {
   STEP_REF_UNKNOWN: 'STEP_REF_UNKNOWN',
   DOMAIN_MISMATCH: 'DOMAIN_MISMATCH',
   PLACEHOLDER_UNKNOWN: 'PLACEHOLDER_UNKNOWN',
+  IDEMPOTENCY_KEY_NOT_TIME_RELATIVE: 'IDEMPOTENCY_KEY_NOT_TIME_RELATIVE',
   INPUT_DEFAULT_INVALID: 'INPUT_DEFAULT_INVALID',
   INPUT_NAME_INVALID: 'INPUT_NAME_INVALID',
 } as const
@@ -316,6 +319,13 @@ function placeholderIssues(doc: WorkflowDocument): ValidationIssue[] {
 
   doc.steps.forEach((step, index) => {
     const at = (suffix: string) => `steps[${index}]${suffix}`
+    // `target.within.containsText` is a placeholder surface too (design
+    // decision 3 of harden-run-correctness): the container's text is built
+    // from the same inputs as everything else.
+    const target = 'target' in step ? step.target : undefined
+    if (target?.within !== undefined) {
+      scan(target.within.containsText, at('.target.within.containsText'), step.id, available)
+    }
     if (step.type === 'navigate') scan(step.url, at('.url'), step.id, available)
     if (step.type === 'type' || step.type === 'select' || step.type === 'check') {
       scan(step.value, at('.value'), step.id, available)
@@ -354,6 +364,34 @@ function placeholderIssues(doc: WorkflowDocument): ValidationIssue[] {
       available.add(step.set)
     }
   })
+  return issues
+}
+
+/**
+ * IDEMPOTENCY_KEY_NOT_TIME_RELATIVE (design decision 4 of
+ * harden-run-correctness): a key exists to tell one occurrence's result from
+ * the next, so at least one of its placeholders must name an input whose
+ * default changes with the due time (`previous_month` today — one registry
+ * with `isTimeRelativeDefault`, the same set the catch-up derivation reads).
+ * A key built only from fixed values is the SAME key every month, so the
+ * first success would silently suppress every later run. A workflow that
+ * fetches "the current report" simply declares no key.
+ */
+function idempotencyKeyIssues(doc: WorkflowDocument): ValidationIssue[] {
+  const issues: ValidationIssue[] = []
+  const key = doc.idempotencyKey
+  if (key === undefined) return issues
+  const changesWithTime = extractPlaceholderNames(key).some((name) => {
+    const input = doc.inputs[name]
+    return input !== undefined && isTimeRelativeDefault(input)
+  })
+  if (!changesWithTime) {
+    issues.push({
+      code: 'IDEMPOTENCY_KEY_NOT_TIME_RELATIVE',
+      path: 'idempotencyKey',
+      message: `Idempotency key "${key}" does not change with the due time: none of its placeholders names an input with a time-relative default (today that is "previous_month" on a month input). Declare no idempotencyKey, or build the key from a time-relative input so each occurrence gets its own.`,
+    })
+  }
   return issues
 }
 
@@ -437,6 +475,7 @@ function semanticIssues(doc: WorkflowDocument): ValidationIssue[] {
     ...stepRefIssues(doc),
     ...domainIssues(doc),
     ...placeholderIssues(doc),
+    ...idempotencyKeyIssues(doc),
     ...lateWindowIssues(doc),
     ...inputIssues(doc),
   ]

@@ -164,9 +164,27 @@ export function parseLocator(locator: string): ParsedLocator | null {
 // Shared step fragments
 // ---------------------------------------------------------------------------
 
+/**
+ * A target's container scope (design decision 3 of harden-run-correctness):
+ * the locators resolve INSIDE the single visible element with this role whose
+ * text contains the interpolated `containsText`. `containsText` is a
+ * `{{placeholder}}` template like every other placeholder surface (checked by
+ * the placeholder pass in `validate.ts`); the container's uniqueness is the
+ * interpreter's job (task 2.3), not a structural rule. One level only: the
+ * shape carries no nested target, so a nested scope is structurally
+ * impossible.
+ */
+export const withinSchema = z.strictObject({
+  role: z.string().min(1),
+  containsText: z.string().min(1),
+})
+export type Within = z.infer<typeof withinSchema>
+
 export const targetSchema = z.strictObject({
   /** Ordered fallback list: role and accessible name first … CSS path and position last. */
   locators: z.array(z.string()).min(1),
+  /** Optional container scope the locators resolve inside (see `withinSchema`). */
+  within: withinSchema.optional(),
 })
 export type Target = z.infer<typeof targetSchema>
 
@@ -420,6 +438,14 @@ export const scheduleTriggerSchema = z.strictObject({
    * explicit value here always wins over it.
    */
   catchUp: z.enum(CATCH_UP_POLICIES).optional(),
+  /**
+   * The early sign-in check (design decision 10 of harden-run-correctness):
+   * on the due day, at the first service-worker start at or after 06:00 in
+   * the workflow timezone, one sign-in probe per site before the due time.
+   * Absent means on; `false` turns it off for this workflow (suggested for
+   * single-session sites, where the check can end the user's own session).
+   */
+  earlyCheck: z.boolean().optional(),
 })
 export type ScheduleTrigger = z.infer<typeof scheduleTriggerSchema>
 

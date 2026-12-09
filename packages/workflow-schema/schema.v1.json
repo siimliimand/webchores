@@ -53,6 +53,9 @@
             "each",
             "latest"
           ]
+        },
+        "earlyCheck": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -785,6 +788,24 @@
           "items": {
             "$ref": "#/$defs/__schema7"
           }
+        },
+        "within": {
+          "type": "object",
+          "properties": {
+            "role": {
+              "type": "string",
+              "minLength": 1
+            },
+            "containsText": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "role",
+            "containsText"
+          ],
+          "additionalProperties": false
         }
       },
       "required": [

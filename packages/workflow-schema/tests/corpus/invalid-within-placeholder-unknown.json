@@ -1,0 +1,16 @@
+{
+  "id": "wf_within_placeholder_unknown",
+  "schema": "1.0",
+  "version": 1,
+  "name": "Click inside a row that never matches",
+  "kind": "fetch",
+  "permissions": { "domains": ["portal.supplier.example"], "writes": false },
+  "inputs": { "month": { "type": "month", "default": "previous_month" } },
+  "steps": [
+    { "id": "s1", "type": "navigate", "url": "https://portal.supplier.example/statements",
+      "expect": { "textVisible": "Statements" } },
+    { "id": "s2", "type": "click", "effect": "read",
+      "target": { "locators": ["role=link[name=Download]"], "within": { "role": "row", "containsText": "{{quarterLabel}}" } },
+      "expect": { "textVisible": "Statements" } }
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "id": "wf_key_fixed_input",
+  "schema": "1.0",
+  "version": 1,
+  "name": "Fetch the current report",
+  "kind": "fetch",
+  "permissions": { "domains": ["portal.supplier.example"], "writes": false },
+  "inputs": { "account": { "type": "text", "default": "4711" } },
+  "idempotencyKey": "report:{{account}}",
+  "steps": [
+    { "id": "s1", "type": "navigate", "url": "https://portal.supplier.example/reports",
+      "expect": { "textVisible": "Reports" } },
+    { "id": "s2", "type": "extract", "set": "total", "target": { "locators": ["css=#total"] }, "expect": {} },
+    { "id": "s3", "type": "output", "kind": "email_notice", "to": "owner",
+      "subject": "Report for account {{account}}" }
+  ]
+}

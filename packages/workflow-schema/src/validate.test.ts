@@ -339,11 +339,124 @@ describe('named semantic errors', () => {
     expect(codesOf(baseDoc({ inputs: { 'two words': { type: 'text' } } }))).toContain('INPUT_NAME_INVALID')
   })
 
+  test('within.containsText is a placeholder surface (design decision 3, harden-run-correctness)', () => {
+    const errors = expectReject(
+      baseDoc({
+        steps: [
+          { id: 's1', type: 'navigate', url: 'https://portal.supplier.example/', expect: {} },
+          {
+            id: 's2',
+            type: 'click',
+            effect: 'read',
+            target: {
+              locators: ['role=link[name=Download]'],
+              within: { role: 'row', containsText: '{{quarterLabel}}' },
+            },
+            expect: {},
+          },
+        ],
+      }),
+    )
+    const issue = errors.find((entry) => entry.code === 'PLACEHOLDER_UNKNOWN')
+    expect(issue?.path).toBe('steps[1].target.within.containsText')
+    expect(issue?.stepId).toBe('s2')
+    expect(issue?.message).toContain('{{quarterLabel}}')
+
+    // A placeholder that resolves — through an earlier transform variable — passes.
+    const result = validateWorkflow(
+      baseDoc({
+        steps: [
+          { id: 's1', type: 'navigate', url: 'https://portal.supplier.example/', expect: {} },
+          {
+            id: 's2',
+            type: 'transform',
+            set: 'rowLabel',
+            fn: 'format_date',
+            args: { value: '2026-10-01', pattern: 'MM.YYYY' },
+          },
+          {
+            id: 's3',
+            type: 'click',
+            effect: 'read',
+            target: {
+              locators: ['role=link[name=Download]'],
+              within: { role: 'row', containsText: '{{rowLabel}}' },
+            },
+            expect: {},
+          },
+        ],
+      }),
+    )
+    expect(result.ok).toBe(true)
+  })
+
   test('semantic passes never run when the structure fails', () => {
     const errors = expectReject(baseDoc({ steps: [{ id: 's1', type: 'upload' }] }))
     expect(
       errors.every((issue) => issue.code.startsWith('ZOD_') || issue.code === 'STEP_TYPE_UNKNOWN'),
     ).toBe(true)
+  })
+})
+
+describe('idempotency key rule (design decision 4, harden-run-correctness)', () => {
+  test('a key built from a time-relative input is accepted: statement:{{month}}', () => {
+    const result = validateWorkflow(
+      baseDoc({
+        inputs: { month: { type: 'month', default: 'previous_month' } },
+        idempotencyKey: 'statement:{{month}}',
+      }),
+    )
+    if (!result.ok) throw new Error(JSON.stringify(result.errors))
+    expect(result.doc.idempotencyKey).toBe('statement:{{month}}')
+  })
+
+  test('a key whose placeholders name only fixed inputs is rejected, naming the key: report:{{account}}', () => {
+    const errors = expectReject(
+      baseDoc({
+        inputs: { account: { type: 'text', default: '4711' } },
+        idempotencyKey: 'report:{{account}}',
+      }),
+    )
+    const issue = errors.find((entry) => entry.code === 'IDEMPOTENCY_KEY_NOT_TIME_RELATIVE')
+    expect(issue).toBeDefined()
+    expect(issue?.path).toBe('idempotencyKey')
+    expect(issue?.message).toContain('report:{{account}}')
+    expect(issue?.message).toMatch(/time-relative/)
+  })
+
+  test('a key with no placeholders at all is rejected', () => {
+    const errors = expectReject(baseDoc({ idempotencyKey: 'statement:fixed-everywhere' }))
+    expect(errors.map((issue) => issue.code)).toContain('IDEMPOTENCY_KEY_NOT_TIME_RELATIVE')
+  })
+
+  test('a key naming only a transform variable is rejected (keys resolve from inputs, before any step runs)', () => {
+    const errors = expectReject(
+      baseDoc({
+        steps: [
+          { id: 's1', type: 'navigate', url: 'https://portal.supplier.example/', expect: {} },
+          { id: 's2', type: 'transform', set: 'label', fn: 'format_date', args: { value: '2026-10-01', pattern: 'MM.YYYY' } },
+        ],
+        idempotencyKey: 'statement:{{label}}',
+      }),
+    )
+    expect(errors.map((issue) => issue.code)).toContain('IDEMPOTENCY_KEY_NOT_TIME_RELATIVE')
+  })
+
+  test('one time-relative placeholder among fixed ones is enough', () => {
+    const result = validateWorkflow(
+      baseDoc({
+        inputs: {
+          account: { type: 'text', default: '4711' },
+          month: { type: 'month', default: 'previous_month' },
+        },
+        idempotencyKey: 'statement:{{account}}:{{month}}',
+      }),
+    )
+    expect(result.ok).toBe(true)
+  })
+
+  test('no key at all stays valid — fetching the current report needs none', () => {
+    expect(validateWorkflow(baseDoc()).ok).toBe(true)
   })
 })
 

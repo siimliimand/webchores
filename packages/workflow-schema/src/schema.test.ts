@@ -216,6 +216,79 @@ describe('trigger catch-up policy (design decision 6, add-offline-aware-scheduli
   })
 })
 
+describe('target within scope (design decision 3, harden-run-correctness)', () => {
+  const docWithWithin = (within: unknown): Record<string, unknown> =>
+    makeDocWithStep({
+      id: 'c',
+      type: 'click',
+      effect: 'read',
+      expect: {},
+      target: { locators: ['role=link[name=Download]'], within },
+    })
+
+  test('accepts role + containsText, and stays optional when absent', () => {
+    expect(
+      workflowDocumentSchema.safeParse(
+        makeDocWithStep({
+          id: 'c',
+          type: 'click',
+          effect: 'read',
+          expect: {},
+          target: { locators: ['role=link[name=Download]'] },
+        }),
+      ).success,
+    ).toBe(true)
+    expect(
+      workflowDocumentSchema.safeParse(docWithWithin({ role: 'row', containsText: 'October 2026' })).success,
+    ).toBe(true)
+    expect(
+      workflowDocumentSchema.safeParse(docWithWithin({ role: 'row', containsText: '{{monthLabel}}' })).success,
+    ).toBe(true)
+  })
+
+  test('a nested scope is structurally impossible: within carries no target of its own', () => {
+    expect(
+      workflowDocumentSchema.safeParse(
+        docWithWithin({ role: 'row', containsText: 'x', within: { role: 'cell', containsText: 'y' } }),
+      ).success,
+    ).toBe(false)
+  })
+
+  test('rejects unknown properties, and an empty role or containsText', () => {
+    expect(workflowDocumentSchema.safeParse(docWithWithin({ role: 'row', containsText: 'x', locator: 'css=#r' })).success).toBe(
+      false,
+    )
+    expect(workflowDocumentSchema.safeParse(docWithWithin({ role: '', containsText: 'x' })).success).toBe(false)
+    expect(workflowDocumentSchema.safeParse(docWithWithin({ role: 'row', containsText: '' })).success).toBe(false)
+  })
+})
+
+describe('trigger earlyCheck (design decision 10, harden-run-correctness)', () => {
+  const withTrigger = (trigger: Record<string, unknown>): Record<string, unknown> => {
+    const doc = structuredClone(finalPlanDoc) as Record<string, unknown>
+    doc.trigger = trigger
+    return doc
+  }
+  const baseTrigger = { type: 'schedule', cron: '0 8 1 * *', timezone: 'Europe/Berlin' }
+
+  test('accepts true and false, and stays optional when absent (absent = on)', () => {
+    expect(workflowDocumentSchema.safeParse(withTrigger(baseTrigger)).success).toBe(true)
+    expect(workflowDocumentSchema.safeParse(withTrigger({ ...baseTrigger, earlyCheck: true })).success).toBe(true)
+    expect(workflowDocumentSchema.safeParse(withTrigger({ ...baseTrigger, earlyCheck: false })).success).toBe(true)
+  })
+
+  test('rejects a non-boolean earlyCheck', () => {
+    expect(workflowDocumentSchema.safeParse(withTrigger({ ...baseTrigger, earlyCheck: 'off' })).success).toBe(false)
+  })
+
+  test('stays strict about unknown trigger properties next to earlyCheck', () => {
+    expect(
+      workflowDocumentSchema.safeParse(withTrigger({ ...baseTrigger, earlyCheck: false, early_check: false }))
+        .success,
+    ).toBe(false)
+  })
+})
+
 describe('locators', () => {
   test('parses every locator class with its contractual rank', () => {
     expect(parseLocator('role=button[name=Search]')).toEqual({ kind: 'role', rank: 0 })

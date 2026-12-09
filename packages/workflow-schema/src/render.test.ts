@@ -110,4 +110,47 @@ describe('renderWorkflow', () => {
     expect(rendered.steps[2]).toContain('the month you pick')
     expect(rendered.steps[9]).toContain('the "label" value computed earlier')
   })
+
+  test('a within scope reads as "in the row that contains …" (design decision 3, harden-run-correctness)', () => {
+    const scoped = {
+      id: 's1',
+      type: 'click',
+      effect: 'read',
+      target: {
+        locators: ['role=link[name=Download]'],
+        within: { role: 'row', containsText: '{{month}}' },
+      },
+      expect: {},
+    }
+    const rendered = renderWorkflow({ ...allTypesDoc, steps: [scoped] } as WorkflowDocument)
+    // The placeholder keeps the renderer's style: "the month you pick".
+    expect(rendered.steps[0]).toBe('Click the "Download" link in the row that contains "the month you pick".')
+
+    // A container role outside the noun table falls back to the raw role.
+    const literal = { ...scoped, target: { ...scoped.target, within: { role: 'tabpanel', containsText: 'Summary' } } }
+    const literalRendered = renderWorkflow({ ...allTypesDoc, steps: [literal] } as WorkflowDocument)
+    expect(literalRendered.steps[0]).toBe('Click the "Download" link in the tabpanel that contains "Summary".')
+
+    // Steps without a scope are unchanged by the scope renderer.
+    const unscoped = renderWorkflow(allTypesDoc)
+    expect(unscoped.steps[1]).toBe('Click the "Search" button.')
+  })
+
+  test('the summary states the early sign-in check: on by default, skipped when declared off (design decision 10)', () => {
+    const on = {
+      ...allTypesDoc,
+      trigger: { type: 'schedule', cron: '0 8 1 * *', timezone: 'Europe/Berlin' },
+    } as WorkflowDocument
+    expect(renderWorkflow(on).summary).toContain('on the due day it checks early that you are signed in')
+
+    const off = {
+      ...allTypesDoc,
+      trigger: { type: 'schedule', cron: '0 8 1 * *', timezone: 'Europe/Berlin', earlyCheck: false },
+    } as WorkflowDocument
+    expect(renderWorkflow(off).summary).toContain('skips the early sign-in check')
+
+    // Without a schedule there is no due day to check ahead of: say nothing.
+    const onDemand = { ...allTypesDoc, trigger: undefined } as WorkflowDocument
+    expect(renderWorkflow(onDemand).summary).not.toContain('sign-in check')
+  })
 })

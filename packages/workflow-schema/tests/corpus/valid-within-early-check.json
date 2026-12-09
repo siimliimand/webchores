@@ -1,0 +1,22 @@
+{
+  "id": "wf_portal_row_within",
+  "schema": "1.0",
+  "version": 1,
+  "name": "Download the matching row from the statements table",
+  "kind": "fetch",
+  "trigger": { "type": "schedule", "cron": "0 8 1 * *", "timezone": "Europe/Berlin", "earlyCheck": false },
+  "permissions": { "domains": ["portal.supplier.example"], "writes": false },
+  "inputs": { "month": { "type": "month", "default": "previous_month" } },
+  "idempotencyKey": "statement:{{month}}",
+  "steps": [
+    { "id": "s1", "type": "navigate", "url": "https://portal.supplier.example/statements",
+      "expect": { "textVisible": "Statements" } },
+    { "id": "s2", "type": "transform", "set": "monthLabel", "fn": "format_date",
+      "args": { "value": "{{month}}", "pattern": "MM.YYYY" } },
+    { "id": "s3", "type": "click", "effect": "read",
+      "target": { "locators": ["role=link[name=Download]"], "within": { "role": "row", "containsText": "{{monthLabel}}" } },
+      "expect": { "textVisible": "{{monthLabel}}" } },
+    { "id": "s4", "type": "output", "kind": "email_notice", "to": "owner",
+      "subject": "Statement {{monthLabel}} saved" }
+  ]
+}

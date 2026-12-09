@@ -2,6 +2,7 @@ import {
   parseLocator,
   type Expectations,
   type Target,
+  type Within,
   type WorkflowDocument,
   type WorkflowStep,
 } from './schema'
@@ -39,6 +40,20 @@ const ROLE_NOUNS: Record<string, string> = {
   radio: 'option',
   tab: 'tab',
   menuitem: 'menu item',
+}
+
+/** Container roles a `within` scope names (design decision 3). Unknown roles fall back to the raw role. */
+const CONTAINER_ROLE_NOUNS: Record<string, string> = {
+  row: 'row',
+  list: 'list',
+  listitem: 'list item',
+  table: 'table',
+  grid: 'grid',
+  cell: 'cell',
+  region: 'region',
+  form: 'form',
+  article: 'article',
+  section: 'section',
 }
 
 function humanizeInput(name: string, type: string): string {
@@ -98,9 +113,22 @@ function describeLocator(locator: string): string {
   }
 }
 
-function describeTarget(target: Target | undefined): string {
-  if (target === undefined || target.locators.length === 0) return 'the element'
-  return describeLocator(target.locators[0] ?? '')
+/**
+ * The container scope in plain words (design decision 3 of
+ * harden-run-correctness): "in the row that contains …". The text keeps the
+ * renderer's placeholder style, so `{{monthLabel}}` reads as the month the
+ * user picks or a value computed earlier.
+ */
+function describeWithin(within: Within, doc: WorkflowDocument): string {
+  const noun = CONTAINER_ROLE_NOUNS[within.role] ?? within.role
+  return ` in the ${noun} that contains ${quote(within.containsText, doc)}`
+}
+
+function describeTarget(target: Target | undefined, doc: WorkflowDocument): string {
+  if (target === undefined) return 'the element'
+  const within = target.within !== undefined ? describeWithin(target.within, doc) : ''
+  if (target.locators.length === 0) return `the element${within}`
+  return `${describeLocator(target.locators[0] ?? '')}${within}`
 }
 
 function renderExpectations(expect: Expectations, doc: WorkflowDocument): string {
@@ -130,21 +158,21 @@ function renderStep(step: WorkflowStep, doc: WorkflowDocument): string {
     case 'navigate':
       return `Open ${renderValue(step.url, doc)}${expectText === '' ? '' : ` and wait until ${expectText}`}.`
     case 'click':
-      return `Click ${describeTarget(target)}.`
+      return `Click ${describeTarget(target, doc)}.`
     case 'type':
-      return `Type ${step.value === undefined ? 'text' : quote(step.value, doc)} into ${describeTarget(target)}.`
+      return `Type ${step.value === undefined ? 'text' : quote(step.value, doc)} into ${describeTarget(target, doc)}.`
     case 'select':
-      return `Select ${step.value === undefined ? 'a value' : quote(step.value, doc)} in ${describeTarget(target)}.`
+      return `Select ${step.value === undefined ? 'a value' : quote(step.value, doc)} in ${describeTarget(target, doc)}.`
     case 'check':
-      return step.value === 'false' ? `Untick ${describeTarget(target)}.` : `Tick ${describeTarget(target)}.`
+      return step.value === 'false' ? `Untick ${describeTarget(target, doc)}.` : `Tick ${describeTarget(target, doc)}.`
     case 'wait_for':
       return expectText === '' ? 'Wait for the page.' : `Wait until ${expectText}.`
     case 'extract':
-      return `Read ${describeTarget(target)} and remember it.`
+      return `Read ${describeTarget(target, doc)} and remember it.`
     case 'transform':
       return `Compute "${step.set}" from ${renderArgs(step.args, doc)} using ${step.fn}.`
     case 'assert':
-      return expectText === '' ? `Check ${describeTarget(target)}.` : `Check that ${expectText}.`
+      return expectText === '' ? `Check ${describeTarget(target, doc)}.` : `Check that ${expectText}.`
     case 'branch': {
       const otherwise =
         step.elseStep !== undefined ? `, otherwise continue at step "${step.elseStep}"` : ', otherwise continue'
@@ -159,7 +187,7 @@ function renderStep(step: WorkflowStep, doc: WorkflowDocument): string {
       return `Repeat the steps ${step.steps.map((id) => `"${id}"`).join(', ')}${over}${condition} up to ${step.maxIterations ?? 'an unspecified number of'} times.`
     }
     case 'download':
-      return `Download ${describeTarget(target)}${
+      return `Download ${describeTarget(target, doc)}${
         step.saveAs === undefined ? '' : ` and save it as "${renderValue(step.saveAs, doc)}"`
       }${expectText === '' ? '' : `; expect ${expectText}`}.`
     case 'save_page':
@@ -187,13 +215,28 @@ function lateWindowPhrase(doc: WorkflowDocument): string {
   return ', and a missed run may still start until the next one is due (at most 7 days late)'
 }
 
+/**
+ * The early sign-in check in plain words (design decision 10 of
+ * harden-run-correctness): on unless the workflow declares
+ * `earlyCheck: false`, and the approval screen must say which it is.
+ * Meaningless without a schedule (there is no due day to check ahead of), so
+ * a trigger-less document says nothing.
+ */
+function earlyCheckPhrase(doc: WorkflowDocument): string {
+  const trigger = doc.trigger
+  if (trigger === undefined) return ''
+  return trigger.earlyCheck === false
+    ? ', and it skips the early sign-in check on the due day'
+    : ', and on the due day it checks early that you are signed in'
+}
+
 /** Renders the user-facing summary, step sentences and site list from the document itself. */
 export function renderWorkflow(doc: WorkflowDocument): RenderedWorkflow {
   const sites = [...doc.permissions.domains]
   const schedule =
     doc.trigger === undefined
       ? 'It runs only when you start it.'
-      : `It runs on a schedule (cron "${doc.trigger.cron}", ${doc.trigger.timezone}${lateWindowPhrase(doc)}).`
+      : `It runs on a schedule (cron "${doc.trigger.cron}", ${doc.trigger.timezone}${lateWindowPhrase(doc)}${earlyCheckPhrase(doc)}).`
   const summary = `${doc.name}: fetches data from ${sites.join(', ')}. ${schedule}`
   return { summary, steps: doc.steps.map((step) => renderStep(step, doc)), sites }
 }
