@@ -69,12 +69,13 @@ fi
 say "backup: $latest"
 
 # --- 2. archive integrity (pg_restore --list must read the whole TOC) -------
-# pg_restore can read neither .gz nor .age: materialize the archive in
+# pg_restore can read neither .gz nor .age: materialize the PLAIN archive in
 # BACKUP_DIR (shared-path safe for binary-wrapper setups) and work from that
-# throughout. For .age backups, `age --decrypt` writes the original gzip
-# stream — the decrypted-but-still-gzipped dump never touches disk as
-# plaintext beyond this one temp file.
+# throughout. For .age backups the pipeline is decrypt THEN decompress —
+# `age --decrypt` yields the original gzip stream, and pg_restore needs the
+# uncompressed archive. Plaintext exists only as this one temp file.
 decompressed="$BACKUP_DIR/.drill-decompressed-$DRILL_TS"
+age_identity=""
 if [[ "$latest" == *.age ]]; then
   age_identity="${BACKUP_AGE_IDENTITY:-/etc/bwa/backup-age.key}"
   command -v age >/dev/null 2>&1 \
@@ -82,11 +83,16 @@ if [[ "$latest" == *.age ]]; then
   [[ -r "$age_identity" ]] \
     || die "age identity missing/unreadable: $age_identity (set BACKUP_AGE_IDENTITY to the keyfile path — default /etc/bwa/backup-age.key; setup: deploy/README.md §4)"
   say "decrypting with identity: $age_identity"
-  unpack=(age --decrypt -i "$age_identity")
-else
-  unpack=(gzip -dc)
 fi
-if "${unpack[@]}" < "$latest" > "$decompressed" && $PG_RESTORE --list "$decompressed" > /tmp/bwa-drill-toc.$$ 2>/tmp/bwa-drill-listerr.$$; then
+# Writes the plain pg_restore archive to stdout (decrypt → decompress for .age).
+unpack_backup() {
+  if [[ -n "$age_identity" ]]; then
+    age --decrypt -i "$age_identity" < "$latest" | gzip -dc
+  else
+    gzip -dc < "$latest"
+  fi
+}
+if unpack_backup > "$decompressed" && $PG_RESTORE --list "$decompressed" > /tmp/bwa-drill-toc.$$ 2>/tmp/bwa-drill-listerr.$$; then
   entries="$(grep -c '^[0-9].*;' /tmp/bwa-drill-toc.$$ || true)"
   pass "archive integrity: readable TOC ($entries catalog entries)"
 else

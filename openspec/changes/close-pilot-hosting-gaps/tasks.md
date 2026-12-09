@@ -12,9 +12,9 @@
 
 ## 3. Encryption at rest
 
-- [ ] 3.1 Verify the VPS disk encryption state and record the method and result
-- [ ] 3.2 If unencrypted: write the sudo script that creates a LUKS volume, moves `bwa-pgdata` onto it with a keyfile unlock at boot; hand it to the user; run a restore drill afterwards
-- [ ] 3.3 Encrypt off-host backups with `age`; update the backup script and the restore runbook; run a restore from an encrypted backup
+- [x] 3.1 Verify the VPS disk encryption state and record the method and result
+- [x] 3.2 If unencrypted: write the sudo script that creates a LUKS volume, moves `bwa-pgdata` onto it with a keyfile unlock at boot; hand it to the user; run a restore drill afterwards
+- [x] 3.3 Encrypt off-host backups with `age`; update the backup script and the restore runbook; run a restore from an encrypted backup
 
 ## 4. Published legal pages
 
@@ -24,4 +24,4 @@
 
 ## 5. Close the decision
 
-- [ ] 5.1 Decision-log entry closing 010 item by item (subprocessors, encryption, trustProxy, alerting) and re-accepting blast radius with its revisit trigger
+- [x] 5.1 Decision-log entry closing 010 item by item (subprocessors, encryption, trustProxy, alerting) and re-accepting blast radius with its revisit trigger
