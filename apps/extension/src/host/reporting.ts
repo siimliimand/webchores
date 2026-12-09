@@ -20,12 +20,15 @@
  */
 
 import { isTerminal, type RunState } from '@bwa/interpreter'
+import type { WorkflowDocument } from '@bwa/workflow-schema'
 import {
   appendRunRecord,
   countSuccessForVersion,
   enqueueOutboxEntry,
   loadNoticePrefs,
+  loadStoredAttachments,
   loadWorkflowRecord,
+  removeStoredAttachments,
   type RunResultOutboxEntry,
 } from '../lib/stores'
 import { newOutboxId } from './ids'
@@ -46,6 +49,15 @@ export interface RecordOutcomeOptions {
 export const SUCCESS_NOTICE_LIMIT = 2
 
 /**
+ * True when the document's email output attaches a file
+ * (add-email-file-attachments): any `email_notice` output with an `attach`.
+ * The document is trusted (ATTACH_INVALID already validated the reference).
+ */
+function hasAttachOutput(doc: WorkflowDocument | undefined): boolean {
+  return doc?.steps.some((step) => step.type === 'output' && step.kind === 'email_notice' && step.attach !== undefined) ?? false
+}
+
+/**
  * The success-notice decision for one recorded state (task 6.1): undefined
  * for every state whose notice flag keeps its built-in meaning (failures,
  * sign-in, missed runs, duplicates — all unaffected; waiting; replays).
@@ -54,12 +66,20 @@ export const SUCCESS_NOTICE_LIMIT = 2
  * `activeVersion` changes): the first `SUCCESS_NOTICE_LIMIT` successes of
  * the version notify, later ones only when the per-workflow toggle is on.
  * Replays never count (they are diagnostic runs that never notify).
+ *
+ * add-email-file-attachments (design decision 6, task 2.5's device half):
+ * a workflow whose email output ATTACHES a file gets its success notice on
+ * EVERY successful run — choosing attachments means the user wants every
+ * file, so the limit never suppresses it and the per-workflow toggle is
+ * irrelevant. Implemented as "counts as success notices on".
  */
 async function successNoticeDecision(state: RunState): Promise<boolean | undefined> {
   if (state.status !== 'succeeded' || state.replay === true) return undefined
   const record = await loadWorkflowRecord(state.workflowId)
-  const version = record?.activeVersion
+  if (record === undefined) return undefined
+  const version = record.activeVersion
   if (version === undefined) return undefined // never approved here: keep the built-in flag
+  if (hasAttachOutput(record.versions[version]?.doc)) return true // attachments: every success notifies
   const [prefs, count] = await Promise.all([
     loadNoticePrefs(),
     countSuccessForVersion(state.workflowId, version),
@@ -133,6 +153,14 @@ export function buildRunResultEntry(
  * 6.1 — the count and the per-workflow toggle), so the entry's
  * `noticeWanted` reflects the limit; every other state keeps the built-in
  * flag.
+ *
+ * add-email-file-attachments (task 3.2): on a TERMINAL record, bytes the
+ * download hooks kept for this run become `attachment-upload` entries
+ * enqueued IMMEDIATELY AFTER the run-result entry — the outbox delivers in
+ * queue order, so the result (which the notice hangs off) always reaches
+ * the backend first, then the file. WAITING records enqueue nothing (the
+ * run may still resume — and the terminal record would re-enqueue); the
+ * refs are consumed here, so the upload happens exactly once per run.
  */
 export async function recordRunOutcome(state: RunState, opts: RecordOutcomeOptions): Promise<RunResultOutboxEntry> {
   const recordedAt = opts.now.toISOString()
@@ -148,5 +176,23 @@ export async function recordRunOutcome(state: RunState, opts: RecordOutcomeOptio
   const noticeWanted = await successNoticeDecision(state)
   const entry = buildRunResultEntry(state, { workflowName, recordedAt, ...(noticeWanted !== undefined ? { noticeWanted } : {}) })
   await enqueueOutboxEntry(entry)
+  if (isTerminal(state.status)) {
+    const refs = await loadStoredAttachments(state.runId)
+    for (const ref of refs) {
+      await enqueueOutboxEntry({
+        kind: 'attachment-upload',
+        id: newOutboxId(`${state.runId}:${ref.stepId}`, 'attachment', recordedAt),
+        workflowClientId: state.workflowId,
+        runId: state.runId,
+        stepId: ref.stepId,
+        filename: ref.filename,
+        mime: ref.mime,
+        sizeBytes: ref.sizeBytes,
+        attempts: 0,
+        createdAt: recordedAt,
+      })
+    }
+    if (refs.length > 0) await removeStoredAttachments(state.runId) // consumed: the outbox entry is the once-token now
+  }
   return entry
 }

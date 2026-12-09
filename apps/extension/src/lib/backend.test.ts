@@ -222,7 +222,6 @@ describe('ingest', () => {
     expect(isAccountDeletedError(new BackendError('unauthorized', 401, 'nope'))).toBe(false)
   })
 
-
   test('5xx and network errors are retryable failures', async () => {
     const server = createBackendClient({
       backendUrl: 'https://backend.test',
@@ -596,5 +595,80 @@ describe('resolveScheduleOwner', () => {
       ownedHere: false,
       deviceName: 'This PC',
     })
+  })
+})
+
+/* ------------------------------------------------------------------ */
+/* uploadAttachment (add-email-file-attachments task 3.2)               */
+/* ------------------------------------------------------------------ */
+
+describe('uploadAttachment', () => {
+  test('POSTs the PINNED body to /api/v1/runs/attachments with the device token and returns accepted', async () => {
+    const fake = new FakeFetch(() => jsonResponse(200, { accepted: true }))
+    const client = createBackendClient({ backendUrl: 'https://backend.test', token: async () => 'tok-1', fetch: fake.fetch })
+
+    const result = await client.uploadAttachment({ runId: 'run-1', stepId: 's2', filename: 'statement.pdf', mime: 'application/pdf', bytesBase64: 'JVBERi0=' })
+
+    expect(result).toEqual({ accepted: true })
+    expect(fake.calls).toHaveLength(1)
+    expect(fake.last?.url).toBe('https://backend.test/api/v1/runs/attachments')
+    expect(fake.last?.init?.method).toBe('POST')
+    const headers = fake.last?.init?.headers as Record<string, string>
+    expect(headers.authorization).toBe('Bearer tok-1')
+    expect(headers['content-type']).toBe('application/json')
+    expect(JSON.parse(String(fake.last?.init?.body))).toEqual({
+      runId: 'run-1',
+      stepId: 's2',
+      filename: 'statement.pdf',
+      mime: 'application/pdf',
+      bytesBase64: 'JVBERi0=',
+    })
+  })
+
+  test('413 maps to the typed too-large kind (the second guard behind the device cap)', async () => {
+    const fake = new FakeFetch(() => jsonResponse(413, { error: 'attachment-too-large' }))
+    const client = createBackendClient({ backendUrl: 'https://backend.test', token: async () => 'tok-1', fetch: fake.fetch })
+
+    const error = await client
+      .uploadAttachment({ runId: 'run-1', stepId: 's2', filename: 'big.pdf', mime: 'application/pdf', bytesBase64: 'AA==' })
+      .catch((caught: unknown) => caught)
+
+    expect(error).toBeInstanceOf(BackendError)
+    expect((error as BackendError).kind).toBe('too-large')
+    expect((error as BackendError).status).toBe(413)
+    expect(backendErrorText(error)).toContain('10 MB')
+  })
+
+  test('401 maps to unauthorized and 404 run-not-found to bad-request (both keep the queued entry upstream)', async () => {
+    const unauthorized = new FakeFetch(() => jsonResponse(401, { error: 'unauthorized' }))
+    const revoked = createBackendClient({ backendUrl: 'https://backend.test', token: async () => 'tok-1', fetch: unauthorized.fetch })
+    await expect(
+      revoked.uploadAttachment({ runId: 'run-1', stepId: 's2', filename: 'f', mime: 'text/plain', bytesBase64: '' }),
+    ).rejects.toMatchObject({ kind: 'unauthorized', status: 401 })
+
+    const notFound = new FakeFetch(() => jsonResponse(404, { error: 'run-not-found' }))
+    const missing = createBackendClient({ backendUrl: 'https://backend.test', token: async () => 'tok-1', fetch: notFound.fetch })
+    await expect(
+      missing.uploadAttachment({ runId: 'run-1', stepId: 's2', filename: 'f', mime: 'text/plain', bytesBase64: '' }),
+    ).rejects.toMatchObject({ kind: 'bad-request', status: 404 })
+  })
+
+  test('an unpaired device (no token) throws WITHOUT calling the endpoint', async () => {
+    const fake = new FakeFetch(() => jsonResponse(200, { accepted: true }))
+    const client = createBackendClient({ backendUrl: 'https://backend.test', token: async () => null, fetch: fake.fetch })
+
+    await expect(
+      client.uploadAttachment({ runId: 'run-1', stepId: 's2', filename: 'f', mime: 'text/plain', bytesBase64: '' }),
+    ).rejects.toMatchObject({ kind: 'unauthorized' })
+    expect(fake.calls).toHaveLength(0)
+  })
+
+  test('a 200 without accepted:true is a server error (the reply did not acknowledge)', async () => {
+    const fake = new FakeFetch(() => jsonResponse(200, {}))
+    const client = createBackendClient({ backendUrl: 'https://backend.test', token: async () => 'tok-1', fetch: fake.fetch })
+
+    await expect(
+      client.uploadAttachment({ runId: 'run-1', stepId: 's2', filename: 'f', mime: 'text/plain', bytesBase64: '' }),
+    ).rejects.toMatchObject({ kind: 'server', status: 200 })
   })
 })

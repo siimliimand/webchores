@@ -1,11 +1,17 @@
-import { and, asc, eq, isNull } from 'drizzle-orm'
+import { and, asc, desc, eq, isNull } from 'drizzle-orm'
 import type { PgBoss } from 'pg-boss'
 import type { Db } from '../db/client.js'
-import { devices, emailLog, expectedRuns, runs, stepLogs, workflows, type EmailLogStatus } from '../db/schema.js'
+import { devices, emailLog, expectedRuns, runAttachments, runs, stepLogs, workflows, workflowVersions, type EmailLogStatus } from '../db/schema.js'
 import type { Mailer } from '../auth/mailer.js'
-import { composeEmail, type ComposeData } from '../email/compose.js'
+import { composeEmail, type AttachmentEmailData, type ComposedEmail, type ComposeData, type RunNoticeData } from '../email/compose.js'
+import {
+  attachmentNoticeDecision,
+  attachmentPollDelayMs,
+  attachmentWaitDeadlineFromRun,
+  hasAttachOutput,
+} from '../email/attachments.js'
 import { QUEUES } from '../boss.js'
-import { emailJobPayloadSchema, NOTICE_KINDS, type EmailJobPayload } from './payloads.js'
+import { emailJobPayloadSchema, enqueueEmailJob, NOTICE_KINDS, type EmailJobPayload } from './payloads.js'
 import { recipientForAccount } from './recipients.js'
 import type { Alerts } from './alerts.js'
 
@@ -16,7 +22,12 @@ export const MAX_OFFLINE_RUNS_LISTED = 5
  * The email worker (task 9.8). Consumes the `email` queue (pinned seam):
  * dedupe check → resolve stored data → compose → send → email_log row →
  * complete. Runs notice / failure / sign-in / grouped-sign-in / missed-run /
- * offline-device.
+ * offline-device, plus the attachment-aware kinds of add-email-file-
+ * attachments: a run-notice of an attach workflow waits up to 1 hour for the
+ * declared file ('waiting' — nothing is sent or logged while waiting), then
+ * attaches it or explains why it is missing; the 'attachment-email' kind
+ * delivers one late file in its own email. Attachments are deleted right
+ * after the provider accepts the message (send-then-delete).
  *
  * Visibility beats delivery (baseline rule): every ATTEMPT that gets as far
  * as knowing recipient + subject leaves its outcome in `email_log` — 'sent'
@@ -50,7 +61,13 @@ export interface EmailWorkerDeps {
   log: (line: string) => void
 }
 
-export type EmailSendOutcome = 'sent' | 'skipped' | 'failed'
+/**
+ * One send attempt's result. 'waiting' (add-email-file-attachments) means a
+ * run-notice for an attach workflow gave the 1-hour attachment wait another
+ * chance: NOTHING was sent, no email_log row, no noticeSentAt — the register
+ * loop re-enqueues the payload with a delay instead.
+ */
+export type EmailSendOutcome = 'sent' | 'skipped' | 'failed' | 'waiting'
 
 /** Pure dedupe decision — unit-tested without a database. */
 export function dedupeDecision(
@@ -97,10 +114,14 @@ export async function deriveFailureReason(db: Db, runId: string): Promise<string
 
 /** Resolves the compose inputs from stored rows (names, times, statuses — never page content). */
 async function resolveComposeData(deps: EmailWorkerDeps, payload: EmailJobPayload): Promise<ComposeData> {
+  // Both attachment-aware kinds are resolved by the dedicated paths in
+  // processEmailJob (add-email-file-attachments) — they never reach this switch.
+  if (payload.kind === 'run-notice' || payload.kind === 'attachment-email') {
+    throw new Error(`${payload.kind} email job ${payload.dedupeKey} is resolved by the attachment-aware path`)
+  }
   switch (payload.kind) {
-    case 'run-notice':
     case 'failure': {
-      if (!payload.runId) throw new Error(`${payload.kind} email job ${payload.dedupeKey} is missing runId`)
+      if (!payload.runId) throw new Error(`failure email job ${payload.dedupeKey} is missing runId`)
       const [row] = await deps.db
         .select({
           name: workflows.name,
@@ -112,20 +133,12 @@ async function resolveComposeData(deps: EmailWorkerDeps, payload: EmailJobPayloa
         .innerJoin(workflows, eq(workflows.id, runs.workflowId))
         .where(eq(runs.id, payload.runId))
         .limit(1)
-      if (!row) throw new Error(`run ${payload.runId} not found for ${payload.kind} email job ${payload.dedupeKey}`)
-      if (payload.kind === 'failure') {
-        return {
-          kind: 'failure',
-          workflowName: row.name,
-          when: row.finishedAt ?? row.startedAt,
-          reason: await deriveFailureReason(deps.db, payload.runId),
-        }
-      }
+      if (!row) throw new Error(`run ${payload.runId} not found for failure email job ${payload.dedupeKey}`)
       return {
-        kind: 'run-notice',
+        kind: 'failure',
         workflowName: row.name,
         when: row.finishedAt ?? row.startedAt,
-        outcome: row.status === 'succeeded' ? 'succeeded' : row.status,
+        reason: await deriveFailureReason(deps.db, payload.runId),
       }
     }
     case 'missed-run': {
@@ -183,6 +196,164 @@ async function resolveComposeData(deps: EmailWorkerDeps, payload: EmailJobPayloa
   }
 }
 
+/** A run's run_attachments row as the attach decision/send path needs it. */
+interface ResolvedAttachmentRow {
+  filename: string
+  mime: string
+  sizeBytes: number
+  /** Loaded together with the metadata so decision and send cannot race a cleanup. */
+  bytes: Buffer
+}
+
+/** Everything the attach-aware run-notice path reads for one run. */
+interface RunNoticeContext {
+  workflowName: string
+  status: string
+  when: Date
+  outcome: string
+  attachWorkflow: boolean
+  /** Step-log warnings in seq order (carry the pinned skip markers, if any). */
+  warnings: string[]
+  /** run_attachments rows for the run, first-first (pilot scope: one file). */
+  attachments: ResolvedAttachmentRow[]
+}
+
+/**
+ * Resolves the run-notice compose inputs PLUS the attachment facts
+ * (add-email-file-attachments): the workflow's latest doc decides whether the
+ * document declares an attach at all (no doc → not an attach workflow — the
+ * fallback for never-synced docs), the step-log warnings carry the pinned
+ * skip markers, and the run's run_attachments rows (with bytes) decide the
+ * attached case. Bytes load HERE so the decision and the send cannot race a
+ * cleanup sweep.
+ */
+async function resolveRunNoticeContext(deps: EmailWorkerDeps, payload: EmailJobPayload): Promise<RunNoticeContext> {
+  if (!payload.runId) throw new Error(`run-notice email job ${payload.dedupeKey} is missing runId`)
+  const [row] = await deps.db
+    .select({
+      name: workflows.name,
+      status: runs.status,
+      workflowId: runs.workflowId,
+      startedAt: runs.startedAt,
+      finishedAt: runs.finishedAt,
+    })
+    .from(runs)
+    .innerJoin(workflows, eq(workflows.id, runs.workflowId))
+    .where(eq(runs.id, payload.runId))
+    .limit(1)
+  if (!row) throw new Error(`run ${payload.runId} not found for run-notice email job ${payload.dedupeKey}`)
+
+  // The LATEST version wins (add-version-history semantics: highest version
+  // for the workflow) — an attach removed in a newer doc is removed for real.
+  const [version] = await deps.db
+    .select({ doc: workflowVersions.doc })
+    .from(workflowVersions)
+    .where(eq(workflowVersions.workflowId, row.workflowId))
+    .orderBy(desc(workflowVersions.version))
+    .limit(1)
+
+  const logs = await deps.db
+    .select({ warnings: stepLogs.warnings })
+    .from(stepLogs)
+    .where(eq(stepLogs.runId, payload.runId))
+    .orderBy(asc(stepLogs.seq))
+
+  const attachmentRows = await deps.db
+    .select({
+      filename: runAttachments.filename,
+      mime: runAttachments.mime,
+      size: runAttachments.size,
+      bytes: runAttachments.bytes,
+    })
+    .from(runAttachments)
+    .where(eq(runAttachments.runId, payload.runId))
+    .orderBy(asc(runAttachments.createdAt), asc(runAttachments.stepId))
+
+  const when = row.finishedAt ?? row.startedAt
+  return {
+    workflowName: row.name,
+    status: row.status,
+    when,
+    outcome: row.status === 'succeeded' ? 'succeeded' : row.status,
+    attachWorkflow: version !== undefined && hasAttachOutput(version.doc),
+    warnings: logs.flatMap((log) => (Array.isArray(log.warnings) ? log.warnings : [])),
+    attachments: attachmentRows.map((attachment) => ({
+      filename: attachment.filename,
+      mime: attachment.mime,
+      sizeBytes: attachment.size,
+      bytes: attachment.bytes,
+    })),
+  }
+}
+
+/** The attachment-email leg's resolved facts (add-email-file-attachments). */
+interface AttachmentEmailContext {
+  data: AttachmentEmailData
+  mime: string
+  bytes: Buffer
+}
+
+/**
+ * Resolves the late-attachment email: run + workflow name + the SPECIFIC
+ * run_attachments row (runId + stepId). Missing run or row → null: the file
+ * was already delivered (or cleaned up at expiry) — skip quietly, never
+ * dead-letter a job whose work is done.
+ */
+async function resolveAttachmentEmailContext(
+  deps: EmailWorkerDeps,
+  payload: EmailJobPayload,
+): Promise<AttachmentEmailContext | null> {
+  if (!payload.runId || !payload.stepId) {
+    throw new Error(`attachment-email job ${payload.dedupeKey} is missing runId/stepId`)
+  }
+  const [run] = await deps.db
+    .select({ name: workflows.name, startedAt: runs.startedAt, finishedAt: runs.finishedAt })
+    .from(runs)
+    .innerJoin(workflows, eq(workflows.id, runs.workflowId))
+    .where(eq(runs.id, payload.runId))
+    .limit(1)
+  if (!run) return null
+  const [row] = await deps.db
+    .select({
+      filename: runAttachments.filename,
+      mime: runAttachments.mime,
+      size: runAttachments.size,
+      bytes: runAttachments.bytes,
+    })
+    .from(runAttachments)
+    .where(and(eq(runAttachments.runId, payload.runId), eq(runAttachments.stepId, payload.stepId)))
+    .limit(1)
+  if (!row) return null
+  return {
+    data: {
+      kind: 'attachment-email',
+      workflowName: run.name,
+      filename: row.filename,
+      sizeBytes: row.size,
+      when: run.finishedAt ?? run.startedAt,
+    },
+    mime: row.mime,
+    bytes: row.bytes,
+  }
+}
+
+/** Carries the file bytes on a composed email (the compose layer stays pure metadata). */
+function withAttachmentBytes(
+  composed: ComposedEmail,
+  attachment: { filename: string; mime: string; bytes: Buffer },
+): ComposedEmail {
+  return {
+    ...composed,
+    attachments: [
+      {
+        filename: attachment.filename,
+        contentBase64: attachment.bytes.toString('base64'),
+        contentType: attachment.mime,
+      },
+    ],
+  }
+}
+
 /**
  * Processes one email job. Exported for tests: drives the exact production
  * path synchronously (no pg-boss needed). Throws on send failure AFTER
@@ -213,7 +384,54 @@ export async function processEmailJob(
 
   // 2. Resolve recipient + body from stored data (throws → retry/dead-letter, no row yet).
   const recipient = await recipientForAccount(deps.db, payload.accountId)
-  const composed = composeEmail(await resolveComposeData(deps, payload))
+
+  // Attachment-aware resolution (add-email-file-attachments): run-notice jobs
+  // check the 1-hour attachment wait; attachment-email jobs deliver one late
+  // file. `attachmentsCleanup` names what to delete once the provider ACCEPTS
+  // the message ("kept only until the email is accepted" — file-capture spec);
+  // a FAILED send keeps the rows so the pg-boss retry re-attaches.
+  let composed: ComposedEmail
+  let attachmentsCleanup: 'run' | 'step' | null = null
+  if (payload.kind === 'run-notice') {
+    const context = await resolveRunNoticeContext(deps, payload)
+    const decision = attachmentNoticeDecision({
+      attachWorkflow: context.attachWorkflow,
+      status: context.status,
+      attachmentRows: context.attachments,
+      warnings: context.warnings,
+      elapsedMs: Date.now() - context.when.getTime(),
+    })
+    if (decision.action === 'wait') {
+      // No send, no email_log row, no noticeSentAt: the ingest gate stays open
+      // for re-delivery and the register loop re-enqueues with a poll delay.
+      deps.log(`[jobs:email] waiting for attachment dedupeKey=${payload.dedupeKey} (within 1h of the run)`)
+      return 'waiting'
+    }
+    const data: RunNoticeData = {
+      kind: 'run-notice',
+      workflowName: context.workflowName,
+      when: context.when,
+      outcome: context.outcome,
+      ...(decision.action === 'send' && decision.attachment ? { attachment: decision.attachment } : {}),
+    }
+    composed = composeEmail(data)
+    if (decision.action === 'send' && decision.attachment?.status === 'attached') {
+      const row = context.attachments[0]
+      if (row) composed = withAttachmentBytes(composed, row)
+    }
+    if (decision.action === 'send') attachmentsCleanup = 'run'
+  } else if (payload.kind === 'attachment-email') {
+    const context = await resolveAttachmentEmailContext(deps, payload)
+    if (!context) {
+      // The file was already delivered or expired — quiet skip, not an error.
+      deps.log(`[jobs:email] skipped attachment-email dedupeKey=${payload.dedupeKey} (file row gone — delivered or expired)`)
+      return 'skipped'
+    }
+    composed = withAttachmentBytes(composeEmail(context.data), { filename: context.data.filename, mime: context.mime, bytes: context.bytes })
+    attachmentsCleanup = 'step'
+  } else {
+    composed = composeEmail(await resolveComposeData(deps, payload))
+  }
 
   // 3. Send. One typed send attempt; outcome is persisted either way.
   let status: EmailLogStatus = 'sent'
@@ -234,6 +452,9 @@ export async function processEmailJob(
       text: composed.text,
       html: composed.html,
       accountId: payload.accountId,
+      // add-email-file-attachments: the file rides on the outgoing email only
+      // when a decision attached one (the mailers map it to their wire format).
+      ...(composed.attachments ? { attachments: composed.attachments } : {}),
     }
     const result: unknown =
       typeof deliverable.deliver === 'function' ? await deliverable.deliver(email) : await deps.mailer.send(email)
@@ -275,6 +496,23 @@ export async function processEmailJob(
     await deps.db.update(runs).set({ noticeSentAt: new Date() }).where(eq(runs.id, payload.runId))
   }
 
+  // 6. Send-then-delete (add-email-file-attachments, file-capture spec "File
+  // deleted after sending"): once the provider ACCEPTED the message, the
+  // backend holds no copy of the file. A failed send keeps the rows — the
+  // pg-boss retry re-attaches.
+  if (status === 'sent' && attachmentsCleanup === 'run' && payload.runId) {
+    const deleted = await deps.db
+      .delete(runAttachments)
+      .where(eq(runAttachments.runId, payload.runId))
+      .returning({ id: runAttachments.id })
+    if (deleted.length > 0) deps.log(`[jobs:email] deleted ${deleted.length} attachment(s) after accepted notice ${payload.dedupeKey}`)
+  }
+  if (status === 'sent' && attachmentsCleanup === 'step' && payload.runId && payload.stepId) {
+    await deps.db
+      .delete(runAttachments)
+      .where(and(eq(runAttachments.runId, payload.runId), eq(runAttachments.stepId, payload.stepId)))
+  }
+
   if (status === 'failed') {
     // Rethrow the ORIGINAL typed error so pg-boss retries (bounded) and
     // callers can inspect e.g. PostmarkDeliveryError; the failed row stays —
@@ -284,11 +522,44 @@ export async function processEmailJob(
   return 'sent'
 }
 
+/**
+ * The deadline of a run-notice's 1-hour attachment wait, re-read at
+ * re-enqueue time (add-email-file-attachments task 2.4). Null when the run
+ * row is gone — the re-enqueue then gives up quietly.
+ */
+async function attachmentWaitDeadline(db: Db, runId: string): Promise<Date | null> {
+  const [row] = await db
+    .select({ startedAt: runs.startedAt, finishedAt: runs.finishedAt })
+    .from(runs)
+    .where(eq(runs.id, runId))
+    .limit(1)
+  if (!row) return null
+  return attachmentWaitDeadlineFromRun(row.finishedAt, row.startedAt)
+}
+
 /** Registers the email worker on a started boss instance. */
 export function registerEmailWorker(boss: PgBoss, deps: EmailWorkerDeps): void {
   void boss.work(QUEUES.email, { batchSize: 1 }, async (jobs) => {
     for (const job of jobs) {
-      await processEmailJob(deps, job.data, job.retryCount)
+      const outcome = await processEmailJob(deps, job.data, job.retryCount)
+
+      // 'waiting' (add-email-file-attachments): re-enqueue the SAME payload
+      // with the poll delay — AFTER processEmailJob resolved and never inside
+      // it. The email queue is standard-policy (no singleton index on
+      // 'active'), so the same dedupeKey/singletonKey can be queued while this
+      // job finishes. The startAfter is capped at the 1-hour deadline, so the
+      // last poll IS the deadline attempt that sends without the file.
+      if (outcome === 'waiting') {
+        const parsed = emailJobPayloadSchema.safeParse(job.data)
+        if (parsed.success && parsed.data.runId) {
+          const deadline = await attachmentWaitDeadline(deps.db, parsed.data.runId)
+          if (deadline) {
+            const poll = parsed.data.poll ?? 0
+            const startAfter = new Date(Math.min(Date.now() + attachmentPollDelayMs(poll), deadline.getTime()))
+            await enqueueEmailJob(boss, { ...parsed.data, poll: poll + 1 }, { startAfter })
+          }
+        }
+      }
     }
   })
 }

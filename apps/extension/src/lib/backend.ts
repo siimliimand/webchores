@@ -344,6 +344,12 @@ export function toRunResultWireEntry(entry: RunResultOutboxEntry): RunResultWire
 /** One stored outbox entry (either kind) → the wire shape; null for undeliverable run-results. */
 export function toIngestEntry(entry: OutboxEntry): IngestEntry | null {
   if (isRunResultOutboxEntry(entry)) return toRunResultWireEntry(entry)
+  // add-email-file-attachments (task 3.2): attachment uploads are NOT ingest
+  // entries — the delivery loop handles them through the dedicated
+  // /runs/attachments endpoint, never through this mapping (which would
+  // otherwise drop them as undeliverable). Returning null is honest: ingest
+  // must never see them.
+  if (entry.kind === 'attachment-upload') return null
   return { id: entry.id, kind: 'sign-in-email', payload: entry.payload }
 }
 
@@ -362,6 +368,8 @@ export type BackendErrorKind =
   | 'rate-limited'
   /** 5xx — retry later. */
   | 'server'
+  /** 413: the attachment is over the backend's 10 MB cap (add-email-file-attachments) — permanent for that upload. */
+  | 'too-large'
   /** Other 4xx — our request was malformed; retrying unchanged is futile, but entries stay queued. */
   | 'bad-request'
 
@@ -411,6 +419,8 @@ export function backendErrorText(error: unknown): string {
         return 'Too many requests — the backend is rate-limiting (429). Wait a minute and try again.'
       case 'server':
         return 'The backend could not process the request (server error). It will retry automatically.'
+      case 'too-large':
+        return 'The file is larger than the 10 MB attachment cap, so it was not uploaded — it stays in your Downloads folder.'
       case 'bad-request':
         return 'The backend rejected the request as malformed. Check the input (a pairing code looks like XXXX-XXXX) and try again.'
       case 'network':
@@ -455,6 +465,18 @@ export interface BackendClient {
    * Anything else throws `BackendError`.
    */
   heartbeat(payload: HeartbeatWirePayload): Promise<{ ok: boolean; withdrawnWorkflows: WithdrawnWorkflowRef[] }>
+  /**
+   * `POST /api/v1/runs/attachments` (add-email-file-attachments task 3.2) —
+   * one run's captured file for the notice email. Bearer deviceToken; body
+   * exactly `{ runId, stepId, filename, mime, bytesBase64 }` (runId is the
+   * CLIENT run id). Replies `200 { accepted: true }` — idempotent per
+   * (run, step), so a retry after a lost response is safe. `413
+   * { error: 'attachment-too-large' }` maps to the typed `too-large` kind
+   * (the extension pre-caps at 10 MB, so this is a second guard);
+   * `404 { error: 'run-not-found' }` and `400` map to `bad-request`;
+   * `401` to `unauthorized` (the flush loop's existing unpair path).
+   */
+  uploadAttachment(params: { runId: string; stepId: string; filename: string; mime: string; bytesBase64: string }): Promise<{ accepted: boolean }>
 }
 
 function joinUrl(base: string, path: string): string {
@@ -475,11 +497,13 @@ function errorForStatus(status: number, body: unknown): BackendError {
       ? 'unauthorized'
       : status === 410
         ? 'account-deleted'
-        : status === 429
-          ? 'rate-limited'
-          : status >= 500
-            ? 'server'
-            : 'bad-request'
+        : status === 413
+          ? 'too-large'
+          : status === 429
+            ? 'rate-limited'
+            : status >= 500
+              ? 'server'
+              : 'bad-request'
   const detail =
     body !== undefined && typeof body === 'object' && body !== null && typeof (body as { error?: unknown }).error === 'string'
       ? `: ${(body as { error: string }).error}`
@@ -620,6 +644,23 @@ export function createBackendClient(deps: BackendClientDeps): BackendClient {
         throw new BackendError('server', response.status, 'The heartbeat reply did not carry a `withdrawnWorkflows` list.')
       }
       return { ok: true, withdrawnWorkflows: withdrawn as WithdrawnWorkflowRef[] }
+    },
+
+    async uploadAttachment(params: { runId: string; stepId: string; filename: string; mime: string; bytesBase64: string }): Promise<{ accepted: boolean }> {
+      const token = await requireToken()
+      // The PINNED contract (add-email-file-attachments): strict JSON body —
+      // exactly these five fields; 200 `{accepted: true}`; 413/404/401/400
+      // mapped to their typed kinds by `errorForStatus`.
+      const body = await request('/api/v1/runs/attachments', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+        body: JSON.stringify({ runId: params.runId, stepId: params.stepId, filename: params.filename, mime: params.mime, bytesBase64: params.bytesBase64 }),
+      })
+      const accepted = typeof body === 'object' && body !== null ? (body as { accepted?: unknown }).accepted : undefined
+      if (accepted !== true) {
+        throw new BackendError('server', 200, 'The attachment reply did not acknowledge with `accepted: true`.')
+      }
+      return { accepted: true }
     },
   }
 }

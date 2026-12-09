@@ -272,6 +272,16 @@ export interface WorkflowStatusEntry {
    * workflow (they then flow for every success). OPTIONAL, same convention.
    */
   successNotices?: boolean
+  /**
+   * add-email-file-attachments (task 3.3, file-capture "a missing attachment
+   * is explained"): present ONLY when the workflow's active version attaches
+   * a file AND the device is NOT paired — the attachment needs the paired
+   * backend, so the panel says why the file will not be emailed and where it
+   * is. `filename` names the saved file when a run log carries the skip
+   * note; absent → the panel says "the file". OPTIONAL (additive-field
+   * convention) so older snapshot literals keep compiling.
+   */
+  unpairedAttachment?: { filename?: string }
 }
 
 /* ------------------------------------------------------------------ */
@@ -611,12 +621,31 @@ export type BackgroundToOffscreen =
    * (design decision 6), so the raw capture never persists.
    */
   | { type: 'mask-screenshot'; dataUrl: string; rects: Array<{ x: number; y: number; width: number; height: number }> }
+  /* -------------------------------------------------------------- */
+  /* Attachment store (add-email-file-attachments tasks 3.1/3.2)     */
+  /* -------------------------------------------------------------- */
+  /**
+   * Keep one run's captured file for the attachment upload (task 3.1): the
+   * download hooks send this after the file saved to disk, ONLY for an
+   * attach-source step captured by a byte method within the 10 MB cap. The
+   * store keys by `${runId}:${stepId}` (the run's CLIENT id); duplicates
+   * overwrite — the outbox entry is the once-token, not this store.
+   */
+  | { type: 'store-attachment'; runId: string; stepId: string; filename: string; mime: string; base64: string }
+  /** Read one stored attachment (the flush loop, task 3.2, before its upload). */
+  | { type: 'get-attachment'; runId: string; stepId: string }
+  /** Drop the local copy — sent ONLY after the backend confirmed the upload (2xx). */
+  | { type: 'delete-attachment'; runId: string; stepId: string }
 
 /** Replies from the offscreen document (rides the request's sendResponse). */
 export type OffscreenToBackground =
   | { type: 'create-blob-url-result'; id: string; ok: boolean; url?: string; error?: string }
   | { type: 'revoke-blob-url-result'; ok: boolean; error?: string }
   | { type: 'mask-screenshot-result'; ok: boolean; dataUrl?: string; error?: string }
+  /** The attachment store's replies (add-email-file-attachments tasks 3.1/3.2). */
+  | { type: 'store-attachment-result'; runId: string; stepId: string; ok: boolean; error?: string }
+  | { type: 'get-attachment-result'; runId: string; stepId: string; found: boolean; filename?: string; mime?: string; base64?: string; error?: string }
+  | { type: 'delete-attachment-result'; runId: string; stepId: string; ok: boolean; error?: string }
 
 /* ------------------------------------------------------------------ */
 /* External (web app via onMessageExternal, design.md decision 10)     */
@@ -698,9 +727,16 @@ const CONTENT_TO_BACKGROUND_TYPES = [
   'recorder-resumed',
 ] as const
 
-const BACKGROUND_TO_OFFSCREEN_TYPES = ['create-blob-url', 'revoke-blob-url', 'mask-screenshot'] as const
+const BACKGROUND_TO_OFFSCREEN_TYPES = ['create-blob-url', 'revoke-blob-url', 'mask-screenshot', 'store-attachment', 'get-attachment', 'delete-attachment'] as const
 
-const OFFSCREEN_TO_BACKGROUND_TYPES = ['create-blob-url-result', 'revoke-blob-url-result', 'mask-screenshot-result'] as const
+const OFFSCREEN_TO_BACKGROUND_TYPES = [
+  'create-blob-url-result',
+  'revoke-blob-url-result',
+  'mask-screenshot-result',
+  'store-attachment-result',
+  'get-attachment-result',
+  'delete-attachment-result',
+] as const
 
 const EXTERNAL_MESSAGE_TYPES = ['bring-window-forward'] as const
 

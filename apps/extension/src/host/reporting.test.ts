@@ -10,7 +10,16 @@
 import { beforeEach, describe, expect, test } from 'vitest'
 import { createRunState, type RunState, type StepLogEntry } from '@bwa/interpreter'
 import { MemoryDriver, setStorageDriver } from '../lib/storage'
-import { importWorkflow, isRunResultOutboxEntry, loadResultOutbox, loadRunHistory, loadWaitingRuns } from '../lib/stores'
+import {
+  importWorkflow,
+  isRunResultOutboxEntry,
+  loadNoticePrefs,
+  loadResultOutbox,
+  loadRunHistory,
+  loadStoredAttachments,
+  loadWaitingRuns,
+  recordStoredAttachment,
+} from '../lib/stores'
 import { FakeClock } from '@bwa/interpreter'
 import { buildRunResultEntry, recordRunOutcome, runStartedAt } from './reporting'
 import { makeFetchDoc, makeHarness, makeSignInDoc, portalDomain, type HostHarness } from './fakes'
@@ -380,5 +389,106 @@ describe('success-notice counting (task 6.1): the first two successes notify, la
     await importWorkflow(makeFetchDoc('wf_unapproved'))
     const entry = await recordRunOutcome(makeState('succeeded', { occurrence: null }), { now: clock.now() })
     expect(entry.noticeWanted).toBe(true)
+  })
+})
+
+/* ------------------------------------------------------------------ */
+/* Attachments (add-email-file-attachments tasks 2.5-device + 3.2)      */
+/* ------------------------------------------------------------------ */
+
+/** An approved workflow whose active doc attaches a file (the email output names the download step). */
+async function seedAttachWorkflow(id: string): Promise<void> {
+  const doc = makeFetchDoc(id, [
+    { id: 's2', type: 'download', effect: 'read', target: { locators: ['css=a.pdf'] }, saveAs: 'statement.pdf', expect: { minBytes: 1 } },
+    { id: 's3', type: 'output', kind: 'email_notice', to: 'owner', attach: 's2' },
+  ])
+  await importWorkflow(doc)
+  await recordApproval(id, 1, { requestedOrigins: [], requestedOptionalPermissions: [] })
+  await setActiveVersion(id, 1)
+}
+
+/** One kept-attachment ref for `runId` (as the download hooks record it). */
+async function keepRef(runId: string): Promise<void> {
+  await recordStoredAttachment({ runId, stepId: 's2', filename: 'statement.pdf', mime: 'application/pdf', sizeBytes: 1234 })
+}
+
+describe('attachment notice policy + outbox entries (add-email-file-attachments)', () => {
+  let clock: FakeClock
+
+  beforeEach(() => {
+    setStorageDriver(new MemoryDriver())
+    clock = new FakeClock('2026-11-25T08:05:00.000Z')
+  })
+
+  test('a workflow with an attach output gets its success notice on EVERY success (task 2.5 device half, design decision 6)', async () => {
+    await seedAttachWorkflow('wf_attach')
+    // The THIRD success and beyond — beyond SUCCESS_NOTICE_LIMIT — still notify.
+    const notices: boolean[] = []
+    for (let count = 1; count <= 3; count++) {
+      const state = { ...makeState('succeeded', { occurrence: null }), workflowId: 'wf_attach', runId: `run-attach-${count}` }
+      notices.push((await recordRunOutcome(state, { now: clock.now() })).noticeWanted === true)
+    }
+    expect(notices).toEqual([true, true, true])
+    // Independent of the user toggle — the default (off) workflow still notifies.
+    const prefs = await loadNoticePrefs()
+    expect(prefs['wf_attach']?.successNotices).toBeUndefined()
+  })
+
+  test('the attach bypass does not leak to workflows without attach: the third success stays capped', async () => {
+    await seedApproved('wf_plain')
+    const flags: boolean[] = []
+    for (let count = 1; count <= 3; count++) {
+      const state = { ...makeState('succeeded', { occurrence: null }), workflowId: 'wf_plain', runId: `run-plain-${count}` }
+      flags.push((await recordRunOutcome(state, { now: clock.now() })).noticeWanted === true)
+    }
+    expect(flags).toEqual([true, true, false])
+  })
+
+  test('stored refs become attachment-upload entries IMMEDIATELY AFTER the run-result entry (terminal states only)', async () => {
+    await seedAttachWorkflow('wf_attach_outbox')
+    const runId = 'run-attach-outbox'
+
+    // A WAITING record mid-run enqueues NOTHING (the run may still resume).
+    await keepRef(runId)
+    await recordRunOutcome(
+      { ...makeState('sign-in-requested', { occurrence: null }), workflowId: 'wf_attach_outbox', runId, waiting: { reason: 'sign-in', stepId: 's1', sinceIso: clock.now().toISOString() } },
+      { now: clock.now() },
+    )
+    expect((await loadResultOutbox()).some((entry) => !isRunResultOutboxEntry(entry))).toBe(false)
+
+    // The terminal record enqueues result → attachment, in that order, and consumes the refs.
+    await recordRunOutcome({ ...makeState('succeeded', { occurrence: null }), workflowId: 'wf_attach_outbox', runId }, { now: clock.now() })
+    const runEntries = (await loadResultOutbox()).filter((entry) => (entry as { runId?: string }).runId === runId)
+    // The waiting entry (from the mid-run record) + the terminal entry + the
+    // attachment LAST: the result always reaches the backend before its file.
+    expect(runEntries.map((entry) => (isRunResultOutboxEntry(entry) ? 'run-result' : entry.kind))).toEqual(['run-result', 'run-result', 'attachment-upload'])
+    const attachment = runEntries[2]
+    expect(attachment).toMatchObject({
+      kind: 'attachment-upload',
+      workflowClientId: 'wf_attach_outbox',
+      runId,
+      stepId: 's2',
+      filename: 'statement.pdf',
+      mime: 'application/pdf',
+      sizeBytes: 1234,
+    })
+    // The refs are consumed: a later re-record of the same run cannot double-enqueue.
+    expect(await loadStoredAttachments(runId)).toEqual([])
+  })
+
+  test('a failed run with kept bytes still uploads them (the terminal record is the once-token)', async () => {
+    await seedAttachWorkflow('wf_attach_failed')
+    const runId = 'run-attach-failed'
+    await keepRef(runId)
+    await recordRunOutcome({ ...makeState('failed-and-notified', { occurrence: null }), workflowId: 'wf_attach_failed', runId }, { now: clock.now() })
+
+    const kinds = (await loadResultOutbox()).map((entry) => (isRunResultOutboxEntry(entry) ? 'run-result' : entry.kind))
+    expect(kinds).toEqual(['run-result', 'attachment-upload'])
+  })
+
+  test('a terminal record without kept refs enqueues no attachment entries', async () => {
+    await seedAttachWorkflow('wf_attach_noref')
+    await recordRunOutcome({ ...makeState('succeeded', { occurrence: null }), workflowId: 'wf_attach_noref', runId: 'run-noref' }, { now: clock.now() })
+    expect((await loadResultOutbox()).some((entry) => !isRunResultOutboxEntry(entry))).toBe(false)
   })
 })

@@ -1,0 +1,18 @@
+{
+  "id": "wf_attach_wrong_type",
+  "schema": "1.0",
+  "version": 1,
+  "name": "Attach a step that captured no file",
+  "kind": "fetch",
+  "permissions": { "domains": ["portal.supplier.example"], "writes": false },
+  "inputs": {},
+  "steps": [
+    { "id": "s1", "type": "navigate", "url": "https://portal.supplier.example/statements",
+      "expect": { "textVisible": "Statements" } },
+    { "id": "s2", "type": "extract", "set": "total",
+      "target": { "locators": ["css=#total"] },
+      "expect": { "elementPresent": "css=#total" } },
+    { "id": "s3", "type": "output", "kind": "email_notice", "to": "owner",
+      "subject": "Statement attached", "attach": "s2" }
+  ]
+}

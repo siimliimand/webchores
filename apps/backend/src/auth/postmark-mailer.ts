@@ -103,6 +103,19 @@ export class PostmarkMailer implements Mailer {
           Subject: email.subject,
           TextBody: email.text,
           ...(email.html !== undefined ? { HtmlBody: email.html } : {}),
+          // add-email-file-attachments: attachment bytes are already base64 on
+          // our interface, exactly Postmark's wire format. Postmark rejects
+          // messages above 10 MB total — our own 413 upload cap upstream is
+          // stricter, so deliver() never needs to police size itself.
+          ...(email.attachments?.length
+            ? {
+                Attachments: email.attachments.map((attachment) => ({
+                  Name: attachment.filename,
+                  Content: attachment.contentBase64,
+                  ContentType: attachment.contentType,
+                })),
+              }
+            : {}),
           // Tag = kind so Postmark's dashboard groups our emails the way
           // email_log.kind does.
           Tag: email.kind,

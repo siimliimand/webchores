@@ -1,0 +1,20 @@
+{
+  "id": "wf_email_attachment",
+  "schema": "1.0",
+  "version": 1,
+  "name": "Email the downloaded statement",
+  "kind": "fetch",
+  "permissions": { "domains": ["portal.supplier.example"], "writes": false },
+  "inputs": {},
+  "steps": [
+    { "id": "s1", "type": "navigate", "url": "https://portal.supplier.example/statements",
+      "expect": { "textVisible": "Statements" } },
+    { "id": "s2", "type": "download", "effect": "read",
+      "target": { "locators": ["role=link[name=Download PDF]"] },
+      "saveAs": "Statements/statement.pdf",
+      "expect": { "mime": "application/pdf", "minBytes": 10000 } },
+    { "id": "s3", "type": "output", "kind": "email_notice", "to": "owner",
+      "subject": "Statement attached", "attach": "s2" }
+  ],
+  "onFailure": { "retry": 1, "then": "pause_and_notify" }
+}

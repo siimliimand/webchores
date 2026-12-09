@@ -50,9 +50,7 @@
       "when": 1796842520779,
       "tag": "0006_pretty_paibok",
       "breakpoints": true
-    }
-  ]
-}
+    },
     {
       "idx": 7,
       "version": "7",
@@ -60,5 +58,12 @@
       "tag": "0007_charming_star_brand",
       "breakpoints": true
     },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1796843885403,
+      "tag": "0008_simple_radioactive_man",
+      "breakpoints": true
+    }
   ]
 }

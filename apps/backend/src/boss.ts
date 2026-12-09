@@ -24,6 +24,8 @@ export const QUEUES = {
   offlineAlert: 'offline-alert',
   /** Whole-account deletion jobs (add-account-data-rights, task 1.3). */
   accountDeletion: 'account-deletion',
+  /** Expired run-attachment cleanup (add-email-file-attachments, task 2.6). */
+  attachmentCleanup: 'attachment-cleanup',
 } as const
 
 export interface JobsHandle {

@@ -10,7 +10,7 @@
 import { beforeEach, describe, expect, test } from 'vitest'
 import type { DownloadMethod } from '@bwa/interpreter'
 import { MemoryDriver, setStorageDriver } from '../lib/storage'
-import { loadDownloadMethods, recordDownloadMethod, type DownloadMethodTable } from '../lib/stores'
+import { loadDownloadMethods, recordDownloadMethod, loadStoredAttachments, type DownloadMethodTable } from '../lib/stores'
 import { createChromeDownloadHooks, DOWNLOAD_SUBFOLDER, DownloadClaimError, type DownloadHooksDeps, type DownloadsApiSlice } from './downloadsHooks'
 import type { DownloadCommand, DownloadReply } from '../content/inpageCore'
 import type { PermissionsDep } from '../host/types'
@@ -493,5 +493,153 @@ describe('method vocabulary', () => {
   test('the three methods are the port vocabulary', () => {
     const methods: DownloadMethod[] = ['fetch', 'blob-catch', 'watch']
     expect(methods).toHaveLength(3)
+  })
+})
+
+/* ------------------------------------------------------------------ */
+/* Attachment keeping (add-email-file-attachments task 3.1)             */
+/* ------------------------------------------------------------------ */
+
+describe('attachment keeping (add-email-file-attachments task 3.1)', () => {
+  let driver: MemoryDriver
+  beforeEach(() => {
+    driver = new MemoryDriver()
+    setStorageDriver(driver)
+  })
+
+  /** makeDeps plus the attachment seams: activeRunId + a store-attachment observer. */
+  function makeAttachDeps(targetReply: Parameters<typeof makeDeps>[0] = {}, runId: string | null = 'run-77') {
+    const made = makeDeps(targetReply)
+    const storeMessages: unknown[] = []
+    const baseSendMessage = made.deps.sendMessage
+    made.deps.sendMessage = async (message: unknown) => {
+      if ((message as { type?: string }).type === 'store-attachment') {
+        storeMessages.push(message)
+        return { type: 'store-attachment-result', runId: (message as { runId: string }).runId, stepId: (message as { stepId: string }).stepId, ok: true }
+      }
+      return baseSendMessage(message)
+    }
+    made.deps.activeRunId = async () => runId
+    return { ...made, storeMessages }
+  }
+
+  test('an attach-source step captured by FETCH (≤10 MB) stores its bytes and records the ref', async () => {
+    const { hooks, storeMessages } = makeAttachDeps(PLAIN_LINK_REPLY)
+    const token = await hooks.armDownload(['fetch', 'blob-catch', 'watch'], {
+      saveName: 'statement.pdf',
+      siteKey: '',
+      targetSignature: '',
+      targetLocators: ['role=link[name="Download"]'],
+      attach: { stepId: 's2' },
+    })
+    const outcome = await hooks.awaitDownload(token, FAR_FUTURE)
+    expect(outcome.ok).toBe(true)
+
+    // The offscreen store got the bytes (the request shape is the pinned one).
+    expect(storeMessages).toHaveLength(1)
+    expect(storeMessages[0]).toMatchObject({ type: 'store-attachment', runId: 'run-77', stepId: 's2', filename: 'statement.pdf', mime: 'application/pdf' })
+    expect(typeof (storeMessages[0] as { base64: string }).base64).toBe('string')
+
+    // The ref the outcome reporter consumes (the once-token's metadata).
+    const refs = await loadStoredAttachments('run-77')
+    expect(refs).toEqual([{ runId: 'run-77', stepId: 's2', filename: 'statement.pdf', mime: 'application/pdf', sizeBytes: 12 }])
+  })
+
+  test('the same treatment applies to a BLOB-CATCH win (the race path calls deliverBytes too)', async () => {
+    const made = makeAttachDeps(BUTTON_REPLY)
+    // Emits a blob capture on demand (the emitBlobCapture helper of makeDeps).
+    const token = await made.hooks.armDownload(['blob-catch', 'watch'], {
+      saveName: 'export.csv',
+      siteKey: '',
+      targetSignature: '',
+      attach: { stepId: 's3' },
+    })
+    // The subscription is installed at ARM time; fire the capture, then await.
+    made.emitBlobCapture(token.id)
+    const outcome = await made.hooks.awaitDownload(token, FAR_FUTURE)
+    expect(outcome.ok).toBe(true)
+    if (outcome.ok) expect(outcome.method).toBe('blob-catch')
+
+    expect(made.storeMessages).toHaveLength(1)
+    expect(made.storeMessages[0]).toMatchObject({ type: 'store-attachment', runId: 'run-77', stepId: 's3', filename: 'export.csv', mime: 'text/csv' })
+    expect((await loadStoredAttachments('run-77')).map((ref) => ref.stepId)).toEqual(['s3'])
+  })
+
+  test('a capture over the 10 MB cap is NOT stored (the step log note explains it; the hook pre-caps)', async () => {
+    const byteLength = 11 * 1024 * 1024
+    const bigBase64 = Buffer.from(new Uint8Array(byteLength)).toString('base64')
+    const made = makeAttachDeps(PLAIN_LINK_REPLY)
+    const baseContent = made.deps.contentCommand
+    made.deps.contentCommand = async (command) =>
+      command.type === 'fetch-download-url'
+        ? { type: 'download-fetch-result', ok: true, bytesBase64: bigBase64, mime: 'application/pdf', byteLength }
+        : baseContent(command)
+    const token = await made.hooks.armDownload(['fetch'], {
+      saveName: 'big.pdf',
+      siteKey: '',
+      targetSignature: '',
+      targetLocators: ['role=link[name="Download"]'],
+      attach: { stepId: 's2' },
+    })
+    const outcome = await made.hooks.awaitDownload(token, FAR_FUTURE)
+    expect(outcome.ok).toBe(true) // the download itself is fine — only the attachment is skipped
+
+    expect(made.storeMessages).toHaveLength(0)
+    expect(await loadStoredAttachments('run-77')).toEqual([])
+  })
+
+  test('a watch-method win never stores (metadata only — deliverBytes is never reached)', async () => {
+    const made = makeAttachDeps(BUTTON_REPLY)
+    // Narrow to watch only: no blob arm, so the watcher is the sole method.
+    const token = await made.hooks.armDownload(['watch'], { saveName: 'file.bin', siteKey: '', targetSignature: '', attach: { stepId: 's2' } })
+    made.downloads.downloaded.length = 0
+    // Fire a completion delta for a watched download of this arm's origin.
+    const determining = made.downloads.determiningListeners[0]
+    determining?.({ id: 5, url: 'https://portal.supplier.example/file.bin', filename: 'file.bin' }, () => {})
+    for (const listener of [...made.downloads.changedListeners]) {
+      listener({ id: 5, state: { current: 'complete' }, filename: { current: '/downloads/BrowserWorkflowAutomation/file.bin' } })
+    }
+    const outcome = await made.hooks.awaitDownload(token, FAR_FUTURE)
+    expect(outcome.ok).toBe(true)
+    if (outcome.ok) expect(outcome.method).toBe('watch')
+
+    expect(made.storeMessages).toHaveLength(0)
+    expect(await loadStoredAttachments('run-77')).toEqual([])
+  })
+
+  test('no attach option: byte-identical behavior — no store message, no ref', async () => {
+    const { hooks, storeMessages } = makeAttachDeps(PLAIN_LINK_REPLY)
+    const token = await hooks.armDownload(['fetch'], { saveName: 'statement.pdf', siteKey: '', targetSignature: '', targetLocators: ['role=link[name="Download"]'] })
+    const outcome = await hooks.awaitDownload(token, FAR_FUTURE)
+    expect(outcome.ok).toBe(true)
+    expect(storeMessages).toHaveLength(0)
+    expect(await loadStoredAttachments('run-77')).toEqual([])
+  })
+
+  test('no active run id (the store key is unknowable): nothing is kept', async () => {
+    const { hooks, storeMessages } = makeAttachDeps(PLAIN_LINK_REPLY, null)
+    const token = await hooks.armDownload(['fetch'], { saveName: 'statement.pdf', siteKey: '', targetSignature: '', targetLocators: ['role=link[name="Download"]'], attach: { stepId: 's2' } })
+    await hooks.awaitDownload(token, FAR_FUTURE)
+    expect(storeMessages).toHaveLength(0)
+    expect(await loadStoredAttachments('run-77')).toEqual([])
+  })
+
+  test('a store refusal leaves the ref — the delivery loop drops the byteless entry loudly (ref-first ordering)', async () => {
+    const made = makeAttachDeps(PLAIN_LINK_REPLY)
+    const baseSendMessage = made.deps.sendMessage
+    made.deps.sendMessage = async (message: unknown) => {
+      if ((message as { type?: string }).type === 'store-attachment') {
+        return { type: 'store-attachment-result', runId: 'run-77', stepId: 's2', ok: false, error: 'idb closed' }
+      }
+      return baseSendMessage(message)
+    }
+    const token = await made.hooks.armDownload(['fetch'], { saveName: 'statement.pdf', siteKey: '', targetSignature: '', targetLocators: ['role=link[name="Download"]'], attach: { stepId: 's2' } })
+    await made.hooks.awaitDownload(token, FAR_FUTURE)
+
+    // The ref was recorded (before the store round trip — the race-safe
+    // order); the delivery loop is the one that drops byteless entries.
+    expect(await loadStoredAttachments('run-77')).toEqual([
+      { runId: 'run-77', stepId: 's2', filename: 'statement.pdf', mime: 'application/pdf', sizeBytes: 12 },
+    ])
   })
 })

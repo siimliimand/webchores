@@ -156,6 +156,15 @@ describe('semantic-only rules are absent from the structural schema', () => {
     expect(result.success).toBe(true)
   })
 
+  test('an output step with a bogus attach passes structurally (validated semantically)', () => {
+    // add-email-file-attachments task 1.1: `attach` is a plain optional string
+    // here; which step it names is ATTACH_INVALID's job in validate.ts.
+    const result = workflowDocumentSchema.safeParse(
+      makeDocWithStep({ id: 'o', type: 'output', kind: 'email_notice', attach: 'ghost' }),
+    )
+    expect(result.success).toBe(true)
+  })
+
   test('conflicting late windows pass structurally', () => {
     const doc = structuredClone(finalPlanDoc) as Record<string, unknown>
     const trigger = structuredClone(doc.trigger) as Record<string, unknown>

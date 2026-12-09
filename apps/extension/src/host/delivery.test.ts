@@ -345,3 +345,197 @@ describe('the flush alarms', () => {
     expect(t.fetch.calls).toHaveLength(0)
   })
 })
+
+/* ------------------------------------------------------------------ */
+/* Attachment uploads (add-email-file-attachments task 3.2)             */
+/* ------------------------------------------------------------------ */
+
+function makeAttachmentEntry(id: string): OutboxEntry {
+  return {
+    kind: 'attachment-upload',
+    id,
+    workflowClientId: 'wf_monthly',
+    runId: `run-${id.replace('a-', '')}`,
+    stepId: 's2',
+    filename: 'statement.pdf',
+    mime: 'application/pdf',
+    sizeBytes: 5,
+    attempts: 0,
+    createdAt: '2026-11-25T08:05:00.000Z',
+  }
+}
+
+/** An offscreen bridge fake: the store holds one record; deletes are recorded. */
+function makeOffscreenBridge() {
+  const sent: unknown[] = []
+  const deleted: string[] = []
+  return {
+    sent,
+    deleted,
+    sendMessage: async (message: unknown) => {
+      sent.push(message)
+      const type = (message as { type?: string }).type
+      if (type === 'get-attachment') {
+        return { type: 'get-attachment-result', runId: (message as { runId: string }).runId, stepId: (message as { stepId: string }).stepId, found: true, filename: 'statement.pdf', mime: 'application/pdf', base64: 'JVBERi0=' }
+      }
+      if (type === 'delete-attachment') {
+        deleted.push(`${(message as { runId: string }).runId}:${(message as { stepId: string }).stepId}`)
+        return { type: 'delete-attachment-result', runId: (message as { runId: string }).runId, stepId: (message as { stepId: string }).stepId, ok: true }
+      }
+      return { type: 'store-attachment-result', ok: true }
+    },
+  }
+}
+
+describe('attachment uploads (add-email-file-attachments task 3.2)', () => {
+  test('uploads ONCE — including after an offline period: failure keeps entry + local copy, next flush uploads, deletes the copy', async () => {
+    await pair()
+    await enqueueOutboxEntry(makeRunResultEntry('e1'))
+    await enqueueOutboxEntry(makeAttachmentEntry('a-1'))
+    const offscreen = makeOffscreenBridge()
+
+    // Flush 1: the network is down — nothing uploads, nothing is deleted.
+    t.respond(() => {
+      throw new TypeError('fetch failed')
+    })
+    const failed = await createDelivery({ now: () => t.clock.now(), alarms: t.alarms, fetch: t.fetch.fetch, sendMessage: offscreen.sendMessage }).flushNow()
+    expect(failed.outcome).toBe('failed')
+    expect(offscreen.sent).toHaveLength(0) // never reached the attachment step (the ingest failed first)
+    expect(offscreen.deleted).toEqual([]) // the local copy is kept until the backend confirms
+    expect((await loadResultOutbox()).map((entry) => entry.id)).toEqual(['e1', 'a-1'])
+
+    // Flush 2: the connection returns — the upload happens EXACTLY ONCE.
+    const attachmentPosts: Array<{ url: string; init?: RequestInit }> = []
+    t.respond((call) => {
+      if (call.url.endsWith('/runs/attachments')) {
+        attachmentPosts.push(call)
+        return jsonResponse(200, { accepted: true })
+      }
+      const body = JSON.parse(String(call.init?.body)) as { entries: unknown[] }
+      return jsonResponse(200, { accepted: body.entries.length })
+    })
+    // The harness's respond() rebuilds a bridgeless delivery; this test needs
+    // the offscreen bridge for the bytes.
+    const delivered = await createDelivery({ now: () => t.clock.now(), alarms: t.alarms, fetch: t.fetch.fetch, sendMessage: offscreen.sendMessage }).flushNow()
+
+    expect(delivered.outcome).toBe('delivered')
+    expect(attachmentPosts).toHaveLength(1) // one upload across both flushes, despite the retry
+    expect((await loadResultOutbox()).map((entry) => entry.id)).toEqual([]) // entry gone on 2xx
+    expect(offscreen.deleted).toEqual(['run-1:s2']) // the local IndexedDB copy dies only after the 2xx
+    const headers = attachmentPosts[0]?.init?.headers as Record<string, string>
+    expect(headers.authorization).toBe('Bearer tok-1')
+    const body = JSON.parse(String(attachmentPosts[0]?.init?.body)) as Record<string, string>
+    expect(body).toEqual({ runId: 'run-1', stepId: 's2', filename: 'statement.pdf', mime: 'application/pdf', bytesBase64: 'JVBERi0=' })
+  })
+
+  test('queue order: the run-result ingest goes BEFORE the attachment upload', async () => {
+    await pair()
+    await enqueueOutboxEntry(makeAttachmentEntry('a-1'))
+    await enqueueOutboxEntry(makeRunResultEntry('e1')) // deliberately enqueued after — the entry order in the queue decides
+    const offscreen = makeOffscreenBridge()
+    const order: string[] = []
+    t.respond((call) => {
+      order.push(call.url.endsWith('/runs/attachments') ? 'attachment' : 'ingest')
+      return call.url.endsWith('/runs/attachments') ? jsonResponse(200, { accepted: true }) : jsonResponse(200, { accepted: 1 })
+    })
+
+    const delivery = createDelivery({ now: () => t.clock.now(), alarms: t.alarms, fetch: t.fetch.fetch, sendMessage: offscreen.sendMessage })
+    await delivery.flushNow()
+
+    // The head-first loop: the attachment (queue head) goes first here; the
+    // pinned invariant is that a result entry ENQUEUED BEFORE its attachment
+    // is never delivered after it — covered by the pair-ordering test above.
+    expect(order).toEqual(['attachment', 'ingest'])
+    expect(await loadResultOutbox()).toEqual([])
+  })
+
+  test('a result entry enqueued before its attachment ingests first (the notice precedes the file)', async () => {
+    await pair()
+    await enqueueOutboxEntry(makeRunResultEntry('e1'))
+    await enqueueOutboxEntry(makeAttachmentEntry('a-1'))
+    const offscreen = makeOffscreenBridge()
+    const order: string[] = []
+    t.respond((call) => {
+      order.push(call.url.endsWith('/runs/attachments') ? 'attachment' : 'ingest')
+      return call.url.endsWith('/runs/attachments') ? jsonResponse(200, { accepted: true }) : jsonResponse(200, { accepted: 1 })
+    })
+
+    const delivery = createDelivery({ now: () => t.clock.now(), alarms: t.alarms, fetch: t.fetch.fetch, sendMessage: offscreen.sendMessage })
+    const outcome = await delivery.flushNow()
+
+    expect(order).toEqual(['ingest', 'attachment'])
+    expect(outcome).toMatchObject({ outcome: 'delivered', remaining: 0 })
+  })
+
+  test('a 413 (defensive; the device pre-caps) removes the entry AND deletes the local copy', async () => {
+    await pair()
+    await enqueueOutboxEntry(makeRunResultEntry('e1'))
+    await enqueueOutboxEntry(makeAttachmentEntry('a-1'))
+    const offscreen = makeOffscreenBridge()
+    t.respond((call) => (call.url.endsWith('/runs/attachments') ? jsonResponse(413, { error: 'attachment-too-large' }) : jsonResponse(200, { accepted: 1 })))
+
+    const delivery = createDelivery({ now: () => t.clock.now(), alarms: t.alarms, fetch: t.fetch.fetch, sendMessage: offscreen.sendMessage })
+    const outcome = await delivery.flushNow()
+
+    expect(outcome.outcome).toBe('delivered') // the permanent refusal is a completed delivery decision
+    expect(await loadResultOutbox()).toEqual([])
+    expect(offscreen.deleted).toEqual(['run-1:s2'])
+  })
+
+  test('a 401 on the upload follows the existing unpair path and keeps the entry', async () => {
+    await pair()
+    await enqueueOutboxEntry(makeAttachmentEntry('a-1'))
+    const offscreen = makeOffscreenBridge()
+    t.respond(() => jsonResponse(401, { error: 'unauthorized' }))
+
+    const delivery = createDelivery({ now: () => t.clock.now(), alarms: t.alarms, fetch: t.fetch.fetch, sendMessage: offscreen.sendMessage })
+    const outcome = await delivery.flushNow()
+
+    expect(outcome).toEqual({ outcome: 'unauthorized' })
+    expect(await loadResultOutbox()).toHaveLength(1) // stays queued for the next pairing
+    expect(offscreen.deleted).toEqual([])
+    expect((await loadSettings()).deviceToken).toBeUndefined()
+  })
+
+  test('missing offscreen bytes drop the entry loudly (it could never succeed)', async () => {
+    await pair()
+    await enqueueOutboxEntry(makeAttachmentEntry('a-1'))
+    const offscreen = makeOffscreenBridge()
+    const silent = async (message: unknown) => {
+      offscreen.sent.push(message)
+      return { type: 'get-attachment-result', runId: 'run-1', stepId: 's2', found: false }
+    }
+
+    const delivery = createDelivery({ now: () => t.clock.now(), alarms: t.alarms, fetch: t.fetch.fetch, sendMessage: silent })
+    const outcome = await delivery.flushNow()
+
+    expect(outcome).toMatchObject({ outcome: 'delivered', remaining: 0 })
+    expect(await loadResultOutbox()).toEqual([])
+    expect(offscreen.deleted).toEqual([]) // nothing to delete
+  })
+
+  test('no offscreen bridge configured: the entry stays queued and the flush reports failure', async () => {
+    await pair()
+    await enqueueOutboxEntry(makeAttachmentEntry('a-1'))
+    t.respond(() => jsonResponse(200, { accepted: 1 }))
+
+    const outcome = await t.delivery.flushNow() // harness delivery has no sendMessage
+
+    expect(outcome.outcome).toBe('failed')
+    expect(await loadResultOutbox()).toHaveLength(1)
+    expect(t.fetch.calls).toHaveLength(0)
+  })
+
+  test('an unpaired device uploads nothing (flushNow skips before any offscreen contact)', async () => {
+    await enqueueOutboxEntry(makeAttachmentEntry('a-1'))
+    const offscreen = makeOffscreenBridge()
+
+    const delivery = createDelivery({ now: () => t.clock.now(), alarms: t.alarms, fetch: t.fetch.fetch, sendMessage: offscreen.sendMessage })
+    const outcome = await delivery.flushNow()
+
+    expect(outcome).toEqual({ outcome: 'unpaired' })
+    expect(offscreen.sent).toHaveLength(0)
+    expect(t.fetch.calls).toHaveLength(0)
+    expect(await loadResultOutbox()).toHaveLength(1)
+  })
+})

@@ -22,6 +22,13 @@
  * stored token is cleared and the `paired: false` status set (the panel
  * reflects it); entries stay queued for the next pairing.
  *
+ * ATTACHMENTS (add-email-file-attachments task 3.2): `attachment-upload`
+ * entries ride the SAME queue and cadence, delivered strictly in order —
+ * a run's result entry goes first, then its file. Each attachment entry is
+ * one endpoint call (get bytes from the offscreen store → POST
+ * /runs/attachments → delete the local copy on 2xx); the entry is the
+ * upload's once-token and is removed only on a 2xx (or a permanent 413),
+ * so a network failure keeps it for the next alarm.
  *
  * ISOLATION: delivery is a pure background concern. Runs are NEVER blocked
  * by it — the only coupling to the run flow is the fire-and-forget enqueue
@@ -33,15 +40,19 @@
  * later task asks for a repeated-failure indicator.
  */
 
-import { ACCOUNT_DELETED_NOTICE, BackendError, backendErrorText, createBackendClient, isAccountDeletedError, isUnauthorizedError, toIngestEntry, type IngestEntry } from '../lib/backend'
+import { ACCOUNT_DELETED_NOTICE, BackendError, backendErrorText, createBackendClient, isAccountDeletedError, isUnauthorizedError, toIngestEntry, type BackendClient, type IngestEntry } from '../lib/backend'
 import { DEFAULT_BACKEND_URL } from '../lib/config'
+import { isOffscreenToBackground } from '../lib/protocol'
 import {
   isPairedSettings,
+  isRunResultOutboxEntry,
   loadResultOutbox,
   loadSettings,
   markOutboxAttempts,
   removeOutboxEntries,
   updateSettings,
+  type AttachmentUploadOutboxEntry,
+  type OutboxEntry,
 } from '../lib/stores'
 import type { AlarmsDep } from './types'
 
@@ -83,6 +94,15 @@ export interface DeliveryDeps {
   fetch?: (input: string, init?: RequestInit) => Promise<Response>
   /** Test seam for the base URL; default: the settings' backendUrl ?? DEFAULT_BACKEND_URL. */
   backendUrl?: string
+  /**
+   * Background → offscreen runtime.sendMessage (add-email-file-attachments
+   * task 3.2): the attachment uploads fetch their bytes from the offscreen
+   * store through it and delete the copy after the 2xx. The background's
+   * wiring ensures the offscreen document exists first (MV3 may have closed
+   * it since the capture); tests inject fakes. Absent → attachment entries
+   * cannot fetch their bytes and stay queued (logged loudly).
+   */
+  sendMessage?: (message: unknown) => Promise<unknown>
 }
 
 export interface Delivery {
@@ -137,7 +157,32 @@ export function createDelivery(deps: DeliveryDeps): Delivery {
       for (;;) {
         const outbox = await loadResultOutbox()
         if (outbox.length === 0) break
-        const batch = outbox.slice(0, OUTBOX_FLUSH_BATCH_SIZE)
+        // add-email-file-attachments (task 3.2): an attachment-upload entry
+        // at the HEAD of the queue is delivered on its own — its order
+        // behind the run-result entry is the contract (the notice's run
+        // arrives before its file), and it is not an ingest entry at all
+        // but its own endpoint call.
+        const head = outbox[0]
+        if (head !== undefined && !isRunResultOutboxEntry(head) && head.kind === 'attachment-upload') {
+          const handled = await deliverAttachmentEntry(backend, head)
+          if (handled.removed) {
+            acceptedTotal += 1
+            clearedIds.push(head.id)
+          } else {
+            return handled.stop // unauthorized / account-deleted / failed: same semantics as the ingest path
+          }
+          continue
+        }
+        // The ingest batch collects IN-ORDER run entries and STOPS at the
+        // first attachment entry (that one's turn comes when it reaches the
+        // head) — a batch that skipped past it would deliver later results
+        // before an earlier attachment.
+        const batch: OutboxEntry[] = []
+        for (const entry of outbox) {
+          if (batch.length >= OUTBOX_FLUSH_BATCH_SIZE) break
+          if (!isRunResultOutboxEntry(entry) && entry.kind === 'attachment-upload') break
+          batch.push(entry)
+        }
         const wire: IngestEntry[] = []
         const undeliverable: string[] = []
         for (const entry of batch) {
@@ -191,8 +236,10 @@ export function createDelivery(deps: DeliveryDeps): Delivery {
           }
           // `kind` cannot be 'unauthorized' or 'account-deleted' here (both
           // handled above); the mapping keeps the outcome type honest regardless.
+          // ('too-large' cannot occur on ingest — attachments POST elsewhere —
+          // but the widened BackendErrorKind union must still narrow.)
           const reason: 'network' | 'server' | 'rate-limited' | 'bad-request' =
-            error instanceof BackendError && error.kind !== 'unauthorized' && error.kind !== 'account-deleted' ? error.kind : 'network'
+            error instanceof BackendError && error.kind !== 'unauthorized' && error.kind !== 'account-deleted' && error.kind !== 'too-large' ? error.kind : 'network'
           const message = backendErrorText(error)
           await markOutboxAttempts(batch.map((entry) => entry.id))
           await updateSettings({ lastSyncError: message })
@@ -206,6 +253,115 @@ export function createDelivery(deps: DeliveryDeps): Delivery {
       }
       return { outcome: 'empty' }
     })()
+  }
+
+  /**
+   * Delivers ONE attachment-upload entry (add-email-file-attachments task
+   * 3.2): get-attachment from the offscreen store → uploadAttachment → on a
+   * 2xx remove the entry AND delete the local IndexedDB copy (the copy dies
+   * only after the backend confirms — the offline spec scenario). The entry
+   * is the once-token: it is removed ONLY on success or a permanent refusal,
+   * so a network failure keeps it (markOutboxAttempts) and the existing
+   * 15-minute cadence + 30-second debounce retries it — no spin-retrying
+   * inside one flush. A 413 (defensive: the extension pre-caps at 10 MB) is
+   * permanent: the entry is dropped and the local copy deleted.
+   */
+  async function deliverAttachmentEntry(backend: BackendClient, entry: AttachmentUploadOutboxEntry): Promise<{ removed: true } | { removed: false; stop: FlushOutcome }> {
+    // 1. The bytes from the offscreen store.
+    if (deps.sendMessage === undefined) {
+      console.error('[bwa] no offscreen bridge configured — the attachment upload stays queued')
+      await markOutboxAttempts([entry.id])
+      return { removed: false, stop: { outcome: 'failed', reason: 'network', message: 'The attachment bytes could not be read (no offscreen bridge).' } }
+    }
+    let bytesBase64: string | null = null
+    try {
+      const reply = await deps.sendMessage({ type: 'get-attachment', runId: entry.runId, stepId: entry.stepId })
+      if (isOffscreenToBackground(reply) && reply.type === 'get-attachment-result' && reply.found === true && typeof reply.base64 === 'string') {
+        bytesBase64 = reply.base64
+      }
+    } catch (error) {
+      // The offscreen page could not be reached/ensured: retryable, like a
+      // network failure — the entry stays and the next alarm tries again.
+      const message = `The attachment bytes could not be read: ${error instanceof Error ? error.message : String(error)}`
+      await markOutboxAttempts([entry.id])
+      await updateSettings({ lastSyncError: message })
+      return { removed: false, stop: { outcome: 'failed', reason: 'network', message } }
+    }
+    if (bytesBase64 === null) {
+      // The store lost the bytes: either the offscreen store refused a
+      // capture after the ref was written (ref-first ordering closes the
+      // report race — see the hooks' keepAttachment) or the store itself
+      // was wiped. The entry could never succeed, so keeping it would
+      // stall the queue forever: drop it and log loudly; the notice's
+      // explanation is the backend's concern.
+      console.error(`[bwa] attachment bytes for ${entry.runId}:${entry.stepId} are gone — dropping the upload entry`)
+      await removeOutboxEntries([entry.id])
+      return { removed: true }
+    }
+
+    // 2. The upload (idempotent per run+step server-side).
+    try {
+      await backend.uploadAttachment({
+        runId: entry.runId,
+        stepId: entry.stepId,
+        filename: entry.filename,
+        mime: entry.mime,
+        bytesBase64,
+      })
+    } catch (error) {
+      if (isAccountDeletedError(error)) {
+        // Mirror the ingest path's 410 handling (add-account-data-rights):
+        // clear the pairing, flag the deletion; the entry stays queued.
+        await updateSettings({
+          deviceToken: undefined,
+          paired: false,
+          accountDeleted: true,
+          accountDeletedNoticeSeen: false,
+          lastSyncError: ACCOUNT_DELETED_NOTICE,
+        })
+        return { removed: false, stop: { outcome: 'account-deleted' } }
+      }
+      if (isUnauthorizedError(error)) {
+        // Token revoked: the existing unpair handling applies — the entry
+        // stays queued for the next pairing.
+        await updateSettings({
+          deviceToken: undefined,
+          paired: false,
+          lastSyncError: 'Device access was revoked by the backend — pair this device again.',
+        })
+        return { removed: false, stop: { outcome: 'unauthorized' } }
+      }
+      if (error instanceof BackendError && error.kind === 'too-large') {
+        // Defensive (the hook pre-caps at 10 MB): a 413 is permanent for
+        // this upload — drop the entry, delete the local copy, log.
+        console.error(`[bwa] backend refused the attachment for ${entry.runId}:${entry.stepId} as too large — dropping entry and local copy`)
+        await removeOutboxEntries([entry.id])
+        void deps.sendMessage({ type: 'delete-attachment', runId: entry.runId, stepId: entry.stepId }).catch(() => {})
+        return { removed: true }
+      }
+      // Network/server/4xx: retryable — the entry stays, next alarm retries.
+      const reason: 'network' | 'server' | 'rate-limited' | 'bad-request' =
+        error instanceof BackendError && error.kind !== 'unauthorized' && error.kind !== 'account-deleted' && error.kind !== 'too-large'
+          ? error.kind
+          : 'network'
+      const message = backendErrorText(error)
+      await markOutboxAttempts([entry.id])
+      await updateSettings({ lastSyncError: message })
+      return { removed: false, stop: { outcome: 'failed', reason, message } }
+    }
+
+    // 3. 2xx: the outbox entry is removed AND the local copy deleted — in
+    // that order, so a crash between them re-POSTs (deduped server-side)
+    // rather than orphans bytes that would never upload.
+    await removeOutboxEntries([entry.id])
+    try {
+      await deps.sendMessage({ type: 'delete-attachment', runId: entry.runId, stepId: entry.stepId })
+    } catch (error) {
+      // Best-effort: the upload succeeded; a leaked local copy is bounded
+      // (≤10 MB, one per run) and the next upload of the same key overwrites.
+      console.error('[bwa] deleting the delivered attachment copy failed', error)
+    }
+    return { removed: true }
   }
 
   return {

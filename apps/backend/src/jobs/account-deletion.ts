@@ -9,6 +9,7 @@ import {
   expectedRuns,
   pairingCodes,
   revokedDeviceTokens,
+  runAttachments,
   runs,
   scheduleRegistrations,
   stepLogs,
@@ -45,7 +46,9 @@ import type { AccountDeletionJob } from './payloads.js'
  *    email_log → account_settings → pairing_codes, then the better-auth
  *    `user` row LAST (its cascades remove session/account/twoFactor/
  *    verification, plus any table added later with an account FK — e.g. the
- *    pilot tables). Every FK in the chain is ON DELETE CASCADE, so the order
+ *    pilot tables). run_attachments (add-email-file-attachments) joins the
+ *    run-scoped prefix ahead of runs, whose FK it carries. Every FK in the
+ *    chain is ON DELETE CASCADE, so the order
  *    is not needed for correctness — it is needed for TESTABILITY (design
  *    decision 2): each table's count is captured via `.returning({ id })` and
  *    lands in the `deletion_log` row written in the same transaction.
@@ -80,6 +83,8 @@ export interface AccountDeletionOptions {
 export type AccountDeletionCounts = {
   users: number
   stepLogs: number
+  /** add-email-file-attachments: stored attachment bytes, deleted ahead of runs. */
+  runAttachments: number
   runs: number
   expectedRuns: number
   scheduleRegistrations: number
@@ -146,6 +151,7 @@ export async function runAccountDeletion(
       counts: {
         users: 0,
         stepLogs: 0,
+        runAttachments: 0,
         runs: 0,
         expectedRuns: 0,
         scheduleRegistrations: 0,
@@ -206,6 +212,7 @@ export async function runAccountDeletion(
   const emptyCounts: AccountDeletionCounts = {
     users: 0,
     stepLogs: 0,
+    runAttachments: 0,
     runs: 0,
     expectedRuns: 0,
     scheduleRegistrations: 0,
@@ -230,6 +237,12 @@ export async function runAccountDeletion(
 
     counts.stepLogs = (
       await tx.delete(stepLogs).where(inArray(stepLogs.runId, runIds)).returning({ id: stepLogs.id })
+    ).length
+    // add-email-file-attachments: the account's stored attachment bytes are
+    // run-scoped file content — deleted here ahead of runs, whose FK each row
+    // carries (same explicit-order discipline as step_logs above).
+    counts.runAttachments = (
+      await tx.delete(runAttachments).where(inArray(runAttachments.runId, runIds)).returning({ id: runAttachments.id })
     ).length
     counts.runs = (await tx.delete(runs).where(inArray(runs.deviceId, deviceIds)).returning({ id: runs.id })).length
     counts.expectedRuns = (

@@ -102,6 +102,15 @@ export interface ApprovalView {
   /** "It will also ask for permission to manage downloads." — when applicable. */
   downloadsLine: string | null
   /**
+   * add-email-file-attachments (task 3.4, workflow-schema requirement): the
+   * summary-level line shown when the workflow attaches a file — the data
+   * leaves the device, so the approval screen must say it passes through
+   * the server to the user's email. null when no output attaches a file
+   * (the per-step renderer sentence from the schema package still appears
+   * in `steps` for the attaching workflow).
+   */
+  attachmentLine: string | null
+  /**
    * The Schedule section's plain words (task 2.4): the effective catch-up
    * policy + the late-run window. Empty for trigger-less docs — the section
    * is omitted when there is no schedule to describe.
@@ -135,6 +144,13 @@ export function buildApprovalView(doc: WorkflowDocument): ApprovalView {
     accessLine: `This will request access to ${domains.join(', ')}.`,
     downloadsLine: request.optionalPermissions.includes('downloads')
       ? 'It will also ask for permission to manage downloads.'
+      : null,
+    // add-email-file-attachments (task 3.4): next to the access/downloads
+    // lines, iff any email output attaches a file. The per-step sentence
+    // ("Email you the file from step … — the file passes through our
+    // server…") comes from renderWorkflow's steps above automatically.
+    attachmentLine: doc.steps.some((step) => step.type === 'output' && step.kind === 'email_notice' && step.attach !== undefined)
+      ? 'The file this workflow downloads passes through our server to your email address.'
       : null,
     scheduleLines:
       doc.trigger === undefined

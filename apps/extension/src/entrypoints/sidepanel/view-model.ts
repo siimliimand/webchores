@@ -52,6 +52,14 @@ export interface WorkflowRow {
   schedulePaused: boolean
   /** Task 6.1: true when success notices are turned ON for this workflow. */
   successNotices: boolean
+  /**
+   * add-email-file-attachments (task 3.3): present ONLY when the device is
+   * unpaired and this workflow's active version attaches a file — the exact
+   * line the row renders, saying why the file will not be emailed (no
+   * paired account) and where it is (the Downloads folder). Built from the
+   * snapshot's additive `unpairedAttachment` field.
+   */
+  attachmentHint?: string
 }
 
 const STATUS_LABELS: Record<RunState['status'], string> = {
@@ -123,6 +131,15 @@ function toWorkflowRow(entry: WorkflowStatusEntry, lastRun: RunRecord | undefine
     lastRun: lastRun === undefined ? null : toLastRunView(lastRun, now),
     schedulePaused: entry.schedulePaused === true,
     successNotices: entry.successNotices === true,
+    // add-email-file-attachments (task 3.3): the pinned wording — it names
+    // the saved file when a run log carried the skip note, else "the file".
+    ...(entry.unpairedAttachment !== undefined
+      ? {
+          attachmentHint: `Attachments need a paired account — pair this device to get "${
+            entry.unpairedAttachment.filename ?? 'the file'
+          }" by email; it is saved in your Downloads folder.`,
+        }
+      : {}),
   }
 }
 

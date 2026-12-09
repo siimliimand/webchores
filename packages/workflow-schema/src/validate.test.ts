@@ -488,3 +488,87 @@ describe('save_page kinds (task 7.7)', () => {
     expect(errors.map((issue) => issue.code)).toContain('ZOD_INVALID_VALUE')
   })
 })
+
+describe('email attachments (add-email-file-attachments task 1.1)', () => {
+  const nav = { id: 's1', type: 'navigate', url: 'https://portal.supplier.example/', expect: {} }
+  const download = {
+    id: 's2',
+    type: 'download',
+    effect: 'read',
+    target: { locators: ['role=link[name=Download PDF]'] },
+    saveAs: 'Statements/statement.pdf',
+    expect: {},
+  }
+  const output = (overrides: Record<string, unknown> = {}) => ({
+    id: 's3',
+    type: 'output',
+    kind: 'email_notice',
+    to: 'owner',
+    subject: 'Statement attached',
+    ...overrides,
+  })
+
+  test('accepts an email_notice attaching an earlier download', () => {
+    const result = validateWorkflow(baseDoc({ steps: [nav, download, output({ attach: 's2' })] }))
+    if (!result.ok) throw new Error(JSON.stringify(result.errors))
+    expect(result.doc.steps).toHaveLength(3)
+  })
+
+  test('ATTACH_INVALID when the attachment names a later step', () => {
+    const errors = expectReject(baseDoc({ steps: [nav, output({ attach: 's2' }), download] }))
+    const issue = errors.find((entry) => entry.code === 'ATTACH_INVALID')
+    expect(issue?.path).toBe('steps[1].attach')
+    expect(issue?.stepId).toBe('s3')
+    expect(issue?.message).toContain('"s2"')
+    expect(issue?.message).toMatch(/before the email notice/)
+  })
+
+  test('ATTACH_INVALID when the attachment names an unknown step', () => {
+    const errors = expectReject(baseDoc({ steps: [nav, download, output({ attach: 's99' })] }))
+    const issue = errors.find((entry) => entry.code === 'ATTACH_INVALID')
+    expect(issue?.path).toBe('steps[2].attach')
+    expect(issue?.stepId).toBe('s3')
+    expect(issue?.message).toContain('"s99"')
+    expect(issue?.message).toMatch(/no step with that id exists/)
+  })
+
+  test('ATTACH_INVALID when the attachment names a step of another type', () => {
+    const extract = {
+      id: 's2',
+      type: 'extract',
+      set: 'total',
+      target: { locators: ['css=#total'] },
+      expect: {},
+    }
+    const errors = expectReject(baseDoc({ steps: [nav, extract, output({ attach: 's2' })] }))
+    const issue = errors.find((entry) => entry.code === 'ATTACH_INVALID')
+    expect(issue?.path).toBe('steps[2].attach')
+    expect(issue?.stepId).toBe('s3')
+    expect(issue?.message).toContain('"s2"')
+    expect(issue?.message).toMatch(/not a download or save_page step/)
+  })
+
+  test('ATTACH_INVALID when a non-email output declares attach', () => {
+    const errors = expectReject(
+      baseDoc({ steps: [nav, download, output({ kind: 'local_file', path: 'Out/x.pdf', attach: 's2' })] }),
+    )
+    const issue = errors.find((entry) => entry.code === 'ATTACH_INVALID')
+    expect(issue?.path).toBe('steps[2].attach')
+    expect(issue?.stepId).toBe('s3')
+    expect(issue?.message).toMatch(/only an email_notice output/)
+  })
+
+  test('ATTACH_INVALID when the output attaches itself', () => {
+    const errors = expectReject(baseDoc({ steps: [nav, download, output({ attach: 's3' })] }))
+    const issue = errors.find((entry) => entry.code === 'ATTACH_INVALID')
+    expect(issue?.path).toBe('steps[2].attach')
+    expect(issue?.stepId).toBe('s3')
+    expect(issue?.message).toContain('"s3"')
+  })
+
+  test('save_page may be attached too', () => {
+    const savePage = { id: 's2', type: 'save_page', saveAs: 'Archive/page.html', expect: {} }
+    const result = validateWorkflow(baseDoc({ steps: [nav, savePage, output({ attach: 's2' })] }))
+    if (!result.ok) throw new Error(JSON.stringify(result.errors))
+  })
+})

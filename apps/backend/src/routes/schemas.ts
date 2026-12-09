@@ -181,3 +181,20 @@ export const pairRequestBodySchema = z.strictObject({
 })
 
 export type PairRequestBody = z.infer<typeof pairRequestBodySchema>
+
+/**
+ * POST /api/v1/runs/attachments (add-email-file-attachments, pinned wire
+ * contract with the extension unit): one file upload per run + step. `runId`
+ * is the CLIENT run id (the outbox's run reference); `bytesBase64` is the
+ * base64-encoded file (the 10 MB cap is on DECODED bytes — enforced in the
+ * handler). strictObject: any extra field is a 400 before handler logic runs.
+ */
+export const attachmentUploadSchema = z.strictObject({
+  runId: z.string().min(1),
+  stepId: z.string().min(1),
+  filename: z.string().min(1),
+  mime: z.string().min(1),
+  bytesBase64: z.string().min(1),
+})
+
+export type AttachmentUploadBody = z.infer<typeof attachmentUploadSchema>

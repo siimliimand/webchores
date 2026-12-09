@@ -17,6 +17,7 @@
 import { beforeEach, describe, expect, test } from 'vitest'
 import {
   enqueueRun,
+  isRunResultOutboxEntry,
   loadActiveRun,
   loadResultOutbox,
   loadRunHistory,
@@ -163,7 +164,7 @@ describe('the late-window expiry (task 6.4; on-demand waits never expire — tas
     const recorded = (await loadRunHistory()).filter((record) => record.runId === 'run-sched').at(-1)?.state
     expect(recorded?.status).toBe('expired-missed')
     expect(recorded?.occurrence?.id).toBe(`${doc.id}@2026-11-25T08:00:00.000Z`) // occurrence identity kept
-    const outbox = (await loadResultOutbox()).filter((entry) => entry.kind !== 'sign-in-email')
+    const outbox = (await loadResultOutbox()).filter(isRunResultOutboxEntry)
     expect(outbox.some((entry) => entry.runId === 'run-sched' && entry.summary.status === 'expired-missed')).toBe(true)
     // The tab is closed AND forgotten (registry honest).
     expect(wh.browser.tabs.has(tabId)).toBe(false)

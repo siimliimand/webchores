@@ -771,6 +771,26 @@ registerExecutor('wait_for', waitForExecutor)
 /** The allowed preference order the executor hands the hook (the hook narrows). */
 const DOWNLOAD_METHOD_PREFERENCE: readonly DownloadMethod[] = ['fetch', 'blob-catch', 'watch']
 
+/**
+ * add-email-file-attachments (file-capture): the attachment size cap —
+ * 10 * 1024 * 1024 bytes, checked BEFORE any upload (the extension never
+ * stores or sends a larger file; the backend rejects it with 413 as a
+ * second guard). Exported so the extension's hook pre-caps against the
+ * same constant and the two ends cannot drift.
+ */
+export const ATTACHMENT_MAX_BYTES = 10 * 1024 * 1024
+
+/**
+ * Is this step an ATTACH SOURCE (add-email-file-attachments task 3.1)? True
+ * when some `email_notice` output names it in `attach`. The document is
+ * trusted here: `validateWorkflow` (ATTACH_INVALID) already rejected
+ * dangling, forward or wrong-type references, so the engine only answers
+ * "does an output attach this step".
+ */
+function isAttachSource(doc: WorkflowDocument, stepId: string): boolean {
+  return doc.steps.some((step) => step.type === 'output' && step.kind === 'email_notice' && step.attach === stepId)
+}
+
 /** Collapses whitespace and trims — the stable digest keying the per-site method table. */
 export function normalizeTargetSignature(locator: string): string {
   return locator.replace(/\s+/g, ' ').trim()
@@ -875,6 +895,10 @@ async function downloadExecutor(ctx: StepContext): Promise<StepOutcome> {
     siteKey: downloadSiteKey(await session.currentUrl(), ctx.doc.permissions.domains),
     targetSignature: normalizeTargetSignature(step.target.locators[0] ?? ''),
     targetLocators: step.target.locators,
+    // add-email-file-attachments (task 3.1): the hook keeps the captured
+    // bytes for the attachment upload ONLY when an email output names this
+    // step — derived here, from the document the engine already holds.
+    ...(isAttachSource(ctx.doc, step.id) ? { attach: { stepId: step.id } } : {}),
   }
   const token = await hooks.armDownload(DOWNLOAD_METHOD_PREFERENCE, armOptions)
 
@@ -908,6 +932,25 @@ async function downloadExecutor(ctx: StepContext): Promise<StepOutcome> {
 
   // The method that worked, in the step log (task 7.4, engine-side record).
   ctx.logger.note(`download method: ${outcome.method}`)
+
+  // add-email-file-attachments (task 3.1, file-capture "a missing attachment
+  // is explained"): an attach-source step records WHY no upload will follow —
+  // the watch method sees metadata only (no bytes exist to keep), and bytes
+  // over the cap are never stored. Byte methods within the cap stay silent:
+  // the upload is the happy path. The note strings are the PINNED contract
+  // the backend parses out of step_logs.warnings to explain the missing
+  // file in the notice — do not reword them lightly. Non-attach steps and
+  // failed downloads log nothing.
+  if (outcome.ok && isAttachSource(ctx.doc, step.id)) {
+    if (outcome.method === 'watch') {
+      const saved = outcome.metadata?.filename ?? '(unknown)'
+      ctx.logger.note(`attachment skipped: watch method — saved as ${saved}`)
+    } else if ((outcome.bytes?.length ?? 0) > ATTACHMENT_MAX_BYTES) {
+      const sizeMb = ((outcome.bytes?.length ?? 0) / 1e6).toFixed(1) // e.g. "12.0"
+      const saved = outcome.metadata?.filename ?? '(unknown)'
+      ctx.logger.note(`attachment skipped: too large (${sizeMb} MB) — saved as ${saved}`)
+    }
+  }
 
   // Declared page-level expectations still hold after the transfer.
   if (step.expect !== undefined) {

@@ -25,9 +25,11 @@
  * armed together, is the net).
  */
 import type { ArmToken, DownloadArmOptions, DownloadHooks, DownloadMethod, DownloadOutcome } from '@bwa/interpreter'
+import { ATTACHMENT_MAX_BYTES } from '@bwa/interpreter'
 import { saveCapturedFile, type DownloadsSaverDeps, type SavedFile } from './downloadsSaver'
 import { isBlobCapturedReport, type BlobCapturedReport, type DownloadCommand, type DownloadReply } from '../content/inpageCore'
-import { loadDownloadMethods, recordDownloadMethod, clearDownloadMethod } from '../lib/stores'
+import { loadDownloadMethods, recordDownloadMethod, clearDownloadMethod, recordStoredAttachment } from '../lib/stores'
+import { isOffscreenToBackground } from '../lib/protocol'
 
 /** Files land in this subfolder of the user's Downloads folder (task 7.5, documented constant). */
 export const DOWNLOAD_SUBFOLDER = 'BrowserWorkflowAutomation'
@@ -75,6 +77,14 @@ export interface DownloadHooksDeps {
   now(): Date
   /** Budget for the saver's onChanged wait (default 60s, as the saver's). */
   saveTimeoutMs?: number
+  /**
+   * The ACTIVE run's client id (add-email-file-attachments task 3.1): the
+   * missing half of the offscreen store's `${runId}:${stepId}` key — the
+   * engine passes the step id via `DownloadArmOptions.attach`, and the run
+   * id comes from the persisted active run (one run at a time owns the
+   * download hooks). Absent/empty → no attachment is kept.
+   */
+  activeRunId?(): Promise<string | null>
 }
 
 /** A typed failure when a second arm tries to claim the single onDeterminingFilename handler. */
@@ -136,6 +146,8 @@ interface Arm {
   interruptedVerdict: DownloadOutcome | null
   /** In-flight partial-file cleanups the blob-catch winner waits for. */
   pendingCleanup: Array<Promise<void>>
+  /** Set from `DownloadArmOptions.attach`: this step's bytes feed an email attachment (add-email-file-attachments). */
+  attach?: { stepId: string }
   createdAt: number
 }
 
@@ -423,6 +435,7 @@ export function createChromeDownloadHooks(deps: DownloadHooksDeps): DownloadHook
         blobUnsubscribe: null,
         interruptedVerdict: null,
         pendingCleanup: [],
+        ...(opts?.attach !== undefined ? { attach: opts.attach } : {}),
         createdAt: deps.now().getTime(),
       }
 
@@ -660,6 +673,18 @@ export function createChromeDownloadHooks(deps: DownloadHooksDeps): DownloadHook
     }
     try {
       const saved: SavedFile = await saveCapturedFile(saverDeps, fullName(arm), bytes, mime)
+      // add-email-file-attachments (task 3.1): an attach-source step captured
+      // by a BYTE method keeps its bytes (≤10 MB — pre-capped; larger files
+      // are never stored, the step log's note explains it) in the offscreen
+      // store, then records the metadata ref the outcome reporter turns into
+      // the `attachment-upload` outbox entry. AWAITED (keepAttachment swallows
+      // its own errors) so a resolved outcome implies the bytes are durably
+      // kept — the keep is a fast local write next to the seconds-long
+      // download settle, and awaiting it makes the reporter's ref read
+      // race-free. Any failure keeps the file in Downloads, unattached.
+      if (arm.attach !== undefined && byteLength <= ATTACHMENT_MAX_BYTES) {
+        await keepAttachment(arm, deriveSaveName(arm), bytesBase64, mime, byteLength)
+      }
       return {
         ok: true,
         method,
@@ -674,6 +699,38 @@ export function createChromeDownloadHooks(deps: DownloadHooksDeps): DownloadHook
         reason: interrupted ? 'interrupted' : 'cancelled',
         message: `saving the captured bytes failed: ${message}`,
       }
+    }
+  }
+
+  /**
+   * Keeps one capture for the attachment upload (add-email-file-attachments
+   * task 3.1): the metadata ref is recorded FIRST — the terminal record
+   * consumes refs, so writing it before the offscreen round trip closes the
+   * race where a run that fails fast right after the download records its
+   * outcome before the keep lands (a ref whose bytes are missing is dropped
+   * loudly at delivery — the safe direction; a missed ref would silently
+   * never upload) — then the bytes go into the offscreen IndexedDB (keyed
+   * `${runId}:${stepId}`). Best-effort: any failure here must not fail the
+   * already-saved download.
+   */
+  async function keepAttachment(arm: Arm, filename: string, base64: string, mime: string, byteLength: number): Promise<void> {
+    const attach = arm.attach
+    if (attach === undefined) return
+    try {
+      const runId = (await deps.activeRunId?.()) ?? ''
+      if (runId === '') return // no active run to key the store by: nothing to upload later
+      await recordStoredAttachment({ runId, stepId: attach.stepId, filename, mime, sizeBytes: byteLength })
+      const reply = await deps.sendMessage({ type: 'store-attachment', runId, stepId: attach.stepId, filename, mime, base64 })
+      const stored =
+        isOffscreenToBackground(reply) && reply.type === 'store-attachment-result' && reply.runId === runId && reply.stepId === attach.stepId && reply.ok === true
+      if (!stored) {
+        // The bytes are missing; the ref stays — the delivery loop's
+        // get-attachment answers not-found and the byteless entry is
+        // dropped loudly instead of retried forever.
+        console.error('[bwa] the offscreen attachment store refused a capture; the file will not be attached')
+      }
+    } catch (error) {
+      console.error('[bwa] keeping the attachment failed (the file stays in Downloads, unattached)', error)
     }
   }
 

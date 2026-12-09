@@ -222,7 +222,7 @@ export function createScheduleSync(deps: ScheduleSyncDeps): ScheduleSync {
         return { outcome: 'unauthorized' }
       }
       const reason: 'network' | 'server' | 'rate-limited' | 'bad-request' =
-        error instanceof BackendError && error.kind !== 'unauthorized' && error.kind !== 'account-deleted' ? error.kind : 'network'
+        error instanceof BackendError && error.kind !== 'unauthorized' && error.kind !== 'account-deleted' && error.kind !== 'too-large' ? error.kind : 'network'
       const message = backendErrorText(error)
       await updateSettings({ schedulesSyncError: message })
       return { outcome: 'failed', reason, message }

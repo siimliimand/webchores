@@ -5,7 +5,9 @@
  */
 
 import type { RunRecord } from '../lib/stores'
+import type { StepLogEntry } from '@bwa/interpreter'
 import {
+  isPairedSettings,
   loadActiveRun,
   loadAwaySummary,
   loadDeviceNotices,
@@ -13,6 +15,7 @@ import {
   loadNoticePrefs,
   loadRunHistory,
   loadRunQueue,
+  loadSettings,
   loadSchedules,
   loadSignInRequests,
   loadWaitingRuns,
@@ -35,7 +38,39 @@ function isScheduled(schedules: ScheduleStore, record: WorkflowRecord, version: 
   return schedules[record.id]?.version === version
 }
 
-function workflowEntry(record: WorkflowRecord, schedules: ScheduleStore, noticePrefs: Record<string, { successNotices?: boolean }>): WorkflowStatusEntry {
+/**
+ * add-email-file-attachments (task 3.3): the saved file's name extracted
+ * from a run log's attachment-skip note (the PINNED interpreter note
+ * contract — the backend parses the same strings from step_logs.warnings).
+ * Undefined when no run ever named a file — the panel then says "the file".
+ */
+export function attachmentSavedName(log: StepLogEntry[]): string | undefined {
+  for (const entry of log) {
+    for (const warning of entry.warnings ?? []) {
+      const match = /^attachment skipped: (?:watch method|too large \([0-9.]+ MB\)) — saved as (.+)$/.exec(warning)
+      const name = match?.[1]
+      if (name !== undefined && name !== '') return name
+    }
+  }
+  return undefined
+}
+
+/**
+ * add-email-file-attachments (task 3.3): the snapshot field for an UNPAIRED
+ * device whose workflow attaches a file — the attachment needs the paired
+ * backend, so the panel explains why the file will not be emailed and where
+ * it is. Undefined when paired or when no version attaches a file.
+ */
+function unpairedAttachmentField(record: WorkflowRecord, unpaired: boolean, lastRun: RunRecord | undefined): { filename?: string } | undefined {
+  if (!unpaired) return undefined
+  const doc = record.activeVersion !== undefined ? record.versions[record.activeVersion]?.doc : undefined
+  const attaches = doc?.steps.some((step) => step.type === 'output' && step.kind === 'email_notice' && step.attach !== undefined) ?? false
+  if (!attaches) return undefined
+  const filename = lastRun === undefined ? undefined : attachmentSavedName(lastRun.state.log)
+  return { ...(filename !== undefined ? { filename } : {}) }
+}
+
+function workflowEntry(record: WorkflowRecord, schedules: ScheduleStore, noticePrefs: Record<string, { successNotices?: boolean }>, unpairedAttachment?: { filename?: string }): WorkflowStatusEntry {
   const versions = Object.keys(record.versions)
     .map(Number)
     .sort((a, b) => a - b)
@@ -63,6 +98,9 @@ function workflowEntry(record: WorkflowRecord, schedules: ScheduleStore, noticeP
     ...(schedules[record.id]?.paused === true ? { schedulePaused: true } : {}),
     // Task 6.1: the per-workflow success-notice toggle's current state.
     ...(noticePrefs[record.id]?.successNotices === true ? { successNotices: true } : {}),
+    // add-email-file-attachments (task 3.3): present only on an unpaired
+    // device whose workflow attaches a file (additive-field convention).
+    ...(unpairedAttachment !== undefined ? { unpairedAttachment } : {}),
   }
 }
 
@@ -74,7 +112,7 @@ export function lastRunPerWorkflow(history: RunRecord[]): Record<string, RunReco
 }
 
 export async function buildStatusSnapshot(): Promise<StatusSnapshot> {
-  const [workflows, activeRun, waitingRuns, queuedRuns, killSwitch, history, schedules, signInRequests, awaySummary, recorderSession, deviceNotices, noticePrefs] =
+  const [workflows, activeRun, waitingRuns, queuedRuns, killSwitch, history, schedules, signInRequests, awaySummary, recorderSession, deviceNotices, noticePrefs, settings] =
     await Promise.all([
       loadWorkflows() as Promise<WorkflowStore>,
       loadActiveRun(),
@@ -92,10 +130,17 @@ export async function buildStatusSnapshot(): Promise<StatusSnapshot> {
       // harden-run-correctness) — additive reads, everything above untouched.
       loadDeviceNotices(),
       loadNoticePrefs(),
+      // add-email-file-attachments (task 3.3): the pairing state decides the
+      // per-workflow unpaired-attachment hint.
+      loadSettings(),
     ])
   const held = killSwitch !== null
+  const lastRuns = lastRunPerWorkflow(history)
+  const unpaired = !isPairedSettings(settings)
   return {
-    workflows: Object.values(workflows).map((record) => workflowEntry(record, schedules, noticePrefs)),
+    workflows: Object.values(workflows).map((record) =>
+      workflowEntry(record, schedules, noticePrefs, unpairedAttachmentField(record, unpaired, lastRuns[record.id])),
+    ),
     activeRun,
     waitingRuns,
     queuedRuns,

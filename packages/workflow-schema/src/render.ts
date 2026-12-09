@@ -197,10 +197,17 @@ function renderStep(step: WorkflowStep, doc: WorkflowDocument): string {
       }.`
     case 'compare':
       return 'Compare two saved results side by side (not available in this build).'
-    case 'output':
-      return step.kind === 'email_notice'
-        ? `Notify you by email${step.subject === undefined ? '' : ` with the subject "${renderValue(step.subject, doc)}"`}.`
-        : `Save the result as a local file${step.path === undefined ? '' : ` at "${renderValue(step.path, doc)}"`}.`
+    case 'output': {
+      if (step.kind !== 'email_notice') {
+        return `Save the result as a local file${step.path === undefined ? '' : ` at "${renderValue(step.path, doc)}"`}.`
+      }
+      if (step.attach !== undefined) {
+        return `Email you the file from step "${step.attach}"${
+          step.subject === undefined ? '' : ` with the subject "${renderValue(step.subject, doc)}"`
+        } — the file passes through our server on its way to your email address.`
+      }
+      return `Notify you by email${step.subject === undefined ? '' : ` with the subject "${renderValue(step.subject, doc)}"`}.`
+    }
     case 'ask_human':
       return `Ask you: ${quote(step.question, doc)}.`
   }
@@ -506,5 +513,4 @@ export function describeChange(change: WorkflowChange, doc: WorkflowDocument): s
     }
   }
 }
-
 

@@ -12,6 +12,7 @@ import { HttpError } from './routes/helpers.js'
 import { registerHealthRoutes } from './routes/health.js'
 import { registerDeviceRoutes } from './routes/devices.js'
 import { registerIngestRoutes } from './routes/ingest.js'
+import { registerAttachmentRoutes } from './routes/attachments.js'
 import { registerSyncRoutes } from './routes/sync.js'
 import { registerSettingsRoutes } from './routes/settings.js'
 import { registerWorkflowRoutes } from './routes/workflows.js'
@@ -167,6 +168,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<AppHandle
   })
   registerDeviceRoutes(app, { db, auth, authSecret: env.AUTH_SECRET, pairingLimiter })
   registerIngestRoutes(app, { db, boss: jobs?.boss ?? null })
+  // Run-notice file attachments (add-email-file-attachments, task 2.2).
+  registerAttachmentRoutes(app, { db, boss: jobs?.boss ?? null })
   registerSyncRoutes(app, { db, alerts })
   registerSettingsRoutes(app, { db, auth })
   registerWorkflowRoutes(app, { db, auth })

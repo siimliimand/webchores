@@ -20,7 +20,7 @@ import {
  *    ones keep a `ZOD_` code.
  * 2. semantic — the rules a JSON Schema cannot express, in contractual order:
  *    unique step ids → expect on page steps → effect rules → locator order →
- *    loop cap → step references → site boundary → placeholders →
+ *    loop cap → step references → attachments → site boundary → placeholders →
  *    idempotency key → late window → input names/defaults.
  *
  * Recordings (add-recorder tasks 1.1, design decision 1) validate through the
@@ -28,12 +28,11 @@ import {
  * semantic passes that apply to both document kinds (unique step ids, locator
  * order over `target.locators`, input names). The workflow-only passes —
  * expect presence, effect rules, site boundary, placeholder resolution, loop
- * cap, step references — deliberately do NOT run for recordings: capture
- * records what happened on the page, it does not declare a runnable plan.
- * Recording-only passes: locator order over the capture candidates, and the
- * money-write lock (task 3.3).
+ * cap, step references, attachments — deliberately do NOT run for recordings:
+ * capture records what happened on the page, it does not declare a runnable
+ * plan. Recording-only passes: locator order over the capture candidates, and
+ * the money-write lock (task 3.3).
  */
-
 export interface ValidationIssue {
   code: string
   /** Dotted path into the document, e.g. `steps[2].target.locators[1]`. */
@@ -53,6 +52,7 @@ export const VALIDATION_CODES = {
   STEP_TYPE_UNKNOWN: 'STEP_TYPE_UNKNOWN',
   STEP_TYPE_REJECTED: 'STEP_TYPE_REJECTED',
   LATE_WINDOW_CONFLICT: 'LATE_WINDOW_CONFLICT',
+  ATTACH_INVALID: 'ATTACH_INVALID',
   DUPLICATE_STEP_ID: 'DUPLICATE_STEP_ID',
   EXPECT_MISSING: 'EXPECT_MISSING',
   EFFECT_MISSING: 'EFFECT_MISSING',
@@ -269,6 +269,71 @@ function stepRefIssues(doc: WorkflowDocument): ValidationIssue[] {
   return issues
 }
 
+/** The step types whose captured file an email notice may attach. */
+const ATTACHABLE_STEP_TYPES = ['download', 'save_page'] as const
+
+function isAttachableStep(step: WorkflowStep): boolean {
+  return (ATTACHABLE_STEP_TYPES as readonly string[]).includes(step.type)
+}
+
+/**
+ * ATTACH_INVALID: an `output` step's `attach` must name one EARLIER
+ * `download` or `save_page` step whose file the notice email carries, and
+ * only an `email_notice` output may declare it at all. The JSON Schema keeps
+ * `attach` a plain optional string (superset direction), so all four ways to
+ * get this wrong — a non-email output, an unknown id, a step of another type,
+ * a later or self reference — are caught here.
+ */
+function attachIssues(doc: WorkflowDocument): ValidationIssue[] {
+  const issues: ValidationIssue[] = []
+  const indexById = new Map<string, number>()
+  doc.steps.forEach((step, index) => {
+    indexById.set(step.id, index)
+  })
+  doc.steps.forEach((step, index) => {
+    if (step.type !== 'output' || step.attach === undefined) return
+    const path = `steps[${index}].attach`
+    if (step.kind !== 'email_notice') {
+      issues.push({
+        code: 'ATTACH_INVALID',
+        path,
+        stepId: step.id,
+        message: `Output step "${step.id}" declares attach "${step.attach}" but its kind is "${step.kind}"; only an email_notice output attaches a file to the notice email.`,
+      })
+      return
+    }
+    const attachIndex = indexById.get(step.attach)
+    if (attachIndex === undefined) {
+      issues.push({
+        code: 'ATTACH_INVALID',
+        path,
+        stepId: step.id,
+        message: `Output step "${step.id}" attaches "${step.attach}", but no step with that id exists; an attachment must name one download or save_page step of this workflow.`,
+      })
+      return
+    }
+    const referenced = doc.steps[attachIndex]
+    if (referenced === undefined || !isAttachableStep(referenced)) {
+      issues.push({
+        code: 'ATTACH_INVALID',
+        path,
+        stepId: step.id,
+        message: `Output step "${step.id}" attaches "${step.attach}", which is not a download or save_page step; an attachment must name one download or save_page step that captured a file.`,
+      })
+      return
+    }
+    if (attachIndex >= index) {
+      issues.push({
+        code: 'ATTACH_INVALID',
+        path,
+        stepId: step.id,
+        message: `Output step "${step.id}" attaches "${step.attach}", which is not an earlier download or save_page step; an attachment must name one download or save_page step that runs before the email notice.`,
+      })
+    }
+  })
+  return issues
+}
+
 /** Strips `{{...}}` tokens, then checks the URL's host against the declared domains. */
 function domainIssues(doc: WorkflowDocument): ValidationIssue[] {
   const issues: ValidationIssue[] = []
@@ -473,6 +538,7 @@ function semanticIssues(doc: WorkflowDocument): ValidationIssue[] {
     ...locatorIssues(doc),
     ...loopCapIssues(doc),
     ...stepRefIssues(doc),
+    ...attachIssues(doc),
     ...domainIssues(doc),
     ...placeholderIssues(doc),
     ...idempotencyKeyIssues(doc),

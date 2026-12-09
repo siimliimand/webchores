@@ -7,6 +7,7 @@ import { LogAlerts, type Alerts } from './alerts.js'
 import { registerEmailWorker } from './email-worker.js'
 import { runMissedRunDetection } from './detector.js'
 import { runAccountDeletion } from './account-deletion.js'
+import { runAttachmentCleanup } from './attachment-cleanup.js'
 import { runOfflineAlert } from './offline-alert.js'
 import { runReconciliation } from './reconcile.js'
 import { runSelfCheck } from './self-check.js'
@@ -14,6 +15,7 @@ import { runRetention } from './retention.js'
 import { loadHorizonExtender } from './horizon.js'
 import {
   accountDeletionJobSchema,
+  attachmentCleanupJobSchema,
   missedRunDetectionJobSchema,
   offlineAlertJobSchema,
   reconciliationJobSchema,
@@ -34,6 +36,9 @@ import {
  * - reconciliation:       JOBS_SELF_CHECK_CRON      (default daily 03:45 UTC)
  * - retention:            JOBS_RETENTION_CRON       (default daily 03:30 UTC)
  * - offline-alert:        JOBS_OFFLINE_ALERT_CRON   (default daily 04:00 UTC)
+ * - attachment-cleanup:   JOBS_ATTACHMENT_CLEANUP_CRON (default hourly at :20;
+ *   add-email-file-attachments — the sweep is the backstop for files whose
+ *   notice never went out; sent files are already deleted by the worker)
  * The reconciliation queue carries two schedules (reconcile + self-check),
  * distinguished by payload kind. `schedule()` upserts per (name, key), so
  * repeated boots are safe.
@@ -121,12 +126,22 @@ export async function startWorkers(boss: PgBoss, deps: WorkersDeps): Promise<Wor
     }
   })
 
+  // --- expired-attachment cleanup (add-email-file-attachments, task 2.6) ----
+  const attachmentCleanupWorkId = await boss.work(QUEUES.attachmentCleanup, { batchSize: 1 }, async (jobs) => {
+    for (const job of jobs) {
+      const parsed = attachmentCleanupJobSchema.safeParse(job.data)
+      if (!parsed.success) throw new Error(`invalid ${QUEUES.attachmentCleanup} payload: ${parsed.error.message}`)
+      await runAttachmentCleanup({ db: deps.db, log })
+    }
+  })
+
   // --- crons ----------------------------------------------------------------
   await boss.schedule(QUEUES.missedRunDetection, deps.env.JOBS_MISSED_RUN_CRON, { kind: 'sweep' }, { key: 'detector' })
   await boss.schedule(QUEUES.reconciliation, deps.env.JOBS_RECONCILIATION_CRON, { kind: 'reconcile' }, { key: 'reconcile' })
   await boss.schedule(QUEUES.reconciliation, deps.env.JOBS_SELF_CHECK_CRON, { kind: 'self-check' }, { key: 'self-check' })
   await boss.schedule(QUEUES.retention, deps.env.JOBS_RETENTION_CRON, { kind: 'sweep' }, { key: 'retention' })
   await boss.schedule(QUEUES.offlineAlert, deps.env.JOBS_OFFLINE_ALERT_CRON, { kind: 'sweep' }, { key: 'offline-alert' })
+  await boss.schedule(QUEUES.attachmentCleanup, deps.env.JOBS_ATTACHMENT_CLEANUP_CRON, { kind: 'sweep' }, { key: 'attachment-cleanup' })
 
   return {
     async stop() {
@@ -135,6 +150,7 @@ export async function startWorkers(boss: PgBoss, deps: WorkersDeps): Promise<Wor
       await boss.offWork(QUEUES.retention, { id: retentionWorkId })
       await boss.offWork(QUEUES.offlineAlert, { id: offlineAlertWorkId })
       await boss.offWork(QUEUES.accountDeletion, { id: accountDeletionWorkId })
+      await boss.offWork(QUEUES.attachmentCleanup, { id: attachmentCleanupWorkId })
     },
   }
 }

@@ -1,11 +1,14 @@
 import type { EmailKind } from '../auth/mailer.js'
 
 /**
- * Composes the five product notification emails (task 9.8) from STORED data
- * only — workflow names, times, statuses and links. Never page content, never
- * attachments (privacy spec; the run-notice baseline is explicit about this).
- * Pure functions: no DB, no env, no clock — the email worker resolves the
- * data and passes it in.
+ * Composes the product notification emails (task 9.8 + add-email-file-
+ * attachments) from STORED data only — workflow names, times, statuses and
+ * links. Never page content. The one exception to "no files": a workflow that
+ * DECLARES an attachment (`attach` on its email_notice output) emails the
+ * user's own captured file bytes — data the user's device uploaded for exactly
+ * this delivery — and the notice says so, or explains why no file is attached.
+ * Still never page content. Pure functions: no DB, no env, no clock — the
+ * email worker resolves the data and passes it in.
  *
  * Text and simple HTML variants are generated from the same lines, so the
  * two forms cannot drift apart.
@@ -18,12 +21,37 @@ interface Line {
   bold?: boolean
 }
 
+/** A file carried on a composed email (add-email-file-attachments). */
+export interface EmailAttachment {
+  filename: string
+  contentBase64: string
+  contentType: string
+}
+
 export interface ComposedEmail {
   kind: EmailKind
   subject: string
   text: string
   html: string
+  /** Present exactly when the email carries the run's file. */
+  attachments?: readonly EmailAttachment[]
 }
+
+/**
+ * Why a declared attachment is (or is not) on the notice (design decisions
+ * 4–5 + file-capture spec "A missing attachment is explained"). The worker
+ * derives this from the run's stored rows and pinned step-log markers.
+ */
+export type RunNoticeAttachment =
+  | { status: 'attached'; filename: string; sizeBytes: number }
+  | {
+      status: 'missing'
+      reason: 'watch-method' | 'too-large' | 'not-available-in-time'
+      /** Where the device saved the file (when it saved one at all). */
+      savedAs?: string
+      /** Reserved for the too-large line's size (the pinned text carries "10 MB"). */
+      sizeText?: string
+    }
 
 export interface RunNoticeData {
   kind: 'run-notice'
@@ -31,6 +59,8 @@ export interface RunNoticeData {
   /** When the run happened (finishedAt if known, else startedAt). */
   when: Date
   outcome: 'succeeded' | string
+  /** Present only for attach workflows — the explanation line's input. */
+  attachment?: RunNoticeAttachment
 }
 
 export interface FailureData {
@@ -75,7 +105,26 @@ export interface OfflineDeviceData {
   moreWaitingCount: number
 }
 
-export type ComposeData = RunNoticeData | FailureData | SignInData | MissedRunData | OfflineDeviceData
+/**
+ * The late-attachment email (add-email-file-attachments): the run notice went
+ * out before the file upload landed; this small email delivers the file by
+ * itself. The bytes ride on ComposedEmail.attachments (resolved by the worker).
+ */
+export interface AttachmentEmailData {
+  kind: 'attachment-email'
+  workflowName: string
+  filename: string
+  sizeBytes: number
+  when: Date
+}
+
+export type ComposeData =
+  | RunNoticeData
+  | FailureData
+  | SignInData
+  | MissedRunData
+  | OfflineDeviceData
+  | AttachmentEmailData
 
 /** `2026-11-26 14:05 UTC` — explicit UTC; the server does not know the user's zone. */
 function formatInstant(date: Date): string {
@@ -99,13 +148,58 @@ function linesToHtml(lines: readonly Line[]): string {
   return `<!doctype html><html><body style="font-family: sans-serif; color: #1a1a1a">${body}</body></html>`
 }
 
-function compose(kind: EmailKind, subject: string, lines: readonly Line[]): ComposedEmail {
+function compose(kind: EmailKind, subject: string, lines: readonly Line[], attachments?: readonly EmailAttachment[]): ComposedEmail {
   return {
     kind,
     subject,
     text: lines.map((line) => line.text).join('\n\n'),
     html: linesToHtml(lines),
+    ...(attachments ? { attachments } : {}),
   }
+}
+
+/**
+ * `47.2 KB` / `1.3 MB` — one decimal below a gigabyte, bytes below a kilobyte.
+ * Pure display formatting for the attachment explanation line.
+ */
+export function formatAttachmentSize(sizeBytes: number): string {
+  if (sizeBytes < 1024) return `${sizeBytes} B`
+  if (sizeBytes < 1024 * 1024) return `${(sizeBytes / 1024).toFixed(1)} KB`
+  return `${(sizeBytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
+/**
+ * The ONE explanation line a run notice carries for an attach workflow
+ * (design decisions 4–5; wording pinned — run-observability spec). Rendered
+ * right after the outcome line, so it reads as part of the result.
+ */
+function attachmentLine(attachment: RunNoticeAttachment): Line {
+  switch (attachment.status) {
+    case 'attached':
+      return { text: `The file "${attachment.filename}" (${formatAttachmentSize(attachment.sizeBytes)}) is attached to this email.` }
+    case 'missing':
+      switch (attachment.reason) {
+        case 'watch-method':
+          return { text: `The file could not be attached on this site; it is in your Downloads folder as "${attachment.savedAs ?? '(unknown)'}".` }
+        case 'too-large':
+          return { text: `The file was larger than 10 MB and was not attached; it is in your Downloads folder as "${attachment.savedAs ?? '(unknown)'}".` }
+        case 'not-available-in-time':
+          return { text: 'The file was not available within an hour of the run; if it arrives later, it will be emailed separately.' }
+      }
+  }
+}
+
+function composeRunNotice(data: RunNoticeData): ComposedEmail {
+  const lines: Line[] = [
+    { text: `Your workflow "${data.workflowName}" ran.`, bold: true },
+    { text: `Outcome: ${data.outcome}.` },
+  ]
+  if (data.attachment) lines.push(attachmentLine(data.attachment))
+  lines.push(
+    { text: `When: ${formatInstant(data.when)}.` },
+    { text: 'Open the web app to see the run history.' },
+  )
+  return compose('run-notice', `Workflow "${data.workflowName}" ran — ${data.outcome}`, lines)
 }
 
 /** Bring-forward deep link when the extension id is known; the plain web app otherwise (the page degrades honestly). */
@@ -117,19 +211,6 @@ export function bringForwardLink(data: Pick<SignInData, 'webOrigin' | 'extId' | 
     return `${base}/bring-forward?ext=${ext}&site=${site}`
   }
   return base
-}
-
-function composeRunNotice(data: RunNoticeData): ComposedEmail {
-  return compose(
-    'run-notice',
-    `Workflow "${data.workflowName}" ran — ${data.outcome}`,
-    [
-      { text: `Your workflow "${data.workflowName}" ran.`, bold: true },
-      { text: `Outcome: ${data.outcome}.` },
-      { text: `When: ${formatInstant(data.when)}.` },
-      { text: 'Open the web app to see the run history.' },
-    ],
-  )
 }
 
 function composeFailure(data: FailureData): ComposedEmail {
@@ -207,6 +288,24 @@ function composeOfflineDevice(data: OfflineDeviceData): ComposedEmail {
   return compose('offline-device', subject, lines)
 }
 
+/**
+ * The late-attachment email (add-email-file-attachments): the file's own
+ * small delivery note. The bytes themselves are resolved by the worker and
+ * carried on ComposedEmail.attachments — compose stays pure metadata.
+ */
+function composeAttachmentEmail(data: AttachmentEmailData): ComposedEmail {
+  return compose(
+    'attachment-email',
+    `The file from "${data.workflowName}" — ${data.filename}`,
+    [
+      {
+        text: `Here is the file "${data.filename}" from your workflow "${data.workflowName}" (run ${formatInstant(data.when)}), attached to this email.`,
+        bold: true,
+      },
+    ],
+  )
+}
+
 /** The one entry point the email worker calls. */
 export function composeEmail(data: ComposeData): ComposedEmail {
   switch (data.kind) {
@@ -221,5 +320,7 @@ export function composeEmail(data: ComposeData): ComposedEmail {
       return composeMissedRun(data)
     case 'offline-device':
       return composeOfflineDevice(data)
+    case 'attachment-email':
+      return composeAttachmentEmail(data)
   }
 }

@@ -1,11 +1,12 @@
-import { and, eq, isNull } from 'drizzle-orm'
+import { and, desc, eq, isNull } from 'drizzle-orm'
 import type { PgBoss } from 'pg-boss'
 import { occurrenceIdentity } from '@bwa/workflow-schema'
 import { QUEUES } from '../boss.js'
 import type { AuthenticatedDevice } from '../pairing.js'
 import type { Db } from '../db/client.js'
-import { expectedRuns, runs, scheduleRegistrations, stepLogs, workflows, type RunStatus } from '../db/schema.js'
+import { expectedRuns, runs, scheduleRegistrations, stepLogs, workflows, workflowVersions, type RunStatus } from '../db/schema.js'
 import { enqueueEmailJob, runNoticeDedupeKey, type EmailJobPayload } from '../jobs/payloads.js'
+import { attachmentPollDelayMs, hasAttachOutput } from '../email/attachments.js'
 import type { IngestBody, RunResultEntry, SignInEmailEntry } from '../routes/schemas.js'
 
 /**
@@ -69,10 +70,15 @@ export interface ApplyIngestResult {
 }
 
 /** The queue-level dedupe guard: skip when an identical job is still queued. */
-async function enqueueIngestEmailJob(boss: PgBoss, payload: EmailJobPayload, log: (line: string) => void): Promise<void> {
+async function enqueueIngestEmailJob(
+  boss: PgBoss,
+  payload: EmailJobPayload,
+  log: (line: string) => void,
+  options: { startAfter?: Date } = {},
+): Promise<void> {
   const pending = await boss.findJobs(QUEUES.email, { key: payload.dedupeKey, queued: true })
   if (pending.length > 0) return // identical job already waiting — worker-side dedupeKey check covers the rest
-  const jobId = await enqueueEmailJob(boss, payload)
+  const jobId = await enqueueEmailJob(boss, payload, options)
   if (jobId === null) {
     log(`[ingest] email job deduped by pg-boss (already queued/active): ${payload.dedupeKey}`)
   }
@@ -88,19 +94,29 @@ export async function applyIngestEntries(
   const log = options.log ?? (() => {}) // routes pass request.log; silent default keeps tests quiet
   const now = options.now ?? new Date()
   const postCommitJobs: EmailJobPayload[] = []
+  // add-email-file-attachments: dedupeKeys whose notice must wait for the file
+  // upload (first attempt +15 s). A Set keyed by dedupeKey keeps the
+  // postCommitJobs shape untouched for every other producer.
+  const delayedNoticeKeys = new Set<string>()
 
   for (const entry of body.entries) {
     if (entry.kind === 'sign-in-email') {
       postCommitJobs.push(...signInEmailJobs(device, entry))
       continue
     }
-    await applyRunResultEntry(deps, device, entry, { now, postCommitJobs })
+    await applyRunResultEntry(deps, device, entry, { now, postCommitJobs, delayedNoticeKeys })
   }
 
   for (const payload of postCommitJobs) {
     if (!deps.boss) continue // jobs disabled (dev/test): entry effects are stored, emails are not enqueued
     try {
-      await enqueueIngestEmailJob(deps.boss, payload, log)
+      const startAfter = delayedNoticeKeys.has(payload.dedupeKey)
+        ? // Seam 2 (add-email-file-attachments): the result lands first, the
+          // attachment upload follows within seconds — give it the +15 s head
+          // start instead of firing the notice immediately.
+          new Date(now.getTime() + attachmentPollDelayMs(0))
+        : undefined
+      await enqueueIngestEmailJob(deps.boss, payload, log, startAfter ? { startAfter } : {})
     } catch (cause) {
       log(`[ingest] email enqueue failed for ${payload.dedupeKey}: ${cause instanceof Error ? cause.message : String(cause)}`)
     }
@@ -131,7 +147,7 @@ async function applyRunResultEntry(
   deps: IngestDeps,
   device: AuthenticatedDevice,
   entry: RunResultEntry,
-  ctx: { now: Date; postCommitJobs: EmailJobPayload[] },
+  ctx: { now: Date; postCommitJobs: EmailJobPayload[]; delayedNoticeKeys: Set<string> },
 ): Promise<void> {
   await deps.db.transaction(async (tx) => {
     // The workflow row backs the FK; (accountId, clientId) is the identity.
@@ -298,12 +314,30 @@ async function applyRunResultEntry(
       run!.noticeSentAt === null &&
       !settledFromAwaiting
     ) {
+      const kind = isFailure ? 'failure' : 'run-notice'
+      const dedupeKey = runNoticeDedupeKey(run!.id)
       ctx.postCommitJobs.push({
-        kind: isFailure ? 'failure' : 'run-notice',
+        kind,
         accountId: device.accountId,
         runId: run!.id,
-        dedupeKey: runNoticeDedupeKey(run!.id),
+        dedupeKey,
       })
+      // Seam 2 (add-email-file-attachments): an attach workflow's SUCCESS
+      // notice waits for the file upload before its first attempt. The doc
+      // lookup rides this entry's transaction (latest version wins; no rows /
+      // missing doc ⇒ behave exactly as today — the fallback for never-synced
+      // docs). Failures and non-attach workflows keep the immediate enqueue.
+      if (kind === 'run-notice' && entry.status === 'succeeded') {
+        const [version] = await tx
+          .select({ doc: workflowVersions.doc })
+          .from(workflowVersions)
+          .where(eq(workflowVersions.workflowId, workflow!.id))
+          .orderBy(desc(workflowVersions.version))
+          .limit(1)
+        if (version !== undefined && hasAttachOutput(version.doc)) {
+          ctx.delayedNoticeKeys.add(dedupeKey)
+        }
+      }
     }
   })
 }

@@ -2,10 +2,12 @@ import { describe, expect, it } from 'vitest'
 import { bringForwardLink, composeEmail, type ComposeData } from '../../src/email/compose.js'
 
 /**
- * Compose snapshots for the five notification kinds (task 9.8). The baseline
- * is explicit: bodies carry workflow name, when, outcome, reason, sites and
- * links — NO page content, NO attachments. Text and HTML are generated from
- * the same lines and cannot drift.
+ * Compose snapshots for the notification kinds (task 9.8 + add-email-file-
+ * attachments). The baseline holds: bodies carry workflow name, when, outcome,
+ * reason, sites and links — NO page content. An attach workflow's notice adds
+ * exactly one explanation line, and only an attachment email carries file
+ * bytes (on `attachments`). Text and HTML are generated from the same lines
+ * and cannot drift.
  */
 
 const WEB_ORIGIN = 'http://localhost:5173'
@@ -24,13 +26,17 @@ describe('composeEmail — run-notice', () => {
     expect(email.kind).toBe('run-notice')
   })
 
-  it('body has name, outcome, when — and nothing else (no content, no attachments)', () => {
+  it('body has name, outcome, when — and nothing else (no content, no attachment line)', () => {
     expect(email.text).toContain('Your workflow "Price watch" ran.')
     expect(email.text).toContain('Outcome: succeeded.')
     expect(email.text).toContain('When: 2026-11-26 14:05 UTC.')
-    // privacy spec: no page content; the baseline forbids attachments.
+    // privacy spec: no page content; a plain workflow (no attach declared)
+    // says nothing about files at all.
     expect(email.text).not.toMatch(/locator|selector|html|screenshot|attachment/i)
-    expect(Object.keys(email).sort()).toEqual(['html', 'kind', 'subject', 'text']) // no attachment field exists
+    // add-email-file-attachments: an email WITHOUT attachments keeps exactly
+    // the four base keys; one WITH a file gains `attachments` (pinned in
+    // unit/attachments.test.ts).
+    expect(Object.keys(email).sort()).toEqual(['html', 'kind', 'subject', 'text'])
   })
 
   it('html mirrors the text lines', () => {

@@ -191,6 +191,15 @@ export interface DownloadArmOptions {
   targetSignature?: string
   /** The step's declared locators, for content-side target resolution (plain-link detection, href capture). */
   targetLocators?: readonly string[]
+  /**
+   * add-email-file-attachments (task 3.1): set by the download executor when
+   * an `email_notice` output names THIS step in its `attach` — the hook then
+   * keeps the captured bytes (byte methods, ≤10 MB) in the offscreen
+   * attachment store so the run result's delivery can upload them. The
+   * ENGINE derives this from the document it already holds; the hook never
+   * sees the doc. Absent → byte-identical behaviour to before the field.
+   */
+  attach?: { stepId: string }
 }
 
 /** Download metadata, for the watch method where bytes are unavailable. */

@@ -27,6 +27,7 @@
 import { isBackgroundToOffscreen } from '../lib/protocol'
 import type { BackgroundToOffscreen } from '../lib/protocol'
 import { startSaver, type SaverRuntime } from './saver'
+import { startAttachmentStore } from './attachmentStore'
 
 declare const OFFSCREEN_HOST: boolean
 
@@ -126,6 +127,10 @@ export function runOffscreenMain(runtime: SaverRuntime): void {
   // The masked-screenshot bridge (task 2.9 of add-recorder) — always on, like
   // the saver: masking happens before storage and needs a real page.
   startScreenshotMasker(runtime)
+  // The attachment store (add-email-file-attachments task 3.1) — always on:
+  // an attach-source step's bytes wait here (IndexedDB) until the backend
+  // confirms the upload. Needs the page (IndexedDB), like the saver.
+  startAttachmentStore(runtime)
   if (typeof OFFSCREEN_HOST !== 'undefined' && OFFSCREEN_HOST) {
     void import('../host/offscreenBootstrap').then(
       (module) => module.bootOffscreenHost(),

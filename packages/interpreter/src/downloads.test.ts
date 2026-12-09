@@ -323,6 +323,107 @@ describe('download executor: refusals', () => {
   })
 })
 
+/* ------------------------------------------------------------------ */
+/* Attachment notes + arm plumbing (add-email-file-attachments 3.1)     */
+/* ------------------------------------------------------------------ */
+
+/**
+ * A doc whose email output attaches the download step (`pull`) — the
+ * attach-source shape; `withOutput: false` is the control doc. The output
+ * lands AFTER the download step so the validator accepts the reference.
+ */
+function attachDoc(downloadOverrides: Partial<Extract<WorkflowStep, { type: 'download' }>> = {}, withOutput = true): WorkflowDocument {
+  const steps: WorkflowStep[] = [downloadStep(downloadOverrides)]
+  if (withOutput) steps.push({ id: 'send', type: 'output', kind: 'email_notice', to: 'owner', attach: 'pull' })
+  return makeDoc([...makeSteps(), ...steps])
+}
+
+const WATCH_OK: DownloadOutcome = {
+  ok: true,
+  method: 'watch',
+  metadata: { filename: '/Downloads/BrowserWorkflowAutomation/02-2026.pdf', mimeType: 'application/pdf', bytes: 1024 },
+}
+
+describe('attachment skip notes (add-email-file-attachments task 3.1)', () => {
+  test('a watch-method attach source notes the skip and names the saved file', async () => {
+    const hooks = fakeHooks(WATCH_OK)
+    const { adapter } = makeAdapterWithHooks(hooks)
+    const state = await runAll(makeState(), attachDoc(), adapter)
+
+    expect(state.status).toBe('succeeded')
+    const entry = state.log.find((candidate) => candidate.stepId === 'pull')
+    expect(entry?.warnings).toContain('attachment skipped: watch method — saved as /Downloads/BrowserWorkflowAutomation/02-2026.pdf')
+  })
+
+  test('a watch method with no known filename notes "(unknown)"', async () => {
+    const hooks = fakeHooks({ ok: true, method: 'watch' }) // metadata absent entirely
+    const { adapter } = makeAdapterWithHooks(hooks)
+    const state = await runAll(makeState(), attachDoc(), adapter)
+
+    const entry = state.log.find((candidate) => candidate.stepId === 'pull')
+    expect(entry?.warnings).toContain('attachment skipped: watch method — saved as (unknown)')
+  })
+
+  test('a byte method over the cap notes the size in MB with one decimal and the saved name', async () => {
+    // 12,000,001 bytes → 12.000001 MB → "12.0" (bytes/1e6, one decimal).
+    const tooBig: DownloadOutcome = {
+      ok: true,
+      method: 'fetch',
+      bytes: new Uint8Array(12_000_001),
+      metadata: { filename: '/Downloads/BrowserWorkflowAutomation/02-2026.pdf', mimeType: 'application/pdf', bytes: 12_000_001 },
+    }
+    const hooks = fakeHooks(tooBig, { requiresClick: false })
+    const { adapter } = makeAdapterWithHooks(hooks)
+    // `minBytes` only (no mime check): the zero-filled oversized buffer would
+    // fail a PDF content assertion — this test is about the ATTACHMENT cap,
+    // not the download assertions (and a too-large file still PASSES its
+    // step: only the attachment is skipped).
+    const state = await runAll(makeState(), attachDoc({ expect: { minBytes: 1 } }), adapter)
+
+    expect(state.status).toBe('succeeded') // the download itself passed; only the attachment is skipped
+    const entry = state.log.find((candidate) => candidate.stepId === 'pull')
+    expect(entry?.warnings).toContain('attachment skipped: too large (12.0 MB) — saved as /Downloads/BrowserWorkflowAutomation/02-2026.pdf')
+  })
+
+  test('a byte method within the cap stays silent (the upload is the happy path)', async () => {
+    const hooks = fakeHooks(FETCH_OK, { requiresClick: false })
+    const { adapter } = makeAdapterWithHooks(hooks)
+    const state = await runAll(makeState(), attachDoc(), adapter)
+
+    const entry = state.log.find((candidate) => candidate.stepId === 'pull')
+    expect(entry?.warnings?.filter((warning) => warning.startsWith('attachment skipped'))).toEqual([])
+  })
+
+  test('non-attach-source steps log no attachment notes, byte-identical to before', async () => {
+    const hooks = fakeHooks(WATCH_OK)
+    const { adapter } = makeAdapterWithHooks(hooks)
+    // Same outcome shape, but the doc carries NO attaching output.
+    const state = await runAll(makeState(), attachDoc({}, false), adapter)
+
+    const entry = state.log.find((candidate) => candidate.stepId === 'pull')
+    expect(entry?.warnings?.filter((warning) => warning.startsWith('attachment skipped'))).toEqual([])
+    expect(entry?.warnings).toContain('download method: watch') // the pre-existing note is untouched
+  })
+})
+
+describe('attach arm plumbing (add-email-file-attachments task 3.1)', () => {
+  test('an attach-source download hands `attach` (with its step id) to the hook', async () => {
+    const hooks = fakeHooks(FETCH_OK, { requiresClick: false })
+    const { adapter } = makeAdapterWithHooks(hooks)
+    await runAll(makeState(), attachDoc(), adapter)
+
+    expect(hooks.armedOptions[0]?.attach).toEqual({ stepId: 'pull' })
+  })
+
+  test('a download no output attaches arms WITHOUT the attach field', async () => {
+    const hooks = fakeHooks(FETCH_OK, { requiresClick: false })
+    const { adapter } = makeAdapterWithHooks(hooks)
+    await runAll(makeState(), attachDoc({}, false), adapter)
+
+    expect(hooks.armedOptions[0]?.attach).toBeUndefined()
+  })
+})
+
 describe('pure MIME helpers', () => {
   test('mime comparison ignores parameters and case', () => {
     expect(mimeMatchesDeclared('application/pdf;charset=utf-8', 'Application/PDF')).toBe(true)

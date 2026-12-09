@@ -95,6 +95,7 @@ import {
 import {
   isPairedSettings,
   clearDeviceNotices,
+  loadActiveRun,
   loadResultOutbox,
   loadRunHistory,
   loadSettings,
@@ -222,8 +223,30 @@ const recorderTabs = {
  * deps — every worker revival re-runs this module, which is exactly the
  * catch-up arming the loop needs. The outbox enqueue hook arms its 30 s
  * debounce; it is fire-and-forget and NEVER touches the run flow.
+ *
+ * add-email-file-attachments (task 3.2): the attachment uploads read and
+ * delete their bytes through the offscreen store; the wiring ENSURES the
+ * offscreen document first — MV3 may have closed it since the capture, and
+ * the IndexedDB copy only lives behind that page.
  */
-const outboxDelivery: Delivery = createDelivery({ now: () => new Date(), alarms })
+const outboxDelivery: Delivery = createDelivery({
+  now: () => new Date(),
+  alarms,
+  sendMessage: async (message) => {
+    await ensureOffscreenDocument({
+      chrome: {
+        runtime: {
+          getURL: (path) => browser.runtime.getURL(path as Parameters<typeof browser.runtime.getURL>[0]),
+          getContexts: (filter) => browser.runtime.getContexts(filter as Parameters<typeof browser.runtime.getContexts>[0]),
+        },
+        offscreen: {
+          createDocument: (parameters) => browser.offscreen.createDocument(parameters as Parameters<typeof browser.offscreen.createDocument>[0]),
+        },
+      },
+    })
+    return browser.runtime.sendMessage(message)
+  },
+})
 
 /**
  * The schedule-registration + backup sync loops (task 9.13): module-level
@@ -277,10 +300,12 @@ async function refreshUninstallUrl(): Promise<void> {
 /**
  * Delivery wrapper that observes flush outcomes: a 401 revocation clears the
  * stored token (host/delivery.ts) — that pairing-state change must clear the
- * uninstall URL too, immediately, not at the next worker restart.
+ * uninstall URL too, immediately, not at the next worker restart. The
+ * account-deleted 410 (add-account-data-rights) clears the pairing the same
+ * way, so it refreshes the URL identically.
  */
 function noteDeliveryOutcome(outcome: FlushOutcome | null): void {
-  if (outcome?.outcome === 'unauthorized') {
+  if (outcome?.outcome === 'unauthorized' || outcome?.outcome === 'account-deleted') {
     void refreshUninstallUrl().catch((error: unknown) => logHookFailure('uninstallUrl')(error))
   }
 }
@@ -957,6 +982,11 @@ export default defineBackground(() => {
           }
         },
         now: () => new Date(),
+        // add-email-file-attachments (task 3.1): the active run's client id
+        // — the missing half of the offscreen attachment store's key (the
+        // engine supplies the step id via the arm options). One run at a
+        // time owns the hooks, so the persisted active run IS this run.
+        activeRunId: async () => (await loadActiveRun())?.runId ?? null,
       }),
     )
 

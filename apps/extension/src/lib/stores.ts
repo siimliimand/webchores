@@ -57,6 +57,8 @@ export const STORAGE_KEYS = {
   successNoticeCounts: 'successNoticeCounts',
   /** Site key → local date key ('YYYY-MM-DD') of its last morning early check (task 4.1 of harden-run-correctness). */
   earlyCheckDays: 'earlyCheckDays',
+  /** Run id → the attachment refs the download hooks kept (add-email-file-attachments tasks 3.1/3.2). */
+  storedAttachments: 'storedAttachments',
 } as const
 
 /* ------------------------------------------------------------------ */
@@ -216,11 +218,41 @@ export interface SignInEmailOutboxEntry {
   }
 }
 
-export type OutboxEntry = RunResultOutboxEntry | SignInEmailOutboxEntry
+/**
+ * One pending attachment upload (add-email-file-attachments task 3.2).
+ * Enqueued IMMEDIATELY AFTER its run-result entry (queue order delivers the
+ * result first, then the file) when the download hooks kept bytes for the
+ * run. The entry IS the upload's once-token: removed only on a 2xx, so a
+ * retry can re-POST — the backend dedupes per (run, step) — and the local
+ * IndexedDB copy dies only after the first 2xx. The bytes themselves live
+ * in the offscreen store (`offscreen/attachmentStore.ts`), keyed by
+ * `runId:stepId`; this entry carries only metadata.
+ */
+export interface AttachmentUploadOutboxEntry {
+  kind: 'attachment-upload'
+  id: string
+  /** The workflow's CLIENT id (mirrors the run-result entry's `workflowId`). */
+  workflowClientId: string
+  /** The run's CLIENT id the attachment belongs to (the offscreen store's key half). */
+  runId: string
+  /** The attach-source step's id (the offscreen store's other key half). */
+  stepId: string
+  /** The saved file's name (without the Downloads subfolder). */
+  filename: string
+  mime: string
+  /** Captured byte count — already ≤10 MB (the hook pre-caps; the backend's 413 is the second guard). */
+  sizeBytes: number
+  attempts: number
+  createdAt: string
+}
+
+export type OutboxEntry = RunResultOutboxEntry | SignInEmailOutboxEntry | AttachmentUploadOutboxEntry
 
 /** Narrows an outbox entry to the legacy run-result shape (kind absent counts). */
 export function isRunResultOutboxEntry(entry: OutboxEntry): entry is RunResultOutboxEntry {
-  return entry.kind !== 'sign-in-email'
+  // A missing `kind` is the legacy run-result shape; `attachment-upload`
+  // joined the union with its own kind (add-email-file-attachments task 3.2).
+  return (entry.kind ?? 'run-result') === 'run-result'
 }
 
 /** Kill switch: `{ engagedAt }` while engaged, null otherwise. */
@@ -768,6 +800,62 @@ export async function markOutboxAttempts(ids: readonly string[]): Promise<void> 
       if (drop.has(entry.id)) entry.attempts += 1
     }
     await getStorageDriver().set(STORAGE_KEYS.resultOutbox, outbox)
+  })
+}
+
+/* ------------------------------------------------------------------ */
+/* Stored attachment refs (add-email-file-attachments tasks 3.1/3.2)   */
+/* ------------------------------------------------------------------ */
+
+/**
+ * METADATA about bytes the download hooks kept in the offscreen store for
+ * one run+step (the bytes themselves never pass through chrome.storage —
+ * they live in the offscreen IndexedDB). The hook records a ref right after
+ * the offscreen store confirms the write; `recordRunOutcome` consumes the
+ * run's refs on its TERMINAL record, turning each into an
+ * `attachment-upload` outbox entry IMMEDIATELY AFTER the run-result entry
+ * (queue order = result first, then file). Keyed by run id — one active run
+ * at a time, so a run's refs accumulate while it executes.
+ */
+export interface StoredAttachmentRef {
+  runId: string
+  stepId: string
+  /** The saved file's name (without the Downloads subfolder). */
+  filename: string
+  mime: string
+  /** Captured byte count (the hook pre-caps at 10 MB). */
+  sizeBytes: number
+}
+
+/** runId → that run's kept attachments (one per attach-source step). */
+export type StoredAttachmentRefs = Record<string, StoredAttachmentRef[]>
+
+/** Records (or refreshes) one kept attachment for a run. */
+export async function recordStoredAttachment(ref: StoredAttachmentRef): Promise<void> {
+  await withStoreLock(STORAGE_KEYS.storedAttachments, async () => {
+    const refs = (await getStorageDriver().get<StoredAttachmentRefs>(STORAGE_KEYS.storedAttachments)) ?? {}
+    const list = refs[ref.runId] ?? []
+    const existing = list.findIndex((candidate) => candidate.stepId === ref.stepId)
+    if (existing === -1) list.push(ref)
+    else list[existing] = ref // re-capture (a resumed run): the freshest capture wins
+    refs[ref.runId] = list
+    await getStorageDriver().set(STORAGE_KEYS.storedAttachments, refs)
+  })
+}
+
+/** The attachments kept for one run, in capture order. */
+export async function loadStoredAttachments(runId: string): Promise<StoredAttachmentRef[]> {
+  const refs = (await getStorageDriver().get<StoredAttachmentRefs>(STORAGE_KEYS.storedAttachments)) ?? {}
+  return refs[runId] ?? []
+}
+
+/** Consumes one run's refs (the outbox entries now carry the metadata). */
+export async function removeStoredAttachments(runId: string): Promise<void> {
+  await withStoreLock(STORAGE_KEYS.storedAttachments, async () => {
+    const refs = (await getStorageDriver().get<StoredAttachmentRefs>(STORAGE_KEYS.storedAttachments)) ?? {}
+    if (refs[runId] === undefined) return
+    delete refs[runId]
+    await getStorageDriver().set(STORAGE_KEYS.storedAttachments, refs)
   })
 }
 

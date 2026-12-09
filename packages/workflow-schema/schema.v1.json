@@ -690,6 +690,9 @@
             "subject": {
               "type": "string"
             },
+            "attach": {
+              "$ref": "#/$defs/__schema2"
+            },
             "path": {
               "type": "string"
             },

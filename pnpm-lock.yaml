@@ -168,6 +168,12 @@ importers:
       '@types/node':
         specifier: ^22.18.0
         version: 22.20.7
+      '@types/pg':
+        specifier: ^8.23.1
+        version: 8.23.1
+      pg:
+        specifier: ^8.23.1
+        version: 8.23.1
       playwright:
         specifier: ^1.65.1
         version: 1.65.1

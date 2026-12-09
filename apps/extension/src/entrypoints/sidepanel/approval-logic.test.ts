@@ -98,6 +98,30 @@ describe('buildApprovalView', () => {
     expect(buildApprovalView(readDoc).downloadsLine).toBeNull()
   })
 
+  test('the attachment line appears IFF an email output attaches a file, with the pinned wording (add-email-file-attachments task 3.4)', () => {
+    const attachDoc = docWithSteps([
+      { id: 'open', type: 'navigate', url: 'https://portal.supplier.example/list', expect: { textVisible: 'Statements' } },
+      {
+        id: 'fetch-file',
+        type: 'download',
+        effect: 'read',
+        target: { locators: ['role=link[name=Download]'] },
+        saveAs: 'statements.csv',
+        expect: { minBytes: 1 },
+      },
+      { id: 'send', type: 'output', kind: 'email_notice', to: 'owner', attach: 'fetch-file' },
+    ])
+    const view = buildApprovalView(attachDoc)
+    expect(view.attachmentLine).toBe('The file this workflow downloads passes through our server to your email address.')
+    // The per-step renderer sentence (schema package, task 1.1) rides the steps automatically.
+    expect(view.steps.some((sentence) => sentence.includes('passes through our server'))).toBe(true)
+  })
+
+  test('the attachment line is absent when no output attaches a file', () => {
+    expect(buildApprovalView(downloadDoc).attachmentLine).toBeNull()
+    expect(buildApprovalView(readDoc).attachmentLine).toBeNull()
+  })
+
   test('multi-domain workflows list every domain in the access line', () => {
     const view = buildApprovalView(
       docWithSteps([{ id: 'open', type: 'navigate', url: 'https://a.example/x' }], ['a.example', 'cdn.a.example']),

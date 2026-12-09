@@ -112,7 +112,6 @@ export const defaultTimeoutMs = 15_000
  */
 export const CHANGE_NOTE_MAX_LENGTH = 500
 
-
 /** Names usable as inputs, transform variables and `{{placeholders}}`. */
 export const identifierPattern = /^[A-Za-z_][A-Za-z0-9_]*$/
 
@@ -365,6 +364,14 @@ const outputStepSchema = z.strictObject({
   type: z.literal('output'),
   kind: z.enum(OUTPUT_KINDS),
   to: z.literal('owner').optional(),
+  /**
+   * Names an earlier `download` or `save_page` step whose captured file the
+   * notice email attaches. Structural only: which step it may name (one that
+   * exists, captures a file and runs BEFORE this output) and which output
+   * kind may carry it (only `email_notice`) are validated semantically in
+   * `validate.ts` (ATTACH_INVALID), so the JSON Schema stays a superset.
+   */
+  attach: stepIdSchema.optional(),
   subject: z.string().optional(),
   path: z.string().optional(),
   onFail: onFailSchema,

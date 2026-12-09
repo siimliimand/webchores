@@ -1,4 +1,4 @@
-import { type AnyPgColumn, boolean, index, integer, jsonb, pgTable, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core'
+import { type AnyPgColumn, boolean, customType, index, integer, jsonb, pgTable, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core'
 import { sql } from 'drizzle-orm'
 import { user } from './auth.js'
 
@@ -61,6 +61,9 @@ export type EmailLogKind =
   | 'missed-run'
   | 'grouped-sign-in'
   | 'offline-device'
+  // The late-attachment email (add-email-file-attachments): a follow-up email
+  // carrying a file whose upload landed after the run notice already went out.
+  | 'attachment-email'
 
 /**
  * The occurrence a `skipped-superseded` run names as its replacement
@@ -276,6 +279,50 @@ export const stepLogs = pgTable(
 )
 
 /**
+ * Raw binary column for run-notice attachment bytes (add-email-file-attachments).
+ * bytea round-trips as a Buffer on both ends (node-postgres), so no mode dance.
+ */
+const bytea = customType<{ data: Buffer; driverData: Buffer }>({ dataType: () => 'bytea' })
+
+/**
+ * Run notice file attachments (add-email-file-attachments): bytes a device
+ * captured for a step named by the workflow document's `email_notice` `attach`.
+ * TRANSIENT BY DESIGN — the email worker deletes the run's rows right after the
+ * provider accepts the notice, and a cleanup sweep deletes anything never sent
+ * once `expiresAt` (upload + 72 h) passes. Account-scoped like every table.
+ * (runId, stepId) is the idempotency key: a re-uploaded file conflicts and is a
+ * quiet no-op, so a retried outbox delivery cannot double-store.
+ */
+export const runAttachments = pgTable(
+  'run_attachments',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    accountId: text('account_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    runId: uuid('run_id')
+      .notNull()
+      .references(() => runs.id, { onDelete: 'cascade' }),
+    /** The workflow step whose captured bytes these are (client step id). */
+    stepId: text('step_id').notNull(),
+    filename: text('filename').notNull(),
+    mime: text('mime').notNull(),
+    /** Decoded byte count (the stored `bytes` length, not the base64 length). */
+    size: integer('size').notNull(),
+    bytes: bytea('bytes').notNull(),
+    /** Upload + 72 h — the cleanup sweep's cutoff (file-capture spec). */
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    // The idempotency key: one attachment per run + step.
+    unique('run_attachments_run_step_unique').on(table.runId, table.stepId),
+    // The cleanup sweep scans by expiry.
+    index('run_attachments_expires_at_idx').on(table.expiresAt),
+  ],
+)
+
+/**
  * A device's live schedule for one workflow. `trigger` is the workflow-schema
  * trigger JSON verbatim (device is source of truth). A live row has
  * `withdrawnAt` null; withdrawn rows keep history (delete-or-mark is supported
@@ -424,6 +471,7 @@ export const accountSettings = pgTable('account_settings', {
    */
   offlineAlertAfterDays: integer('offline_alert_after_days').notNull().default(3),
 })
+
 /**
  * Pilot instrumentation (change add-pilot-instrumentation, phase 2). Three
  * account-scoped, operator-entered tables backing the pilot: the operator

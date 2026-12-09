@@ -14,10 +14,14 @@ import { QUEUES } from '../boss.js'
  * resolve workflow name + due time. `deviceId` is additive the same way for
  * the offline-device kind (add-offline-aware-scheduling): the worker resolves
  * the device's name, its lastSeenAt and its waiting runs from the row.
+ * `stepId` + `poll` are additive the same way for add-email-file-attachments:
+ * the 'attachment-email' kind resolves the exact run_attachments row, and
+ * `poll` counts the 'waiting' rounds of a run-notice so the register loop can
+ * raise the poll delay (first attempt +15 s, subsequent +30 s).
  */
 
 export const emailJobPayloadSchema = z.object({
-  kind: z.enum(['run-notice', 'failure', 'sign-in', 'missed-run', 'grouped-sign-in', 'offline-device']),
+  kind: z.enum(['run-notice', 'failure', 'sign-in', 'missed-run', 'grouped-sign-in', 'offline-device', 'attachment-email']),
   accountId: z.string().min(1),
   runId: z.string().uuid().optional(),
   sites: z.array(z.string().min(1)).min(1).optional(),
@@ -26,12 +30,19 @@ export const emailJobPayloadSchema = z.object({
   expectedRunId: z.string().uuid().optional(),
   /** Additive (offline-aware wave): the offline-device worker resolves the device row. */
   deviceId: z.string().min(1).optional(),
+  /** Additive (add-email-file-attachments): the attachment-email kind's run_attachments row. */
+  stepId: z.string().min(1).optional(),
+  /** Additive (add-email-file-attachments): 'waiting' poll count of a run-notice (absent = first attempt). */
+  poll: z.number().int().min(0).optional(),
   dedupeKey: z.string().min(1),
 })
 
 export type EmailJobPayload = z.infer<typeof emailJobPayloadSchema>
 
-/** Kinds whose success marks runs.noticeSentAt on the referenced run. */
+/** Kinds whose success marks runs.noticeSentAt on the referenced run.
+ * 'attachment-email' (add-email-file-attachments) is deliberately NOT here:
+ * it must never set runs.noticeSentAt — the run's own notice already did.
+ */
 export const NOTICE_KINDS = ['run-notice', 'failure'] as const
 export type NoticeKind = (typeof NOTICE_KINDS)[number]
 
@@ -42,6 +53,15 @@ export function runNoticeDedupeKey(runId: string): string {
 
 export function missedRunDedupeKey(expectedRunId: string): string {
   return `missed-run:${expectedRunId}`
+}
+
+/**
+ * One follow-up email per run + step file (add-email-file-attachments): the
+ * key makes a late-attachment send idempotent even if the upload endpoint is
+ * asked twice before the job fires.
+ */
+export function attachmentEmailDedupeKey(runId: string, stepId: string): string {
+  return `attachment:${runId}:${stepId}`
 }
 
 /**
@@ -68,6 +88,10 @@ export type ReconciliationJob = z.infer<typeof reconciliationJobSchema>
 
 export const retentionJobSchema = z.object({ kind: z.literal('sweep') }).strict()
 export type RetentionJob = z.infer<typeof retentionJobSchema>
+
+/** Sweep payload for the expired-attachment cleanup (add-email-file-attachments). */
+export const attachmentCleanupJobSchema = z.object({ kind: z.literal('sweep') }).strict()
+export type AttachmentCleanupJob = z.infer<typeof attachmentCleanupJobSchema>
 
 /**
  * Whole-account deletion job (add-account-data-rights, task 1.3). Enqueued by
