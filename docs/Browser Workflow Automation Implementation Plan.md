@@ -26,7 +26,7 @@ Work that needs calendar time (interviews, store review, soak, pilot) is never s
 | Deposit | $20, refundable at any time |
 | Prices shown in the test | $15 a month (solo) or $39 a month (later pro tier), one per visitor |
 | Stack | TypeScript everywhere, WXT for the extension, PostgreSQL, EU hosting |
-| AI vendor | Open. Decided before phase 3 starts. EU data processing agreement required. |
+| AI vendor | Open for the hosted route. Decided before phase 3 starts. EU data processing agreement required. Users may also bring their own AI: API key, chat connector (Claude, ChatGPT, Gemini) or copy and paste (decision-log 011) |
 
 ## Roles
 
@@ -99,6 +99,7 @@ Answer four questions with numbers: do enough people name a concrete recurring t
 8. If a tool did this every month without you, what would you want to check before trusting it?
 9. The tool will sometimes ask you to sign in. How does that sound to you?
 10. This would be $15 a month. What would you expect for that? Would a $20 refundable pilot place be fair?
+11. Which AI tools do you already pay for (ChatGPT, Claude, Gemini, other)? Do you have an API key for any of them? (Records how many could use their own AI; it does not change any gate.)
 
 ## Measurements and gates
 
@@ -307,8 +308,8 @@ Sizes assume the same team. Each keeps its gate from the Final Plan.
 
 | Phase | Size | Key work | Gate |
 | --- | --- | --- | --- |
-| 3. AI teaching | 5 to 6 weeks | Recording analysis, drafting, self-test loop, at most three questions, readiness check, device approval screen. AI vendor contracted with an EU data processing agreement | 7 of 10 new users get a working Fetch workflow without our help |
-| 4. Repair, Watch, launch | 4 to 5 weeks | Repair flow with approval, Watch workflows, real billing, web app completion, security review, privacy documents, public listing | Support minutes per paying customer are within what the price covers |
+| 3. AI teaching | 6 to 8 weeks | Recording analysis, drafting, self-test loop, at most three questions, readiness check, device approval screen. One drafting core behind a provider interface, delivered in this order: copy and paste (route D, cheapest, works with any chat), own API key (route B), hosted AI (route A, vendor contracted with an EU data processing agreement), then the Claude chat connector (route C: remote MCP server with OAuth). ChatGPT and Gemini connectors follow in phase 4 or later, when their availability allows. Every route is measured separately against the gate | 7 of 10 new users get a working Fetch workflow without our help, on the hosted route; the other routes report their own rate |
+| 4. Repair, Watch, launch | 4 to 5 weeks | Repair flow with approval, Watch workflows, real billing, the free plan and its measurements (upgrade share, AI route per user, support minutes on free users), web app completion, security review, privacy documents (including the own-AI routes), public listing | Support minutes per paying customer are within what the price covers |
 | 5. Write workflows | 6 to 7 weeks | Move with approvals, upload step, forwarded-email and webhook triggers (remember Gmail's verification link and sender checks), document reading | A pilot with no wrong or duplicate saves |
 | 6. Options | By evidence | Companion extension, templates, Edge, integrations (cloud runs are not planned: decision-log 006) | Each option's own condition from Final Plan section 2.18 |
 

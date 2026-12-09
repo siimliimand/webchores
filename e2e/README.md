@@ -63,19 +63,21 @@ Three extension fixtures (`support/fixtures.ts`):
 - `miniExtension` — pinned to `support/mini-extension/` so the harness specs
   keep testing the harness even when CI exports `E2E_EXTENSION_PATH`.
 - `runnerExtension` — the real apps/extension build (default
-  `apps/extension/.output/chrome-mv3`, same env override).
+  `apps/extension/.output/chrome-mv3-e2e`, same env override).
 
 ## The extension under test: two build variants
 
 | Command | Output | Used by |
 | --- | --- | --- |
 | `pnpm --filter @bwa/extension build` | `.output/chrome-mv3` | CI `unit` job (manifest guard), production |
-| `pnpm e2e:build-ext` (= `E2E_AUTO_GRANT=1 pnpm --filter @bwa/extension build`) | same dir | the runner specs, CI `e2e` job |
+| `pnpm e2e:build-ext` (= `E2E_AUTO_GRANT=1 pnpm --filter @bwa/extension build`) | `.output/chrome-mv3-e2e` | the runner specs, CI `e2e` job |
 
-Both variants write the same directory — building one replaces the other.
-`E2E_EXTENSION_PATH=<dir>` (absolute or repo-root-relative) overrides where
-the runner specs load the extension from; CI exports
-`E2E_EXTENSION_PATH=apps/extension/.output/chrome-mv3` after the build step.
+The variants write separate directories (wxt.config.ts's `outDirTemplate`),
+so building the e2e variant never replaces the production build a real
+browser has loaded. `E2E_EXTENSION_PATH=<dir>` (absolute or
+repo-root-relative) overrides where the runner specs load the extension
+from; CI exports `E2E_EXTENSION_PATH=apps/extension/.output/chrome-mv3-e2e`
+after the build step.
 
 ### The auto-grant variant (`E2E_AUTO_GRANT`), and why it exists
 

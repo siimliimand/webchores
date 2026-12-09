@@ -4,7 +4,7 @@ Nov 25, 2026 · @Siim Liimand
 
 This document replaces the Nov 6 "Product and Technical Plan" (PDF) and the unfinished "Critical Review and Improved Plan" draft. Part 1 reviews both. Part 2 is the complete plan.
 
-Revised Dec 9, 2026 after a review of the plan against what was built: the order of work (decision-log 008), the team assumption (009), hosting (010), and run-correctness rules in 2.7 to 2.9, 2.14 and 2.15 (the `harden-run-correctness` change).
+Revised Dec 9, 2026 after a review of the plan against what was built: the order of work (decision-log 008), the team assumption (009), hosting (010), and run-correctness rules in 2.7 to 2.9, 2.14 and 2.15 (the `harden-run-correctness` change), and the four AI routes and free-plan model in 2.13 and 2.15 (011).
 
 ## Summary
 
@@ -534,7 +534,35 @@ Rules:
 - Record AI cost per workflow and per repair from the first day. It is one of the numbers the pricing depends on.
 - Limit self-test and repair attempts per workflow, and set a monthly cap per account.
 - Use a plain rule first, a small model second and a person third.
-- Choose one AI vendor with EU data processing and a data processing agreement. The small-model candidates named in the original plan (a hosted decision model and local open models) were not evaluated for this review; test them on saved examples in phase 5.
+- Choose one AI vendor with EU data processing and a data processing agreement for the AI we host. The small-model candidates named in the original plan (a hosted decision model and local open models) were not evaluated for this review; test them on saved examples in phase 5.
+
+**Where the AI comes from: four routes (decision-log 011).** Drafting and repair can use AI the user already has, not only ours. All four routes produce the same thing, a workflow document that is validated and then approved on the device; none of them changes the rule that a normal run uses no AI.
+
+| Route | How it works | What the user needs | Who pays for the AI | Data path |
+| --- | --- | --- | --- | --- |
+| A. Hosted AI | Our backend calls our AI vendor | A paid plan | Us, inside the plan price | Masked recording → our server → our vendor |
+| B. Own API key | The extension calls the user's AI provider directly with the user's key (Anthropic, OpenAI, Google) | An API key from a provider | The user, to their provider | Masked recording → user's provider, never through our server |
+| C. Chat connector | The user adds our connector (a remote MCP server) in Claude, ChatGPT or Gemini and asks it to draft the workflow there. The chat model reads the masked recording and the schema through the connector's tools and submits a draft, which arrives on the device like a restored version | A chat account that allows custom connectors, and a paired account with us | The user's chat subscription | Masked recording → our server → the user's chat app |
+| D. Copy and paste | The extension shows a prompt plus the masked recording; the user pastes it into any chat and pastes the JSON answer back | Any chat, any plan | The user's chat | Masked recording → clipboard → wherever the user pastes it |
+
+Rules that apply to all four:
+
+- **No subscription logins inside our product.** "Connect to Claude, ChatGPT or Gemini" never means signing in with the user's chat subscription inside the extension or our backend. Anthropic's terms forbid using Free, Pro or Max credentials in third-party products, and the other vendors' terms must be assumed to be similar until checked. The connector route (C) is the sanctioned way: the user adds us inside their chat app.
+- **Same output, same gate.** Every draft validates against the schema, arrives as a draft version, and runs nothing until approved on the device. The readiness checklist (2.10) and the self-test replay run on the device whatever produced the draft.
+- **Masking first.** Only masked recordings and snapshots leave the device, on every route. Route D shows the user exactly what will be pasted.
+- **Keys stay on the device.** A route B key is stored in extension storage only, never synced, backed up or sent to us, and is removable in one click. Access to the provider's API domain is an optional permission, requested when the user adds a key.
+- **Supported models only.** Routes B and C are offered for a short list of tested models. A weak model produces bad drafts and bad drafts produce support time; an untested model shows a warning.
+- **Our cost caps apply to route A only.** Routes B to D cost us no AI money, but they still cost support time, which is why free users get documentation and community help, not personal support.
+
+**Availability of the chat connector route, checked Dec 9, 2026** (secondary sources except where noted; recheck before building):
+
+| Chat app | Custom connectors | Notes |
+| --- | --- | --- |
+| Claude | Free (one connector), Pro, Max, Team, Enterprise (Claude help centre) | Works in the EU. The first connector to build |
+| ChatGPT | Reported as Developer Mode on Plus and above, with uneven scope; a listed app in OpenAI's directory reaches all users but needs OpenAI's review | Second. Decide between Developer Mode and a directory listing when building |
+| Gemini | Custom apps by MCP server URL (Google help centre), currently 18+, US, personal accounts only | Last. Not usable by EU users today |
+
+The connector needs OAuth on our backend (the chat app signs the user in to us), tools limited to reading the user's own masked recordings and the schema and submitting drafts, and no tool that can approve, schedule or run anything.
 
 ## 2.14 Security, privacy and compliance
 
@@ -550,24 +578,31 @@ The product acts inside signed-in accounts, so the goal is that a mistake or an 
 | Extension permissions | Site access per site, optional permissions where possible, single clear purpose, privacy policy. |
 | Storage and transport | TLS everywhere, encryption at rest, data separated per account, an audit log of workflow changes. |
 | Retention | Run logs kept 30 days by default. Recordings kept until the workflow is deleted. Deletion on request. |
-| Privacy law | GDPR from the start: EU hosting, data processing agreements, a published list of subprocessors including the AI vendor, the hosting provider and any proxy or CDN that terminates TLS (Cloudflare sees every API request it proxies). Hosting deviations from this table are recorded in the decision log and closed before the first pilot user's data lands (decision-log 010). |
+| Privacy law | GDPR from the start: EU hosting, data processing agreements, a published list of subprocessors including the AI vendor, the hosting provider and any proxy or CDN that terminates TLS (Cloudflare sees every API request it proxies). Hosting deviations from this table are recorded in the decision log and closed before the first pilot user's data lands (decision-log 010). With the user's own key, chat connector or copy and paste (2.13 routes B to D), the AI provider is the user's choice under the user's own agreement with it, not our subprocessor; the privacy policy says so, and the extension says so before the first draft on those routes. |
+| Chat connector | The connector exposes only the user's own masked recordings, the schema and a "submit draft" tool. It cannot approve, schedule, run or read run results. A draft from a chat is untrusted input exactly like a server draft: validated, shown on the approval screen, approved on the device. |
 | Site terms | Some sites forbid automation. The terms of service make the customer responsible, and the product warns on sites known to restrict it. |
 | Payments | No payment or transfer steps, in any version currently planned. Since no payment step type exists, the real risk is an ordinary `click` on "Pay", "Transfer" or "Place order" marked read-only. The recorder never lets the user confirm such an action as read-only: it stays a write step, which version 1 refuses. |
 
 ## 2.15 Pricing and unit economics
 
-A local run costs us almost nothing, so local runs are not metered. That is a real difference from competitors that sell runtime hours. Price what does cost money: support, AI at setup and repair, email and file delivery, and later document reading and cloud runs.
+A local run costs us almost nothing, so local runs are not metered. That is a real difference from competitors that sell runtime hours. Price what does cost money: support, AI at setup and repair, email and file delivery, and later document reading.
 
-**Price points to test in the pre-order.** These are hypotheses.
+**Model: free for everything that runs on the user's computer, paid for what runs on our servers or saves time (decision-log 011).** With the user's own AI (2.13 routes B to D) a free user costs us almost nothing to serve, so the free plan can be generous. The paid plan sells convenience and the safety net, not the right to run.
 
-| Plan | Price to test | Includes |
+| Plan | Price | Includes |
 | --- | --- | --- |
-| Free | 0 | Two workflows, local runs, files saved locally |
-| Solo | 9 to 15 USD a month | Unlimited local workflows, Watch alerts, email delivery, repair |
-| Pro (phase 5) | 39 to 59 USD a month | Write workflows with approval, email and webhook triggers, a document-reading allowance, members |
-| Cloud runs (later) | Metered | Only if section 2.18's condition is met |
+| Free | 0, no account needed | Unlimited local workflows and runs, the recorder, drafting and repair with the user's own AI (own API key, chat connector, or copy and paste), the "while you were away" summary on the device. Documentation and community help only. The chat connector route needs a free account, because the draft passes through our server |
+| Solo | 12 to 15 USD a month, to test | Everything in Free, plus AI included with no key or chat needed (route A), email notices and missed-run and offline emails, backup and restore to a new computer, Watch alerts by email, files attached to emails, personal support |
+| Team or firm (later) | To test, after gate B names the group | Several members, shared workflows, many clients on the same portal, templates the members copy in |
+| Pro (phase 5) | 39 to 59 USD a month | Write workflows with approval, email and webhook triggers, a document-reading allowance |
 
-**An unpaired device gets the free plan.** The extension works without an account (the store build's local-only mode), so the free plan's terms are enforced on the device whether or not it is paired. Otherwise every early store user is on an unlimited plan by accident, and taking that away later costs trust.
+What the business does **not** do, ever: ads or sponsored content in the extension, selling or sharing usage data, affiliate links in workflows. They break the trust promise and invite Web Store trouble.
+
+**Timing.** The free plan ships at public launch (phase 4), not before. The demand test's deposits and the paid pilot in phase 2 stay exactly as planned: they are the only evidence that people pay, and "earn money once there are many free users" is not evidence. The demand-test landing page does not mention a free plan, so gate C still measures willingness to pay.
+
+**Free-plan check after launch.** Three months after public launch, measure the share of active free users who upgrade, the share of free users on each AI route, and support minutes spent on free users. If the upgrade share is below the threshold fixed before launch (2 to 3% proposed), the free plan gets a workflow limit; free users who already have more keep them. The threshold is written into the decision log before launch and not moved afterwards.
+
+**An unpaired device gets the free plan.** The extension works without an account (the store build's local-only mode), so the free plan's terms are enforced on the device whether or not it is paired. Under the model above that means nothing is limited today; if the free-plan check adds a workflow limit, it applies to unpaired devices too.
 
 Reference points: Axiom charges $15 to $250 a month with runtime caps, and the general assistants bundle scheduling into subscriptions of about $20. A group-specific offer, for example for bookkeeping firms, may support a higher price. Gate B decides whether that is available.
 
@@ -648,7 +683,8 @@ Public launch is roughly five to seven months of one developer's work after a su
 2. **Decided: English first.** The demand test, interviews and landing page run in English, aimed at the global English-speaking Web Page Downloader audience, and prices are shown in US dollars. Spike sites are the English-language sites that poll answers name most often. EU hosting and GDPR stay as written, because EU customers may still appear.
 3. **Decided: a $20 refundable deposit.** The pre-order page shows one of two prices to each visitor, $15 a month (solo plan) or $39 a month (later pro tier), to measure willingness to pay at both levels.
 4. **Decided: the gates stand as proposed** (100 concrete tasks named; one group at 30% or more; 10 paid deposits; 8 fitting interviews). They are fixed before the test starts.
-5. **Which AI vendor,** with EU data processing.
+5. **Which AI vendor** for the hosted route (2.13 route A), with EU data processing. **Decided:** users can also bring their own AI: an API key, a chat connector in Claude, ChatGPT or Gemini, or copy and paste (decision-log 011).
+8. **The free-plan upgrade threshold** (2.15), fixed before public launch.
 6. **Decided: runs pause when the computer is off, no cloud browser, normal profile by default** (decision-log 006 and 007).
 7. **Bookkeepers with many clients on the same portal.** One browser profile holds one session per site, so this group would need a way to switch accounts. Ask about it in the interviews before promising anything to them.
 

@@ -95,3 +95,20 @@ Before the first pilot user's data lands:
 5. **Blast radius**: the database shares a host with another product's services. Accepted for now; revisit at the pilot gate.
 
 Revisit trigger: the first pilot user, or the phase 2 gate.
+
+## 011 — 2026-12-09 — decided — Users can bring their own AI; free plan for everything local, paid plan for what runs on our servers
+
+Drafting and repair can use AI the user already has. Four routes, all producing a workflow document that is validated and approved on the device (Final Plan 2.13):
+
+- **A. Hosted AI** — our backend, our vendor; part of the paid plan.
+- **B. Own API key** — the extension calls the user's provider directly (Anthropic, OpenAI, Google). The key stays in extension storage, is never synced or sent to us, and the provider's API domain is an optional permission requested when a key is added. Anthropic supports direct browser calls through a dedicated opt-in header; check the other providers before building.
+- **C. Chat connector** — the user adds our remote MCP server as a connector in Claude, ChatGPT or Gemini and asks the chat to draft the workflow; the draft arrives on the device like a restored version. Claude first (custom connectors on every plan, one on Free, works in the EU), ChatGPT second (reported as Developer Mode on Plus and above, or a reviewed directory listing), Gemini last (currently US, 18+, personal accounts only).
+- **D. Copy and paste** — prompt plus masked recording into any chat, JSON answer back. Built first: cheapest, works everywhere.
+
+**Rejected: signing in with the user's chat subscription inside our product.** Anthropic's terms forbid using Free, Pro or Max credentials in third-party products (formally clarified February 2026, per press coverage of its legal and compliance page); the other vendors' terms are assumed similar until checked. Driving the chat websites from the extension was rejected for the same reason and because it would break with every chat UI change. The connector route is the sanctioned version of "connect to my Claude/ChatGPT/Gemini".
+
+**Pricing model.** Free: unlimited local workflows and runs, recorder, drafting and repair with the user's own AI, the on-device away summary, documentation and community help. Solo (12 to 15 USD a month, to test): hosted AI, email notices and missed-run and offline emails, backup and restore, Watch alerts by email, file attachments, personal support. Team or firm later, Pro in phase 5. Never: ads, sponsored content, selling usage data, affiliate links.
+
+**Guards.** The free plan ships at public launch (phase 4), not before; deposits and the paid pilot are unchanged and the landing page does not mention a free plan, so gate C still measures payment. Three months after launch, if the free-to-paid share is below a threshold fixed before launch (2 to 3% proposed), the free plan gets a workflow limit, with existing workflows kept. Phase 3 grows from 5–6 to 6–8 weeks for the provider interface and routes B to D; its gate is measured on the hosted route, and the other routes report their own rate. The `teaching-loop` and `privacy-compliance` baselines get deltas in the phase 3 change (own-AI routes, provider is the user's choice and not our subprocessor, connector tool limits).
+
+Revisit trigger: phase 2 shows most pilots unwilling to pay for convenience features, or a chat vendor changes its connector or terms rules.

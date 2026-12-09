@@ -36,8 +36,11 @@ const OFFSCREEN_HOST = process.env.OFFSCREEN_HOST === '1'
  * immediately and lets the pre-run `permissions.contains` gate consult the
  * recorded approval records; the DEFAULT build compiles it to `false` and
  * the bundler dead-code-eliminates the guarded branches (production
- * behaviour is untouched). Output goes to the same `.output/chrome-mv3`
- * directory — building one variant replaces the other.
+ * behaviour is untouched). Output goes to `.output/chrome-mv3-e2e` — a
+ * SEPARATE directory from the default build's `.output/chrome-mv3`
+ * (see outDirTemplate below), so building one variant never replaces
+ * the other (an e2e build must not clobber a production build a real
+ * browser still has loaded).
  *
  * The e2e build ALSO adds one manifest `host_permissions` entry for the e2e
  * fixture domain (granted at load, no prompt): Chrome accepts dynamic
@@ -92,6 +95,14 @@ const EXTERNALLY_CONNECTABLE_MATCHES = E2E_AUTO_GRANT ? WEB_APP_ORIGINS : [...WE
 export default defineConfig({
   srcDir: 'src',
   modules: ['@wxt-dev/module-react'],
+  // One output directory PER VARIANT (see E2E_AUTO_GRANT above): the e2e
+  // build lands in `.output/chrome-mv3-e2e`, the default (production)
+  // build stays in `.output/chrome-mv3`, so `pnpm e2e` can no longer
+  // clobber a production build loaded unpacked in a real browser.
+  // `outDirTemplate` is the leaf directory WXT appends to `outDir`
+  // (default `{{browser}}-mv{{manifestVersion}}{{modeSuffix}}`); keeping
+  // `{{modeSuffix}}` preserves the dev server's `-dev` suffix.
+  outDirTemplate: `chrome-mv3${E2E_AUTO_GRANT ? '-e2e' : ''}{{modeSuffix}}`,
   vite: () => ({
     define: {
       OFFSCREEN_HOST: OFFSCREEN_HOST ? 'true' : 'false',

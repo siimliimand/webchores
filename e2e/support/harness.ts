@@ -16,15 +16,17 @@ export const MINI_EXTENSION_PATH = path.join(e2eRoot, 'support', 'mini-extension
 const repoRoot = path.dirname(e2eRoot)
 
 /**
- * The default build of the REAL extension (apps/extension). The runner
- * specs load it; `E2E_EXTENSION_PATH` overrides the directory.
+ * The E2E_AUTO_GRANT build of the REAL extension (apps/extension) — the
+ * `.output/chrome-mv3-e2e` variant directory, separate from the production
+ * build's `.output/chrome-mv3` so an e2e build never replaces it. The
+ * runner specs load it; `E2E_EXTENSION_PATH` overrides the directory.
  */
 export const DEFAULT_RUNNER_EXTENSION_PATH = path.join(
   repoRoot,
   'apps',
   'extension',
   '.output',
-  'chrome-mv3',
+  'chrome-mv3-e2e',
 )
 
 /**
