@@ -23,7 +23,7 @@
     {
       "id": "s2",
       "type": "assert",
-      "target": { "locators": ["css=[data-testid=cellInnerDiv]"] },
+      "target": { "locators": ["css=[data-testid=tweet]"] },
       "expect": { "elementPresent": "css=[data-testid=tweet]" }
     },
     {
