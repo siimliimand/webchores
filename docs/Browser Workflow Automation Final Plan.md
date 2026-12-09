@@ -4,6 +4,8 @@ Nov 25, 2026 · @Siim Liimand
 
 This document replaces the Nov 6 "Product and Technical Plan" (PDF) and the unfinished "Critical Review and Improved Plan" draft. Part 1 reviews both. Part 2 is the complete plan.
 
+Revised Dec 9, 2026 after a review of the plan against what was built: the order of work (decision-log 008), the team assumption (009), hosting (010), and run-correctness rules in 2.7 to 2.9, 2.14 and 2.15 (the `harden-run-correctness` change).
+
 ## Summary
 
 Build it, but smaller and in a different order than either earlier version proposed.
@@ -262,7 +264,8 @@ Run the final list through Chrome's Extension Update Testing Tool before the fir
 
 **The Web Store policy risk.** The store's guide lists as a common reason for rejection "building an interpreter to run complex commands fetched from a remote source, even if those commands are fetched as data", and its policy says external resources "must not contain any logic". Products that sync user-made automations, such as Axiom, are in the store, so there is precedent. The design rules above (user-made, stored on the device, approved on the device, fixed step set, nothing pushed by us) are there to stay on the right side of it. Because a reviewer decides, not us:
 
-- Submit a thin build at the end of phase 1 with reviewer notes that explain the design.
+- Submit a thin build as early as the runner allows (re-planned on Dec 9: now, decision-log 008) with reviewer notes that explain the design. Submit it as an unlisted item, so it gets a full review without strangers installing an unfinished product.
+- Include the path that carries the risk, not only the safe one. Importing a local file is the least risky way a workflow can arrive. The rule is about documents fetched from a remote source, which in this product means backup restore now and AI drafts in phase 3. The thin build therefore ships paired backup restore, and the reviewer notes show a restored document arriving as an unapproved draft.
 - Ask Chrome Web Store support for guidance at the same time.
 - Treat rejection after appeal as a stop signal for the extension route. The only alternative is a desktop app that drives Chrome from outside, which is a different product with much higher install friction.
 
@@ -291,7 +294,7 @@ The user's sessions live in their own Chrome. The product never sees, stores or 
 5. The run waits until the end of its late-run window, then is marked missed. While it waits, other runs are not blocked.
 6. A request is raised only when the page looks like a sign-in page. If the site is down or has changed, the run fails with a report instead. One site has at most one open request, however many runs wait on it.
 
-**Early check.** At the start of the day a job is due, the extension opens the site once and checks the session. If the user is signed out, the request arrives while they are at the computer and before the run starts. Several sites are grouped into one list.
+**Early check.** At the start of the day a job is due, the extension opens the site once and checks the session. If the user is signed out, the request arrives while they are at the computer and before the run starts. Several sites are grouped into one list. "Start of the day" means the first time Chrome is running on the due day, in the workflow's timezone, and not before 06:00; if the due time comes first, the run itself is the check. Each site is checked at most once a day, and the check does not count toward the per-site run cap. On single-session sites (many banks) the check can end the user's own session in another tab, so onboarding says so and the check can be switched off per workflow.
 
 **What to tell users.** How often they must sign in depends on the site, and onboarding says so.
 
@@ -315,9 +318,17 @@ The spike measures real session lifetimes on the target sites, and that table go
 | New email matching a rule | Not in version 1 | Forward-to-trigger address: a mail rule forwards matching mail to a private address of ours. Works with any provider and needs no Google scope. |
 | Another system | Not in version 1 | Incoming webhook |
 
-**Late runs.** Each scheduled occurrence is tracked by its due time. A late run uses the inputs of its due time: a job due on 30 April that runs on 2 May still fetches March when its input is "previous month". If several occurrences were missed, the workflow's catch-up policy decides. With `each`, every one still inside its window runs once, oldest first. With `latest`, only the newest runs and the older ones are recorded as superseded. The default is `each` when an input depends on the due time (every missed month is fetched), otherwise `latest` (a "current report" is fetched once, not three times under past dates). The approval screen states the policy in plain words.
+**Late runs.** Each scheduled occurrence is tracked by its due time. A late run uses the inputs of its due time: a job due on 30 April that runs on 2 May still fetches March when its input is "previous month". If several occurrences were missed, the workflow's catch-up policy decides. With `each`, every one still inside its window runs once, oldest first. With `latest`, only the newest runs and the older ones are recorded as superseded. The default is `each` when an input depends on the due time (every missed month is fetched), otherwise `latest` (a "current report" is fetched once, not three times under past dates). Only time-relative inputs count: an input with a fixed value, such as an account number, does not make a job `each`, even when the idempotency key uses it. The approval screen states the policy in plain words.
+
+**Which occurrences exist.** Occurrences count only from the moment a schedule is enabled on the device: approving a new or restored workflow never catches up due times from before the approval. A pending late occurrence runs with the version that is current when it starts. A workflow's schedule is active on one device at a time: approving it on a second paired device moves the schedule there and withdraws it from the first, and the user is told. Otherwise two computers fetch the same file and the backend expects two runs.
+
+**On-demand runs.** The user can start a workflow with their own input values, such as a missed month. If that occurrence already succeeded, the run asks before fetching again (the file may have been deleted) instead of silently ending as a duplicate.
+
+**Notices.** A run notice after every success is noise for a daily job. Until autonomy levels exist (phase 4), success notices go out for the first two runs of a workflow and then stop, unless the user turns them on. Failure, sign-in and missed-run notices are always sent.
 
 **Missed runs.** A switched-off computer pauses the work; it is not a failure. The backend knows when each scheduled result is due and when the device last made contact (a heartbeat every 15 minutes while Chrome runs). If no result arrives by the end of the late-run window and the device made contact after the due time, it emails the user. If the device was off the whole time, there is no email: the run waits for the device, which reports what ran late and what expired when it returns, and the side panel shows a "while you were away" summary. If a device stays off longer than the account's threshold (default 3 days) while runs wait, one email per offline period says so. A run is never skipped silently.
+
+The heartbeat proves that Chrome is running, not that the scheduler is healthy. So it carries the device's next scheduled due time per workflow, and the backend flags any device whose heartbeats keep arriving while a registered schedule is missing from them: a lost alarm shows up at the next contact, not after the late window. One gap remains: an extension disabled while Chrome stays open sends nothing, looks exactly like a switched-off computer, and is caught only by the offline email, days later. That is accepted. The offline email fires only once a waiting run has passed its window, so for a weekly or monthly job it can come later than the threshold suggests. The web app's device list says when each device was last seen.
 
 **Watch workflows.** The first check is a baseline and triggers nothing. Seen items are stored on the device, so a restart cannot report the same item twice. If the list can no longer be found, the workflow reports a broken page, not "no changes".
 
@@ -360,6 +371,10 @@ A workflow is a versioned JSON document with a trigger, typed inputs, ordered st
 - **Every acting step declares its effect:** `read` or `write`. A step is `write` unless the recording and the user both indicate otherwise. The version 1 interpreter refuses any workflow that contains a `write` step.
 - **How "read" is established.** During recording the extension notes whether an action caused the page to send data. Anything other than a plain page load is shown to the user as a question: "Does 'Search' change anything on the site, or only show results?"
 - **Locators are an ordered list:** role and accessible name first, then label text, stable attributes, nearby text, CSS path and position last. The interpreter logs which one matched, so a drifting page shows up as a warning before it becomes a failure.
+- **A locator must match exactly one element.** On a statements table, "Download PDF" appears in every row. Taking the first match would file the newest statement under last month's name, and the type and size checks would still pass. A locator that matches several elements is an ambiguity failure, never a match.
+- **Targets can be scoped.** A target may name a container, such as "the table row that contains `{{monthLabel}}`", and its locators are resolved only inside that container. This is how a step picks the right row.
+- **Idempotency keys must change with the due time.** A key such as `report:{{account}}` would succeed once and block every later run as a duplicate. Validation rejects a key that does not use at least one time-relative input.
+- **Workflow failure policy.** `onFailure.then` is `stop` (the run ends as failed and the schedule continues) or `pause_and_notify` (the run ends as failed and the schedule is paused until the user resumes it).
 - **No secrets** in a workflow.
 - **Every version is saved and can be restored.** The extension shows what changed between versions.
 - **Each workflow declares its schema version,** so older workflows keep working after extension updates.
@@ -390,7 +405,8 @@ A workflow is a versioned JSON document with a trigger, typed inputs, ordered st
       "target": { "locators": ["role=button[name=Search]"] },
       "expect": { "textVisible": "{{monthLabel}}", "timeoutMs": 15000 }, "onFail": "ask_human" },
     { "id": "s5", "type": "download", "effect": "read",
-      "target": { "locators": ["role=link[name=Download PDF]"] },
+      "target": { "within": { "role": "row", "containsText": "{{monthLabel}}" },
+                  "locators": ["role=link[name=Download PDF]"] },
       "saveAs": "Statements/supplier-{{month}}.pdf",
       "expect": { "mime": "application/pdf", "minBytes": 10000 } },
     { "id": "s6", "type": "output", "kind": "email_notice", "to": "owner",
@@ -406,6 +422,7 @@ What the example shows:
 - Step `s1` turns a sign-in page into a sign-in request instead of a failure.
 - `writes: false` and `effect: read` mean the interpreter will not run this workflow if a later version adds a saving step.
 - `idempotencyKey` stops the same month from being fetched twice.
+- `within` on step `s5` scopes the download link to the row of the requested month, because every row has a "Download PDF" link.
 - The `download` step checks the file's type and size, so an error page saved as a PDF is caught.
 
 ## 2.10 Teaching loop
@@ -533,9 +550,9 @@ The product acts inside signed-in accounts, so the goal is that a mistake or an 
 | Extension permissions | Site access per site, optional permissions where possible, single clear purpose, privacy policy. |
 | Storage and transport | TLS everywhere, encryption at rest, data separated per account, an audit log of workflow changes. |
 | Retention | Run logs kept 30 days by default. Recordings kept until the workflow is deleted. Deletion on request. |
-| Privacy law | GDPR from the start: EU hosting, data processing agreements, a published list of subprocessors including the AI vendor. |
+| Privacy law | GDPR from the start: EU hosting, data processing agreements, a published list of subprocessors including the AI vendor, the hosting provider and any proxy or CDN that terminates TLS (Cloudflare sees every API request it proxies). Hosting deviations from this table are recorded in the decision log and closed before the first pilot user's data lands (decision-log 010). |
 | Site terms | Some sites forbid automation. The terms of service make the customer responsible, and the product warns on sites known to restrict it. |
-| Payments | No payment or transfer steps, in any version currently planned. |
+| Payments | No payment or transfer steps, in any version currently planned. Since no payment step type exists, the real risk is an ordinary `click` on "Pay", "Transfer" or "Place order" marked read-only. The recorder never lets the user confirm such an action as read-only: it stays a write step, which version 1 refuses. |
 
 ## 2.15 Pricing and unit economics
 
@@ -549,6 +566,8 @@ A local run costs us almost nothing, so local runs are not metered. That is a re
 | Solo | 9 to 15 USD a month | Unlimited local workflows, Watch alerts, email delivery, repair |
 | Pro (phase 5) | 39 to 59 USD a month | Write workflows with approval, email and webhook triggers, a document-reading allowance, members |
 | Cloud runs (later) | Metered | Only if section 2.18's condition is met |
+
+**An unpaired device gets the free plan.** The extension works without an account (the store build's local-only mode), so the free plan's terms are enforced on the device whether or not it is paired. Otherwise every early store user is on an unlimited plan by accident, and taking that away later costs trust.
 
 Reference points: Axiom charges $15 to $250 a month with runtime caps, and the general assistants bundle scheduling into subscriptions of about $20. A group-specific offer, for example for bookkeeping firms, may support a higher price. Gate B decides whether that is available.
 
@@ -625,7 +644,7 @@ Public launch is roughly five to seven months of one developer's work after a su
 
 ## 2.19 Decisions needed
 
-1. **Decided: a team of three or more.** The implementation plan splits the work into parallel workstreams and adjusts the phase sizes accordingly.
+1. **Reopened: team size.** First decided as three or more people. Work so far has been done by one developer with AI assistance, and the plans now assume that (decision-log 009). Engineering is no longer the bottleneck; the calendar-bound work is (demand test, store review, soak, pilot), and it starts now (decision-log 008).
 2. **Decided: English first.** The demand test, interviews and landing page run in English, aimed at the global English-speaking Web Page Downloader audience, and prices are shown in US dollars. Spike sites are the English-language sites that poll answers name most often. EU hosting and GDPR stay as written, because EU customers may still appear.
 3. **Decided: a $20 refundable deposit.** The pre-order page shows one of two prices to each visitor, $15 a month (solo plan) or $39 a month (later pro tier), to measure willingness to pay at both levels.
 4. **Decided: the gates stand as proposed** (100 concrete tasks named; one group at 30% or more; 10 paid deposits; 8 fitting interviews). They are fixed before the test starts.

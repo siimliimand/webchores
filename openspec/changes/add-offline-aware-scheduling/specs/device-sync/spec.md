@@ -37,7 +37,12 @@ The backend MUST regularly compare expected runs against received states and sen
 
 ### Requirement: Devices make regular contact
 
-While Chrome runs, a paired extension MUST contact the backend when its service worker starts and at least every 15 minutes, and the backend MUST record the time of every authenticated device contact. Missed-run decisions MUST use this server-recorded time, never a time reported by the device.
+While Chrome runs, a paired extension MUST contact the backend when its service worker starts and at least every 15 minutes, and the backend MUST record the time of every authenticated device contact. Each regular contact MUST list the next due time the device holds for every registered schedule, and the backend MUST surface a registered schedule missing from that list. Missed-run decisions MUST use this server-recorded time, never a time reported by the device.
+
+#### Scenario: Missing alarm on a running device
+
+- **WHEN** a device keeps making contact but its contact no longer lists a next due time for one of its registered schedules
+- **THEN** the backend surfaces a discrepancy for that schedule without waiting for its late-run window to end
 
 #### Scenario: Idle Chrome is seen
 

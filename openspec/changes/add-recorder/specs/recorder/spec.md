@@ -23,6 +23,15 @@ While recording, the user MUST be able to mark a captured value as varying betwe
 - **WHEN** the user marks the picked month as changing
 - **THEN** the step stores a placeholder for a named input and the recording declares the typed input
 
+### Requirement: Money-moving actions cannot be confirmed as read-only
+
+An action whose target or page wording indicates paying, transferring, ordering or confirming a purchase (for example "Pay", "Transfer", "Place order", "Confirm payment") MUST stay a `write` step. The effect question MUST NOT offer the read-only answer for it, and the recorder MUST tell the user that version 1 cannot repeat such an action.
+
+#### Scenario: Pay button in a recording
+
+- **WHEN** the user clicks a button named "Pay now" during a recording
+- **THEN** the step is stored with effect `write`, the user cannot mark it read-only, and the draft is refused by the version 1 interpreter
+
 ### Requirement: Sign-in during a recording is not captured
 
 When the user signs in during a recording, the recorder MUST suspend capture on the sign-in pages and MUST store no step and no value from them, username included. The draft created from the recording MUST start with a check for the signed-in page that raises a sign-in request when it fails.

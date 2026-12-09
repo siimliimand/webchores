@@ -1,6 +1,6 @@
 ## Why
 
-The product contract is specified (ten capability specs), but nothing runs. Phase 1 of the implementation plan needs the core runner: the engine that executes hand-written Fetch workflows on a local schedule, handles sign-ins, captures files, reports every run, and is backed by a minimal server that catches missed runs. This change delivers the soak half of the phase 1 gate (three real Fetch workflows running on schedule for two weeks with no silent failure), and everything later (AI teaching, pilot) builds on it.
+The product contract is specified (the baseline capability specs), but nothing runs. Phase 1 of the implementation plan needs the core runner: the engine that executes hand-written Fetch workflows on a local schedule, handles sign-ins, captures files, reports every run, and is backed by a minimal server that catches missed runs. This change delivers the soak half of the phase 1 gate (three real Fetch workflows running on schedule for two weeks with no silent failure), and everything later (AI teaching, pilot) builds on it.
 
 ## What Changes
 
@@ -24,7 +24,7 @@ Out of scope:
 
 ### New Capabilities
 
-(none — the product contract already exists as the ten baseline specs; `design.md` lists which baseline requirements this change implements and which it defers)
+(none — the product contract already exists as the baseline specs; `design.md` lists which baseline requirements this change implements and which it defers)
 
 ### Modified Capabilities
 

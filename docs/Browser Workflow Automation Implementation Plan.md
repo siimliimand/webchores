@@ -4,12 +4,24 @@ Nov 25, 2026 · @Siim Liimand
 
 This plan implements the "Final Plan" in the same folder. It covers phases 0A, 0B, 1 and 2 in detail, and phases 3 to 6 as an outline. Phases 0A and 0B run in parallel and together take four weeks.
 
+## Status and re-plan (Dec 9, 2026)
+
+Engineering ran far ahead of this plan's week numbers: `add-core-runner` groups 1 to 9 are built and the backend is live, while the phase 0 gate has not been held and the demand test has not started (decision-log 008). The week numbers below are kept as the original plan; the order that now applies is:
+
+1. **Launch the demand test now (phase 0A).** It is the critical path. Categories for gate B are fixed before launch (see phase 0A).
+2. **Submit the thin build to the Web Store now, unlisted,** in parallel with the demand test (`add-store-thin-build`). It includes backup restore, so the reviewer sees the server-to-device path, not only local file import.
+3. **Land `add-offline-aware-scheduling` and `harden-run-correctness`** before the soak.
+4. **Run the soak** on sites from the poll, or on sites the team itself uses if the poll has not named five by the end of its first week.
+5. **Phase 0 gate meeting,** then the pilot.
+
+Work that needs calendar time (interviews, store review, soak, pilot) is never squeezed to make room for engineering. Production hosting deviations that must be closed before the first pilot user are listed in decision-log 010.
+
 ## Decisions locked in
 
 | Decision | Value |
 | --- | --- |
 | Language and market | English first, global English-speaking audience, prices in USD |
-| Team | Three or more people, roles below |
+| Team | Assumed: one developer with AI assistance, covering all three roles below (decision-log 009). The roles stay as a checklist of responsibilities |
 | Demand-test gates | Fixed: 100 concrete tasks named; one group at 30% or more; 10 paid deposits; 8 fitting interviews |
 | Deposit | $20, refundable at any time |
 | Prices shown in the test | $15 a month (solo) or $39 a month (later pro tier), one per visitor |
@@ -26,7 +38,7 @@ Names are irrelevant; three roles are. A fourth person, if there is one, takes Q
 | R2, full-stack | Backend, web app, run-result ingest, missed-run email, billing, deployment |
 | R3, product | Demand test, interviews, pilot recruiting, support in the pilot, this document |
 
-R3 does not write production code in phases 0 to 2. That is deliberate: the demand test and the pilot are full jobs.
+R3 does not write production code in phases 0 to 2. That is deliberate: the demand test and the pilot are full jobs. With one person holding all three roles (decision-log 009), the same rule applies as time: the R3 work keeps its full weekly hours, and engineering fills the rest.
 
 ## Working rules
 
@@ -60,6 +72,7 @@ Answer four questions with numbers: do enough people name a concrete recurring t
 - Web Page Downloader footer link live, tagged so clicks are distinguishable. Local counter of unique users who click.
 - Analytics on the landing page: unique visitors, signups, poll completions, deposits. No analytics inside Web Page Downloader beyond the local counter.
 - Interview scheduling live. Ask every poll respondent for 15 minutes.
+- **Gate B categories fixed before launch** and written into the decision log: a job-type list (for example: invoice and bill downloads, bank and card statements, report or dashboard exports, government and tax documents, order and shipping data, page monitoring, other) and a customer-type list (bookkeeper or accountant, office manager, small-business owner, freelancer, developer, other). Two people tag every answer independently, or the same person twice a week apart; disagreements are settled by a written rule, not case by case. "Other" never counts as a group.
 
 **Weeks 2 and 3: interviews and deposits**
 
@@ -172,15 +185,17 @@ Three real Fetch workflows, hand-written as JSON, running on schedule on our own
 
 ## OpenSpec changes in this phase
 
-Phase 1 is three OpenSpec changes that run in parallel, one per track:
+Phase 1 is five OpenSpec changes:
 
 | Change | Covers | Status |
 | --- | --- | --- |
-| `add-core-runner` | Workstreams 1 and 2, M3.4 and the soak | Proposed |
+| `add-core-runner` | Workstreams 1 and 2, M3.4 and the soak | Groups 1 to 9 built; soak (group 10) pending |
 | `add-recorder` | M3.1 and M3.2. Phase 2 needs it, so it does not wait for the soak | Proposed |
-| `add-store-thin-build` | M3.3. Needs the runner host from `add-core-runner` | Proposed |
+| `add-store-thin-build` | M3.3. Needs the runner host from `add-core-runner`. Submit now, unlisted (decision-log 008) | Proposed |
+| `add-offline-aware-scheduling` | M1.4 and M2.3 follow-up: runs pause when the computer is off (decision-log 006, 007) | Proposed; lands before the soak |
+| `harden-run-correctness` | Fixes from the Dec 9 review: ambiguous locators, scoped targets, idempotency keys, on-demand inputs, one device per schedule, workflow failure policy, notice volume, early-check timing | Proposed; lands before the soak |
 
-The phase 1 gate needs all three: the soak from the first, a recorder for the pilot from the second, the store's answer from the third.
+The phase 1 gate needs the soak from the first, a recorder for the pilot from the second, the store's answer from the third, and the last two before the soak starts.
 
 ## Workstream 1: extension runtime (R1)
 
@@ -210,7 +225,7 @@ The phase 1 gate needs all three: the soak from the first, a recorder for the pi
 | --- | --- | --- |
 | M3.1 | 5 to 6 | Production recorder grown from the spike harness: captures the same data the interpreter consumes, so a recording can be replayed immediately. Values replaced by placeholders on the device |
 | M3.2 | 6 | Effect classification: per-action note of whether the page sent data, plus the user question "does this change anything, or only show results?" |
-| M3.3 | 6 to 7 | Thin store build: the runner plus one demo workflow, reviewer notes explaining the user-made, device-approved design, privacy policy and listing text. It needs the runner host (M1.3), so it is submitted at the end of week 7; respond to questions in weeks 8 to 10 |
+| M3.3 | 6 to 7 | Thin store build: the runner plus one demo workflow, reviewer notes explaining the user-made, device-approved design, privacy policy and listing text. It needs the runner host (M1.3), so it is submitted at the end of week 7; respond to questions in weeks 8 to 10. **Re-plan:** submitted now, as an unlisted item, with paired backup restore included so the reviewer sees workflow documents arriving from our server as unapproved drafts. That path, not local file import, is the one the store's "remote commands as data" rule is about, and the phase 3 AI drafts use it too |
 | M3.4 | 9 to 10 | Hand-written JSON for the three pilot-candidate workflows; soak test begins |
 
 ## The soak test (weeks 9 to 11)
@@ -220,6 +235,8 @@ The phase 1 gate: three real Fetch workflows on our own machines, on schedule, f
 - At least one monthly job simulated by parameterised runs (run it with different months), and at least one weekly job.
 - Every scheduled run must end in a backend-confirmed terminal state: succeeded, failed-and-notified, expired-missed, skipped-duplicate, skipped-superseded or stopped-by-user. A run whose device was off from the due time onwards may also be backend-confirmed as awaiting the device until the device returns (decision-log 007). While its late-run window is open it may be in a backend-confirmed waiting state: sign-in-requested or ask-human. Anything else is a silent failure and blocks the gate.
 - Deliberately disruptive drills during the soak: kill the service worker mid-run, close Chrome overnight, let the laptop sleep through a due time, cover the automation window, close it mid-run, take the backend offline for a day, change a page's DOM slightly on a fixture copy of a portal and watch the repair-free failure path behave. Also: a long weekend with the computer off (no missed-run emails, a correct away summary), Chrome opened and closed inside a window (one missed-run email), working by hand in the same portal during a run, and one soak computer in a dedicated Chrome profile. The offline-aware semantics (`add-offline-aware-scheduling`) land before the soak starts.
+- Correctness drills from `harden-run-correctness`: a statements table where the download link appears in every row (the run must pick the requested month or fail, never the first row); the same workflow restored on a second paired device (one schedule only); delete one workflow's alarm while Chrome stays open (the backend surfaces the missing schedule at the next contact, not after the late window); disable the extension while Chrome stays open (it reads as a switched-off computer and only the offline email follows: confirm that it does).
+- **Soak sites.** From the poll if it has named five by the end of its first week; otherwise sites the team itself uses every month (its own bank, utility, telecom or SaaS invoices), recorded in the decision log. The soak does not wait for the full demand test.
 
 ## Testing approach
 
@@ -250,12 +267,15 @@ Five to ten paying pilot users run real workflows. We learn whether they pay a s
 - Onboarding call per user (45 minutes): install, allow one site, watch them describe the job, take over their screen and build the workflow ourselves from a recording made with the production recorder. The user approves it on their device, as the product intends.
 - Cap: three workflows per pilot user. Focus beats breadth.
 - Instrumentation live from the first run: run outcomes, sign-in requests per site, repairs, support minutes per user, workflow liveness.
+- **Notices in the pilot:** success notices for the first two runs of each workflow, then off; failure, sign-in and missed-run notices always on (`harden-run-correctness`). Daily jobs must not produce a daily email that people learn to ignore.
+- **Price groups:** the $39 group gets the same product as the $15 group, because the pro features arrive in phase 5. Tell them so before they convert, offer them $15, and report the two groups separately at the gate. A $39 visitor who converts at $15 still counts as willing to pay at $39 for the demand-test record, not for the pilot gate.
+- Before the first pilot user's data lands, close the hosting items in decision-log 010.
 
 ## Operation (weeks 14 to 17)
 
 - Weekly 15-minute check-in per user. Ask one standing question: "What did it ask you to do this week that annoyed you?"
 - Every failure is triaged the same day: our bug, site change, or user error. Log it.
-- Support minutes are logged in half-hour blocks. This number feeds the pricing gate.
+- Support minutes are logged in half-hour blocks, in two buckets: **setup** (onboarding, building the workflow, first runs) and **ongoing** (everything after the workflow is approved and scheduled). Only the ongoing bucket feeds the pricing gate; phase 3 is meant to remove most of the setup bucket, and the setup number is the baseline it is measured against.
 - Nothing is silently fixed for a user: every fix becomes a workflow version with a note, mirroring the product's own rules.
 
 ## Gate metrics (week 18)
@@ -264,8 +284,10 @@ Five to ten paying pilot users run real workflows. We learn whether they pay a s
 | --- | --- |
 | Second-month payment | At least half of active pilots pay |
 | Workflow liveness at four weeks | At least 70% of pilots' workflows still run on schedule |
-| Support minutes per paying customer per month | Measured and compared against the price; the Final Plan's $12 example sets the ceiling |
+| Ongoing support minutes per paying customer per month | Measured and compared against the price; the Final Plan's $12 example sets the ceiling. Setup minutes are reported next to it, not counted in it |
 | Repairs per workflow per month | Measured; feeds the phase 4 self-service repair priority |
+
+**Small numbers.** With five to ten pilots, "half pay" is decided by one or two people. The gate meeting reads every number together with the reasons each user gave (the check-in notes and cancellation answers), and a result within one user of the threshold is treated as undecided: extend the pilot by four weeks rather than pass or stop on it.
 
 ## Gate decision (week 18)
 

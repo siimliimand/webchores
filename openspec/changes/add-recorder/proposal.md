@@ -21,7 +21,7 @@ Phase 2 builds every pilot workflow from a recording made with the production re
 
 ### Modified Capabilities
 
-- `recorder`: adds recording-to-draft on the device, and marking changing values as inputs during recording.
+- `recorder`: adds recording-to-draft on the device, marking changing values as inputs during recording, skipping sign-in pages, and refusing to classify money-moving actions as read-only.
 - `workflow-schema`: adds the recording document type, defined once in the shared package with the same step and locator vocabulary as workflow schema version 1.
 
 ## Impact

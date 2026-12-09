@@ -99,7 +99,7 @@
 
 ## 10. Soak test and gate
 
-Starts after `add-offline-aware-scheduling` groups 1 to 3, so the soak exercises the final missed-run semantics.
+Starts after `add-offline-aware-scheduling` groups 1 to 3 and `harden-run-correctness`, so the soak exercises the final semantics. Sites: from the poll if it has named five, otherwise sites the team itself uses (decision-log 008).
 
 - [ ] 10.1 Choose the three real Fetch workflows from the target sites (at least one monthly job run with different months, at least one weekly or daily job) and hand-author their JSON in `workflows/soak/`, including `onFail: request_sign_in` and download checks
 - [ ] 10.2 Import, approve on device and schedule all three; verify that idempotency keys prevent duplicate fetches

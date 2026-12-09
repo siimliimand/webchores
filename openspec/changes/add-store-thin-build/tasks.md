@@ -5,16 +5,17 @@
 - [ ] 1.3 Surface the import and export UI unflagged: import through validate → approval → permissions; export to a JSON file
 - [ ] 1.4 Local-only mode: pairing offered and skippable; verify the full loop (schedule, run, file, sign-in badge, away summary after a missed due time) makes no backend call
 - [ ] 1.5 Tag and branch the store build; confirm the same artefact runs in the soak
+- [ ] 1.6 Keep paired backup restore enabled in the build; create a reviewer test account with one backed-up workflow, and verify restore arrives as an unapproved draft
 
 ## 2. Review materials
 
-- [ ] 2.1 Write the reviewer notes: design summary, policy mapping, and the import/edit/run walkthrough with screenshots
+- [ ] 2.1 Write the reviewer notes: design summary, policy mapping, the import/edit/run walkthrough, and the pair/restore/approve walkthrough with the test account, with screenshots
 - [ ] 2.2 Ask Chrome Web Store support for guidance on the design, in parallel with submission
 - [ ] 2.3 Listing text, privacy policy URL and store assets (R3), stating that runs happen only while the computer and Chrome are on and catch up on return; audit every claim against a shipped feature
 - [ ] 2.4 Run the Extension Update Testing Tool and `getPermissionWarningsByManifest`; fix every finding
 
 ## 3. Submission and follow-up
 
-- [ ] 3.1 Submit at the end of week 7; log the submission date and item ID in the decision log
+- [ ] 3.1 Submit now (decision-log 008) with Unlisted visibility; log the submission date and item ID in the decision log
 - [ ] 3.2 Monitor and respond to reviewer questions within the timebox; record every exchange in the decision log
 - [ ] 3.3 On approval: tag the approved artefact; on objections: assess against the two-week fix budget, appeal if the objection misreads the design, and escalate rejection after appeal to the phase 1 gate as the stop-rule input

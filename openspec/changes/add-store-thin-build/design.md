@@ -1,6 +1,8 @@
 ## Context
 
-Submits at the end of week 7 per the implementation plan; the review window is weeks 8 to 10, ahead of the phase 1 gate. The store's rejection guide names "an interpreter to run complex commands fetched from a remote source". This build must let a reviewer conclude the opposite in minutes: workflows are local documents the user authors or imports as files, validated and approved on the device, executed by a fixed step vocabulary shipped inside the package.
+Re-planned on Dec 9 (decision-log 008): submitted now, in parallel with the demand test, instead of at the end of week 7, because the runner already exists and store review is the least controllable step. The store's rejection guide names "an interpreter to run complex commands fetched from a remote source". This build must let a reviewer conclude the opposite in minutes: workflows are local documents the user authors or imports as files, validated and approved on the device, executed by a fixed step vocabulary shipped inside the package.
+
+The rule is about documents fetched from a remote source. Importing a local file is the safest way a workflow can arrive; the path that carries the risk is the server delivering workflow documents, which this product does for backup restore now and for AI drafts in phase 3. The build therefore includes paired restore, so the answer covers the path that matters.
 
 ## Goals / Non-Goals
 
@@ -12,7 +14,7 @@ Submits at the end of week 7 per the implementation plan; the review window is w
 
 **Non-Goals:**
 
-- Recorder, AI, billing, accounts, or any feature outside `add-core-runner` task groups 1 to 8.
+- Recorder, AI, billing, or any feature outside `add-core-runner` task groups 1 to 9 (accounts and restore are included only as the optional paired path of decision 10).
 - Getting the listing "perfect": it can be revised after approval; the reviewer notes carry the weight.
 
 ## Decisions
@@ -34,6 +36,8 @@ Submits at the end of week 7 per the implementation plan; the review window is w
 8. **Objection handling.** If review raises objections: assess against the plan's two-week fix budget, appeal if the objection misreads the design, and escalate a rejection after appeal to the phase 1 gate as the stop-rule input.
 
 9. **The listing states where and when runs happen.** Runs happen only while the user's computer and Chrome are on, in the user's own Chrome. Missed runs catch up when the user returns. Nothing runs on our servers. This is both a claim the audit checks and the product's position (decision-log 006).
+
+10. **Unlisted, with the remote path included.** The item is submitted with Unlisted visibility: it gets a full review, but strangers cannot find and install an import-only product. Paired backup restore (built in `add-core-runner` 9.4 and 9.13) ships enabled, and the reviewer notes show a restored document arriving from our server as an unapproved draft, validated and shown on the approval screen before anything runs. A test account is provided in the notes. Visibility changes to public only at launch (phase 4).
 
 ## Risks / Trade-offs
 

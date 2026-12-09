@@ -21,7 +21,7 @@ Product position (decision-log 006): runs happen only while the user's computer 
 
 ## Decisions
 
-1. **Device contact is a fact the backend records, not something the device claims.** Every authenticated device call already updates `devices.lastSeenAt`. Chrome may run for hours without a result to send, so the extension also sends a lightweight contact call from a `chrome.alarms` alarm every 15 minutes while Chrome runs, and once at service-worker start. No new permission, no push channel. Alternative rejected: the device reporting "I was off from X to Y" on return. It arrives too late to decide whether to email, and the backend cannot verify it.
+1. **Device contact is a fact the backend records, not something the device claims.** Every authenticated device call already updates `devices.lastSeenAt`. Chrome may run for hours without a result to send, so the extension also sends a lightweight contact call from a `chrome.alarms` alarm every 15 minutes while Chrome runs, and once at service-worker start. No new permission, no push channel. The contact call carries, per registered schedule, the next due time the device's scheduler holds. The backend compares it with its own expected runs: a device that keeps making contact while a registered schedule is missing, or points to a due time the backend did not expect, is a discrepancy surfaced at once, not after the late window. This covers lost alarms on a running Chrome. An extension that is disabled while Chrome stays open still sends nothing and reads as offline; only the offline-period email covers it, which is the accepted limit. Alternative rejected: the device reporting "I was off from X to Y" on return. It arrives too late to decide whether to email, and the backend cannot verify it.
 
 2. **Classification at window end (plus the existing grace period).** For an expected run without a result:
    - The device was seen at any moment after the due time → **missed while online**: email now, exactly as task 9.7 does today.
@@ -37,7 +37,7 @@ Product position (decision-log 006): runs happen only while the user's computer 
 6. **Catch-up policy: `each` or `latest`, derived by default.**
    - `each` (today's behaviour): every missed occurrence inside its window runs once, oldest first, each with its own due-time inputs.
    - `latest`: only the newest missed occurrence inside its window runs. Older ones end as `skipped-superseded` and carry the id of the occurrence that superseded them.
-   - Default: `each` if any declared input has a time-relative default or the idempotency key template references an input; otherwise `latest`. The rule is computed by one function in `packages/workflow-schema` and shown on the approval screen in plain words ("If your computer was off, each missed month is fetched" / "If your computer was off, it runs once when you return"). An explicit `catchUp` in the document overrides it.
+   - Default: `each` if any declared input has a time-relative default, whether steps or the idempotency key use it; otherwise `latest`. An input with a fixed value (an account number) does not count, even when the key references it: such a key does not change between occurrences (and `harden-run-correctness` rejects it). The rule is computed by one function in `packages/workflow-schema` and shown on the approval screen in plain words ("If your computer was off, each missed month is fetched" / "If your computer was off, it runs once when you return"). An explicit `catchUp` in the document overrides it.
    - `skipped-superseded` is a new terminal state, not a reuse of `skipped-duplicate`: the reports and the audit must not call a deliberate skip a duplicate.
 
 7. **Default late-run window: the gap to the next occurrence, capped at 7 days.** For example: a daily job gets 1 day, a weekly job 7 days, a monthly job 7 days. It is computed by the shared occurrence function, so extension and backend agree. Explicit `lateRunDays` or `lateRunHours` still win. Existing documents without either field change behaviour, which is acceptable because there are no users yet (soak workflows only); the soak workflows are re-checked in task 4.2.
@@ -58,12 +58,14 @@ Product position (decision-log 006): runs happen only while the user's computer 
 
 ## Risks / Trade-offs
 
+- [A device is on but its scheduler is broken] → the heartbeat's next-due list exposes missing alarms while Chrome runs. A disabled extension looks exactly like a switched-off computer; the offline email after the threshold is the only net, and the web app's device list shows the last contact.
 - [The heartbeat keeps the service worker awake] → alarms wake it briefly every 15 minutes and it ends at once. Measured during the soak.
 - [The device is "seen" for a moment (Chrome opened and closed at once) and gets an email] → this is the true signal: Chrome was open inside the window and the run did not start. Accepted.
 - [The clock on the device is wrong] → classification uses server-side `lastSeenAt`, not device time. The existing grace period absorbs skew on due times.
 - [A computer that is never turned on again keeps its schedules registered] → the one offline-period email tells the user, and the web app's device list offers "remove device". A second email is not sent until the device returns.
 - [The derived `catchUp` default guesses wrong] → it is shown in plain words on the approval screen, and the document can set it explicitly.
-- [The 7-day cap means a monthly statement missed over a two-week holiday expires] → the away summary and the run history show it, and the user can run it on demand with the missed month as input. Users who travel can set `lateRunDays` higher.
+- [The offline email is later than its threshold for slow schedules] → it fires once a waiting run has passed its window, so a device with only a monthly job (7-day window) is reported after about 7 days, not 3. Accepted; the device list shows last contact.
+- [The 7-day cap means a monthly statement missed over a two-week holiday expires] → the away summary and the run history show it, and the user can run it on demand with the missed month as input (on-demand inputs: `harden-run-correctness`). Users who travel can set `lateRunDays` higher.
 
 ## Migration Plan
 

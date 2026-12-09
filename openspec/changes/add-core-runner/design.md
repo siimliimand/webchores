@@ -1,6 +1,6 @@
 ## Context
 
-The product contract exists as ten capability specs under `openspec/specs/`; nothing is implemented. This change builds the runner and backend parts of phase 1 of the implementation plan (workstreams 1 and 2, plus M3.4 and the soak). It ends with the soak half of the phase 1 gate: three real hand-written Fetch workflows running on schedule for two weeks with no silent failure.
+The product contract exists as the baseline capability specs under `openspec/specs/` (thirteen, three of them contract-only for later phases); nothing is implemented. This change builds the runner and backend parts of phase 1 of the implementation plan (workstreams 1 and 2, plus M3.4 and the soak). It ends with the soak half of the phase 1 gate: three real hand-written Fetch workflows running on schedule for two weeks with no silent failure.
 
 Two other phase 1 tracks are separate changes that run in parallel with this one, not after it:
 
@@ -53,7 +53,7 @@ Constraints that shape everything: read-only v1 (the interpreter refuses write s
 
 12. **Backend: Fastify + Drizzle + PostgreSQL, jobs on the database (pg-boss).** No Redis, no broker: missed-run detection, reconciliation and retention need minute-level precision at most. The extension authenticates with a per-device token, the web app with a session cookie. Alternatives: NestJS (too much structure), Redis/BullMQ (one more EU-hosted dependency for no gain).
 
-13. **Hosting: one Hetzner VM in the EU for the API and the web app, managed PostgreSQL from a separate EU-region provider.** Hetzner Cloud has no managed PostgreSQL product, so the candidates are Neon (EU region) and Ubicloud (managed Postgres in Hetzner's German data centres); decided at M2.1 by backup tooling and a restore drill. Self-managed Postgres on the VM was rejected: backups and upgrades are someone's week. Transactional email from the product's own domain via Postmark or Resend, behind a mailer interface.
+13. **Hosting (as designed; production deviates, see decision-log 010): one Hetzner VM in the EU for the API and the web app, managed PostgreSQL from a separate EU-region provider.** Hetzner Cloud has no managed PostgreSQL product, so the candidates are Neon (EU region) and Ubicloud (managed Postgres in Hetzner's German data centres); decided at M2.1 by backup tooling and a restore drill. Self-managed Postgres on the VM was rejected: backups and upgrades are someone's week. Transactional email from the product's own domain via Postmark or Resend, behind a mailer interface.
 
 14. **Accounts through an auth library, not hand-rolled.** Email and password, email verification, password reset, optional TOTP with recovery codes. Better Auth selected (verified: all of these are built in, including the two-factor plugin with backup codes and the Drizzle adapter with the pg provider; it integrates with Fastify and is ESM-only). Task 9.2 confirms it inside our codebase. Pairing: the signed-in web app shows a short-lived one-time code; typing it into the side panel exchanges it for a device token. The extension never sees the account password and needs no login form. Alternatives: magic link only (no second factor), OAuth (heavier than v1 needs).
 
@@ -104,5 +104,6 @@ Greenfield: no users, no data to migrate. The database starts on Drizzle migrati
 - Does the offscreen host ship? Spike 5's matrix decides; the flag exists either way.
 - Exact soak sites: chosen from the demand-test poll answers (Final Plan 2.16).
 
-(The late-run window unit question is settled: decision-log entry 002 — `lateRunDays` XOR `lateRunHours`, default 2 days.)
 - How long a `stopped-by-user` hold may last before the side panel reminds the user.
+
+(The late-run window unit question is settled: decision-log entry 002 — `lateRunDays` XOR `lateRunHours`. Its 2-day default is superseded by decision-log 007: the time until the next occurrence, capped at 7 days.)

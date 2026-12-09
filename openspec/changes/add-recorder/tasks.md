@@ -8,6 +8,7 @@
 - [ ] 2.1 Recording session UI in the side panel: start, stop, cancel; badge state; permission check per origin before capture begins
 - [ ] 2.2 Capture content script per frame: click, type, select and check events, shadow-DOM walk, aggregation through the service worker into the recording store
 - [ ] 2.3 Compute every locator candidate class per target, stored in ranked order (role and name, label, attributes, nearby text, CSS path, position)
+- [ ] 2.3a Flag every locator candidate that matches more than one element at capture time, and propose a `within` scope (the row or list item containing the target) so the draft does not depend on the first match (`harden-run-correctness`)
 - [ ] 2.4 Capture per-element accessibility context (computed role, accessible name, nearby text) for the elements involved
 - [ ] 2.5 Data-sent detection: main-world observer for fetch, XHR, beacon and form submission during recording; flag stored per step
 - [ ] 2.6 Typed notes per step during recording
@@ -20,6 +21,7 @@
 
 - [ ] 3.1 Effect question after recording: once per action that flagged data sent — does it change anything, or only show results?; store the answer with the step
 - [ ] 3.2 Show the effect answers in the plain-language view and the approval screen
+- [ ] 3.3 Money-moving wording (pay, transfer, place order, confirm payment; extendable list in the extension) forces `write` and removes the read-only answer; unit tests on the fixture portal
 
 ## 4. Replay and draft
 

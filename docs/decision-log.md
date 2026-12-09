@@ -64,3 +64,34 @@ Specified in the `add-offline-aware-scheduling` change.
 6. **Rejected: working hours per device.** Cron already says "weekdays at 09:00", and offline awareness removes the noise that working hours would have hidden.
 
 Revisit trigger: the soak's measurements of heartbeat cost and of how often the offline-period email fires.
+
+## 008 — 2026-12-09 — decided — Groups 4 to 9 were built before the phase 0 gate; the calendar-bound work starts now
+
+Decision 001 allowed only the gate-independent groups 1 to 3 of `add-core-runner` before the phase 0 gate. Groups 4 to 9 (extension runtime, scheduler, sign-in flow, downloads, observability, backend, deployment) were built and deployed anyway, because AI-assisted engineering went far faster than the plan's estimates. This entry records that, and what follows from it.
+
+1. **The built code is kept whatever the gate says.** It is a sunk cost, not a reason to pass the gate. If gates A to D fail, the soak, the store submission beyond the first answer and the pilot stop under the stop rules in Final Plan 2.16, exactly as before.
+2. **The critical path is now calendar time, not engineering.** The demand test (4 weeks), store review, the two-week soak and the pilot cannot be sped up by writing code faster. Phase 0A launches now.
+3. **New order:** (a) launch the demand test; (b) submit the thin build to the Web Store, unlisted, at the same time; (c) land `add-offline-aware-scheduling` and `harden-run-correctness`; (d) run the soak on sites chosen from the poll, or on sites the team itself uses if the poll has not named five by the end of week 1 (recorded here when chosen); (e) phase 0 gate meeting; (f) pilot.
+4. **The demand-test categories are fixed before launch,** together with the gates, so gate B cannot be argued after the fact (Implementation Plan, phase 0A).
+
+Revisit trigger: the phase 0 gate meeting.
+
+## 009 — 2026-12-09 — assumed — The team is one developer with AI assistance
+
+The plans assume three roles (R1 extension, R2 full-stack, R3 product) working in parallel. All work so far has been done by one person with AI assistance. Until stated otherwise, the plans assume this: engineering is cheap, and the scarce resource is the person's time for interviews, the pilot and support. The demand test and pilot keep their full time budgets; they are not squeezed in around engineering. Final Plan 2.19 item 1 is reopened.
+
+Revisit trigger: a second person joins, or the user corrects this assumption.
+
+## 010 — 2026-12-09 — decided — Production runs on a shared EU VPS with self-hosted Postgres behind Cloudflare, until the pilot
+
+Task 9.12 went live at `bwa.pagepocket.app` on a Contabo VPS (EU) that also hosts PagePocket, with Postgres 16 in Docker on the same machine, nginx as the reverse proxy and Cloudflare proxying in front. This deviates from decision 004 (Ubicloud managed Postgres) and from design decision 13 of `add-core-runner`, which rejected self-managed Postgres. It is accepted **for the soak and the store review only**, where no customer data exists.
+
+Before the first pilot user's data lands:
+
+1. **Subprocessors.** Cloudflare terminates TLS and therefore sees every API request (run results, and file bytes for workflows with email delivery). It and Contabo go on the published subprocessor list, or Cloudflare proxying is switched off for `/api/*`.
+2. **Encryption at rest** (a MUST in `privacy-compliance`): confirm the VPS disk or the Postgres volume is encrypted, or move the database to a managed EU provider (Ubicloud, with Neon as fallback, per 004).
+3. **`trustProxy`**: add the env-gated option in `apps/backend/src/server.ts` so per-IP limits key on the real client IP, not a Cloudflare edge IP.
+4. **Alerting**: replace stderr-only alerting with a webhook or email to us.
+5. **Blast radius**: the database shares a host with another product's services. Accepted for now; revisit at the pilot gate.
+
+Revisit trigger: the first pilot user, or the phase 2 gate.
