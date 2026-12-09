@@ -294,20 +294,23 @@ export function toSignInRequestRows(requests: SignInRequestStatus[], now: Date):
   }
 }
 
-/** `*://*.domain/*` → `domain`; anything else yields null. */
+/**
+ * The match pattern's domain part: `http://*.domain/*`, `https://*.domain/*`
+ * or the legacy `*://*.domain/*` → `domain`; anything else yields null.
+ */
 function siteFromOrigin(origin: string): string | null {
-  const match = /^\*:\/\/\*\.(.+?)\/\*$/.exec(origin)
+  const match = /^(?:https?|\*):\/\/\*\.(.+?)\/\*$/.exec(origin)
   const site = match === null ? null : (match[1] ?? null)
   return site !== null && site !== '' ? site : null
 }
 
 /**
- * The approval record preserves the document's domain order
- * (`computeApprovalRequest` maps `permissions.domains` 1:1), and a
- * workflow's primary site is its FIRST declared domain — the same rule the
- * host's `primarySiteOf` applies. So the snapshot's approval origins name
- * the site a waiting run belongs to, even though the snapshot carries no
- * documents.
+ * The approval record keeps the document's domain order — the first declared
+ * domain's patterns come first (`computeApprovalRequest` emits one per-scheme
+ * pair per domain) — and a workflow's primary site is its FIRST declared
+ * domain, the same rule the host's `primarySiteOf` applies. So the snapshot's
+ * approval origins name the site a waiting run belongs to, even though the
+ * snapshot carries no documents.
  */
 function primarySiteOfEntry(entry: WorkflowStatusEntry): string | null {
   const active = entry.versions.find((version) => version.active)

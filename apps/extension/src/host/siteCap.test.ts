@@ -19,11 +19,10 @@ import { beforeEach, describe, expect, test } from 'vitest'
 import { createRunState, type RunState } from '@bwa/interpreter'
 import type { WorkflowDocument } from '@bwa/workflow-schema'
 import { appendRunRecord, loadActiveRun, loadRunHistory, loadRunQueue, type RunRecord } from '../lib/stores'
-import { makeDoc, makeHarness, portalDomain, portalOrigin, type HostHarness } from './fakes'
+import { makeDoc, makeHarness, portalDomain, portalOrigins, type HostHarness } from './fakes'
 import { isSiteAtCap, primarySiteOf, SITE_RUNS_PER_HOUR } from './siteCap'
 
 const OTHER = 'other.example'
-const OTHER_ORIGIN = `*://*.${OTHER}/*`
 
 function makeTwoStepDoc(id: string, domain: string, text: string): WorkflowDocument {
   return makeDoc({
@@ -47,7 +46,7 @@ let otherDoc: WorkflowDocument
 
 beforeEach(async () => {
   h = await makeHarness({
-    grantedOrigins: [portalOrigin(), OTHER_ORIGIN],
+    grantedOrigins: [...portalOrigins(), `http://*.${OTHER}/*`, `https://*.${OTHER}/*`],
     pages: [
       { urlPrefix: `https://${portalDomain()}/`, elements: [{ text: 'Statements' }] },
       { urlPrefix: `https://${OTHER}/`, elements: [{ text: 'Other' }] },

@@ -33,6 +33,7 @@ import {
   makeSignInDoc,
   navigateStep,
   portalDomain,
+  portalOrigins,
   type HostHarness,
 } from './fakes'
 
@@ -350,7 +351,7 @@ describe('pre-run permission gate', () => {
   test('a missing origin fails-and-notified naming it; the run is dequeued; the next entry starts', async () => {
     const blocked = makeOtherDomainDoc('wf_blocked', 'other.site.example')
     const allowed = makeFetchDoc('wf_allowed', [assertStep()])
-    const harness = await makeHarness({ grantedOrigins: [`*://*.${portalDomain()}/*`] })
+    const harness = await makeHarness({ grantedOrigins: portalOrigins() })
     await harness.activate(blocked)
     await harness.activate(allowed)
 
@@ -368,7 +369,7 @@ describe('pre-run permission gate', () => {
   })
 
   test('a missing downloads permission is named', async () => {
-    const harness = await makeHarness({ grantedOrigins: [`*://*.${portalDomain()}/*`], grantedPermissions: [] })
+    const harness = await makeHarness({ grantedOrigins: portalOrigins(), grantedPermissions: [] })
     const doc = makeDownloadDoc('wf_dl')
     await harness.activate(doc)
     await harness.host.enqueue(harness.entryFor(doc, 'run-DL'))

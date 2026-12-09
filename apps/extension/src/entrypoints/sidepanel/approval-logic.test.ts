@@ -189,13 +189,13 @@ describe('planPermissionRequest', () => {
   test('downloads workflows request origins plus the downloads permission', () => {
     const plan = planPermissionRequest(downloadDoc)
     expect(plan.needsRequest).toBe(true)
-    expect(plan.origins).toEqual(['*://*.portal.supplier.example/*'])
+    expect(plan.origins).toEqual(['http://*.portal.supplier.example/*', 'https://*.portal.supplier.example/*'])
     expect(plan.permissions).toEqual(['downloads'])
   })
 
   test('read-only workflows request origins only', () => {
     const plan = planPermissionRequest(readDoc)
-    expect(plan.origins).toEqual(['*://*.portal.supplier.example/*'])
+    expect(plan.origins).toEqual(['http://*.portal.supplier.example/*', 'https://*.portal.supplier.example/*'])
     expect(plan.permissions).toEqual([])
     expect(plan.needsRequest).toBe(true)
   })

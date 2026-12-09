@@ -619,7 +619,15 @@ describe('early check (task 6.5): the probe + the grouped email', () => {
       { urlPrefix: `https://${portalDomain()}/`, elements: [] as Array<Record<string, unknown>>, signInSignal: true },
       { urlPrefix: `https://${otherDomain}/`, elements: [] as Array<Record<string, unknown>>, signInSignal: true },
     ]
-    const flowHarness = await makeHarness({ pages, grantedOrigins: [`*://*.${portalDomain()}/*`, '*://*.other.portal.example/*'] })
+    const flowHarness = await makeHarness({
+      pages,
+      grantedOrigins: [
+        `http://*.${portalDomain()}/*`,
+        `https://*.${portalDomain()}/*`,
+        `http://*.${otherDomain}/*`,
+        `https://*.${otherDomain}/*`,
+      ],
+    })
     const probe = makeProbe({ signal: true })
     const scheduled = createScheduler({ now: () => flowHarness.clock.now(), alarms: flowHarness.alarms, host: flowHarness.host, probe: probe.dep })
     const docA = makeDoc({

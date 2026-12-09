@@ -347,6 +347,29 @@ describe('toSiteByWorkflow', () => {
     expect(toSiteByWorkflow(snap)).toEqual({ 'wf-portal': 'portal.supplier.example' })
   })
 
+  test('per-scheme approval origins (the recorded shape since Chrome 158) parse the same way', () => {
+    // computeApprovalRequest emits one http + one https pattern per domain
+    // (lib/approval.ts); the first declared domain still comes first, so the
+    // primary site is derivable without the document.
+    const snap = snapshot({
+      workflows: [
+        entry({
+          id: 'wf-portal',
+          activeVersion: 1,
+          versions: [
+            version({
+              version: 1,
+              approved: true,
+              active: true,
+              requestedOrigins: ['http://*.portal.supplier.example/*', 'https://*.portal.supplier.example/*'],
+            }),
+          ],
+        }),
+      ],
+    })
+    expect(toSiteByWorkflow(snap)).toEqual({ 'wf-portal': 'portal.supplier.example' })
+  })
+
   test('without an active version, the NEWEST version decides', () => {
     const snap = snapshot({
       workflows: [

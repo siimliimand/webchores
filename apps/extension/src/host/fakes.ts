@@ -217,6 +217,16 @@ export function portalOrigin(): string {
   return `*://*.${PORTAL}/*`
 }
 
+/**
+ * The per-scheme grant the host gate now checks against (`computeApprovalRequest`
+ * emits one http + one https pattern per domain — see lib/approval.ts): what
+ * a full approval of the portal doc records, so default harnesses pass the
+ * pre-run gate exactly like real Chrome grants would.
+ */
+export function portalOrigins(): string[] {
+  return [`http://*.${PORTAL}/*`, `https://*.${PORTAL}/*`]
+}
+
 /** The page the happy fixtures land on (text satisfies the navigate expect). */
 export function portalPage(elements: FakeElementSpec[] = [{ text: 'Statements' }]): FakePageScript {
   return { urlPrefix: `https://${PORTAL}/`, elements }
@@ -374,7 +384,7 @@ export async function makeHarness(opts: {
   const alarms = new FakeAlarms()
   const browser = opts.browser ?? new FakeWindowsTabs()
   const badge = new FakeBadge()
-  const permissions = new FakePermissions(opts.grantedOrigins ?? [portalOrigin()], opts.grantedPermissions ?? [])
+  const permissions = new FakePermissions(opts.grantedOrigins ?? portalOrigins(), opts.grantedPermissions ?? [])
   const power = new FakePower()
   const host = createHost({
     adapter,

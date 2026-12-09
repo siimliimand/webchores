@@ -22,20 +22,49 @@ function docWith(stepTypes: string[], domains: string[]): WorkflowDocument {
 }
 
 describe('computeApprovalRequest', () => {
-  test('one match pattern per domain, no optional permissions for plain steps', () => {
+  test('one per-scheme pattern pair per domain, no optional permissions for plain steps', () => {
     const request = computeApprovalRequest(
       docWith(['navigate', 'click'], ['portal.supplier.example', 'cdn.portal.supplier.example']),
     )
-    expect(request.origins).toEqual(['*://*.portal.supplier.example/*', '*://*.cdn.portal.supplier.example/*'])
+    expect(request.origins).toEqual([
+      'http://*.portal.supplier.example/*',
+      'https://*.portal.supplier.example/*',
+      'http://*.cdn.portal.supplier.example/*',
+      'https://*.cdn.portal.supplier.example/*',
+    ])
     expect(request.optionalPermissions).toEqual([])
   })
 
   test('deduplicates domains and requests downloads for download and save_page steps', () => {
     expect(computeApprovalRequest(docWith(['navigate'], ['a.example', 'a.example'])).origins).toEqual([
-      '*://*.a.example/*',
+      'http://*.a.example/*',
+      'https://*.a.example/*',
     ])
     expect(computeApprovalRequest(docWith(['download'], ['a.example'])).optionalPermissions).toEqual(['downloads'])
     expect(computeApprovalRequest(docWith(['save_page'], ['a.example'])).optionalPermissions).toEqual(['downloads'])
+  })
+
+  test('one domain requests exactly the sorted http+https pair (soak finding, Chrome 158)', () => {
+    // `*://*.x.com/*` THREW on CfT 158.0.8127.107 ("Only permissions
+    // specified in the manifest may be requested") — the per-scheme pair
+    // resolves, because each pattern sits inside ONE declared
+    // optional_host_permissions entry (http and https are separate there).
+    expect(computeApprovalRequest(docWith(['navigate'], ['x.com'])).origins).toEqual([
+      'http://*.x.com/*',
+      'https://*.x.com/*',
+    ])
+  })
+
+  test('two domains dedupe to a deterministic list, declaration order kept', () => {
+    // NO global sort on purpose: requestedOrigins[0] must stay the FIRST
+    // DECLARED domain (the snapshot's primary-site rule, view-model.ts
+    // primarySiteOfEntry). Each domain's pair is still sorted http→https.
+    expect(computeApprovalRequest(docWith(['navigate'], ['b.example', 'a.example'])).origins).toEqual([
+      'http://*.b.example/*',
+      'https://*.b.example/*',
+      'http://*.a.example/*',
+      'https://*.a.example/*',
+    ])
   })
 })
 

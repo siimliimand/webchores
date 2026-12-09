@@ -79,16 +79,23 @@ export interface ApprovalView {
   scheduleLines: string[]
 }
 
-/** `*://*.domain/*` → `domain`; anything else passes through unchanged. */
+/**
+ * The match pattern's domain part: `http://*.domain/*`, `https://*.domain/*`
+ * or the legacy `*://*.domain/*` → `domain`; anything else passes through
+ * unchanged. (computeApprovalRequest emits one http + one https pattern per
+ * domain — see lib/approval.ts for why the `*://` scheme is gone.)
+ */
 function stripMatchPattern(pattern: string): string {
-  const match = /^\*:\/\/\*\.(.+?)\/\*$/.exec(pattern)
+  const match = /^(?:https?|\*):\/\/\*\.(.+?)\/\*$/.exec(pattern)
   return match === null ? pattern : (match[1] ?? pattern)
 }
 
 export function buildApprovalView(doc: WorkflowDocument): ApprovalView {
   const rendered = renderWorkflow(doc)
   const request = computeApprovalRequest(doc)
-  const domains = request.origins.map(stripMatchPattern)
+  // One pattern per scheme per domain → dedupe back to one list entry per
+  // domain, in declaration order (Set keeps the first occurrence).
+  const domains = [...new Set(request.origins.map(stripMatchPattern))]
   return {
     name: doc.name,
     summary: rendered.summary,

@@ -30,6 +30,7 @@ import {
   startApproval,
   startDecline,
   type ApprovalFlowState,
+  type PermissionOutcome,
 } from '../approval-logic'
 import * as api from '../api'
 
@@ -86,7 +87,9 @@ export function ApprovalScreen({ workflowId, version, doc, onDone }: ApprovalScr
      * no dynamic import — only the `flow.phase` guard and the PURE
      * `planPermissionRequest(doc)` computation. The request call itself is
      * the first async-capable statement of the handler, so it still runs
-     * inside the user gesture.
+     * inside the user gesture. (If the request THROWS, the `permissions
+     * .contains` probe below settles the outcome — it runs after the
+     * gesture has died, never in front of the request.)
      * ------------------------------------------------------------------ */
     const requestPromise =
       plan.needsRequest && typeof browser.permissions?.request === 'function'
@@ -107,19 +110,35 @@ export function ApprovalScreen({ workflowId, version, doc, onDone }: ApprovalScr
     /* ------------------------------------------------------------------
      * END CHECKLIST — everything after the call above is allowed to await.
      * ------------------------------------------------------------------ */
+    const settle = (outcome: PermissionOutcome): void => {
+      setFlow((state) => onPermissionResolved(state, outcome))
+      if (outcome === 'declined') void recordDecline()
+      else void recordApproval()
+    }
     setFlow((state) => startApproval(state))
     void requestPromise.then(
-      (granted) => {
-        const outcome = interpretPermissionResult(granted, false)
-        setFlow((state) => onPermissionResolved(state, outcome))
-        if (outcome === 'declined') void recordDecline()
-        else void recordApproval()
-      },
+      (granted) => settle(interpretPermissionResult(granted, false)),
       (error: unknown) => {
-        // The user cancelled the prompt (or the call failed) → declined.
+        // The user cancelled the prompt — or the request THREW without ever
+        // showing one (soak finding: a Chrome version may reject a request
+        // pattern no declared optional pattern contains; see lib/approval
+        // .ts). The `permissions.contains` probe runs long after the
+        // gesture, so it cannot burn it: access Chrome already granted
+        // still counts as approved (contains true), anything else declines.
         console.warn('[bwa/panel] permissions.request failed', error)
-        setFlow((state) => onPermissionResolved(state, interpretPermissionResult(undefined, true)))
-        void recordDecline()
+        const contains =
+          typeof browser.permissions?.contains === 'function'
+            ? browser.permissions.contains(
+                { origins: plan.origins, permissions: plan.permissions } as Parameters<typeof browser.permissions.contains>[0],
+              )
+            : Promise.resolve(false)
+        void contains.then(
+          (granted) => settle(interpretPermissionResult(granted, false)),
+          (containsError: unknown) => {
+            console.warn('[bwa/panel] permissions.contains failed', containsError)
+            settle(interpretPermissionResult(undefined, true))
+          },
+        )
       },
     )
   }

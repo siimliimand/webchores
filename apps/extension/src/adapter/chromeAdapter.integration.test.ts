@@ -15,7 +15,7 @@
 import { describe, expect, test } from 'vitest'
 import { isRunResultOutboxEntry, loadActiveRun, loadResultOutbox, loadRunHistory, importWorkflow, setActiveVersion } from '../lib/stores'
 import { MemoryDriver, setStorageDriver } from '../lib/storage'
-import { FakeAlarms, FakeBadge, FakePermissions, FakeWindowsTabs, makeFetchDoc, makeDoc, portalOrigin, assertStep } from '../host/fakes'
+import { FakeAlarms, FakeBadge, FakePermissions, FakeWindowsTabs, makeFetchDoc, makeDoc, portalOrigins, assertStep } from '../host/fakes'
 import { createHost } from '../host'
 import { createChromePageAdapter, createObservedAlarms, type RuntimeEventSlice, type TabsMessagingDep } from './chromeAdapter'
 import { readActiveRunSnapshot, readRunCorrelation } from './runReaders'
@@ -151,7 +151,7 @@ async function makeWiredHost(): Promise<{
     adapter,
     now: () => new Date(),
     alarms: observed.alarms,
-    permissions: new FakePermissions([portalOrigin()], []),
+    permissions: new FakePermissions(portalOrigins(), []),
     windows: tabs.windowsDep,
     tabs: tabs.tabsDep,
     badge: new FakeBadge(),
