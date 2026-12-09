@@ -18,7 +18,7 @@
 import { describe, expect, test } from 'vitest'
 import type { WorkflowDocument, WorkflowStep } from '@bwa/workflow-schema'
 import { FAILURE_CODES, advance, startRun } from './machine'
-import { FakeClock, FakePageAdapter, fakeDownloadHooks, type FakePageScript } from './fakeAdapter'
+import { FakePageAdapter, fakeDownloadHooks, type FakePageScript } from './fakeAdapter'
 import { LIST_URL, makeAdapter, makeDoc, makeState } from './testSupport'
 import { isTerminal, isWaiting, type RunState } from './runState'
 import type { DownloadOutcome } from './adapter'
@@ -77,11 +77,6 @@ const DOWNLOAD_OK: DownloadOutcome = {
   method: 'blob-catch', // requiresClick defaults to true: the engine clicks the target
   bytes: new Uint8Array([0x25, 0x50, 0x44, 0x46]),
   metadata: { mimeType: 'application/pdf', bytes: 4 },
-}
-
-function withDownloadHooks(adapter: FakePageAdapter): FakePageAdapter {
-  adapter.downloads = fakeDownloadHooks(DOWNLOAD_OK)
-  return adapter
 }
 
 // ---------------------------------------------------------------------------
