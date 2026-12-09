@@ -22,3 +22,12 @@ While recording, the user MUST be able to mark a captured value as varying betwe
 
 - **WHEN** the user marks the picked month as changing
 - **THEN** the step stores a placeholder for a named input and the recording declares the typed input
+
+### Requirement: Sign-in during a recording is not captured
+
+When the user signs in during a recording, the recorder MUST suspend capture on the sign-in pages and MUST store no step and no value from them, username included. The draft created from the recording MUST start with a check for the signed-in page that raises a sign-in request when it fails.
+
+#### Scenario: Portal signed the user out before recording
+
+- **WHEN** the user starts recording, lands on the portal's sign-in page and signs in
+- **THEN** the recording holds no step or value from the sign-in pages, and the draft's first check raises a sign-in request when the session is missing

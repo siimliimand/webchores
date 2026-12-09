@@ -2,7 +2,7 @@
 
 The baseline `recorder` spec defines what a recording contains; this change implements it and adds the bridge from recording to draft version. It runs in parallel with `add-core-runner`: capture needs no interpreter, replay does, so capture ships first and replay is wired when that change's schema and interpreter land. Phase 2 builds pilot workflows from these recordings; phase 3's agent consumes them.
 
-Preconditions: the spike harness already proved capture and replay on the five target sites; those findings (which locators held, which pages misled) are inputs here.
+Preconditions: spikes 1 and 3 (capture and replay on the target sites) are inputs here: which locators held, which pages misled. **Status:** the phase 0 gate has not been held (decision-log 001), so capture is built against the fixture portal first, and the spike findings are applied when they arrive. If spike 1 fails on a target site, that site leaves the list. The recorder design is not bent to fit it.
 
 ## Goals / Non-Goals
 
@@ -39,11 +39,15 @@ Preconditions: the spike harness already proved capture and replay on the five t
 
 9. **Draft creation and the inspect view.** Creating a workflow from a recording copies the steps into a draft version; the inspect view (developer and pilot flag) shows recording and draft side by side for hand-finishing. No AI in this change.
 
-10. **Storage and retention.** Recordings live in `chrome.storage.local`, one per workflow lineage, deleted with the workflow. The accessibility context is trimmed to involved elements to stay inside the quota, with a clear error if a recording would exceed it.
+10. **Signing in during a recording is not recorded.** The user often has to sign in at the start of a recording, because the portal signed them out. The capture script detects a sign-in page with the same signals the runner uses (`sign-in-handling`): a password field, sign-in autocomplete hints, or a sign-in provider outside the workflow's sites. It suspends capture until the user lands back on the workflow's sites, and stores no step and no value from those pages, including the username. The draft gets a check for the post-sign-in page with `onFail: request_sign_in` in its place. Skipping only the password field would leave a username in the recording and a sign-in sequence that the runner must never replay.
+
+11. **Recording happens in the profile that will run the job.** The extension and its sign-ins belong to one Chrome profile. A user who installed it in a dedicated profile records there; the side panel says which profile it runs in, so the user doesn't record in one profile and expect runs in another.
+
+12. **Storage and retention.** Recordings live in `chrome.storage.local`, one per workflow lineage, deleted with the workflow. The accessibility context is trimmed to involved elements to stay inside the quota, with a clear error if a recording would exceed it.
 
 ## Risks / Trade-offs
 
-- [Capture listeners change page behaviour] → passive listeners only; the spike harness proved replay on all five sites before this change.
+- [Capture listeners change page behaviour] → passive listeners only; verified on the fixture portal, then on each target site as spike 1 results arrive.
 - [Data-sent heuristic misses or over-triggers] → the user's answer decides the classification; tuned on the fixture portal and the soak sites.
 - [Recordings grow large on table-heavy pages] → trim context, quota check with a clear error, recordings deleted with the workflow.
 - [Replay waits on the interpreter landing] → capture, store, review and export ship first; replay is a separate task gated on `add-core-runner` group 3.

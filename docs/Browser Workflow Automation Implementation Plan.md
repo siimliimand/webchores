@@ -65,6 +65,7 @@ Answer four questions with numbers: do enough people name a concrete recurring t
 
 - Run 15 to 20 interviews. Offer them in poll order, prioritising people whose answers name a concrete task.
 - Record with permission. Tag each interviewee against the gate D criteria: monthly or more often, site with no API, willing to demonstrate.
+- Ask every interviewee: "If your computer is off when the job is due, is it fine that it runs when you're back, or would you pay more for it to run while you're away?" Record the answer; it is the only input that reopens the cloud-browser question (decision-log 006).
 - Offer the $20 deposit to everyone who demonstrates a real chore, at the end of the call. Do not discount it.
 - Keep a running tally of answers by job type, so gate B is visible early.
 
@@ -217,8 +218,8 @@ The phase 1 gate needs all three: the soak from the first, a recorder for the pi
 The phase 1 gate: three real Fetch workflows on our own machines, on schedule, for two weeks.
 
 - At least one monthly job simulated by parameterised runs (run it with different months), and at least one weekly job.
-- Every scheduled run must end in a backend-confirmed terminal state: succeeded, failed-and-notified, expired-missed, skipped-duplicate or stopped-by-user. While its late-run window is open it may be in a backend-confirmed waiting state: sign-in-requested or ask-human. Anything else is a silent failure and blocks the gate.
-- Deliberately disruptive drills during the soak: kill the service worker mid-run, close Chrome overnight, let the laptop sleep through a due time, cover the automation window, close it mid-run, take the backend offline for a day, change a page's DOM slightly on a fixture copy of a portal and watch the repair-free failure path behave.
+- Every scheduled run must end in a backend-confirmed terminal state: succeeded, failed-and-notified, expired-missed, skipped-duplicate, skipped-superseded or stopped-by-user. A run whose device was off from the due time onwards may also be backend-confirmed as awaiting the device until the device returns (decision-log 007). While its late-run window is open it may be in a backend-confirmed waiting state: sign-in-requested or ask-human. Anything else is a silent failure and blocks the gate.
+- Deliberately disruptive drills during the soak: kill the service worker mid-run, close Chrome overnight, let the laptop sleep through a due time, cover the automation window, close it mid-run, take the backend offline for a day, change a page's DOM slightly on a fixture copy of a portal and watch the repair-free failure path behave. Also: a long weekend with the computer off (no missed-run emails, a correct away summary), Chrome opened and closed inside a window (one missed-run email), working by hand in the same portal during a run, and one soak computer in a dedicated Chrome profile. The offline-aware semantics (`add-offline-aware-scheduling`) land before the soak starts.
 
 ## Testing approach
 
@@ -287,7 +288,7 @@ Sizes assume the same team. Each keeps its gate from the Final Plan.
 | 3. AI teaching | 5 to 6 weeks | Recording analysis, drafting, self-test loop, at most three questions, readiness check, device approval screen. AI vendor contracted with an EU data processing agreement | 7 of 10 new users get a working Fetch workflow without our help |
 | 4. Repair, Watch, launch | 4 to 5 weeks | Repair flow with approval, Watch workflows, real billing, web app completion, security review, privacy documents, public listing | Support minutes per paying customer are within what the price covers |
 | 5. Write workflows | 6 to 7 weeks | Move with approvals, upload step, forwarded-email and webhook triggers (remember Gmail's verification link and sender checks), document reading | A pilot with no wrong or duplicate saves |
-| 6. Options | By evidence | Cloud runs, companion extension, templates, Edge, integrations | Each option's own condition from Final Plan section 2.18 |
+| 6. Options | By evidence | Companion extension, templates, Edge, integrations (cloud runs are not planned: decision-log 006) | Each option's own condition from Final Plan section 2.18 |
 
 Public launch lands around week 27 to 29 after a clean run through phases 3 and 4 (phase 3 starts in week 19).
 
@@ -298,4 +299,4 @@ Public launch lands around week 27 to 29 after a clean run through phases 3 and 
 - **The poll scatters.** Gate B fails and there is no group. The honest response is stopping, not widening.
 - **A spike fails badly.** For example, all five target sites need trusted input. That flips the `debugger` decision, which changes the permission story and the landing page claims. Handle it in the phase 0 gate meeting, not later.
 - **The store is slow or refuses.** The submission in week 7 is early on purpose. If objections arrive, weeks 8 to 10 absorb them; if the appeal fails, the stop rule applies and the desktop-app alternative would be a new planning round.
-- **Pilot users churn because of sign-ins.** That is data for the session-lifetime problem, and it would pull the password-manager hand-off and cloud-run options forward. It is a pricing and positioning problem more than a build problem, so it goes back to the Final Plan's decisions rather than into silent scope creep.
+- **Pilot users churn because of sign-ins.** That is data for the session-lifetime problem, and it would pull the password-manager hand-off forward (cloud runs would not help: a hosted browser asks for sign-in too). It is a pricing and positioning problem more than a build problem, so it goes back to the Final Plan's decisions rather than into silent scope creep.

@@ -28,4 +28,4 @@ Chrome Web Store policy is the plan's top risk: a reviewer decides whether a wor
 
 - Extension: import and export UI, build configuration and packaging for store submission.
 - No backend changes; the build runs without an account.
-- Milestone M3.3, in parallel with the rest of phase 1; needs `add-core-runner` task group 4 (runner host, approval screen, import). R3 provides listing text and the privacy policy URL.
+- Milestone M3.3, in parallel with the rest of phase 1; needs `add-core-runner` task group 4 (runner host, approval screen, import) and `add-offline-aware-scheduling` group 2 (the away summary is the local-only mode's missed-run notice). R3 provides listing text and the privacy policy URL.

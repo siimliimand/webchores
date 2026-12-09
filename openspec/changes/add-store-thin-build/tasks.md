@@ -3,14 +3,14 @@
 - [ ] 1.1 Choose the sample workflow's public site and author its JSON (read-only fetch with download checks); test it manually on three machines
 - [ ] 1.2 Ship the sample as a package file loaded through import; nothing in the build is pre-approved
 - [ ] 1.3 Surface the import and export UI unflagged: import through validate → approval → permissions; export to a JSON file
-- [ ] 1.4 Local-only mode: pairing offered and skippable; verify the full loop (schedule, run, file, sign-in badge) makes no backend call
+- [ ] 1.4 Local-only mode: pairing offered and skippable; verify the full loop (schedule, run, file, sign-in badge, away summary after a missed due time) makes no backend call
 - [ ] 1.5 Tag and branch the store build; confirm the same artefact runs in the soak
 
 ## 2. Review materials
 
 - [ ] 2.1 Write the reviewer notes: design summary, policy mapping, and the import/edit/run walkthrough with screenshots
 - [ ] 2.2 Ask Chrome Web Store support for guidance on the design, in parallel with submission
-- [ ] 2.3 Listing text, privacy policy URL and store assets (R3); audit every claim against a shipped feature
+- [ ] 2.3 Listing text, privacy policy URL and store assets (R3), stating that runs happen only while the computer and Chrome are on and catch up on return; audit every claim against a shipped feature
 - [ ] 2.4 Run the Extension Update Testing Tool and `getPermissionWarningsByManifest`; fix every finding
 
 ## 3. Submission and follow-up

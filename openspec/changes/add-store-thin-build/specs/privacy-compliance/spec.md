@@ -17,3 +17,8 @@ The listing text and privacy policy MUST describe what the build does — read-o
 
 - **WHEN** the listing and the build are compared before a submission
 - **THEN** every claim corresponds to a shipped feature and no missing capability is promised
+
+#### Scenario: Listing says when runs happen
+
+- **WHEN** a reader checks the listing for where jobs run
+- **THEN** it states that runs happen only while their computer and Chrome are on, catch up when they return, and never run on our servers

@@ -20,7 +20,7 @@ context: |
   (phases 2 to 4), billing (phase 4).
 
   Run states used everywhere: terminal = succeeded, failed-and-notified, expired-missed,
-  skipped-duplicate, stopped-by-user; waiting = sign-in-requested, ask-human. A scheduled
+  skipped-duplicate, skipped-superseded (added by add-offline-aware-scheduling), stopped-by-user; waiting = sign-in-requested, ask-human. A scheduled
   occurrence is identified by workflow plus scheduled due time.
 
   Invariants that hold for every change unless a change explicitly modifies them:
@@ -32,6 +32,8 @@ context: |
   - No secrets in workflows. Recorded values are masked into placeholders on the device.
   - No silent failures: every scheduled run ends in a backend-confirmed terminal state.
   - Schedules are local alarms with late-run windows. No background page watching in v1.
+  - Runs happen only while the user's computer and Chrome are on; a switched-off computer
+    pauses work and is not a failure (decision-log 006). No cloud browser.
   - Plain DOM events only in v1; no chrome.debugger in the main extension.
   - EU hosting, GDPR from the start. Chrome Web Store compliance is a top risk: never
     fetch or execute remote logic; workflows are user-authored data approved on device.

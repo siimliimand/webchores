@@ -25,13 +25,15 @@ Submits at the end of week 7 per the implementation plan; the review window is w
 
 4. **Reviewer notes carry the design argument.** In the listing's notes field and on a page linked from the listing: a design summary, a policy mapping (each item of the rejection guide answered with a design fact), and the import/edit/run walkthrough with screenshots.
 
-5. **Local-only mode is product behaviour, not a store trick.** The device is the source of truth; pairing adds backup and email. This keeps the review independent of backend uptime and matches the baseline's outage requirement.
+5. **Local-only mode is product behaviour, not a store trick.** The device is the source of truth; pairing adds backup and email. This keeps the review independent of backend uptime and matches the baseline's outage requirement. Without email, the device's "while you were away" summary (`add-offline-aware-scheduling`) is the missed-run notice, so the build needs that change's group 2.
 
-6. **Manifest is warning-clean.** The `background` permission ships only if spike 5 supported it; otherwise the build omits it. `externally_connectable` is a manifest key, not a permission — it adds no install warning — and it is needed only for the sign-in email link, which is optional in an unpaired build; include it only if that link ships. Warnings are checked with `chrome.management.getPermissionWarningsByManifest` and the Extension Update Testing Tool before submission.
+6. **Manifest is warning-clean.** The `background` permission ships only if spike 5 supported it, and then only under `optional_permissions`, requested from an opt-in side-panel toggle ("Keep running when Chrome windows are closed"). It is never in the required set: closing Chrome is meant to pause the work (decision-log 006). Otherwise the build omits it. `externally_connectable` is a manifest key, not a permission — it adds no install warning — and it is needed only for the sign-in email link, which is optional in an unpaired build; include it only if that link ships. Warnings are checked with `chrome.management.getPermissionWarningsByManifest` and the Extension Update Testing Tool before submission.
 
 7. **Reproducible build.** A store build tag and branch; the same artefact runs in the soak and is what reviewers see, so a review question can be answered from the soak build.
 
 8. **Objection handling.** If review raises objections: assess against the plan's two-week fix budget, appeal if the objection misreads the design, and escalate a rejection after appeal to the phase 1 gate as the stop-rule input.
+
+9. **The listing states where and when runs happen.** Runs happen only while the user's computer and Chrome are on, in the user's own Chrome. Missed runs catch up when the user returns. Nothing runs on our servers. This is both a claim the audit checks and the product's position (decision-log 006).
 
 ## Risks / Trade-offs
 

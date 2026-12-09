@@ -8,14 +8,14 @@ This document replaces the Nov 6 "Product and Technical Plan" (PDF) and the unfi
 
 Build it, but smaller and in a different order than either earlier version proposed.
 
-Version 1 is a Chrome extension that learns a read-only browser job from one recording (download a report, save a statement, watch a page) and repeats it on a schedule in the user's own Chrome, with no AI call on a normal run. It is sold to one customer group, chosen by a four-week demand test that runs before the heavy build. Writing data into other systems, the cloud browser and email triggers come later, each behind a gate.
+Version 1 is a Chrome extension that learns a read-only browser job from one recording (download a report, save a statement, watch a page) and repeats it on a schedule in the user's own Chrome, with no AI call on a normal run. It is sold to one customer group, chosen by a four-week demand test that runs before the heavy build. Writing data into other systems and email triggers come later, each behind a gate. Runs happen only while the user's computer and Chrome are on: a switched-off computer pauses the work, and there is no cloud browser (decision-log 006).
 
 The main changes from the unfinished draft:
 
-1. **The cloud browser moves from "early and recommended" to a late, optional add-on.** It would hold customers' login cookies on our servers, it is the most expensive part to build and secure, and it does not remove the need to sign in. Read-only jobs rarely need an exact run time, so a late run when the computer wakes up covers most of the gap at no cost.
+1. **The cloud browser is dropped.** The draft had it "early and recommended". It would hold customers' login cookies on our servers, it is the most expensive part to build and secure, and it does not remove the need to sign in. Read-only jobs rarely need an exact run time, so a late run when the computer wakes up covers the gap at no cost. A switched-off computer pauses the work; it is not a failure (decision-log 006).
 2. **Signing in becomes a designed step, not an error case.** A portal visited once a month has usually signed the user out. Neither earlier version planned for this.
 3. **Chrome Web Store policy is treated as a top risk.** The store's own rejection guide lists "building an interpreter to run complex commands fetched from a remote source, even if those commands are fetched as data". Both earlier versions assumed the JSON interpreter design was automatically allowed.
-4. **The extension runs in the user's normal Chrome profile, in its own window.** A dedicated profile means installing the extension again and signing in to every site again, and an extension cannot create a profile for the user.
+4. **The extension runs in the user's normal Chrome profile, in its own window.** The user keeps working in their own tabs while runs happen. A dedicated profile is supported but not the default: it means installing the extension again and signing in to every site again, and an extension cannot create a profile for the user.
 5. **The `download` step is redesigned.** An extension cannot read a file from the Downloads folder, so "wait for the download and store it" does not work as written.
 6. **Tab-watching triggers are replaced by scheduled checks.** A tab left open in the background is slowed down and can be unloaded by Chrome.
 7. **The demand test gets gates that can actually be met and that involve money.** The draft's gate asked for 30 agreeing interviewees out of 15 to 20 interviews.
@@ -79,7 +79,7 @@ The draft's diagnosis is mostly right. Its cure adds too much: fourteen improvem
 - **The new use case needs it less.** Once the job is "fetch last month's statement", running at 09:30 when the laptop opens instead of 08:00 is fine. A late run costs nothing to build compared with a hosted browser.
 - **Chrome made it harder.** Since Chrome 137, branded Chrome ignores `--load-extension`, so a hosted setup must use Chromium or Chrome for Testing.
 
-It returns as a paid add-on only if pilot data show that missed runs still cause cancellations, and then on a rented browser service.
+It is not on the roadmap (decision-log 006). Interviews and cancellation surveys ask whether people would pay for runs while their computer is off. Only a strong yes reopens it, as a separate product decision.
 
 **Other gaps in the draft.**
 
@@ -135,7 +135,7 @@ Three kinds of workflow, in this order:
 | Area | In version 1 | Later, behind a gate | Not planned |
 | --- | --- | --- | --- |
 | Jobs | Fetch and Watch (read-only) | Move, with approval (phase 5) | Payments and bank transfers |
-| Where it runs | Chrome extension in the user's normal profile, in its own window | Rented cloud browser as a paid add-on; Edge | Mobile, Firefox, Safari |
+| Where it runs | Chrome extension in the user's normal profile (a dedicated profile also works), in its own window, while the computer and Chrome are on | Edge | Cloud browser; mobile, Firefox, Safari |
 | Teaching | One recording, typed notes, up to three questions, AI self-test | Learning from corrections in supervised runs (with Move) | Hand-built flowcharts |
 | Triggers | Schedule with late runs, on demand, scheduled page check | Forwarded email, incoming webhook (phase 5) | Gmail API; watching an open tab |
 | AI at run time | None | Small model for narrow decisions; document reading (phase 5) | Free-form AI browsing |
@@ -159,7 +159,7 @@ The Web Page Downloader footer link is a good way to find the first hundred inte
 **Four-week test, before any heavy build.**
 
 - A link in Web Page Downloader to a landing page that says clearly what the new extension will do, with a waitlist and one question: "What do you repeat in your browser every week or month?"
-- Fifteen to twenty short interviews with people who name a task. Ask them to share their screen and do it.
+- Fifteen to twenty short interviews with people who name a task. Ask them to share their screen and do it. Ask whether a run that waits until they are back at the computer is fine, or whether they would pay more for runs while they are away.
 - A paid pre-order or refundable deposit for a pilot place, at two price points shown to different visitors.
 
 **Gates.** These numbers are proposals. Fix them before the test starts and do not move them afterwards.
@@ -197,7 +197,7 @@ From install to a scheduled job in seven steps, all inside the extension's side 
 4. **Review the draft.** The AI builds the workflow, replays it by itself, and shows a card in plain words: the steps, the checks that passed, and at most three open questions. It always asks what should happen when there is nothing to download and when there are several results.
 5. **Approve.** The extension shows the workflow's steps and sites, built from the workflow itself, and the user approves it on the device.
 6. **Trial runs.** The workflow runs on two other real items, for example the two months before, while the user watches and rates each run.
-7. **Scheduled use.** The job runs on its schedule, or late if the computer was off. When a site needs a sign-in the user gets one clear request. Results, failures and questions appear in the side panel and by email.
+7. **Scheduled use.** The job runs on its schedule, or late if the computer was off. A switched-off computer pauses the work, and on return the side panel shows what ran late and what was missed. When a site needs a sign-in the user gets one clear request. Results, failures and questions appear in the side panel and by email.
 
 ## 2.5 Architecture
 
@@ -236,7 +236,7 @@ Three consequences of this design:
 
 - **Workflows are the user's documents.** Each one starts from the user's own recording and is stored in the extension. A new version, whoever drafted it, runs only after the user approves it on the device. We never push a workflow of our own to users. Templates, when they come, are copied in by the user and approved like any other version.
 - **A small, fixed set of step types.** No script step, no expression language beyond comparing named values, and `transform` only calls functions bundled in the extension.
-- **Normal profile, own window.** Runs open in a separate window that is not brought to the front. The interpreter acts only in tabs it opened and never touches the user's tabs. People who share a computer can still install it in a separate profile.
+- **Normal profile, own window.** Runs open in a separate window that is not brought to the front. The interpreter acts only in tabs it opened and never touches the user's tabs, and it uses page events, not the real mouse and keyboard, so the user can keep working at the same time. The extension does not depend on which profile it runs in. Onboarding offers a dedicated profile to people who share a computer or work by hand in the same portal while jobs run, and names its costs: install again, sign in to every site again, keep a window of that profile open, and on single-session sites (many banks) the automation's sign-in can end the user's own session.
 - **One run at a time per device.** Other runs queue.
 - **Resumable state machine.** The run is a saved state plus "next step". Each step is started by an event (a message from the page, an alarm), the state is saved after each step, and a run interrupted by Chrome is checked and then resumed or stopped. Waiting happens in the page with observers, not in timer loops. The first host is the service worker; an offscreen document is the fallback if the spike shows steps being cut off.
 - **Keep the computer awake only during a run.** `chrome.power.requestKeepAwake` prevents sleep while a run is active. It cannot wake a sleeping computer.
@@ -249,7 +249,7 @@ Three consequences of this design:
 | `storage`, `alarms`, `sidePanel`, `scripting`, `power`, `offscreen` | None | Required at install |
 | Site access | "Read and change your data on (site)" | Optional, requested per site when the user adds it |
 | `downloads` | "Manage your downloads" | Optional, requested when the first download step is created |
-| `background` | None listed | Candidate: lets Chrome start at login and stay alive after the last window closes. Test on Windows and macOS. |
+| `background` | None listed | Candidate, optional and opt-in only: lets Chrome start at login and stay alive after the last window closes. Never required, because by default closing Chrome pauses the work. Test on Windows and macOS. |
 | `debugger` | "Access the page debugger backend" and "Read and change all your data on all websites" | Not in the main extension |
 | `notifications`, `tabGroups`, `tabs`, `webNavigation` | Each shows a warning | Avoided. The toolbar badge and email replace notifications; a separate window replaces tab groups. |
 
@@ -309,15 +309,15 @@ The spike measures real session lifetimes on the target sites, and that table go
 
 | Event | Version 1 | Phase 5 or later |
 | --- | --- | --- |
-| Time | Local alarm with a due time and a "still fine until" time. If the computer was off, the run starts when Chrome next starts, inside that window. | Same |
+| Time | Local alarm with a due time and a "still fine until" time (default: until the next occurrence, at most 7 days). If the computer was off, the run starts when Chrome next starts, inside that window. | Same |
 | On demand | Button in the side panel | Button in the web app |
 | Something changed on a page | A Watch workflow: on a schedule, open the page, read the list or section, compare with the last saved copy | Same |
 | New email matching a rule | Not in version 1 | Forward-to-trigger address: a mail rule forwards matching mail to a private address of ours. Works with any provider and needs no Google scope. |
 | Another system | Not in version 1 | Incoming webhook |
 
-**Late runs.** Each scheduled occurrence is tracked by its due time. A late run uses the inputs of its due time: a job due on 30 April that runs on 2 May still fetches March when its input is "previous month". If several occurrences were missed, each one still inside its window runs once, oldest first.
+**Late runs.** Each scheduled occurrence is tracked by its due time. A late run uses the inputs of its due time: a job due on 30 April that runs on 2 May still fetches March when its input is "previous month". If several occurrences were missed, the workflow's catch-up policy decides. With `each`, every one still inside its window runs once, oldest first. With `latest`, only the newest runs and the older ones are recorded as superseded. The default is `each` when an input depends on the due time (every missed month is fetched), otherwise `latest` (a "current report" is fetched once, not three times under past dates). The approval screen states the policy in plain words.
 
-**Missed runs.** The backend knows when each scheduled result is due. If none arrives by the end of the late-run window, it emails the user. A run is never skipped silently.
+**Missed runs.** A switched-off computer pauses the work; it is not a failure. The backend knows when each scheduled result is due and when the device last made contact (a heartbeat every 15 minutes while Chrome runs). If no result arrives by the end of the late-run window and the device made contact after the due time, it emails the user. If the device was off the whole time, there is no email: the run waits for the device, which reports what ran late and what expired when it returns, and the side panel shows a "while you were away" summary. If a device stays off longer than the account's threshold (default 3 days) while runs wait, one email per offline period says so. A run is never skipped silently.
 
 **Watch workflows.** The first check is a baseline and triggers nothing. Seen items are stored on the device, so a restart cannot report the same item twice. If the list can no longer be found, the workflow reports a broken page, not "no changes".
 
@@ -460,7 +460,7 @@ A workflow drops one level when a run fails or is flagged, when a new version is
 | Problem | Handling |
 | --- | --- |
 | Signed out | Sign-in request (section 2.7). Never a silent failure. |
-| Computer off or Chrome closed | Late run inside the allowed window. After that, a missed-run email. |
+| Computer off or Chrome closed | The work pauses. A late run inside the allowed window, a "while you were away" summary on return, and one email only if the computer stays off beyond the account's threshold. |
 | A step's result is not what was expected | The run stops at that step and reports it. Retries are allowed only on read-only steps. |
 | An element is not found | Try the remaining locators, then nearby text and position. If that fails, pause and repair (below). |
 | Nothing to fetch, or several matches | Do what the user chose during teaching; otherwise ask. |
@@ -604,7 +604,7 @@ Public launch is roughly five to seven months of one developer's work after a su
 | Sites resist extension automation | Spikes first; a public list of supported sites; the `debugger` decision at the spike gate |
 | Sites change and workflows break | Ranked locators; warnings when a fallback locator is used; repair with approval; record again after two failed repairs |
 | Support cost exceeds revenue | Measured from the first pilot; self-service repair before launch; stop rule |
-| Computer off or Chrome closed | Late runs; missed-run email; the `background` permission if the spike supports it; cloud runs only if data demand them |
+| Computer off or Chrome closed | Positioned as pause, not failure; late runs with a default window that survives a weekend; away summary; one offline email per period; missed-run email only when the computer was on; the opt-in `background` permission if the spike supports it |
 | The wrong file is fetched without anyone noticing | Per-step checks; file type and size checks; notice after each run until the workflow is promoted |
 | A stolen account sends a harmful workflow | Device approval built from the workflow itself; per-device site list; no write steps in version 1; two-factor sign-in |
 | The seed audience is the wrong audience | Gate B; a second channel chosen right after the demand test |
@@ -615,7 +615,7 @@ Public launch is roughly five to seven months of one developer's work after a su
 
 | Option | Build it when | Notes |
 | --- | --- | --- |
-| Cloud runs | Pilot or launch data show missed runs are a leading reason for cancellations, and the affected sites work from a data-centre address | Rent a hosted browser service. Use Chromium or Chrome for Testing, since branded Chrome ignores `--load-extension` from version 137. Tell users plainly that their session cookies are then stored with us, encrypted, and can be deleted. |
+| Cloud runs | Not planned (decision-log 006). Only a separate product decision, if many interviewees or cancelling customers say they would pay for runs while their computer is off | It would mean storing session cookies with us and running Chromium or Chrome for Testing (branded Chrome ignores `--load-extension` from version 137). |
 | Companion extension for trusted input | Spike or support data show a meaningful share of wanted sites need it | Separate store listing; installed only by people who need it |
 | Templates for popular sites | Many customers use the same site | The user copies a template in and approves it; we do not push it |
 | Password-manager hand-off | A password manager offers a flow where we never hold the secret | Would remove most sign-in requests |
@@ -630,7 +630,8 @@ Public launch is roughly five to seven months of one developer's work after a su
 3. **Decided: a $20 refundable deposit.** The pre-order page shows one of two prices to each visitor, $15 a month (solo plan) or $39 a month (later pro tier), to measure willingness to pay at both levels.
 4. **Decided: the gates stand as proposed** (100 concrete tasks named; one group at 30% or more; 10 paid deposits; 8 fitting interviews). They are fixed before the test starts.
 5. **Which AI vendor,** with EU data processing.
-6. **Bookkeepers with many clients on the same portal.** One browser profile holds one session per site, so this group would need a way to switch accounts. Ask about it in the interviews before promising anything to them.
+6. **Decided: runs pause when the computer is off, no cloud browser, normal profile by default** (decision-log 006 and 007).
+7. **Bookkeepers with many clients on the same portal.** One browser profile holds one session per site, so this group would need a way to switch accounts. Ask about it in the interviews before promising anything to them.
 
 ---
 

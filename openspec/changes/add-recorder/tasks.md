@@ -14,6 +14,7 @@
 - [ ] 2.7 Placeholder masking before storage: typed placeholders, mapping in a separate device-only store, password fields skipped entirely
 - [ ] 2.8 Input marking: mark a captured value as changing; the step's value becomes a named placeholder and the recording declares the typed input
 - [ ] 2.9 One masked screenshot only when the user agrees and the structure is ambiguous
+- [ ] 2.10 Suspend capture on sign-in pages (runner's sign-in signals): no steps, no values, username included; insert a post-sign-in page check with `onFail: request_sign_in` into the draft
 
 ## 3. Effect classification
 
@@ -32,5 +33,6 @@
 
 - [ ] 5.1 End-to-end on the fixture portal: record, then replay passes; drifted fixture triggers the fallback warning path
 - [ ] 5.2 Password-field test: typing a password produces no step and no stored value
+- [ ] 5.2a Sign-in-during-recording test on the fixture portal's expiring session: the sign-in pages leave no step and no value, and the draft starts with the sign-in check
 - [ ] 5.3 Masking test: only placeholders and structure are stored; the mapping store is read by no export or sync path
 - [ ] 5.4 Re-author one soak workflow from a fixture-portal recording as the pipeline proof

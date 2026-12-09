@@ -40,3 +40,27 @@ Both surfaced by the implementation verification (requirement-by-requirement evi
 
 1. **A stale run-result entry can resurrect a deleted workflow as a name-only row.** The ingest upsert re-creates/renames the workflow row from the entry (`ingest/apply.ts`), so if a user deletes a workflow on the device and a queued result flushes afterwards, the backend list shows the workflow again with a run attached. Accepted: the device is the source of truth and the entry is evidence the workflow existed moments ago; the row is harmless and the next backup push (task 9.13) re-asserts the true state. Rejected alternative: dropping results for unregistered workflows — that would silence genuine late arrivals, the exact silent loss the baseline forbids.
 2. **The expected-run horizon watermark is forward-only.** It records the highest materialized due time per schedule registration, so a trigger edited to EARLIER times never materializes instants below the old watermark. Accepted for v1: schedules move forward in practice (due times move later, not earlier), and rebuilding the watermark is a device re-pair away. If the soak shows users editing schedules earlier, the fix is a registration-revision column, not a watermark redesign.
+
+## 006 — 2026-12-09 — decided — Runs pause when the computer is off; no cloud browser; normal profile by default
+
+The product owner's intended model: the extension works alongside the user during the day, and when the working day ends and the computer is turned off, the work pauses and resumes when the user returns.
+
+1. **No cloud browser.** It is removed from the roadmap as a build option (Final Plan 2.18), not just postponed. It would store customers' session cookies on our servers, it does not remove sign-in (a data-centre address gets more bot and new-device checks), it is the most expensive and most security-critical part, and read-only jobs rarely need an exact run time. Demand is still measured: interviews and cancellation surveys ask whether people would pay for runs while their computer is off. A yes from many customers reopens it as a separate product decision, not a gated add-on.
+2. **Pause, not failure.** A computer that is off at a due time is expected behaviour. It produces no alarm email. A computer that is on and still does not run the job is a failure and is emailed as before. Semantics in decision 007 and in the `add-offline-aware-scheduling` change.
+3. **Normal Chrome profile by default, dedicated profile supported.** Runs use their own unfocused window and never touch the user's tabs, so the user can work at the same time without a second profile. A dedicated profile means installing again, signing in to every site again, and keeping a window of that profile open. On single-session sites, such as many banks, the automation's sign-in can also end the user's own session. Onboarding offers the dedicated profile to people who share a computer or work by hand in the same portal while jobs run. The extension does not depend on which profile it runs in.
+4. **`background` permission is opt-in.** If spike 5 supports it, it ships as an optional permission behind a side-panel toggle. It is never required, because by default closing Chrome is meant to pause the work.
+
+Revisit trigger: pilot data showing that missed runs, not sign-ins, are a leading reason for cancellations.
+
+## 007 — 2026-12-09 — decided — Offline-aware missed runs, catch-up policy, and a new default late-run window
+
+Specified in the `add-offline-aware-scheduling` change.
+
+1. **Missed-run email only if the device made contact after the due time** (server-recorded `lastSeenAt`, refreshed by a 15-minute heartbeat while Chrome runs). Otherwise the run is held as awaiting the device, with no email, and is settled when the device returns and delivers its state.
+2. **One email per offline period** after the account's threshold (default 3 days) when runs are waiting. This keeps the no-silent-failure rule for a broken, stolen or retired computer.
+3. **"While you were away" summary on the device** at Chrome start, paired or not.
+4. **Catch-up policy `each` | `latest`**, derived when absent: `each` if any input has a time-relative default or the idempotency key references an input, otherwise `latest`. The new terminal state `skipped-superseded` covers occurrences that `latest` skips. The 2026-12-09 review first proposed "latest only" for every workflow; that was rejected because it would silently drop the missed months of a "previous month" job.
+5. **Default late-run window: the time until the next occurrence, capped at 7 days.** This **supersedes the 2-day default in decision 002** (the `lateRunDays` XOR `lateRunHours` rule stands). Two days was shorter than a weekend.
+6. **Rejected: working hours per device.** Cron already says "weekdays at 09:00", and offline awareness removes the noise that working hours would have hidden.
+
+Revisit trigger: the soak's measurements of heartbeat cost and of how often the offline-period email fires.
