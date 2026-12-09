@@ -18,6 +18,20 @@ construction, no CORS anywhere. Placeholder domain throughout this runbook:
 **all** of: DNS, Caddyfile, `/etc/bwa/bwa.env`, the Postmark sender domain,
 and the extension build command.
 
+## LIVE PRODUCTION NOTE (2026-12-09)
+
+Production **runs** at `https://bwa.pagepocket.app`: a Contabo EU VPS
+(Ubuntu 24.04) with **nginx** as the reverse proxy (NOT Caddy — it would
+conflict with the nginx already serving PagePocket), the backend bound to
+**127.0.0.1:3100** (port 3000 is PagePocket's), Postgres 16 as a **local
+Docker container** (`bwa-postgres`, named volume `bwa-pgdata`) instead of
+Ubicloud managed, everything behind **Cloudflare** (orange cloud). The
+deviations are documented in `agents.md` ("Production server") and
+decision-log 010. **§1–§2 below describe the blank-VM provisioning path** —
+kept for reproducibility, not what exists today. The sections that apply to
+the live host: **§3** (env contract), **§4** (backups), **§5** (alerts),
+**§8** (encryption at rest).
+
 ## Files in this directory
 
 | File | What it is |
@@ -25,9 +39,11 @@ and the extension build command.
 | `README.md` | This runbook (provision → deploy → verify → restore drill). |
 | `Caddyfile` | Automatic-HTTPS reverse proxy: `/api/*` → Node, static SPA for everything else. **The production serving mode.** |
 | `bwa-api.service` | systemd unit for the backend (hardened, `Restart=always`). |
-| `bwa-backup.service` + `bwa-backup.timer` | Daily `pg_dump` (custom format, gzipped) to `/var/backups/bwa` with 30-daily + 12-monthly retention. |
-| `backup-run.sh` | The dump + retention script the backup unit executes. |
-| `restore-drill.sh` | Restores the latest backup into a scratch database, checks migration state + row counts, prints PASS/FAIL. Exit codes are automation-clean. |
+| `bwa-backup.service` + `bwa-backup.timer` | Daily `pg_dump` (custom format, gzipped, age-encrypted) to `/var/backups/bwa` with 30-daily + 12-monthly retention. |
+| `backup-run.sh` | The dump + retention script the backup unit executes — dumps are age-encrypted at creation (`.dump.gz.age`; age setup: §4). |
+| `restore-drill.sh` | Restores the latest backup (decrypting `.dump.gz.age` first) into a scratch database, checks migration state + row counts, prints PASS/FAIL. Exit codes are automation-clean. |
+| `verify-disk-encryption.sh` | Read-only facts gatherer (no sudo): is the device chain holding the `bwa-pgdata` volume LUKS-encrypted? Prints a paste-ready `RECORD:` line for the decision log. §8 step 1. |
+| `encrypt-postgres-luks.sh` | The privileged one-shot (sudo, maintenance window): LUKS2-encrypts the Postgres data on a file-backed volume, moves `bwa-pgdata` onto it, wires crypttab + fstab. §8 step 2. |
 | `alerts-webhook.mjs` | Standalone webhook relay for job alerts (ops mirror of the in-process `WebhookAlerts` class in `apps/backend/src/jobs/alerts-webhook.ts`). |
 | `bwa.env.example` | Template for `/etc/bwa/bwa.env` (the EnvironmentFile both services read). |
 
@@ -132,11 +148,15 @@ backend reads, with the task that introduced it, is listed in
 `apps/backend/.env.example`; the production values:
 
 ```
-DATABASE_URL=postgres://<user>:<pass>@<ubicloud-host>:5432/<db>?sslmode=require
+DATABASE_URL=postgres://<user>:<pass>@<db-host>:5432/<db>?sslmode=require
 AUTH_SECRET=<openssl rand -base64 32>
 BASE_URL=https://backend.example.invalid     # public origin; Better Auth email links
 WEB_ORIGIN=https://backend.example.invalid   # trusted origin + notification-email links
-PORT=3000                                    # Caddy proxies to 127.0.0.1:3000
+PORT=3100                                    # nginx proxies 127.0.0.1:3100 on the live host (blank-VM path: 3000 behind Caddy)
+NODE_ENV=production                          # arms the production rules — the boot REFUSES to start without an alert channel (below)
+TRUST_PROXY=127.0.0.1                        # trust nginx on loopback ONLY; request.ip becomes the client IP nginx wrote from the
+                                             # Cloudflare real-IP header (snippets/cloudflare-realip.conf). NEVER 'true' — clients
+                                             # could then spoof X-Forwarded-For and dodge the per-IP rate limits.
 MAILER=postmark
 POSTMARK_TOKEN=<Postmark server token>
 POSTMARK_FROM=Browser Workflow Automation <no-reply@backend.example.invalid>
@@ -145,10 +165,29 @@ JOBS_MISSED_RUN_CRON=*/10 * * * *
 JOBS_RECONCILIATION_CRON=5 * * * *
 JOBS_SELF_CHECK_CRON=45 3 * * *
 JOBS_RETENTION_CRON=30 3 * * *
-ALERTS_WEBHOOK_URL=https://hooks.example/…   # job alerts POST here (else stderr only)
+ALERTS_WEBHOOK_URL=https://hooks.example/…   # job alerts POST here (5 s timeout, never throws)
+ALERTS_EMAIL=ops@…                           # ops mailbox for job alerts (kind 'ops-alert', rate-limited: one email per alert
+                                             # kind per 15 min) — requires MAILER=postmark in production
+# At least ONE of ALERTS_WEBHOOK_URL / ALERTS_EMAIL is REQUIRED in production:
+# unset both and the boot fails with a named error. Precedence: webhook > email > stderr.
 # WEB_DIST only needed for the Fastify-static fallback mode; Caddy serves the dist itself
 LOG_LEVEL=info
 ```
+
+**Verifying trustProxy (once, after enabling it on the live host)**:
+
+1. The startup log line `trusting X-Forwarded-For from: 127.0.0.1` must
+   appear in `sudo journalctl -u bwa-api`.
+2. From the VPS itself:
+   `curl -H 'X-Forwarded-For: 203.0.113.9' http://127.0.0.1:3100/api/v1/health`
+   — the peer (127.0.0.1) IS the trusted proxy, so this exercises the
+   trusted-proxy code path.
+3. The client-IP check that actually matters: from one external client send
+   `PAIRING_MAX_FAILURES`+1 bad pairing codes → the next attempt returns
+   **429 with a `retry-after` header**, while a DIFFERENT external client
+   (desktop + phone on its hotspot = two IPs) still gets normal 401s for
+   bad codes. That proves the per-IP rate limit keys on the real client IP,
+   not a Cloudflare edge IP.
 
 **The CSRF/origin contract**: Better Auth checks the browser's `Origin`
 header against its trusted origins (`WEB_ORIGIN` + `BASE_URL`). Because
@@ -157,42 +196,80 @@ and both envs name exactly that — no CORS config exists anywhere by design.
 Do not add a second origin for the web app; if you ever split them, both
 origins must be added to the trusted list and the manifest.
 
-## 4. Backups (bwa-backup.timer)
+## 4. Backups (bwa-backup.timer) — age-encrypted at creation
 
 Daily (06:15 UTC by default, `OnCalendar` in the timer): `backup-run.sh`
 runs `pg_dump --format=custom` (compressed internally; the file is also
-gzipped on disk) into `/var/backups/bwa/bwa-<UTC-timestamp>.dump.gz`, then
-prunes to **30 newest daily** + **the newest dump of each of the last
-12 months**. DATABASE_URL comes from the same EnvironmentFile.
+gzipped on disk, integrity-verified with `gzip -t` + `pg_restore --list`),
+then **age-encrypts the verified dump and deletes the plaintext**. Final
+artifact: `/var/backups/bwa/bwa-<UTC-timestamp>.dump.gz.age` — encryption
+at creation means any copy of the file (off-host sync, USB, anything) is
+automatically safe. Then it prunes to **30 newest daily** + **the newest
+dump of each of the last 12 months** (the retention glob also matches
+legacy plaintext `.dump.gz` files, so pre-age backups keep pruning during
+the transition). DATABASE_URL comes from the same EnvironmentFile.
 
-Verify after the first run:
+**One-time age setup (mandatory — the backup FAILS without it):**
+
+```sh
+sudo apt-get install -y age
+sudo age-keygen -o /etc/bwa/backup-age.key        # prints the recipient public key
+sudo chown bwa:bwa /etc/bwa/backup-age.key        # bwa-owned: the drill (below) runs as bwa
+sudo chmod 600 /etc/bwa/backup-age.key
+echo 'BACKUP_AGE_RECIPIENT=age1…' | sudo tee -a /etc/bwa/bwa.env   # the printed recipient
+```
+
+No timer restart needed — the EnvironmentFile is read per run, so the next
+run picks the variable up. Verify after the first encrypted run:
 
 ```sh
 systemctl list-timers bwa-backup.timer
-ls -lh /var/backups/bwa/
-pg_restore --list /var/backups/bwa/bwa-*.dump.gz | head    # gzip -d first, or use the drill
+ls -lh /var/backups/bwa/                          # files end in .dump.gz.age
+file /var/backups/bwa/bwa-*.dump.gz.age | head    # "age encrypted data: file key …"
 ```
 
-Restore drill (run it now, and after every Ubicloud maintenance window or
-at least monthly — decision-log 004 makes this the proof, not a formality):
+**THE OFF-HOST COPY RULE**: the age private key (`/etc/bwa/backup-age.key`)
+must ALSO live off the host — password manager, separate machine, wherever
+secrets live. **A backup you cannot decrypt is not a backup.** The on-host
+copy exists only so the restore drill can run without fetching the key
+first.
+
+Restore drill (run it now, and after every maintenance window or at least
+monthly — decision-log 004 makes this the proof, not a formality):
 
 ```sh
-sudo -u bwa /opt/bwa/deploy/restore-drill.sh
+sudo -u bwa /var/www/ai-browser-automation/deploy/restore-drill.sh
 ```
 
-The script: picks the latest backup → `pg_restore --list` integrity check →
+The drill decrypts with the bwa-readable identity (`/etc/bwa/backup-age.key`,
+override with `BACKUP_AGE_IDENTITY`; legacy plaintext `.dump.gz` backups
+still work, with a warning), then: `pg_restore --list` integrity check →
 restores into a scratch database (`bwa_drill_<ts>`) on the SAME server →
 verifies the drizzle migration count against `apps/backend/drizzle/*.sql` →
 verifies every known table exists → prints row counts → drops the scratch
 database → prints `PASS`/`FAIL`. Exit 0/1 — wire it to a cron + alert.
 
-## 5. Job alerts (the Alerts channel)
+## 5. Job alerts (the Alerts channel) — REQUIRED in production
 
-Production selects the webhook implementation automatically:
-`ALERTS_WEBHOOK_URL` set → `WebhookAlerts` (`apps/backend/src/jobs/alerts-webhook.ts`)
-POSTs `{ kind, message, details?, at }` JSON with a 5 s timeout and **never
-throws** (failures are logged, alerts are dropped — the durable record stays
-in the database). Unset → the stderr `LogAlerts` default.
+Production REQUIRES a configured alert channel: **at least one of
+`ALERTS_WEBHOOK_URL` or `ALERTS_EMAIL` must be set, or the backend REFUSES
+to boot** with a named error (the pilot must not run silently broken).
+Precedence: **webhook > email > stderr** (stderr remains the fallback where
+nothing is configured — i.e. development).
+
+- **Webhook** (`ALERTS_WEBHOOK_URL`): `WebhookAlerts`
+  (`apps/backend/src/jobs/alerts-webhook.ts`) POSTs `{ kind, message,
+  details?, at }` JSON with a 5 s timeout and **never throws** (failures
+  are logged, alerts are dropped — the durable record stays in the
+  database).
+- **Email** (`ALERTS_EMAIL`): sends through the Mailer to that address as
+  kind `'ops-alert'`; **rate-limited to one email per alert kind per 15
+  minutes** (a flapping detector must not become a mail bomb). Requires
+  `MAILER=postmark` in production (half-configured fails at boot, never at
+  first send).
+- Both channels never throw. The startup log line `alerts channel: …`
+  names the active channel — check it in `sudo journalctl -u bwa-api` after
+  every config change.
 
 `alerts-webhook.mjs` is the standalone mirror for ops: test the sink, or
 relay one alert by hand:
@@ -203,6 +280,22 @@ echo '{"kind":"detector-gap","message":"drill"}' | ALERTS_WEBHOOK_URL=https://ho
 
 Alert kinds (from the jobs wave): `detector-gap`, `stuck-expected-run`,
 `notice-undelivered`, `self-check-failed`.
+
+**Alert drill checklist** (prove delivery reaches a PERSON, not just that
+the config parses):
+
+1. Configure the channel in `/etc/bwa/bwa.env`, `sudo systemctl restart
+   bwa-api`, confirm the `alerts channel: …` startup log line.
+2. Prove real delivery — webhook: run the `alerts-webhook.mjs` relay
+   one-liner above against the real sink and confirm it lands where a
+   human sees it; email: follow **`postmark-live-check.md`** for a real
+   inbox receive.
+3. Record the date + result (ops notes / decision log).
+
+**Note for the live host (2026-12-09)**: `MAILER` is currently `console`
+(emails only appear in logs), so the **webhook channel is the one to
+configure NOW** — the email channel only arms once Postmark goes live (per
+`agents.md` ordering).
 
 ## 6. The extension side (Web Store upload time)
 
@@ -247,6 +340,39 @@ PROD_WEB_ORIGIN=https://backend.example.invalid pnpm --filter @bwa/extension bui
   backups and restored by the drill — job state survives a restore).
 - Run `pnpm db:migrate` explicitly after pulling new migrations; the server
   never migrates at boot.
+
+## 8. Encryption at rest (decision-log 010 item 2)
+
+The Postgres data volume must be encrypted at rest. The method (design
+decision 4): a **LUKS2 file-backed volume** (`/var/lib/bwa/pgdata.img`)
+unlocked at boot from a root-only keyfile, bind-mounted over the
+`bwa-pgdata` Docker volume path. Threat model, honestly: this protects
+**disposed disks and stray snapshots/volume leaks** — NOT a compromised
+live host (after unlock the fs is plain ext4 to root). Escape hatch per
+decision 004: if the drill disappoints, fall back to managed Postgres
+(Ubicloud).
+
+1. **Record the current state** (no sudo needed):
+   `deploy/verify-disk-encryption.sh` — paste its `RECORD:` line into
+   decision-log entry 012. On the live host this reports NOT-ENCRYPTED
+   (plain ext4) until step 2 is done.
+2. **Encrypt** (maintenance window; a few minutes of Postgres downtime —
+   the script stops/starts `bwa-postgres` itself; PagePocket is
+   unaffected). Without `--yes` it prints the plan and asks for a typed
+   confirmation; rollback paths are in the script header and on any
+   failure, and the original volume data is never deleted by the script:
+
+   ```sh
+   sudo /var/www/ai-browser-automation/deploy/encrypt-postgres-luks.sh 20G --yes
+   ```
+
+3. **Drill**: run the restore drill (§4) — the move must not have broken
+   restorability.
+4. **REBOOT once**, then re-run `deploy/verify-disk-encryption.sh` — this
+   is the proof that the crypttab unlock + fstab mount + bind all came up
+   BEFORE Docker (so the container found its data). Do not skip.
+5. **Record** the method + result in decision-log entry 012 (the script's
+   `RECORD:` line is paste-ready).
 
 ## Rehearsal evidence (dev Postgres, run during task 9.12)
 

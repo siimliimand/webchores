@@ -19,6 +19,20 @@ export type EmailKind =
   | 'missed-run'
   | 'grouped-sign-in'
   | 'offline-device'
+  // The late-attachment email (add-email-file-attachments): a run notice went
+  // out before its file upload landed; the file follows in this separate email.
+  | 'attachment-email'
+  // Ops emails (jobs alerting — sent to the operator mailbox, never written
+  // to email_log): the backend's own alert channel.
+  | 'ops-alert'
+
+/** One file attached to an outgoing email (add-email-file-attachments). */
+export interface OutgoingAttachment {
+  filename: string
+  /** The file bytes, base64-encoded (Postmark's wire format, verbatim). */
+  contentBase64: string
+  contentType: string
+}
 
 export interface OutgoingEmail {
   to: string
@@ -28,6 +42,12 @@ export interface OutgoingEmail {
   html?: string
   /** Present for product emails; lets the mailer write email_log rows (9.8). */
   accountId?: string
+  /**
+   * File attachments (add-email-file-attachments): stored user-file bytes,
+   * delivered only when the workflow document declares attach — still never
+   * page content. Cap upstream (10 MB decoded, checked at upload).
+   */
+  attachments?: readonly OutgoingAttachment[]
 }
 
 export interface Mailer {

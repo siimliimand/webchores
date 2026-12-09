@@ -14,8 +14,9 @@
 # Expects:
 #   - repo checkout at /opt/bwa, user+group `bwa`
 #   - environment at /etc/bwa/bwa.env (DATABASE_URL, AUTH_SECRET, BASE_URL,
-#     WEB_ORIGIN, MAILER=postmark, POSTMARK_TOKEN, POSTMARK_FROM,
-#     JOBS_ENABLED=true, ALERTS_WEBHOOK_URL, … — see deploy/README.md §3)
+#     WEB_ORIGIN, NODE_ENV=production, TRUST_PROXY, MAILER=postmark,
+#     POSTMARK_TOKEN, POSTMARK_FROM, JOBS_ENABLED=true, and at least one of
+#     ALERTS_WEBHOOK_URL / ALERTS_EMAIL — see deploy/README.md §3)
 
 [Unit]
 Description=Browser Workflow Automation API (Fastify + pg-boss)
@@ -29,6 +30,11 @@ User=bwa
 Group=bwa
 WorkingDirectory=/opt/bwa/apps/backend
 EnvironmentFile=/etc/bwa/bwa.env
+# Arms the production env rules: an alert channel (ALERTS_WEBHOOK_URL or
+# ALERTS_EMAIL) becomes REQUIRED at boot, and ALERTS_EMAIL requires Postmark
+# (see apps/backend/src/env.ts). EnvironmentFile values override this if
+# NODE_ENV is also set in /etc/bwa/bwa.env.
+Environment=NODE_ENV=production
 ExecStart=/usr/bin/node --import tsx dist/src/main.js
 Restart=always
 RestartSec=3

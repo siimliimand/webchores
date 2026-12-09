@@ -5,8 +5,10 @@
 # database on the SAME Postgres server (or wherever DATABASE_URL points).
 #
 # Steps:
-#   1. pick the newest backup in $BACKUP_DIR
-#   2. `pg_restore --list` integrity check (a truncated archive fails here)
+#   1. pick the newest backup in $BACKUP_DIR (age-encrypted .dump.gz.age
+#      preferred; a legacy plaintext .dump.gz still works, with a warning)
+#   2. decrypt (age) / decompress, then `pg_restore --list` integrity check
+#      (a truncated archive fails here)
 #   3. create scratch database  bwa_drill_<UTC-timestamp>
 #   4. pg_restore the backup into it (--no-owner --no-privileges)
 #   5. migrator check: drizzle.__drizzle_migrations row count ==
@@ -20,6 +22,9 @@
 #   DATABASE_URL   (required) connection string used by pg_dump/pg_restore/psql
 #                  — from wherever THOSE BINARIES RUN (see overrides below).
 #   BACKUP_DIR     default /var/backups/bwa
+#   BACKUP_AGE_IDENTITY default /etc/bwa/backup-age.key — the age identity used
+#                  to DECRYPT .dump.gz.age backups (must be readable by the user
+#                  running the drill; keypair setup: deploy/README.md §4).
 #   MIGRATIONS_DIR default: sibling apps/backend/drizzle of this script, else
 #                  /opt/bwa/apps/backend/drizzle
 #   PG_RESTORE     default `pg_restore` the tools elsewhere (e.g.
@@ -54,20 +59,38 @@ say "backup dir: $BACKUP_DIR"
 say "migrations dir: $MIGRATIONS_DIR"
 say "scratch database: $SCRATCH_DB"
 
-# --- 1. newest backup -------------------------------------------------------
-latest="$(ls -1t "$BACKUP_DIR"/bwa-*.dump.gz 2>/dev/null | head -n 1 || true)"
-[[ -n "$latest" ]] || die "no bwa-*.dump.gz in $BACKUP_DIR — run backup-run.sh first (or set BACKUP_DIR)"
+# --- 1. newest backup (age-encrypted preferred; legacy plaintext tolerated) --
+latest="$(ls -1t "$BACKUP_DIR"/bwa-*.dump.gz.age 2>/dev/null | head -n 1 || true)"
+if [[ -z "$latest" ]]; then
+  latest="$(ls -1t "$BACKUP_DIR"/bwa-*.dump.gz 2>/dev/null | head -n 1 || true)"
+  [[ -n "$latest" ]] && say "WARNING: plaintext legacy backup (pre-age): $latest"
+fi
+[[ -n "$latest" ]] || die "no bwa-*.dump.gz.age (nor legacy bwa-*.dump.gz) in $BACKUP_DIR — run backup-run.sh first (or set BACKUP_DIR)"
 say "backup: $latest"
 
 # --- 2. archive integrity (pg_restore --list must read the whole TOC) -------
-# pg_restore cannot read .gz: decompress into BACKUP_DIR (shared-path safe for
-# binary-wrapper setups) and work from the decompressed archive throughout.
+# pg_restore can read neither .gz nor .age: materialize the archive in
+# BACKUP_DIR (shared-path safe for binary-wrapper setups) and work from that
+# throughout. For .age backups, `age --decrypt` writes the original gzip
+# stream — the decrypted-but-still-gzipped dump never touches disk as
+# plaintext beyond this one temp file.
 decompressed="$BACKUP_DIR/.drill-decompressed-$DRILL_TS"
-if gzip -dc "$latest" > "$decompressed" && $PG_RESTORE --list "$decompressed" > /tmp/bwa-drill-toc.$$ 2>/tmp/bwa-drill-listerr.$$; then
+if [[ "$latest" == *.age ]]; then
+  age_identity="${BACKUP_AGE_IDENTITY:-/etc/bwa/backup-age.key}"
+  command -v age >/dev/null 2>&1 \
+    || die "the newest backup is age-encrypted but 'age' is not installed (Ubuntu: sudo apt-get install -y age)"
+  [[ -r "$age_identity" ]] \
+    || die "age identity missing/unreadable: $age_identity (set BACKUP_AGE_IDENTITY to the keyfile path — default /etc/bwa/backup-age.key; setup: deploy/README.md §4)"
+  say "decrypting with identity: $age_identity"
+  unpack=(age --decrypt -i "$age_identity")
+else
+  unpack=(gzip -dc)
+fi
+if "${unpack[@]}" < "$latest" > "$decompressed" && $PG_RESTORE --list "$decompressed" > /tmp/bwa-drill-toc.$$ 2>/tmp/bwa-drill-listerr.$$; then
   entries="$(grep -c '^[0-9].*;' /tmp/bwa-drill-toc.$$ || true)"
   pass "archive integrity: readable TOC ($entries catalog entries)"
 else
-  fail "archive integrity: gunzip/pg_restore --list failed: $(tail -n1 /tmp/bwa-drill-listerr.$$)"
+  fail "archive integrity: decrypt/decompress or pg_restore --list failed: $(tail -n1 /tmp/bwa-drill-listerr.$$)"
   rm -f /tmp/bwa-drill-toc.$$ /tmp/bwa-drill-listerr.$$
   say "SUMMARY: FAIL (unusable backup — nothing else to check)"
   exit 1

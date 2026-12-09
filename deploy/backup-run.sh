@@ -3,9 +3,19 @@
 # deploy/bwa-backup.service (fired by bwa-backup.timer).
 #
 # Dump:   pg_dump --format=custom (compressed internally) of $DATABASE_URL,
-#         gzipped on disk, into $BACKUP_DIR/bwa-<UTC-timestamp>.dump.gz
+#         gzipped on disk, integrity-verified (gzip -t + pg_restore --list),
+#         then age-ENCRYPTED — final artifact
+#         $BACKUP_DIR/bwa-<UTC-timestamp>.dump.gz.age. Encrypted at creation:
+#         any copy of the file is automatically safe; decrypt with the age
+#         identity (deploy/restore-drill.sh, deploy/README.md §4).
 # Keep:   the 30 newest daily dumps PLUS the newest dump of each of the last
-#         12 months. Everything else is deleted.
+#         12 months. Everything else is deleted (the retention glob also
+#         matches legacy plaintext .dump.gz files, so pre-age backups keep
+#         pruning during the transition).
+#
+# Requires: age (Ubuntu: sudo apt-get install -y age) and
+#           BACKUP_AGE_RECIPIENT (the age recipient public key — generate the
+#           keypair with age-keygen; setup steps in deploy/README.md §4).
 #
 # Source of truth for DATABASE_URL: the shared EnvironmentFile
 # (/etc/bwa/bwa.env) — this script requires it to be set.
@@ -18,6 +28,13 @@ RETENTION_MONTHLY="${RETENTION_MONTHLY:-12}"
 # (e.g. PG_DUMP='docker exec bwa-pg pg_dump' during a rehearsal).
 PG_DUMP="${PG_DUMP:-pg_dump}"
 PG_RESTORE="${PG_RESTORE:-pg_restore}"
+# Encryption at creation is the contract — refuse to produce a plaintext
+# dump (checked FIRST so a missing recipient is the loudest error).
+: "${BACKUP_AGE_RECIPIENT:?"BACKUP_AGE_RECIPIENT must be set (the age recipient public key, e.g. age1… — generate with age-keygen, see deploy/README.md §4)"}"
+command -v age >/dev/null 2>&1 || {
+  echo "[bwa-backup] FATAL: 'age' not found — install it (Ubuntu: sudo apt-get install -y age)" >&2
+  exit 1
+}
 : "${DATABASE_URL:?"DATABASE_URL must be set (EnvironmentFile /etc/bwa/bwa.env)"}"
 
 mkdir -p "$BACKUP_DIR"
@@ -43,6 +60,18 @@ $PG_RESTORE --list "$integrity_tmp" > /dev/null
 rm -f "$integrity_tmp"
 echo "[bwa-backup] dump verified ($(du -h "$dump" | cut -f1))"
 
+# Encrypt the VERIFIED gz, then remove the plaintext: encrypted at creation
+# means any copy of the final artifact is automatically safe to store/ship.
+echo "[bwa-backup] encrypting $(basename "$dump")"
+if ! age -r "$BACKUP_AGE_RECIPIENT" < "$dump" > "$dump.age"; then
+  rm -f "$dump.age" # a partial ciphertext is worse than none
+  echo "[bwa-backup] FATAL: age encryption failed — unencrypted dump left at $dump" >&2
+  exit 1
+fi
+rm -f "$dump"
+dump="$dump.age"
+echo "[bwa-backup] encrypted backup ready: $dump ($(du -h "$dump" | cut -f1))"
+
 # --- Retention -------------------------------------------------------------
 # 1. Always keep the $RETENTION_DAILY newest dumps.
 # 2. From the remainder, additionally keep the NEWEST dump per month for the
@@ -50,7 +79,10 @@ echo "[bwa-backup] dump verified ($(du -h "$dump" | cut -f1))"
 # 3. Delete the rest.
 shopt -s nullglob
 files=()
-for f in "$BACKUP_DIR"/bwa-*.dump.gz; do
+# .gz* matches both the encrypted .dump.gz.age artifacts and legacy plaintext
+# .dump.gz files (pre-age), so those keep pruning during the transition. The
+# month slicing below still works: names keep the bwa-YYYYMMDD… shape.
+for f in "$BACKUP_DIR"/bwa-*.dump.gz*; do
   [[ -f "$f" ]] && files+=("$f")
 done
 shopt -u nullglob

@@ -344,3 +344,109 @@ describe.skipIf(!hasTestDatabase)('pairing rate limit (per IP, failures only)', 
     expect(other.statusCode).toBe(401)
   })
 })
+
+describe.skipIf(!hasTestDatabase)('pairing rate limit behind a trusted proxy (TRUST_PROXY)', () => {
+  let db: TestDatabase
+  let app: TestApp
+  let account: Account
+
+  beforeAll(async () => {
+    db = await createTestDatabase('pairing_trust_proxy')
+    // Fastify with trustProxy=['127.0.0.1'] derives request.ip as the
+    // right-most untrusted X-Forwarded-For entry: from the trusted edge
+    // (127.0.0.1 — nginx/Cloudflare on the same VM) the limiter keys on the
+    // forwarded client address; the same header from any OTHER peer is
+    // ignored and the limiter keys on the peer's own address.
+    app = await createTestApp(db, {
+      TRUST_PROXY: '127.0.0.1',
+      PAIRING_MAX_FAILURES: '3',
+      PAIRING_FAILURE_WINDOW_MS: '60000',
+    })
+    account = await createVerifiedAccount(app, db, 'dave@example.com')
+  })
+
+  afterAll(async () => {
+    await app.close()
+    await db.teardown()
+  })
+
+  it('keys the failure limit on the forwarded client IP from a trusted peer, and throttles two clients behind one edge independently', async () => {
+    // A session-authed issue proves the app works behind the proxy config;
+    // the budget below is spent on BAD codes only (successes never count).
+    const issued = await app.app.inject({
+      method: 'POST',
+      url: '/api/v1/devices/pairing-code',
+      headers: { cookie: account.sessionCookie },
+    })
+    expect(issued.statusCode).toBe(200)
+
+    // 203.0.113.7 behind the trusted edge 127.0.0.1: 401, 401, 401 then 429.
+    for (const expected of [401, 401, 401]) {
+      const bad = await app.app.inject({
+        method: 'POST',
+        url: PAIR,
+        remoteAddress: '127.0.0.1',
+        headers: { 'x-forwarded-for': '203.0.113.7' },
+        payload: { code: 'AAAA-BBBB' },
+      })
+      expect(bad.statusCode).toBe(expected)
+    }
+    const blocked = await app.app.inject({
+      method: 'POST',
+      url: PAIR,
+      remoteAddress: '127.0.0.1',
+      headers: { 'x-forwarded-for': '203.0.113.7' },
+      payload: { code: 'AAAA-BBBB' },
+    })
+    expect(blocked.statusCode).toBe(429)
+    expect(blocked.json()).toMatchObject({ error: 'too-many-attempts' })
+    expect(Number(blocked.headers['retry-after'])).toBeGreaterThan(0)
+
+    // Same edge, different forwarded client: an INDEPENDENT budget — 401,
+    // not 429. One NAT office behind one edge IP must not lock everyone out.
+    const otherClient = await app.app.inject({
+      method: 'POST',
+      url: PAIR,
+      remoteAddress: '127.0.0.1',
+      headers: { 'x-forwarded-for': '203.0.113.8' },
+      payload: { code: 'AAAA-BBBB' },
+    })
+    expect(otherClient.statusCode).toBe(401)
+  })
+
+  it('ignores a forwarded-for header from an untrusted peer', async () => {
+    // 10.8.8.8 is NOT in TRUST_PROXY: its spoofed X-Forwarded-For must be
+    // ignored — the failures key on the peer's own address and 429 after 3.
+    for (const expected of [401, 401, 401]) {
+      const bad = await app.app.inject({
+        method: 'POST',
+        url: PAIR,
+        remoteAddress: '10.8.8.8',
+        headers: { 'x-forwarded-for': '198.51.100.5' },
+        payload: { code: 'AAAA-BBBB' },
+      })
+      expect(bad.statusCode).toBe(expected)
+    }
+    const blocked = await app.app.inject({
+      method: 'POST',
+      url: PAIR,
+      remoteAddress: '10.8.8.8',
+      headers: { 'x-forwarded-for': '198.51.100.5' },
+      payload: { code: 'AAAA-BBBB' },
+    })
+    expect(blocked.statusCode).toBe(429)
+    expect(blocked.json()).toMatchObject({ error: 'too-many-attempts' })
+
+    // A request through the TRUSTED edge claiming the SAME spoofed address
+    // is untouched: the untrusted peer's failures were never recorded under
+    // 198.51.100.5, so this forwarded client still gets a clean 401.
+    const trusted = await app.app.inject({
+      method: 'POST',
+      url: PAIR,
+      remoteAddress: '127.0.0.1',
+      headers: { 'x-forwarded-for': '198.51.100.5' },
+      payload: { code: 'AAAA-BBBB' },
+    })
+    expect(trusted.statusCode).toBe(401)
+  })
+})
