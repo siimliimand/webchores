@@ -1,7 +1,7 @@
 {
   "id": "x_history_weekly",
   "schema": "1.0",
-  "version": 5,
+  "version": 6,
   "name": "X history weekly snapshot",
   "kind": "fetch",
   "permissions": {
@@ -29,13 +29,6 @@
     },
     {
       "id": "s2",
-      "type": "save_page",
-      "kind": "text",
-      "saveAs": "Twitter/diag.txt",
-      "expect": {}
-    },
-    {
-      "id": "s3",
       "type": "assert",
       "target": {
         "locators": [
@@ -50,7 +43,7 @@
       }
     },
     {
-      "id": "s4",
+      "id": "s3",
       "type": "save_page",
       "kind": "text",
       "saveAs": "Twitter/history.txt",
