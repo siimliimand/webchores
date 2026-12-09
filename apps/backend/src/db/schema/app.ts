@@ -66,6 +66,21 @@ export interface SupersededByRef {
 export type EmailLogStatus = 'sent' | 'failed'
 
 /**
+ * Why a schedule registration was withdrawn. Null while the row is live.
+ *
+ * - 'ownership-moved' (design decision 8 of harden-run-correctness): another
+ *   device registered the schedule and took ownership. The withdrawal is a
+ *   PENDING NOTICE: the former owner's contact responses list the workflow
+ *   (`withdrawnWorkflows`) until one of its own schedules syncs no longer
+ *   carries it — which stamps 'device' and acknowledges the notice.
+ * - 'device': the device dropped the schedule itself (absent from its
+ *   full-state payload or in its explicit `withdrawn` list) — it already
+ *   knows, no notice is owed. Also covers rows withdrawn before this column
+ *   existed (legacy rows stay notice-free).
+ */
+export type ScheduleWithdrawnReason = 'ownership-moved' | 'device'
+
+/**
  * Devices paired to an account. The device token itself is never stored; only
  * its sha256 hex hash (unique index = auth lookup). Removing a device does not
  * delete the row (run history must survive unpairing).
@@ -204,6 +219,15 @@ export const runs = pgTable(
     supersededBy: jsonb('superseded_by').$type<SupersededByRef>(),
     /** Set when the notice email for this run was sent (dedup in 9.7/9.8). */
     noticeSentAt: timestamp('notice_sent_at', { withTimezone: true }),
+    /**
+     * Set when the result arrived from a device that did not own the
+     * workflow's schedule at ingest time (task 5.3, design decision 8 of
+     * harden-run-correctness): the accepted edge where a former owner's
+     * catch-up lands before its first successful contact. The run is STORED
+     * (never rejected) and flagged for the run history. Scheduled runs only —
+     * an on-demand run has no schedule to co-own.
+     */
+    duplicateDevice: boolean('duplicate_device').notNull().default(false),
   },
   (table) => [
     unique('runs_device_client_run_unique').on(table.deviceId, table.clientRunId),
@@ -246,8 +270,16 @@ export const stepLogs = pgTable(
 /**
  * A device's live schedule for one workflow. `trigger` is the workflow-schema
  * trigger JSON verbatim (device is source of truth). A live row has
- * withdrawnAt null; withdrawn rows keep history (delete-or-mark is supported
+ * `withdrawnAt` null; withdrawn rows keep history (delete-or-mark is supported
  * by this shape — the schedule wave picks per case).
+ *
+ * Ownership (design decision 8 of harden-run-correctness): a workflow's
+ * schedule has ONE owning device — the account's single live registration.
+ * Registering on another device moves ownership: the old row is stamped
+ * `withdrawnAt` + `withdrawnReason: 'ownership-moved'` (its pending notice is
+ * delivered through that device's contact responses) in the SAME transaction
+ * that revives the new device's row, so the partial unique index below never
+ * sees two live rows.
  */
 export const scheduleRegistrations = pgTable(
   'schedule_registrations',
@@ -263,10 +295,18 @@ export const scheduleRegistrations = pgTable(
     trigger: jsonb('trigger').notNull(),
     workflowVersion: integer('workflow_version').notNull(),
     withdrawnAt: timestamp('withdrawn_at', { withTimezone: true }),
+    /** Why the row was withdrawn (see ScheduleWithdrawnReason); null while live. */
+    withdrawnReason: text('withdrawn_reason').$type<ScheduleWithdrawnReason>(),
   },
   (table) => [
     // One registration per device per workflow; re-registering revives the row.
     unique('schedule_registrations_device_workflow_unique').on(table.deviceId, table.workflowId),
+    // ONE owning device per workflow schedule: at most one LIVE registration
+    // per workflow (account scoping rides workflow_id — workflow rows are
+    // per-account). Partial index, so withdrawn history keeps its rows.
+    uniqueIndex('schedule_registrations_workflow_live_unique')
+      .on(table.workflowId)
+      .where(sql`withdrawn_at is null`),
     index('schedule_registrations_device_idx').on(table.deviceId),
   ],
 )

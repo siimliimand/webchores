@@ -1,10 +1,10 @@
-import { and, eq } from 'drizzle-orm'
+import { and, eq, isNull } from 'drizzle-orm'
 import type { PgBoss } from 'pg-boss'
 import { occurrenceIdentity } from '@bwa/workflow-schema'
 import { QUEUES } from '../boss.js'
 import type { AuthenticatedDevice } from '../pairing.js'
 import type { Db } from '../db/client.js'
-import { expectedRuns, runs, stepLogs, workflows, type RunStatus } from '../db/schema.js'
+import { expectedRuns, runs, scheduleRegistrations, stepLogs, workflows, type RunStatus } from '../db/schema.js'
 import { enqueueEmailJob, runNoticeDedupeKey, type EmailJobPayload } from '../jobs/payloads.js'
 import type { IngestBody, RunResultEntry, SignInEmailEntry } from '../routes/schemas.js'
 
@@ -157,6 +157,32 @@ async function applyRunResultEntry(
     // supersededBy is stored verbatim (present only on skipped-superseded —
     // the schema's cross-field refinement rejects it on any other status).
     const supersededBy = entry.supersededBy ?? null
+
+    // Duplicate-device flag (task 5.3, design decision 8 of
+    // harden-run-correctness): a SCHEDULED result from a device that does not
+    // own the workflow's schedule — the accepted edge where a former owner's
+    // catch-up lands before its first successful contact. The run is STORED
+    // and flagged (never rejected); on-demand runs have no schedule to
+    // co-own, so they never flag. At most one live registration exists per
+    // workflow (ownership partial unique index), so this probe is exact.
+    // Recomputed on re-delivery (last-write-wins semantics, like every other
+    // column): a result delivered before the move stays unflagged — the flag
+    // carries what the backend knew at write time.
+    let duplicateDevice = false
+    if (entry.triggerKind === 'schedule') {
+      const [owner] = await tx
+        .select({ deviceId: scheduleRegistrations.deviceId })
+        .from(scheduleRegistrations)
+        .where(
+          and(
+            eq(scheduleRegistrations.workflowId, workflow!.id),
+            isNull(scheduleRegistrations.withdrawnAt),
+          ),
+        )
+        .limit(1)
+      duplicateDevice = owner !== undefined && owner.deviceId !== device.id
+    }
+
     const [run] = await tx
       .insert(runs)
       .values({
@@ -171,6 +197,7 @@ async function applyRunResultEntry(
         noticeWanted: entry.noticeWanted,
         occurrenceIdentity: occurrenceIdentityValue,
         supersededBy,
+        duplicateDevice,
       })
       .onConflictDoUpdate({
         target: [runs.deviceId, runs.clientRunId],
@@ -184,6 +211,7 @@ async function applyRunResultEntry(
           noticeWanted: entry.noticeWanted,
           occurrenceIdentity: occurrenceIdentityValue,
           supersededBy,
+          duplicateDevice,
         },
       })
       .returning({ id: runs.id, noticeSentAt: runs.noticeSentAt })
@@ -252,17 +280,26 @@ async function applyRunResultEntry(
     // Pinned seam 2: one notice per run, terminal outcomes only, gated on the
     // worker's durable marker (runs.noticeSentAt — the email worker sets it
     // after sending). kind 'failure' for failed-and-notified, else 'run-notice'.
+    //
+    // Notice kinds (design decision 9 of harden-run-correctness): FAILURE
+    // notices are ALWAYS sent — a failed-and-notified result emails
+    // regardless of noticeWanted (run-observability spec: "Failure, sign-in
+    // and missed-run notices MUST always be sent"). SUCCESS notices ride the
+    // device's `noticeWanted` flag: the DEVICE counts successful runs per
+    // approved version and sets the flag for the first two — and for every
+    // run of a workflow where the user turned success notices on — so the
+    // backend deliberately does NOT duplicate that count (design decision 9).
     // A run settled from 'awaiting-device' never emails (design decision 3):
     // no missed-run notice went out for it, and its late arrival IS the
     // outcome — e.g. an expired-missed settles silently.
+    const isFailure = entry.status === 'failed-and-notified'
     if (
-      entry.noticeWanted &&
-      isTerminalRunStatus(entry.status) &&
+      (isFailure || (entry.noticeWanted && isTerminalRunStatus(entry.status))) &&
       run!.noticeSentAt === null &&
       !settledFromAwaiting
     ) {
       ctx.postCommitJobs.push({
-        kind: entry.status === 'failed-and-notified' ? 'failure' : 'run-notice',
+        kind: isFailure ? 'failure' : 'run-notice',
         accountId: device.accountId,
         runId: run!.id,
         dedupeKey: runNoticeDedupeKey(run!.id),

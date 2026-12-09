@@ -62,7 +62,7 @@ describe.skipIf(!hasTestDatabase)('sync schedules + expected runs', () => {
       ]),
     })
     expect(post.statusCode).toBe(200)
-    expect(post.json()).toEqual({ ok: true })
+    expect(post.json()).toEqual({ ok: true, withdrawnWorkflows: [] })
 
     // Registration row: verbatim trigger + version + live.
     const [registration] = await db.db.select().from(scheduleRegistrations)

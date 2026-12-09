@@ -29,6 +29,13 @@
       "when": 1796828425279,
       "tag": "0003_pale_vance_astro",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1796832323115,
+      "tag": "0004_old_the_hunter",
+      "breakpoints": true
     }
   ]
 }

@@ -209,7 +209,9 @@ describe.skipIf(!hasTestDatabase)('pinned API contract', () => {
       payload: schedulesBody,
     })
     expect(res.statusCode).toBe(200)
-    expect(res.json()).toEqual({ ok: true })
+    // withdrawnWorkflows (harden-run-correctness): the workflows withdrawn
+    // from THIS device by ownership moves — empty for this device here.
+    expect(res.json()).toEqual({ ok: true, withdrawnWorkflows: [] })
 
     const bad = await app.app.inject({
       method: 'POST',

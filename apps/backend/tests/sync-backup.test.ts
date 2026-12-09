@@ -243,14 +243,19 @@ describe.skipIf(!hasTestDatabase)('sync backup/restore', () => {
   it('a restore response can be POSTed back unchanged (GET → POST round trip is stable)', async () => {
     const get = await app.app.inject({ method: 'GET', url: BACKUP, headers: withBearer(deviceA.token) })
     expect(get.statusCode).toBe(200)
-    const body = get.json() as { workflows: Array<Record<string, unknown>> }
+    const body = get.json() as { workflows: Array<Record<string, unknown>>; scheduleOwnerByWorkflow: Record<string, unknown> }
     expect(body.workflows.length).toBeGreaterThan(0)
+    // The read-only schedule-owner map (design decision 8) is present but
+    // empty here: nothing is scheduled in this file.
+    expect(body.scheduleOwnerByWorkflow).toEqual({})
 
     const post = await app.app.inject({
       method: 'POST',
       url: BACKUP,
       headers: withBearer(deviceA.token),
-      payload: body, // mirrors the POST shape by design
+      // The workflows ARRAY is the POSTable body (mirrored item shape); the
+      // owner map is a server-derived sibling the client never echoes.
+      payload: { workflows: body.workflows },
     })
     expect(post.statusCode).toBe(200)
 

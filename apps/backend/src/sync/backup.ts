@@ -1,6 +1,6 @@
 import { and, eq, inArray, isNull, max, notInArray } from 'drizzle-orm'
 import type { Db } from '../db/client.js'
-import { deviceWorkflowApprovals, workflowVersions, workflows } from '../db/schema.js'
+import { deviceWorkflowApprovals, devices, scheduleRegistrations, workflowVersions, workflows } from '../db/schema.js'
 import { httpError } from '../routes/helpers.js'
 import type { SyncBackupBody } from '../routes/schemas.js'
 
@@ -29,6 +29,15 @@ import type { SyncBackupBody } from '../routes/schemas.js'
  *   (latest `approvedAt` wins) and returns them as METADATA ONLY — the
  *   restoring device decides approval; restored versions arrive unapproved on
  *   the new device.
+ * - GET additionally returns `scheduleOwnerByWorkflow` (design decision 8 of
+ *   harden-run-correctness): per workflow that has a LIVE schedule
+ *   registration, the owning device's id + name — the data the approval
+ *   screen needs to say "This workflow is scheduled on <device>; approving
+ *   moves it here". Workflows without a live schedule are ABSENT from the
+ *   map (never an error, never a null entry). The `workflows` array itself
+ *   keeps the exact POSTable item shape — a restore response is still POSTed
+ *   back as `{ workflows: response.workflows }` unchanged; the owner map is a
+ *   read-only sibling keyed by the same clientIds.
  * - GET mirrors the POST wire shape (minus envelope internals), so a restore
  *   response can be POSTed back unchanged: `{ clientId, name, activeVersion,
  *   versions: { v: doc }, approvals: { v: { approvedAt } }, testCases }`.
@@ -39,6 +48,26 @@ interface VersionEnvelope {
   doc: unknown
   testCases: unknown[]
   active?: true
+}
+
+/**
+ * One entry of the backup GET's `scheduleOwnerByWorkflow` map (pinned wire
+ * shape, harden-run-correctness design decision 8 — the extension's approval
+ * screen consumes this EXACTLY):
+ *
+ * ```json
+ * "scheduleOwnerByWorkflow": {
+ *   "wf-1": { "deviceId": "<uuid>", "deviceName": "Browser extension" }
+ * }
+ * ```
+ *
+ * Keyed by the workflow's device-local clientId (the same key the `workflows`
+ * array uses). Present only while some device owns the workflow's schedule —
+ * the account's single live registration; absent otherwise.
+ */
+export interface ScheduleOwnerRef {
+  deviceId: string
+  deviceName: string
 }
 
 function isVersionKey(key: string): boolean {
@@ -218,17 +247,18 @@ export interface GetBackupOptions {
 
 /**
  * The account's restore payload: every live (non-deleted) workflow with all
- * versions, test cases and aggregated approval metadata. Shape mirrors the
+ * versions, test cases and aggregated approval metadata, plus the schedule
+ * owner map (see `ScheduleOwnerRef`). The `workflows` array shape mirrors the
  * POST body so a restore response can be backed up again unchanged.
  */
-export async function getAccountBackup(db: Db, opts: GetBackupOptions): Promise<{ workflows: BackupWorkflowItem[] }> {
+export async function getAccountBackup(db: Db, opts: GetBackupOptions): Promise<{ workflows: BackupWorkflowItem[]; scheduleOwnerByWorkflow: Record<string, ScheduleOwnerRef> }> {
   const workflowRows = await db
     .select({ id: workflows.id, clientId: workflows.clientId, name: workflows.name })
     .from(workflows)
     .where(and(eq(workflows.accountId, opts.accountId), isNull(workflows.deletedAt)))
     .orderBy(workflows.clientId)
 
-  if (workflowRows.length === 0) return { workflows: [] }
+  if (workflowRows.length === 0) return { workflows: [], scheduleOwnerByWorkflow: {} }
   const workflowIds = workflowRows.map((row) => row.id)
 
   const versionRows = await db
@@ -274,6 +304,33 @@ export async function getAccountBackup(db: Db, opts: GetBackupOptions): Promise<
     versionsByWorkflow.set(row.workflowId, map)
   }
 
+  // Schedule ownership (design decision 8 of harden-run-correctness): the
+  // account's LIVE registrations name their owning device — at most one per
+  // workflow (the ownership partial unique index), so a plain loop cannot
+  // collide. Account scoping rides the workflow join; only non-deleted
+  // workflows are keyed (the map must not dangle behind the `workflows`
+  // array). A registration whose device row vanished cannot exist through
+  // normal flows (device removal withdraws registrations in the same
+  // transaction that flips the status), so no device-status filter here.
+  const ownerRows = await db
+    .select({
+      workflowId: scheduleRegistrations.workflowId,
+      clientId: workflows.clientId,
+      deviceId: scheduleRegistrations.deviceId,
+      deviceName: devices.name,
+    })
+    .from(scheduleRegistrations)
+    .innerJoin(workflows, eq(workflows.id, scheduleRegistrations.workflowId))
+    .innerJoin(devices, eq(devices.id, scheduleRegistrations.deviceId))
+    .where(and(eq(workflows.accountId, opts.accountId), isNull(scheduleRegistrations.withdrawnAt)))
+
+  const liveWorkflowIds = new Set(workflowRows.map((row) => row.id))
+  const scheduleOwnerByWorkflow: Record<string, ScheduleOwnerRef> = {}
+  for (const row of ownerRows) {
+    if (!liveWorkflowIds.has(row.workflowId)) continue
+    scheduleOwnerByWorkflow[row.clientId] = { deviceId: row.deviceId, deviceName: row.deviceName }
+  }
+
   return {
     workflows: workflowRows.map((row) => {
       const envelopes = versionsByWorkflow.get(row.id) ?? new Map<number, VersionEnvelope>()
@@ -294,5 +351,6 @@ export async function getAccountBackup(db: Db, opts: GetBackupOptions): Promise<
         testCases: activeEnvelope?.testCases ?? [],
       }
     }),
+    scheduleOwnerByWorkflow,
   }
 }

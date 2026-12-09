@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify'
 import type { Db } from '../db/client.js'
 import { getAccountBackup, replaceAccountBackup } from '../sync/backup.js'
-import { replaceDeviceRegistrations } from '../sync/registrations.js'
+import { listPendingWithdrawals, replaceDeviceRegistrations } from '../sync/registrations.js'
 import { extendExpectedRunHorizon } from '../sync/horizon.js'
 import { checkSchedulerHealth } from '../sync/heartbeat.js'
 import type { Alerts } from '../jobs/alerts.js'
@@ -35,16 +35,33 @@ export interface SyncRoutesDeps {
  *   + every 15 min while Chrome runs, design decision 1): refreshes
  *   lastSeenAt (requireDevice) and compares the payload's next-due list with
  *   the device's live registrations, alerting discrepancies at once.
+ *   Response (pinned wire contract, harden-run-correctness design decision 8
+ *   — was `204` empty before the schedule-ownership wave):
+ *   `{ withdrawnWorkflows: [{ clientId, name, withdrawnAtIso }] }` — the
+ *   workflows withdrawn from THIS device by schedule-ownership moves that it
+ *   has not acknowledged yet (shape documented on `WithdrawnWorkflowRef`).
+ *   The former owner disables its local schedules for these and shows a
+ *   notice; the list re-delivers on every contact until its next schedules
+ *   sync no longer carries the workflow.
  * - POST /api/v1/sync/schedules — full-state replace of THE DEVICE's
  *   registrations (`replaceDeviceRegistrations`), then the horizon extension
  *   materializes this device's new expected runs
  *   (`extendExpectedRunHorizon`, shared occurrence code, trigger timezone).
+ *   The response carries the same `withdrawnWorkflows` list (non-empty when
+ *   the payload still named a moved schedule: those entries were dropped as
+ *   stale — see replaceDeviceRegistrations).
  * - POST /api/v1/sync/backup  — full-state replace of the ACCOUNT's workflow
  *   backup: workflows + all versions (jsonb envelope with testCases + active
  *   marker), calling device's approvals device-scoped.
  * - GET  /api/v1/sync/backup  — the restore payload, shape-mirrored with the
  *   POST body; approvals returned as METADATA only (the restoring device
- *   decides approval — restored versions arrive unapproved).
+ *   decides approval — restored versions arrive unapproved). The response
+ *   also carries `scheduleOwnerByWorkflow` (read-only sibling map, design
+ *   decision 8 of harden-run-correctness): per workflow with a LIVE schedule
+ *   registration, the owning device's `{ deviceId, deviceName }` keyed by
+ *   clientId — the approval screen's "This workflow is scheduled on
+ *   <device>; approving moves it here". Unscheduled workflows are absent
+ *   from the map. POST-back stays `{ workflows: response.workflows }`.
  */
 export function registerSyncRoutes(app: FastifyInstance, deps: SyncRoutesDeps): void {
   app.post(
@@ -57,8 +74,8 @@ export function registerSyncRoutes(app: FastifyInstance, deps: SyncRoutesDeps): 
         deviceId: device.id,
         nextDue: body.nextDue,
       })
-      // Pinned wire contract: 204, empty body.
-      return reply.code(204).send()
+      const withdrawnWorkflows = await listPendingWithdrawals(deps.db, { deviceId: device.id })
+      return reply.code(200).send({ withdrawnWorkflows })
     },
   )
 
@@ -70,7 +87,7 @@ export function registerSyncRoutes(app: FastifyInstance, deps: SyncRoutesDeps): 
     async (request, reply) => {
       const body = request.body as SyncSchedulesBody
       const device = request.device!
-      await replaceDeviceRegistrations(deps.db, {
+      const result = await replaceDeviceRegistrations(deps.db, {
         deviceId: device.id,
         accountId: device.accountId,
         schedules: body.schedules,
@@ -83,7 +100,7 @@ export function registerSyncRoutes(app: FastifyInstance, deps: SyncRoutesDeps): 
       request.log.info(
         `[sync] schedules device=${device.id} expected+${horizon.inserted} skipped=${horizon.skippedInvalidTrigger}`,
       )
-      return reply.code(200).send({ ok: true })
+      return reply.code(200).send({ ok: true, withdrawnWorkflows: result.withdrawnWorkflows })
     },
   )
 

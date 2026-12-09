@@ -311,9 +311,11 @@ describe.skipIf(!hasTestDatabase)('offline-aware scheduling (integration)', () =
       headers: withBearer(deviceA.token),
       payload: { nextDue: [{ workflowClientId: 'hb-wf-1', nextDueTime: '2026-11-27T09:00:00.000Z' }] },
     })
-    // Pinned wire contract: HTTP 204, empty body.
-    expect(partial.statusCode).toBe(204)
-    expect(partial.body).toBe('')
+    // Pinned wire contract (harden-run-correctness): HTTP 200 with the
+    // contact response body — withdrawnWorkflows empty here (no ownership
+    // moves in this account).
+    expect(partial.statusCode).toBe(200)
+    expect(partial.json()).toEqual({ withdrawnWorkflows: [] })
     const fresh = alerts().sent.slice(alertsBefore)
     expect(fresh).toHaveLength(1)
     expect(fresh[0]!.kind).toBe('missing-schedule-alarm')
@@ -332,7 +334,8 @@ describe.skipIf(!hasTestDatabase)('offline-aware scheduling (integration)', () =
         ],
       },
     })
-    expect(full.statusCode).toBe(204)
+    expect(full.statusCode).toBe(200)
+    expect(full.json()).toEqual({ withdrawnWorkflows: [] })
     expect(alerts().sent.length).toBe(beforeFull)
 
     // A listed clientId with no registration → unexpected-schedule.
@@ -342,7 +345,7 @@ describe.skipIf(!hasTestDatabase)('offline-aware scheduling (integration)', () =
       headers: withBearer(deviceA.token),
       payload: { nextDue: [{ workflowClientId: 'hb-wf-ghost', nextDueTime: '2026-11-27T11:00:00.000Z' }] },
     })
-    expect(unexpected.statusCode).toBe(204)
+    expect(unexpected.statusCode).toBe(200)
     const last = alerts().sent.at(-1)!
     expect(last.kind).toBe('unexpected-schedule')
     expect(last.message).toContain('hb-wf-ghost')

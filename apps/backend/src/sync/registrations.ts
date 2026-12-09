@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNull } from 'drizzle-orm'
+import { and, asc, eq, inArray, isNull } from 'drizzle-orm'
 import { scheduleTriggerSchema, type ScheduleTrigger } from '@bwa/workflow-schema'
 import type { Db } from '../db/client.js'
 import { expectedRuns, scheduleRegistrations, workflows } from '../db/schema.js'
@@ -20,11 +20,35 @@ import type { SyncSchedulesBody } from '../routes/schemas.js'
  *   trigger + workflowVersion updated, `withdrawnAt` cleared (re-registration
  *   revives the row), and its still-open expected runs that were withdrawn
  *   while the registration was absent are UN-withdrawn.
+ * - OWNERSHIP (design decision 8 of harden-run-correctness, task 5.1): a
+ *   workflow's schedule has ONE owning device — the account's single live
+ *   registration (partial unique index
+ *   `schedule_registrations_workflow_live_unique`). When a payload schedule's
+ *   workflow is live-registered by ANOTHER device, ownership moves: the old
+ *   row is stamped `withdrawnAt` + `withdrawnReason: 'ownership-moved'` and
+ *   its still-open expected runs are withdrawn, in the same transaction that
+ *   revives the new device's row. The former owner learns about it in its
+ *   next contact response (`withdrawnWorkflows` — see
+ *   `listPendingWithdrawals`), disables its local schedule, and its next
+ *   schedules sync no longer carries the workflow — which stamps
+ *   `withdrawnReason: 'device'` and acknowledges the notice.
+ * - STALE full-state syncs must not steal the schedule back: if the payload
+ *   names a workflow whose withdrawal from THIS device is still
+ *   unacknowledged (`withdrawnReason: 'ownership-moved'`) while another
+ *   device owns it, that entry is DROPPED — no revival, no ownership move —
+ *   and returned in the response's `withdrawnWorkflows`, so the device
+ *   disables it in the same exchange. A deliberate move-back re-approval
+ *   works afterwards: the acknowledging sync omits the workflow once, then a
+ *   fresh registration moves ownership again. When NO device owns the
+ *   schedule (e.g. the other owner was unpaired), a stale entry is allowed to
+ *   re-register — there is no owner to steal from.
  * - Registrations absent from the payload (by workflowClientId) or explicitly
- *   listed in `withdrawn` are stamped `withdrawnAt` — plus their still-open
- *   (`state='expected'`, not yet withdrawn) expected runs, so the missed-run
- *   detector never emails for a schedule the device no longer has. Received
- *   history keeps its rows (audit).
+ *   listed in `withdrawn` are stamped `withdrawnAt` +
+ *   `withdrawnReason: 'device'` — plus their still-open (`state='expected'`,
+ *   not yet withdrawn) expected runs, so the missed-run detector never emails
+ *   for a schedule the device no longer has. Received history keeps its rows
+ *   (audit). The 'device' reason also ACKNOWLEDGES a pending
+ *   'ownership-moved' notice for the same workflow.
  * - Trigger shapes are validated with the SHARED `scheduleTriggerSchema`
  *   before any write: the backend must interpret the trigger (occurrence
  *   expansion), so contract drift surfaces as a 400 — same philosophy as the
@@ -32,6 +56,10 @@ import type { SyncSchedulesBody } from '../routes/schemas.js'
  *   from the device.
  * - Disabled/deleted workflows need no server-side rule: the device simply
  *   does not send them (they arrive as absent → withdrawn).
+ *
+ * Concurrency: the workflow-row upsert precedes the ownership check and takes
+ * the row's transaction lock, so two devices registering the same workflow
+ * serialize instead of racing the partial unique index.
  */
 
 export interface ReplaceRegistrationsOptions {
@@ -43,10 +71,41 @@ export interface ReplaceRegistrationsOptions {
 }
 
 export interface ReplaceRegistrationsResult {
-  /** Registrations upserted (revived rows included). */
+  /** Registrations upserted (revived rows included; dropped stale entries excluded). */
   registered: number
   /** Registrations stamped withdrawn by this call. */
   withdrawn: number
+  /**
+   * The workflows withdrawn from THIS device by ownership moves, still
+   * unacknowledged after this replace — the response's `withdrawnWorkflows`.
+   * Normally the dropped stale entries (see above); empty once the device's
+   * payload no longer carries the moved workflows.
+   */
+  withdrawnWorkflows: WithdrawnWorkflowRef[]
+}
+
+/**
+ * One entry of the contact response's `withdrawnWorkflows` list (pinned wire
+ * shape, harden-run-correctness task 5.1 — the extension's withdrawal
+ * notice consumes this EXACTLY):
+ *
+ * ```json
+ * { "withdrawnWorkflows": [
+ *   { "clientId": "wf-1",            // device-local workflow id (store key)
+ *     "name": "Daily statements",    // workflow name, for the side panel
+ *     "withdrawnAt": "2026-12-09T12:00:00.000Z" // when ownership moved away
+ *   }
+ * ]}
+ * ```
+ *
+ * Listed until the device's own schedules sync no longer carries the
+ * workflow (acknowledgement), re-delivered on every contact in between
+ * (HTTP responses can be lost). Ordered by clientId for determinism.
+ */
+export interface WithdrawnWorkflowRef {
+  clientId: string
+  name: string
+  withdrawnAtIso: string
 }
 
 export interface ValidatedSchedule {
@@ -76,13 +135,53 @@ export function validateSchedules(schedules: SyncSchedulesBody['schedules']): Va
   })
 }
 
+/**
+ * The workflows withdrawn from a device by ownership moves that it has not
+ * acknowledged yet — the `withdrawnWorkflows` of every contact response
+ * (heartbeat + schedules). A registration stamped
+ * `withdrawnReason: 'ownership-moved'` IS pending: the reason is cleared
+ * exactly when the device's own payload drops the workflow ('device') or
+ * re-registers it (revival).
+ */
+export async function listPendingWithdrawals(
+  db: Db,
+  opts: { deviceId: string },
+): Promise<WithdrawnWorkflowRef[]> {
+  const rows = await db
+    .select({
+      clientId: workflows.clientId,
+      name: workflows.name,
+      withdrawnAt: scheduleRegistrations.withdrawnAt,
+    })
+    .from(scheduleRegistrations)
+    .innerJoin(workflows, eq(workflows.id, scheduleRegistrations.workflowId))
+    .where(
+      and(
+        eq(scheduleRegistrations.deviceId, opts.deviceId),
+        eq(scheduleRegistrations.withdrawnReason, 'ownership-moved'),
+      ),
+    )
+    .orderBy(asc(workflows.clientId))
+  // withdrawnAt is never null when the reason is set (single write site);
+  // coerce defensively so a shape drift degrades to a skipped entry, not a 500.
+  return rows.flatMap((row) =>
+    row.withdrawnAt === null
+      ? []
+      : [{ clientId: row.clientId, name: row.name, withdrawnAtIso: row.withdrawnAt.toISOString() }],
+  )
+}
+
 export async function replaceDeviceRegistrations(
   db: Db,
   opts: ReplaceRegistrationsOptions,
 ): Promise<ReplaceRegistrationsResult> {
   const now = opts.now ?? new Date()
   const validated = validateSchedules(opts.schedules)
-  const result: ReplaceRegistrationsResult = { registered: 0, withdrawn: 0 }
+  const result: ReplaceRegistrationsResult = {
+    registered: 0,
+    withdrawn: 0,
+    withdrawnWorkflows: [],
+  }
 
   await db.transaction(async (tx) => {
     const payloadClientIds = new Set<string>()
@@ -105,6 +204,61 @@ export async function replaceDeviceRegistrations(
         .returning({ id: workflows.id })
       const workflowId = workflow!.id
 
+      // Ownership check FIRST (the upsert above holds the workflow row's
+      // lock, so concurrent registrations of this workflow serialize): at
+      // most one live registration exists per workflow — the partial unique
+      // index enforces what this move logic maintains.
+      const [currentOwner] = await tx
+        .select({ id: scheduleRegistrations.id, deviceId: scheduleRegistrations.deviceId })
+        .from(scheduleRegistrations)
+        .where(
+          and(eq(scheduleRegistrations.workflowId, workflowId), isNull(scheduleRegistrations.withdrawnAt)),
+        )
+        .limit(1)
+      const ownedElsewhere = currentOwner !== undefined && currentOwner.deviceId !== opts.deviceId
+
+      if (ownedElsewhere) {
+        // Stale-payload guard: a workflow this device still lists but was
+        // moved away from (unacknowledged 'ownership-moved') must not steal
+        // the schedule back. Drop the entry; the response lists it so the
+        // device disables its local schedule in this exchange.
+        const [unacknowledged] = await tx
+          .select({ id: scheduleRegistrations.id })
+          .from(scheduleRegistrations)
+          .where(
+            and(
+              eq(scheduleRegistrations.deviceId, opts.deviceId),
+              eq(scheduleRegistrations.workflowId, workflowId),
+              eq(scheduleRegistrations.withdrawnReason, 'ownership-moved'),
+            ),
+          )
+          .limit(1)
+        if (unacknowledged) continue
+      }
+
+      if (ownedElsewhere) {
+        // Ownership move: withdraw the old owner's registration + its
+        // still-open expected runs (the detector must not email for
+        // occurrences that moved), then revive this device's row below. A
+        // late catch-up result from the old device still settles its
+        // expected-run row (ingest matches without the withdrawn filter)
+        // and is flagged duplicate-device — the accepted edge of decision 8.
+        await tx
+          .update(scheduleRegistrations)
+          .set({ withdrawnAt: now, withdrawnReason: 'ownership-moved' })
+          .where(eq(scheduleRegistrations.id, currentOwner!.id))
+        await tx
+          .update(expectedRuns)
+          .set({ withdrawnAt: now })
+          .where(
+            and(
+              eq(expectedRuns.scheduleRegistrationId, currentOwner!.id),
+              eq(expectedRuns.state, 'expected'),
+              isNull(expectedRuns.withdrawnAt),
+            ),
+          )
+      }
+
       const [registration] = await tx
         .insert(scheduleRegistrations)
         .values({
@@ -113,10 +267,16 @@ export async function replaceDeviceRegistrations(
           trigger: schedule.trigger,
           workflowVersion: schedule.workflowVersion,
           withdrawnAt: null,
+          withdrawnReason: null,
         })
         .onConflictDoUpdate({
           target: [scheduleRegistrations.deviceId, scheduleRegistrations.workflowId],
-          set: { trigger: schedule.trigger, workflowVersion: schedule.workflowVersion, withdrawnAt: null },
+          set: {
+            trigger: schedule.trigger,
+            workflowVersion: schedule.workflowVersion,
+            withdrawnAt: null,
+            withdrawnReason: null,
+          },
         })
         .returning({ id: scheduleRegistrations.id })
       const registrationId = registration!.id
@@ -137,30 +297,42 @@ export async function replaceDeviceRegistrations(
         )
     }
 
-    // Full-state withdrawal: every live registration of THIS DEVICE whose
-    // workflow is absent from the payload or explicitly listed in
-    // `withdrawn` (explicit wins; both stamp `withdrawnAt` once).
-    const liveRows = await tx
-      .select({ id: scheduleRegistrations.id, clientId: workflows.clientId })
+    // Full-state withdrawal + acknowledgement: every registration of THIS
+    // DEVICE whose workflow is absent from the payload or explicitly listed
+    // in `withdrawn` (explicit wins):
+    // - a LIVE row is stamped `withdrawnAt` + `withdrawnReason: 'device'` —
+    //   the device dropped the schedule itself, so no withdrawal notice is
+    //   owed — plus its still-open expected runs (`state='expected'`, not yet
+    //   withdrawn), so the missed-run detector never emails for a schedule
+    //   the device no longer has. Received history keeps its rows (audit).
+    // - a row already withdrawn with reason 'ownership-moved' is ACKNOWLEDGED
+    //   (reason flips to 'device'; `withdrawnAt` keeps the original move
+    //   instant): the payload proves the device no longer arms the workflow,
+    //   so its contact responses stop listing it. Legacy withdrawn rows
+    //   (reason null) stay untouched — no notice was ever pending on them.
+    const allRows = await tx
+      .select({
+        id: scheduleRegistrations.id,
+        clientId: workflows.clientId,
+        withdrawnAt: scheduleRegistrations.withdrawnAt,
+        withdrawnReason: scheduleRegistrations.withdrawnReason,
+      })
       .from(scheduleRegistrations)
       .innerJoin(workflows, eq(workflows.id, scheduleRegistrations.workflowId))
-      .where(
-        and(
-          eq(scheduleRegistrations.deviceId, opts.deviceId),
-          isNull(scheduleRegistrations.withdrawnAt),
-        ),
-      )
-    const withdrawnIds = liveRows
-      .filter(
-        (row) =>
-          !payloadClientIds.has(row.clientId) || opts.withdrawnClientIds.includes(row.clientId),
-      )
+      .where(eq(scheduleRegistrations.deviceId, opts.deviceId))
+    const affected = allRows.filter(
+      (row) =>
+        !payloadClientIds.has(row.clientId) || opts.withdrawnClientIds.includes(row.clientId),
+    )
+    const withdrawnIds = affected.filter((row) => row.withdrawnAt === null).map((row) => row.id)
+    const acknowledgedIds = affected
+      .filter((row) => row.withdrawnAt !== null && row.withdrawnReason === 'ownership-moved')
       .map((row) => row.id)
 
     if (withdrawnIds.length > 0) {
       await tx
         .update(scheduleRegistrations)
-        .set({ withdrawnAt: now })
+        .set({ withdrawnAt: now, withdrawnReason: 'device' })
         .where(inArray(scheduleRegistrations.id, withdrawnIds))
 
       // Still-open expected runs of withdrawn registrations stop counting for
@@ -177,7 +349,16 @@ export async function replaceDeviceRegistrations(
         )
       result.withdrawn = withdrawnIds.length
     }
+    if (acknowledgedIds.length > 0) {
+      await tx
+        .update(scheduleRegistrations)
+        .set({ withdrawnReason: 'device' })
+        .where(inArray(scheduleRegistrations.id, acknowledgedIds))
+    }
   })
 
+  // Post-processing pending list: entries dropped as stale keep their
+  // 'ownership-moved' stamp — exactly what the device must learn now.
+  result.withdrawnWorkflows = await listPendingWithdrawals(db, { deviceId: opts.deviceId })
   return result
 }
