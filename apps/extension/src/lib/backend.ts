@@ -216,6 +216,27 @@ export interface BackupRestorePayload extends SyncBackupWirePayload {
 }
 
 /**
+ * The approval screen's owner answer (task 5.2, design decision 8), read
+ * from the backup GET's `scheduleOwnerByWorkflow` sibling map. No map entry
+ * (or no map at all — payloads predating the ownership wave) → `ownedHere`
+ * (the screen stays silent); otherwise the entry's device decides. An empty
+ * `deviceName` stays omitted — the screen can only name a device it can
+ * actually name.
+ */
+export function resolveScheduleOwner(
+  map: Record<string, ScheduleOwnerRef> | undefined,
+  workflowId: string,
+  thisDeviceId: string | undefined,
+): { ownedHere: boolean; deviceName?: string } {
+  const owner = map?.[workflowId]
+  if (owner === undefined || owner.deviceId === thisDeviceId) return { ownedHere: true }
+  return {
+    ownedHere: false,
+    ...(owner.deviceName !== '' ? { deviceName: owner.deviceName } : {}),
+  }
+}
+
+/**
  * One schedule's next due instant, as the device heartbeat (design decision
  * 1 of add-offline-aware-scheduling) reports it. The array carries an entry
  * ONLY for schedules the device holds an armed alarm for — a registered

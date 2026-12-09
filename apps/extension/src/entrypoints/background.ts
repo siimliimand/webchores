@@ -67,7 +67,7 @@ import {
 import { createBackupSync, BACKUP_SYNC_ALARM, BACKUP_SYNC_SOON_ALARM } from '../host/backup-sync'
 import { createHeartbeat, HEARTBEAT_ALARM, HEARTBEAT_INTERVAL_MINUTES } from '../host/heartbeat'
 import { runWorkerRecovery } from '../host/recovery'
-import { createBackendClient, backendErrorText, type BackupRestorePayload } from '../lib/backend'
+import { createBackendClient, backendErrorText, resolveScheduleOwner, type BackupRestorePayload } from '../lib/backend'
 import { planRestore, restoreSummary } from '../lib/restore'
 import { DEFAULT_BACKEND_URL } from '../lib/config'
 import { computeUninstallUrl } from '../lib/uninstall'
@@ -516,14 +516,8 @@ async function routePanelMessage(
       })
       try {
         const backup = await client.fetchBackup()
-        const owner = backup.scheduleOwnerByWorkflow?.[raw.workflowId]
-        if (owner === undefined) return { type: 'schedule-owner', workflowId: raw.workflowId, ownedHere: true }
-        return {
-          type: 'schedule-owner',
-          workflowId: raw.workflowId,
-          ownedHere: owner.deviceId === settings.deviceId,
-          ...(owner.deviceName !== '' ? { deviceName: owner.deviceName } : {}),
-        }
+        const owner = resolveScheduleOwner(backup.scheduleOwnerByWorkflow, raw.workflowId, settings.deviceId)
+        return { type: 'schedule-owner', workflowId: raw.workflowId, ...owner }
       } catch (error) {
         return { type: 'schedule-owner', workflowId: raw.workflowId, ownedHere: true, error: backendErrorText(error) }
       }

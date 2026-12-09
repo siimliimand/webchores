@@ -18,11 +18,13 @@ import {
   onDeclineReply,
   onPermissionResolved,
   onScheduleReply,
+  ownerWarningLine,
   planPermissionRequest,
   startApproval,
   startDecline,
   type ApprovalFlowState,
 } from './approval-logic'
+import type { ScheduleOwnerReply } from '../../lib/protocol'
 
 /* ------------------------------------------------------------------ */
 /* Fixtures: schema-valid documents (validated below to catch drift)   */
@@ -320,5 +322,38 @@ describe('approval flow transitions', () => {
     expect(state.phase).toBe('declined-unscheduled')
     expect(state.scheduled).toBe(false)
     expect(state.notice).toBe(DECLINE_NOTICE)
+  })
+})
+
+/* ------------------------------------------------------------------ */
+/* The schedule-move warning (task 5.2, design decision 8)             */
+/* ------------------------------------------------------------------ */
+
+function ownerReply(overrides: Partial<ScheduleOwnerReply> = {}): ScheduleOwnerReply {
+  return { type: 'schedule-owner', workflowId: 'wf_monthly', ownedHere: false, deviceName: 'Laptop A', ...overrides }
+}
+
+describe('ownerWarningLine', () => {
+  test('a foreign owner with a name produces the exact move warning', () => {
+    expect(ownerWarningLine(ownerReply())).toBe(
+      'This workflow is scheduled on Laptop A; approving moves it here',
+    )
+  })
+
+  test('this device owning the schedule keeps the screen silent', () => {
+    expect(ownerWarningLine(ownerReply({ ownedHere: true, deviceName: 'This PC' }))).toBeNull()
+  })
+
+  test('no live owner (ownedHere with no name) keeps the screen silent', () => {
+    expect(ownerWarningLine(ownerReply({ ownedHere: true, deviceName: undefined }))).toBeNull()
+  })
+
+  test('a foreign owner with an EMPTY name keeps the screen silent', () => {
+    expect(ownerWarningLine(ownerReply({ deviceName: '' }))).toBeNull()
+  })
+
+  test('an unreachable backend (ownedHere + error) and a lost reply keep it silent', () => {
+    expect(ownerWarningLine(ownerReply({ ownedHere: true, deviceName: undefined, error: 'fetch failed' }))).toBeNull()
+    expect(ownerWarningLine(null)).toBeNull()
   })
 })

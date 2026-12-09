@@ -27,6 +27,7 @@ import {
   onDeclineReply,
   onPermissionResolved,
   onScheduleReply,
+  ownerWarningLine,
   planPermissionRequest,
   startApproval,
   startDecline,
@@ -76,9 +77,9 @@ export function ApprovalScreen({ workflowId, version, doc, effectByStep, onDone 
   useEffect(() => {
     let cancelled = false
     void api.getScheduleOwner(workflowId).then((reply) => {
-      if (cancelled || reply === null) return
-      if (reply.ownedHere || reply.deviceName === undefined) return
-      setOwnerWarning(`This workflow is scheduled on ${reply.deviceName}; approving moves it here`)
+      if (cancelled) return
+      const warning = ownerWarningLine(reply)
+      if (warning !== null) setOwnerWarning(warning)
     })
     return () => {
       cancelled = true

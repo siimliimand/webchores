@@ -6,7 +6,7 @@
  */
 
 import { beforeEach, describe, expect, test } from 'vitest'
-import { BackendError, backendErrorText, createBackendClient, toIngestEntry, toRunResultWireEntry, type FetchLike, type IngestEntry, type RunResultWireEntry, type SyncBackupWirePayload } from './backend'
+import { BackendError, backendErrorText, createBackendClient, resolveScheduleOwner, toIngestEntry, toRunResultWireEntry, type FetchLike, type IngestEntry, type RunResultWireEntry, type SyncBackupWirePayload } from './backend'
 import { DEFAULT_BACKEND_URL } from './config'
 import type { OutboxEntry, RunResultOutboxEntry } from './stores'
 
@@ -541,6 +541,45 @@ describe('toIngestEntry (the contract the backend wave must match)', () => {
       triggerKind: 'on-demand', // unknowable from a legacy entry
       noticeWanted: true, // terminal default (task 8.4)
       log: [],
+    })
+  })
+})
+
+/* ------------------------------------------------------------------ */
+/* resolveScheduleOwner (harden-run-correctness task 5.2, decision 8)  */
+/* ------------------------------------------------------------------ */
+
+describe('resolveScheduleOwner', () => {
+  const OWNERS = {
+    wf_mine: { deviceId: 'dev-here', deviceName: 'This PC' },
+    wf_foreign: { deviceId: 'dev-there', deviceName: 'Laptop A' },
+    wf_unnamed: { deviceId: 'dev-there', deviceName: '' },
+  }
+
+  test('no map entry (or no map — pre-ownership payloads) means owned here', () => {
+    expect(resolveScheduleOwner(OWNERS, 'wf_unknown', 'dev-here')).toEqual({ ownedHere: true })
+    expect(resolveScheduleOwner(undefined, 'wf_mine', 'dev-here')).toEqual({ ownedHere: true })
+  })
+
+  test('this device owning the schedule is ownedHere with the name dropped', () => {
+    expect(resolveScheduleOwner(OWNERS, 'wf_mine', 'dev-here')).toEqual({ ownedHere: true })
+  })
+
+  test('a foreign owner is not ownedHere and carries its device name', () => {
+    expect(resolveScheduleOwner(OWNERS, 'wf_foreign', 'dev-here')).toEqual({
+      ownedHere: false,
+      deviceName: 'Laptop A',
+    })
+  })
+
+  test('a foreign owner with an EMPTY name omits the name (nothing to show)', () => {
+    expect(resolveScheduleOwner(OWNERS, 'wf_unnamed', 'dev-here')).toEqual({ ownedHere: false })
+  })
+
+  test('an unpaired device (undefined id) never reads as the owner', () => {
+    expect(resolveScheduleOwner(OWNERS, 'wf_mine', undefined)).toEqual({
+      ownedHere: false,
+      deviceName: 'This PC',
     })
   })
 })

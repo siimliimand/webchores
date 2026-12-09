@@ -14,10 +14,24 @@
 
 import { effectiveCatchUp, renderWorkflow, type WorkflowDocument } from '@bwa/workflow-schema'
 import { computeApprovalRequest } from '../../lib/approval'
-import type { ApprovalResultReply, OperationResult } from '../../lib/protocol'
+import type { ApprovalResultReply, OperationResult, ScheduleOwnerReply } from '../../lib/protocol'
 
 /** Surfaced inline whenever the permission request is declined or cancelled. */
 export const DECLINE_NOTICE = 'Access declined — the version stays unscheduled.'
+
+/**
+ * The schedule-move warning (task 5.2, design decision 8 of
+ * harden-run-correctness): shown only for a FOREIGN owner with a known
+ * name. No answer (`null`), this device's own schedule, an unnamed device,
+ * and an unreachable backend (an `ownedHere` reply carrying `error`) all
+ * keep the screen silent. Approving on this device moves the schedule here
+ * and disables the other device's at its next contact — the user must see
+ * that BEFORE the approve click.
+ */
+export function ownerWarningLine(reply: ScheduleOwnerReply | null): string | null {
+  if (reply === null || reply.ownedHere || !reply.deviceName) return null
+  return `This workflow is scheduled on ${reply.deviceName}; approving moves it here`
+}
 
 /* ------------------------------------------------------------------ */
 /* The Schedule section's plain words (task 2.4, design decisions 6/7)  */
