@@ -8,10 +8,44 @@
  */
 
 import type { DeliveryStatus } from '../../lib/protocol'
+import { resolveBackendUrl } from '../../lib/config'
 import { formatRelativeTime } from './view-model'
 
 /** The pairing code's shape, quoted in hints and honest errors. */
 export const PAIRING_CODE_HINT = 'XXXX-XXXX'
+
+/* ------------------------------------------------------------------ */
+/* The backend-origin permission ask (task 9.12, decision 16)           */
+/* ------------------------------------------------------------------ */
+
+/**
+ * The origin the backend actually sits at (task 9.12, decision 16's pairing
+ * user path): the same `settings.backendUrl ?? DEFAULT_BACKEND_URL`
+ * resolution the background's fetch paths use (`resolveBackendUrl`), cut to
+ * its origin — `permissions.request` grants `<origin>/*`, not bare URLs,
+ * and the manifest deliberately carries zero install-time host permissions.
+ * Null when the URL cannot be parsed or is not an http(s) origin: the panel
+ * then skips the ask entirely and the background stays the validator of
+ * last resort (its fetch surfaces the honest network error).
+ */
+export function effectiveBackendOrigin(settings: { backendUrl?: string }): string | null {
+  let url: URL
+  try {
+    url = new URL(resolveBackendUrl(settings.backendUrl))
+  } catch {
+    return null
+  }
+  return url.protocol === 'https:' || url.protocol === 'http:' ? url.origin : null
+}
+
+/**
+ * The honest inline text when the origin grant is refused in the click —
+ * the pair/sync/restore message is NOT sent (the service worker could not
+ * fetch the origin anyway) and the refusal names the action and the origin.
+ */
+export function backendPermissionRefusedText(origin: string, action: 'pairing' | 'sync' | 'restore'): string {
+  return `The backend site permission was refused — ${action} cannot reach ${origin}.`
+}
 
 /* ------------------------------------------------------------------ */
 /* State                                                                */

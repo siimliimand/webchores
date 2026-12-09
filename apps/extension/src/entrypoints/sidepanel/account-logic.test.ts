@@ -7,8 +7,11 @@
 
 import { describe, expect, test } from 'vitest'
 import type { DeliveryStatus } from '../../lib/protocol'
+import { DEFAULT_BACKEND_URL } from '../../lib/config'
 import {
   PAIRING_CODE_HINT,
+  backendPermissionRefusedText,
+  effectiveBackendOrigin,
   initialAccountState,
   reduceAccount,
   toAccountView,
@@ -257,5 +260,39 @@ describe('toAccountView', () => {
     const view = toAccountView(pairedState({ deviceId: 'dev-42', lastSyncAt: null, pendingCount: 0 }), NOW)
     expect(view.lastSyncLabel).toBeNull()
     expect(view.pendingLabel).toBeNull()
+  })
+})
+
+describe('effectiveBackendOrigin (task 9.12, decision 16)', () => {
+  test('falls back to the build-time default when settings name no backend', () => {
+    // Vitest runs without the wxt define, so the default IS the placeholder
+    // (src/lib/config.ts's typeof seam) — the origin cut feeds `<origin>/*`.
+    expect(effectiveBackendOrigin({})).toBe(new URL(DEFAULT_BACKEND_URL).origin)
+    expect(effectiveBackendOrigin({ backendUrl: undefined })).toBe(effectiveBackendOrigin({}))
+  })
+
+  test('the settings override wins and is cut to its origin (the background resolves the same way)', () => {
+    expect(effectiveBackendOrigin({ backendUrl: 'https://bwa.example.com/api/v1' })).toBe('https://bwa.example.com')
+    expect(effectiveBackendOrigin({ backendUrl: 'https://bwa.example.com/' })).toBe('https://bwa.example.com')
+    expect(effectiveBackendOrigin({ backendUrl: 'http://127.0.0.1:8787' })).toBe('http://127.0.0.1:8787')
+  })
+
+  test('an unusable or non-http(s) backend URL yields null (the panel skips the ask)', () => {
+    expect(effectiveBackendOrigin({ backendUrl: 'not a url' })).toBeNull()
+    expect(effectiveBackendOrigin({ backendUrl: 'chrome-extension://abc/def' })).toBeNull()
+  })
+})
+
+describe('backendPermissionRefusedText (task 9.12)', () => {
+  test('names the action and the origin honestly', () => {
+    expect(backendPermissionRefusedText('https://backend.example.invalid', 'pairing')).toBe(
+      'The backend site permission was refused — pairing cannot reach https://backend.example.invalid.',
+    )
+    expect(backendPermissionRefusedText('https://bwa.example.com', 'sync')).toBe(
+      'The backend site permission was refused — sync cannot reach https://bwa.example.com.',
+    )
+    expect(backendPermissionRefusedText('https://bwa.example.com', 'restore')).toBe(
+      'The backend site permission was refused — restore cannot reach https://bwa.example.com.',
+    )
   })
 })

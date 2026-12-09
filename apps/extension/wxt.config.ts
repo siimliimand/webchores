@@ -82,6 +82,21 @@ export const E2E_PORTAL_HOSTNAME = 'portal.e2e.test'
 const PROD_WEB_ORIGIN = (process.env.PROD_WEB_ORIGIN ?? 'https://backend.example.invalid').replace(/\/+$/, '')
 
 /**
+ * The DEFAULT backend origin injected into the bundle as
+ * `__BWA_DEFAULT_BACKEND_URL__` (src/lib/config.ts; task 9.12's deployment,
+ * decision 16's pairing user path). Design 15: ONE origin serves the API
+ * and the web app, so a real deployment sets BOTH this and PROD_WEB_ORIGIN
+ * — `PROD_WEB_ORIGIN=https://… BWA_DEFAULT_BACKEND_URL=https://… pnpm
+ * --filter @bwa/extension build`. The default stays the SAME placeholder
+ * origin as PROD_WEB_ORIGIN so unit tests, e2e and the manifest test are
+ * untouched; WITHOUT the override a production install with no `backendUrl`
+ * setting fetches an unresolvable domain and can never pair. THIS FILE RUNS
+ * IN NODE ONLY (see above) — the `process.env` read must never move into a
+ * bundled module.
+ */
+const BWA_DEFAULT_BACKEND_URL = (process.env.BWA_DEFAULT_BACKEND_URL ?? 'https://backend.example.invalid').replace(/\/+$/, '')
+
+/**
  * Web-app origins allowed to message the extension (task 9.10 dev origins +
  * task 9.12 production origin). `externally_connectable` is a manifest KEY,
  * not a permission — it adds no install warning and the permission guard is
@@ -107,6 +122,7 @@ export default defineConfig({
     define: {
       OFFSCREEN_HOST: OFFSCREEN_HOST ? 'true' : 'false',
       E2E_AUTO_GRANT: E2E_AUTO_GRANT ? 'true' : 'false',
+      __BWA_DEFAULT_BACKEND_URL__: JSON.stringify(BWA_DEFAULT_BACKEND_URL),
     },
   }),
   manifest: {

@@ -35,7 +35,11 @@ pnpm --filter @bwa/extension test:manifest  # AFTER a build: asserts the manifes
   forbid `eval`/`new Function`; design.md decision 3).
 - Permissions policy: `storage alarms sidePanel scripting power offscreen`
   required; `downloads` + site access optional, requested per site in the
-  approval click (design.md decision 8). Never add `debugger`, `notifications`,
+  approval click (design.md decision 8) and the backend origin in the
+  Account section's Pair / "Sync now" / Restore clicks (task 9.12: the
+  service worker may fetch the backend only once Chrome granted the
+  optional host permission, and the ask must run inside the click gesture).
+  Never add `debugger`, `notifications`,
   `tabs`, `tabGroups`, `webNavigation` or `background` — the manifest guard
   test fails the build.
 - Origins: `externally_connectable.matches` allows the web-app dev origins
@@ -47,6 +51,15 @@ pnpm --filter @bwa/extension test:manifest  # AFTER a build: asserts the manifes
   permission — no install-warning change; `src/manifest.test.ts` pins the
   per-variant origin lists. The e2e build (`E2E_AUTO_GRANT=1`) keeps the dev
   origins only.
+- Default backend origin: `DEFAULT_BACKEND_URL` in `src/lib/config.ts` is
+  injectable at build time the same way —
+  `BWA_DEFAULT_BACKEND_URL=<origin> pnpm --filter @bwa/extension build`
+  compiles it into the bundle (task 9.12: a store install with no
+  `backendUrl` setting could never pair against the placeholder; decision
+  16 makes import + pairing the store user path). The default stays the
+  placeholder so unit tests, e2e and the manifest test are untouched; set
+  it together with `PROD_WEB_ORIGIN` (design 15: one origin serves API +
+  web).
 - Uninstall deregistration (task 9.12): while paired the background points
   `chrome.runtime.setUninstallURL` at the backend's capability route
   (`src/lib/uninstall.ts` → `GET /api/v1/devices/uninstall?token=…`), so

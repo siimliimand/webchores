@@ -5,11 +5,31 @@
  * paired → the device id, "Last synced", the pending count and a
  * "Sync now" button. Every error renders inline and honest — 429/401 text
  * comes straight from the background's typed replies; nothing alerts.
+ *
+ * THE BACKEND-ORIGIN GATE (task 9.12 deployment, decision 16's pairing user
+ * path): the MV3 service worker may fetch the backend origin only once it
+ * is GRANTED as an optional host permission (the manifest has zero
+ * install-time host permissions), and `permissions.request` only works
+ * inside a user gesture — so every click here that reaches the backend
+ * (Pair, Sync now, Restore from backup) asks FIRST, in the click, before
+ * any message reaches the background. A refused grant is shown honestly
+ * inline and no request is sent; the background stays the validator of
+ * last resort.
  */
 
-import { useEffect, useReducer, useState } from 'react'
+import { browser } from '#imports'
+import { useEffect, useReducer, useRef, useState } from 'react'
 import type { DeliveryStatus, OperationResult, RestoreResultReply } from '../../../lib/protocol'
-import { PAIRING_CODE_HINT, initialAccountState, reduceAccount, toAccountView } from '../account-logic'
+import { autoGrantOrRequest } from '../../../lib/e2eGrant'
+import { loadSettings } from '../../../lib/stores'
+import {
+  PAIRING_CODE_HINT,
+  backendPermissionRefusedText,
+  effectiveBackendOrigin,
+  initialAccountState,
+  reduceAccount,
+  toAccountView,
+} from '../account-logic'
 
 export interface AccountSectionProps {
   /** The polled delivery status (null while the background has not answered yet). */
@@ -23,6 +43,9 @@ export interface AccountSectionProps {
   onRestore: () => Promise<RestoreResultReply | null>
 }
 
+/** The click-gate's answer: a refusal always names the origin it was refused for. */
+type BackendAccessOutcome = { ok: true } | { ok: false; origin: string }
+
 export function AccountSection({ status, now, onPair, onSync, onRestore }: AccountSectionProps) {
   const [state, dispatch] = useReducer(reduceAccount, undefined, initialAccountState)
   const [code, setCode] = useState('')
@@ -34,49 +57,131 @@ export function AccountSection({ status, now, onPair, onSync, onRestore }: Accou
     dispatch({ type: 'status', status })
   }, [status])
 
+  // The backend-origin permission state (task 9.12, decision 16): the click
+  // handlers below must reach `permissions.request` with ZERO async work in
+  // front (a user gesture does not survive an await — the approve-click
+  // rule, design.md decision 8), so the settings read and the
+  // `permissions.contains` probe happen HERE, re-run on every status tick
+  // like the poll itself; the handlers consult this ref synchronously.
+  const backendAccess = useRef<{ origin: string | null; granted: boolean }>({ origin: null, granted: false })
+
+  useEffect(() => {
+    if (status === null) return // no background answer yet — nothing to gate
+    let cancelled = false
+    void (async () => {
+      let origin: string | null = null
+      try {
+        origin = effectiveBackendOrigin(await loadSettings())
+      } catch {
+        origin = null // storage unreachable — the clicks proceed without the ask
+      }
+      let granted = false
+      if (origin !== null && typeof browser.permissions?.contains === 'function') {
+        try {
+          granted = await browser.permissions.contains({ origins: [`${origin}/*`] })
+        } catch {
+          granted = false
+        }
+      }
+      if (!cancelled) backendAccess.current = { origin, granted }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [status])
+
   const view = toAccountView(state, now)
+
+  /**
+   * The click-time half of the backend-origin gate: called synchronously
+   * inside the gesture, it either resolves `{ ok: true }` immediately
+   * (nothing to ask: no derivable origin, already granted — the prompt is
+   * skipped silently — or the permissions API is unavailable in a
+   * non-extension runtime, like the approve click's graceful skip) or calls
+   * `permissions.request` as the handler's first async-capable statement.
+   * The e2e auto-grant seam (lib/e2eGrant.ts) resolves the request under
+   * the E2E_AUTO_GRANT build.
+   */
+  const ensureBackendAccess = (): Promise<BackendAccessOutcome> => {
+    const origin = backendAccess.current.origin
+    if (origin === null || backendAccess.current.granted || typeof browser.permissions?.request !== 'function') {
+      return Promise.resolve({ ok: true })
+    }
+    return autoGrantOrRequest(
+      { origins: [`${origin}/*`], permissions: [] },
+      (request) => browser.permissions.request(request as Parameters<typeof browser.permissions.request>[0]),
+    ).then(
+      (granted) => (granted ? { ok: true as const } : { ok: false as const, origin }),
+      (error: unknown) => {
+        // The prompt failed/crashed — honest refusal, not a silent fallthrough.
+        console.warn('[bwa/panel] permissions.request failed', error)
+        return { ok: false as const, origin }
+      },
+    )
+  }
 
   const handlePair = (): void => {
     dispatch({ type: 'pair-submitted', code })
-    void (async () => {
-      const reply = await onPair(code.trim().toUpperCase())
-      if (reply === null) {
-        dispatch({ type: 'pair-failed', message: 'The background did not answer — the device was not paired.' })
-      } else if (reply.ok) {
-        dispatch({ type: 'pair-succeeded' })
-        setCode('')
-      } else {
-        dispatch({ type: 'pair-failed', message: reply.error ?? 'Pairing failed — try again.' })
+    const requested = code.trim().toUpperCase()
+    if (requested === '') return // the reducer already showed the format hint — no prompt, no message
+    void ensureBackendAccess().then((access) => {
+      if (!access.ok) {
+        // Refused in the click: no pair-device message is sent at all.
+        dispatch({ type: 'pair-failed', message: backendPermissionRefusedText(access.origin, 'pairing') })
+        return
       }
-    })()
+      void (async () => {
+        const reply = await onPair(requested)
+        if (reply === null) {
+          dispatch({ type: 'pair-failed', message: 'The background did not answer — the device was not paired.' })
+        } else if (reply.ok) {
+          dispatch({ type: 'pair-succeeded' })
+          setCode('')
+        } else {
+          dispatch({ type: 'pair-failed', message: reply.error ?? 'Pairing failed — try again.' })
+        }
+      })()
+    })
   }
 
   const handleSync = (): void => {
     dispatch({ type: 'sync-started' })
-    void (async () => {
-      const reply = await onSync()
-      if (reply === null) {
-        dispatch({ type: 'sync-finished', ok: false, error: 'The background did not answer — nothing was synced.' })
-      } else if (reply.ok) {
-        dispatch({ type: 'sync-finished', ok: true })
-      } else {
-        dispatch({ type: 'sync-finished', ok: false, error: reply.error ?? 'The sync failed — entries stay queued.' })
+    void ensureBackendAccess().then((access) => {
+      if (!access.ok) {
+        dispatch({ type: 'sync-finished', ok: false, error: backendPermissionRefusedText(access.origin, 'sync') })
+        return
       }
-    })()
+      void (async () => {
+        const reply = await onSync()
+        if (reply === null) {
+          dispatch({ type: 'sync-finished', ok: false, error: 'The background did not answer — nothing was synced.' })
+        } else if (reply.ok) {
+          dispatch({ type: 'sync-finished', ok: true })
+        } else {
+          dispatch({ type: 'sync-finished', ok: false, error: reply.error ?? 'The sync failed — entries stay queued.' })
+        }
+      })()
+    })
   }
 
   const handleRestore = (): void => {
     dispatch({ type: 'restore-started' })
-    void (async () => {
-      const reply = await onRestore()
-      if (reply === null) {
-        dispatch({ type: 'restore-finished', ok: false, error: 'The background did not answer — nothing was restored.' })
-      } else if (reply.ok) {
-        dispatch({ type: 'restore-finished', ok: true, summary: reply.messages?.[0] ?? 'Restore finished.' })
-      } else {
-        dispatch({ type: 'restore-finished', ok: false, error: reply.error ?? 'The restore failed — try again.' })
+    void ensureBackendAccess().then((access) => {
+      if (!access.ok) {
+        dispatch({ type: 'restore-finished', ok: false, error: backendPermissionRefusedText(access.origin, 'restore') })
+        return
       }
-    })()
+      void (async () => {
+        const reply = await onRestore()
+        if (reply === null) {
+          dispatch({ type: 'restore-finished', ok: false, error: 'The background did not answer — nothing was restored.' })
+        } else if (reply.ok) {
+          dispatch({ type: 'restore-finished', ok: true, summary: reply.messages?.[0] ?? 'Restore finished.' })
+        } else {
+          dispatch({ type: 'restore-finished', ok: false, error: reply.error ?? 'The restore failed — try again.' })
+        }
+      })()
+    })
   }
 
   return (
