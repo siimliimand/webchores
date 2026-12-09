@@ -5,9 +5,7 @@
   "name": "X history weekly snapshot",
   "kind": "fetch",
   "permissions": {
-    "domains": [
-      "x.com"
-    ],
+    "domains": ["x.com"],
     "writes": false
   },
   "inputs": {},

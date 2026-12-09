@@ -165,7 +165,13 @@ test.describe('extension downloads', () => {
           id: 'dl',
           type: 'download',
           effect: 'read',
-          target: { locators: ['role=link[name="Download"]', 'text=Download'] },
+          // The statements table carries one "Download" link PER ROW —
+          // ambiguous by design since harden-run-correctness 2.1 — so the
+          // target is scoped to the January row (fixture page).
+          target: {
+            locators: ['role=link[name="Download"]', 'text=Download'],
+            within: { role: 'row', containsText: 'January 2026' },
+          },
           saveAs: 'statement-2026-01.pdf',
           expect: { mime: 'application/pdf', minBytes: 200 },
         },
@@ -384,7 +390,12 @@ test.describe('extension downloads', () => {
           id: 'dl',
           type: 'download',
           effect: 'read',
-          target: { locators: ['role=link[name="Download"]', 'text=Download'] },
+          // Row-scoped (harden-run-correctness 2.1): the table's 12 "Download"
+          // links are ambiguous without the scope.
+          target: {
+            locators: ['role=link[name="Download"]', 'text=Download'],
+            within: { role: 'row', containsText: 'January 2026' },
+          },
           saveAs: 'statement-2026-01.pdf',
           expect: { mime: 'application/pdf' },
         },

@@ -351,8 +351,10 @@ export function validateWorkflowAgainstSchema(doc: WorkflowDocument): WorkflowDo
 
 /**
  * Golden path: sign-in page, one text check, one target assert (so the run
- * log carries a matched locator), no downloads step, constant idempotency
- * key so the second run is a skipped duplicate.
+ * log carries a matched locator), no downloads step. The idempotency key
+ * builds from a time-relative input (harden-run-correctness decision 4 —
+ * constant keys no longer validate), so a second run of the same month is a
+ * skipped duplicate.
  */
 export function goldenWorkflowDoc(portalOrigin: string): WorkflowDocument {
   return {
@@ -362,8 +364,8 @@ export function goldenWorkflowDoc(portalOrigin: string): WorkflowDocument {
     name: 'Golden path workflow',
     kind: 'fetch',
     permissions: { domains: [E2E_DOMAIN], writes: false },
-    inputs: {},
-    idempotencyKey: 'e2e-golden:v1',
+    inputs: { month: { type: 'month', default: 'previous_month' } },
+    idempotencyKey: 'golden:{{month}}',
     steps: [
       {
         id: 's1',

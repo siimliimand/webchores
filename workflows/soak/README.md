@@ -11,9 +11,11 @@ device.
 
 | File | Cadence | Cron (Europe/Tallinn) | Late window | Soak evidence |
 |---|---|---|---|---|
-| `soak-monthly-statement.json` | Monthly | `0 9 15 * *` (9:00 on the 15th) | default: 7-day cap (gap to next occurrence) | Month input defaults to `previous_month`, so a December run fetches November and a January run fetches December — the two-months requirement completes in January. |
-| `soak-weekly-report.json` | Weekly | `0 9 * * 1` (Mondays 9:00) | default: 7 days (gap to next occurrence) | ≥3 occurrences inside the soak window. |
-| `soak-daily-digest.json` | Daily | `0 8 * * *` (daily 8:00) | default: 1 day (gap to next occurrence) | High-frequency occurrence + idempotency observation. |
+| `soak-monthly-statement.json` | Monthly | `0 9 15 * *` (9:00 on the 15th) | default: 7-day cap (gap to next occurrence) | Month input defaults to `previous_month`, so a December run fetches November and a January run fetches December — the two-months requirement completes in January. **Placeholder site** (`billing.example.invalid`) pending the real portal; its download step is already scoped with `within` (row containing the month label) per `harden-run-correctness` 2.3 — under the ambiguity rule an unscoped "Download" locator on a statements table fails by design. |
+| `x-history-weekly.json` | Weekly | `0 9 * * 1` (Mondays 9:00) | `lateRunDays: 2` | **REAL SITE** (x.com History page, locators verified on the live page through v4). This replaces the placeholder `soak-weekly-report.json` as the weekly soak job (decision-log 008). |
+| `soak-daily-digest.json` | Daily | `0 8 * * *` (daily 8:00) | default: 1 day (gap to next occurrence) | High-frequency occurrence + idempotency observation. **Placeholder site** (`dashboard.example.invalid`) pending the real portal. |
+
+`soak-weekly-report.json` stays in the folder only until `x-history-weekly.json` is imported on the device; delete it at import time so exactly three jobs are scheduled.
 
 Re-validated against `add-offline-aware-scheduling` (task 4.2): no trigger declares a
 late-run window any more, so the soak exercises the new default window and the derived
@@ -42,7 +44,13 @@ For each file:
 - [ ] `expect.textVisible` on the landing step — a string only visible on
       the signed-in landing page (this is what detects a dead session).
 - [ ] Locators — real, checked in DevTools on the target site (ranked
-      order: semantic first, CSS/text fallbacks after).
+      order: semantic first, CSS/text fallbacks after). Under
+      `harden-run-correctness` uniqueness semantics a locator matching more
+      than one visible element FAILS the step (no fall-through), so any
+      "Download"-per-row target needs a `within` row scope like the monthly
+      workflow's; verify uniqueness in DevTools, not just presence.
+- [ ] `within` scopes + the `monthLabel` transform's `pattern` — the row
+      label format must match what the real portal prints.
 - [ ] The download step — real download link locator, correct `saveAs`
       folder, real `mime` + sensible `minBytes`.
 - [ ] Cron/timezone — adjusted to when the portal actually publishes the

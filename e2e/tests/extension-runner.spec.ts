@@ -9,6 +9,7 @@ import {
   enableImportDevFlag,
   goldenWorkflowDoc,
   openSidePanel,
+  panelRequest,
   pollFor,
   readBadgeText,
   readStorage,
@@ -113,7 +114,14 @@ test.describe('extension runner', () => {
     // arrives after the FIRST STEP executed (the handler awaits
     // maybeStartNext → startRun), so the notice can lag the queue by a
     // moment — poll for it, and poll storage for the real state below.
+    // "Run now" opens the on-demand form (harden-run-correctness 3.4) — the
+    // golden doc declares one input, prefilled with next occurrence's value;
+    // the resolved key has not succeeded yet, so plain "Fetch" runs it.
     await row.getByRole('button', { name: 'Run now' }).click()
+    const runForm = panel.locator('.on-demand-form')
+    await expect(runForm).toBeVisible()
+    await expect(runForm.locator('.notice')).toHaveCount(0)
+    await runForm.getByRole('button', { name: 'Fetch' }).click()
     await expect(panel.getByText('Run queued.')).toBeVisible({ timeout: 20_000 })
 
     // The run reaches `succeeded`: automation tab on the portal sign-in page.
@@ -159,8 +167,32 @@ test.describe('extension runner', () => {
     // The panel shows the last run for the workflow.
     await expect(row.locator('.last-run')).toContainText('Succeeded', { timeout: 10_000 })
 
-    // --- Idempotency: a second run of the same workflow is skipped. ---
+    // --- Idempotency: a second run of the same month is a duplicate. ---
+    // "Run now" now opens the form; because the key `golden:<month>` already
+    // succeeded, the dictated prompt must appear BEFORE anything runs
+    // (harden-run-correctness 3.4: a deliberate re-run is confirmed, never
+    // silent). Declining (Cancel) runs nothing and records nothing.
     await row.getByRole('button', { name: 'Run now' }).click()
+    const rerunForm = panel.locator('.on-demand-form')
+    await expect(rerunForm).toBeVisible()
+    await expect(rerunForm.getByText(/Already fetched on .* Fetch again\?/)).toBeVisible()
+    await rerunForm.getByRole('button', { name: 'Cancel' }).click()
+    await expect(rerunForm).not.toBeVisible()
+    const historyAfterDecline = await pollFor(
+      'no new entry after declining the re-run',
+      async () => (await readStorage<RunHistoryRecord[]>(panel, STORAGE_KEYS.runHistory)) ?? [],
+      (records) => records.filter((r) => r.workflowId === doc.id).length === 1,
+    )
+    expect(historyAfterDecline.filter((r) => r.workflowId === doc.id)).toHaveLength(1)
+
+    // The device-level guard stays authoritative for paths that bypass the
+    // form (a replayed protocol message): an on-demand run queued WITHOUT
+    // the confirmed rerun ends skipped-duplicate at the precheck.
+    const duplicateReply = await panelRequest<{ type: string; ok: boolean }>(panel, {
+      type: 'run-on-demand',
+      workflowId: doc.id,
+    })
+    expect(duplicateReply.ok).toBe(true)
     const historyAfterDuplicate = await pollFor(
       'a skipped-duplicate history entry',
       async () => (await readStorage<RunHistoryRecord[]>(panel, STORAGE_KEYS.runHistory)) ?? [],

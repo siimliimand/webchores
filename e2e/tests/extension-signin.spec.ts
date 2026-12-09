@@ -385,11 +385,7 @@ test.describe('extension sign-in flow', () => {
   }) => {
     const origin = portalUrl(portal)
     const doc = validateWorkflowAgainstSchema(
-      signInWorkflowDoc(origin, 'e2e_signin_early', 'Early check target', {
-        type: 'schedule',
-        cron: utcCronDaysAhead(3),
-        timezone: 'UTC',
-      }),
+      signInWorkflowDoc(origin, 'e2e_signin_early', 'Early check target', earlyCheckSchedule()),
     )
     const panel = await openSidePanel(extension.context, extension.extensionId)
     await importAndApprove(panel, doc)
@@ -472,4 +468,25 @@ test.describe('extension sign-in flow', () => {
 function utcCronDaysAhead(days: number): string {
   const day = new Date(Date.now() + days * 24 * 60 * 60 * 1000).getUTCDate()
   return `0 3 ${day} * *`
+}
+
+/**
+ * A schedule due TODAY at 23:59 local, in a fixed-offset timezone whose
+ * local wall clock at test start is past the 06:00 early-check floor and
+ * before 23:00 (task 4.1's gates: the forced `handleEarlyCheck` probe only
+ * runs when the workflow's next due day is today, the local clock is at or
+ * past 06:00, and the due time has not come first). The offsets +14…−12
+ * cover every wall-clock hour, so one of them always qualifies.
+ */
+function earlyCheckSchedule(): { type: 'schedule'; cron: string; timezone: string } {
+  for (let offset = 14; offset >= -12; offset--) {
+    const timezone = offset === 0 ? 'UTC' : offset > 0 ? `Etc/GMT-${offset}` : `Etc/GMT+${-offset}`
+    // Reading the UTC fields of the shifted instant gives the local wall time.
+    const local = new Date(Date.now() + offset * 60 * 60 * 1000)
+    const hour = local.getUTCHours()
+    if (hour >= 6 && hour <= 22) {
+      return { type: 'schedule', cron: `59 23 ${local.getUTCDate()} * *`, timezone }
+    }
+  }
+  throw new Error('no fixed-offset timezone qualifies — the offset ladder has a gap')
 }

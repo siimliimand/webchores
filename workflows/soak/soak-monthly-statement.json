@@ -34,10 +34,20 @@
       "expect": { "textVisible": "TODO-previous-month-label" }
     },
     {
+      "id": "s3b",
+      "type": "transform",
+      "set": "monthLabel",
+      "fn": "format_date",
+      "args": { "value": "{{month}}", "pattern": "TODO-row-label-format" }
+    },
+    {
       "id": "s4",
       "type": "download",
       "effect": "read",
-      "target": { "locators": ["text=Download", "css=[data-todo=monthly-pdf-link]"] },
+      "target": {
+        "locators": ["text=Download", "css=[data-todo=monthly-pdf-link]"],
+        "within": { "role": "row", "containsText": "{{monthLabel}}" }
+      },
       "saveAs": "Statements/statement-{{month}}.pdf",
       "expect": { "mime": "application/pdf", "minBytes": 10000 }
     }
