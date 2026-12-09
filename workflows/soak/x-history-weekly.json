@@ -1,0 +1,37 @@
+{
+  "id": "x_history_weekly",
+  "schema": "1.0",
+  "version": 1,
+  "name": "X history weekly snapshot",
+  "kind": "fetch",
+  "permissions": { "domains": ["x.com"], "writes": false },
+  "inputs": {},
+  "trigger": {
+    "type": "schedule",
+    "cron": "0 9 * * 1",
+    "timezone": "Europe/Tallinn",
+    "lateRunDays": 2
+  },
+  "steps": [
+    {
+      "id": "s1",
+      "type": "navigate",
+      "url": "https://x.com/i/history",
+      "expect": { "textVisible": "History" },
+      "onFail": "request_sign_in"
+    },
+    {
+      "id": "s2",
+      "type": "assert",
+      "target": { "locators": ["css=[data-testid=cellInnerDiv]"] },
+      "expect": { "elementPresent": "css=[data-testid=tweet]" }
+    },
+    {
+      "id": "s3",
+      "type": "save_page",
+      "kind": "text",
+      "saveAs": "Twitter/history.txt",
+      "expect": { "mime": "text/plain", "minBytes": 2000 }
+    }
+  ]
+}
