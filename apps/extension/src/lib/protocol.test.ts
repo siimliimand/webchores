@@ -47,6 +47,9 @@ describe('panel → background guards accept the recorder messages', () => {
   test('existing members still pass, unknown types still fail', () => {
     expect(isPanelToBackground({ type: 'get-status' })).toBe(true)
     expect(isPanelToBackground({ type: 'run-on-demand', workflowId: 'wf_1' })).toBe(true)
+    // Task 1.3 of add-store-thin-build: the file-export request.
+    expect(isPanelToBackground({ type: 'export-workflow', workflowId: 'wf_1' })).toBe(true)
+    expect(isPanelToBackground({ type: 'export-workflow', workflowId: 'wf_1', version: 2 })).toBe(true)
     expect(isPanelToBackground({ type: 'recorder-flush' })).toBe(false)
     expect(isPanelToBackground({})).toBe(false)
     expect(isPanelToBackground(null)).toBe(false)
@@ -76,6 +79,9 @@ describe('background → panel guards accept the recorder replies', () => {
 
   test('existing replies still pass, unknown replies still fail', () => {
     expect(isBackgroundToPanel({ type: 'status', snapshot: {} })).toBe(true)
+    // Task 1.3 of add-store-thin-build: the export reply (doc verbatim).
+    expect(isBackgroundToPanel({ type: 'export-workflow-result', ok: true, workflowId: 'wf_1', version: 1, doc: { id: 'wf_1' } })).toBe(true)
+    expect(isBackgroundToPanel({ type: 'export-workflow-result', ok: false, workflowId: 'wf_1', error: 'no such workflow' })).toBe(true)
     expect(isBackgroundToPanel({ type: 'recorder-snapshot' })).toBe(false)
   })
 })

@@ -7,7 +7,6 @@ import {
   approveViaBackground,
   brokenPageWorkflowDoc,
   callTestSurface,
-  enableImportDevFlag,
   fillPortalSignIn,
   importViaBackground,
   isSignInEmailEntry,
@@ -49,7 +48,6 @@ test.describe('extension sign-in flow', () => {
 
   /** Import + approve a document through the background's real handlers. */
   async function importAndApprove(panel: Page, doc: WorkflowDocument): Promise<void> {
-    await enableImportDevFlag(panel)
     await importViaBackground(panel, doc)
     await approveViaBackground(panel, doc.id, 1)
   }

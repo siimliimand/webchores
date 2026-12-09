@@ -1,7 +1,6 @@
 /**
  * Pure view models for the side panel (task 4.12): `StatusSnapshot` → the
- * rows and sections the components render, plus the dev-flag gating decision
- * for the file-import control (task 4.4).
+ * rows and sections the components render.
  *
  * No react, no `chrome.*`, no messaging — every mapping is a function of its
  * inputs (relative times take `now` as an argument) so vitest can pin
@@ -468,18 +467,34 @@ export function toAwaySummaryView(summary: AwaySummary, now: Date): AwaySummaryV
 }
 
 /* ------------------------------------------------------------------ */
-/* File-import gating (task 4.4)                                       */
+/* Export rows (task 1.3 of add-store-thin-build)                      */
 /* ------------------------------------------------------------------ */
 
 /**
- * The import control is enabled only when the background-owned developer
- * flag is set. The panel reads the same `devFlags` storage key the service
- * worker writes (`loadDevFlags` through the driver seam, which defaults to
- * chrome.storage.local); an unreachable store (non-extension runtime) reads
- * as "flags off", so the control stays disabled.
+ * One workflow as the export control offers it (task 1.3): the version the
+ * export writes is the row's ACTIVE version — the one runs execute — and
+ * when none is active (a fresh import, a declined approval) the NEWEST
+ * version exports instead, so an unapproved draft is still portable.
  */
-export function isImportEnabled(flags: DevFlags | null | undefined): boolean {
-  return flags?.importWorkflowFile === true
+export interface ExportWorkflowRowView {
+  workflowId: string
+  name: string
+  /** The version the export writes: the active one, else the newest. */
+  version: number
+}
+
+/**
+ * The export control's rows from the workflow rows (task 1.3). Rows carry
+ * their versions sorted newest first (`toWorkflowRows`), so the newest is
+ * index 0; rows without a version at all are skipped (nothing to export).
+ */
+export function toExportWorkflowRows(rows: WorkflowRow[]): ExportWorkflowRowView[] {
+  const out: ExportWorkflowRowView[] = []
+  for (const row of rows) {
+    const version = row.versions.find((candidate) => candidate.active) ?? row.versions[0]
+    if (version !== undefined) out.push({ workflowId: row.workflowId, name: row.name, version: version.version })
+  }
+  return out
 }
 
 /* ------------------------------------------------------------------ */

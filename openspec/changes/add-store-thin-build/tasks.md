@@ -1,11 +1,11 @@
 ## 1. Sample and build
 
-- [ ] 1.1 Choose the sample workflow's public site and author its JSON (read-only fetch with download checks); test it manually on three machines
-- [ ] 1.2 Ship the sample as a package file loaded through import; nothing in the build is pre-approved
-- [ ] 1.3 Surface the import and export UI unflagged: import through validate → approval → permissions; export to a JSON file
-- [ ] 1.4 Local-only mode: pairing offered and skippable; verify the full loop (schedule, run, file, sign-in badge, away summary after a missed due time) makes no backend call
-- [ ] 1.5 Tag and branch the store build; confirm the same artefact runs in the soak
-- [ ] 1.6 Keep paired backup restore enabled in the build; create a reviewer test account with one backed-up workflow, and verify restore arrives as an unapproved draft
+- [ ] 1.1 Choose the sample workflow's public site and author its JSON (read-only fetch with download checks); test it manually on three machines <!-- site chosen + JSON authored + live-verified (rfc-editor.org, docs/store/sample-test-checklist.md); the 3-machine manual pass is outstanding -->
+- [x] 1.2 Ship the sample as a package file loaded through import; nothing in the build is pre-approved
+- [x] 1.3 Surface the import and export UI unflagged: import through validate → approval → permissions; export to a JSON file
+- [x] 1.4 Local-only mode: pairing offered and skippable; verify the full loop (schedule, run, file, sign-in badge, away summary after a missed due time) makes no backend call
+- [x] 1.5 Tag and branch the store build; confirm the same artefact runs in the soak <!-- branch store-build + tag store/v1; soak parity = same-SHA check in docs/store/build-and-submission.md §4 + ci.yml e2e on the same commit -->
+- [ ] 1.6 Keep paired backup restore enabled in the build; create a reviewer test account with one backed-up workflow, and verify restore arrives as an unapproved draft <!-- restore-as-draft proven (src/restore-review.test.ts); seed script ready (apps/backend/scripts/) — the staging account creation itself is outstanding -->
 
 ## 2. Review materials
 

@@ -228,9 +228,15 @@ export interface KillSwitchState {
   engagedAt: string
 }
 
-/** Developer flags; the UI shows gated controls only when set. */
+/**
+ * Developer flags; the UI shows gated controls only when set.
+ *
+ * NOTE (task 1.3 of add-store-thin-build): file import used to be gated by
+ * an `importWorkflowFile` flag here — the store build ships import and
+ * export UNFLAGGED (import is the user-authoring path without the
+ * recorder), so only the recorder pilot tooling stays gated.
+ */
 export interface DevFlags {
-  importWorkflowFile?: boolean
   /** Inspect view + workflow-with-recording delete (add-recorder tasks 4.4/4.5) — developer and pilot tooling. */
   recorderInspect?: boolean
 }
@@ -318,6 +324,35 @@ async function saveWorkflowRecord(record: WorkflowRecord): Promise<void> {
   const workflows = await loadWorkflows()
   workflows[record.id] = record
   await driver.set(STORAGE_KEYS.workflows, workflows)
+}
+
+/**
+ * The record's highest version (task 1.3 of add-store-thin-build) — the
+ * export's "latest" pick. Keys come back as strings from JSON storage (see
+ * the header caveat), so they are Number()-ed before the max.
+ */
+export function newestVersionOf(record: WorkflowRecord): number | undefined {
+  let newest: number | undefined
+  for (const key of Object.keys(record.versions)) {
+    const version = Number(key)
+    if (newest === undefined || version > newest) newest = version
+  }
+  return newest
+}
+
+/**
+ * The version a workflow EXPORT writes (task 1.3 of add-store-thin-build):
+ * the explicitly requested one wins; otherwise the ACTIVE version — the one
+ * runs execute — and when nothing is active (a fresh import, a declined
+ * approval) the NEWEST version exports instead, so an unapproved draft is
+ * still portable. Undefined when the record has no versions at all.
+ */
+export function resolveExportVersion(record: WorkflowRecord, requested?: number): number | undefined {
+  if (requested !== undefined) return requested
+  if (record.activeVersion !== undefined && record.versions[record.activeVersion] !== undefined) {
+    return record.activeVersion
+  }
+  return newestVersionOf(record)
 }
 
 /**
@@ -1201,6 +1236,15 @@ export interface DeviceSettings {
    * honest text is kept here.
    */
   heartbeatError?: string
+  /**
+   * Task 1.4 of add-store-thin-build (design decision 5 — local-only mode is
+   * product behaviour): the side panel's "Skip — keep this device
+   * local-only" preference. True collapses the unpaired state's pairing
+   * form to a subtle "Pairing options" expander; pairing itself is never
+   * required. Pure presentation state — nothing outside the AccountSection
+   * reads it.
+   */
+  pairingDismissed?: boolean
 }
 
 export async function loadSettings(): Promise<DeviceSettings> {

@@ -1,27 +1,37 @@
 /**
- * File-import control (task 4.4): a JSON file input, enabled only behind the
- * background-owned developer flag (`devFlags.importWorkflowFile`, task 4.12's
- * status poll re-reads it each tick via `readDevFlags`). The flow runs the
- * REAL path of design.md decision 16: read file → JSON.parse → send
- * `import-workflow { doc }` → the background validates → on success the panel
- * opens the approval screen for the imported version (approve → schedule).
- * Validation errors render inline as the named codes + paths; nothing alerts.
+ * File-import control (task 4.4, unflagged since add-store-thin-build task
+ * 1.3): a JSON file input, always offered — import is the user-authoring
+ * path in a build without the recorder. The flow runs the REAL path of
+ * design.md decision 16: read file → JSON.parse → send
+ * `import-workflow { doc }` → the background validates → on success the
+ * panel opens the approval screen for the imported version (approve →
+ * schedule). Validation errors render inline as the named codes + paths;
+ * nothing alerts.
+ *
+ * Task 1.2 support: a "Save the sample workflow file" affordance copies the
+ * bundled sample (a package file, `sample-workflow.json` at the output
+ * root) into Downloads via the same explicit blob-anchor download the
+ * export uses — so a reviewer can then import it through the normal file
+ * pick above. Nothing auto-loads or pre-approves it: the file only reaches
+ * the workflow store through that pick.
  */
 
 import { useRef, useState } from 'react'
 import type { WorkflowDocument } from '@bwa/workflow-schema'
-import { asWorkflowDocument, importWorkflow } from '../api'
+import { asWorkflowDocument, importWorkflow, sampleWorkflowUrl } from '../api'
+import { SAMPLE_WORKFLOW_FILENAME, saveTextAs } from './ExportControl'
 
 export interface ImportControlProps {
-  enabled: boolean
   /** Success: the panel opens the approval screen for this version. */
   onImported: (workflowId: string, version: number, doc: WorkflowDocument) => void
 }
 
-export function ImportControl({ enabled, onImported }: ImportControlProps) {
+export function ImportControl({ onImported }: ImportControlProps) {
   const inputRef = useRef<HTMLInputElement | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [sampleBusy, setSampleBusy] = useState(false)
+  const [sampleError, setSampleError] = useState<string | null>(null)
 
   const handleChange = (files: FileList | null): void => {
     setError(null)
@@ -70,16 +80,29 @@ export function ImportControl({ enabled, onImported }: ImportControlProps) {
     }
   }
 
-  if (!enabled) {
-    return (
-      <section className="import import--disabled">
-        <h2 className="section-title">Import workflow file</h2>
-        <p className="muted" title="Developer flag off">
-          <input type="file" accept="application/json" disabled aria-label="Import workflow JSON" />
-          {' '}Import is gated by a developer flag (off).
-        </p>
-      </section>
-    )
+  // Task 1.2: fetch the package file (an extension-page fetch of its own
+  // resource is local-only) and hand it to Downloads. Any failure is honest
+  // inline text; the sample is never fetched or loaded automatically.
+  const handleSaveSample = async (): Promise<void> => {
+    setSampleError(null)
+    setSampleBusy(true)
+    try {
+      let text: string
+      try {
+        const reply = await fetch(sampleWorkflowUrl())
+        if (!reply.ok) {
+          setSampleError(`The sample workflow file could not be read (HTTP ${reply.status}).`)
+          return
+        }
+        text = await reply.text()
+      } catch {
+        setSampleError('The sample workflow file could not be read — is the extension intact?')
+        return
+      }
+      saveTextAs(text, SAMPLE_WORKFLOW_FILENAME)
+    } finally {
+      setSampleBusy(false)
+    }
   }
 
   return (
@@ -93,6 +116,18 @@ export function ImportControl({ enabled, onImported }: ImportControlProps) {
         aria-label="Import workflow JSON"
         onChange={(event) => handleChange(event.target.files)}
       />
+      <p className="muted">
+        Don't have a file yet?{' '}
+        <button type="button" className="btn btn--link" disabled={sampleBusy} onClick={() => void handleSaveSample()}>
+          Save the sample workflow file
+        </button>{' '}
+        and pick it above.
+      </p>
+      {sampleError !== null && (
+        <p className="notice notice--error" role="alert">
+          {sampleError}
+        </p>
+      )}
       {error !== null && (
         <p className="notice notice--error" role="alert">
           {error}

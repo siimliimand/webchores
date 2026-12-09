@@ -287,8 +287,10 @@ inline).
 `tests/extension-runner.spec.ts` and `tests/extension-runner-hold.spec.ts`:
 
 - **App shell** — SW alive, side panel renders (badge strip idle, empty
-  workflow list, "connected" indicator), file import gated by the dev flag.
-- **Golden path** — dev flag → file import → approval screen (the
+  workflow list, "connected" indicator), file import enabled unflagged
+  (add-store-thin-build task 1.3) with the "Save the sample workflow file"
+  affordance present.
+- **Golden path** — file import (no flag) → approval screen (the
   `renderWorkflow` sentences, sites line, NO downloads line) → approve (the
   auto-grant resolves; approval recorded, version activated + scheduled) →
   run now → the run reaches `succeeded`: automation tab on the portal sign-in

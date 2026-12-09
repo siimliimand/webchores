@@ -1,7 +1,6 @@
 import { expect, test } from '../support/fixtures.js'
 import { getBackground, portalUrl, restoreRealDownloadBehavior } from '../support/harness.js'
 import {
-  enableImportDevFlag,
   importViaBackground,
   approveViaBackground,
   openSidePanel,
@@ -151,7 +150,6 @@ test.describe('extension save_page', () => {
     )
 
     const panel = await openSidePanel(extension.context, extension.extensionId)
-    await enableImportDevFlag(panel)
     await importAndApprove(panel, doc)
     const record = await runToTerminal(extension, panel, doc.id)
 
@@ -189,7 +187,6 @@ test.describe('extension save_page', () => {
     )
 
     const panel = await openSidePanel(extension.context, extension.extensionId)
-    await enableImportDevFlag(panel)
     await importAndApprove(panel, doc)
     const record = await runToTerminal(extension, panel, doc.id)
 
@@ -221,7 +218,6 @@ test.describe('extension save_page', () => {
     )
 
     const panel = await openSidePanel(extension.context, extension.extensionId)
-    await enableImportDevFlag(panel)
     await importAndApprove(panel, doc)
     const record = await runToTerminal(extension, panel, doc.id)
 
@@ -259,7 +255,6 @@ test.describe('extension save_page', () => {
     )
 
     const panel = await openSidePanel(extension.context, extension.extensionId)
-    await enableImportDevFlag(panel)
     await importAndApprove(panel, doc)
     const record = await runToTerminal(extension, panel, doc.id)
 
@@ -293,7 +288,6 @@ test.describe('extension save_page', () => {
     )
 
     const panel = await openSidePanel(extension.context, extension.extensionId)
-    await enableImportDevFlag(panel)
     await importAndApprove(panel, doc)
 
     // No idempotencyKey on the document: BOTH runs execute (no skip).

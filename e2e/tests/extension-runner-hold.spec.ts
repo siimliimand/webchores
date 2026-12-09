@@ -4,7 +4,6 @@ import {
   STORAGE_KEYS,
   approveViaBackground,
   captchaWorkflowDoc,
-  enableImportDevFlag,
   importViaBackground,
   openSidePanel,
   panelRequest,
@@ -38,7 +37,6 @@ test.describe('extension runner: hold and restart', () => {
     const docB = validateWorkflowAgainstSchema(captchaWorkflowDoc(origin))
 
     const panel = await openSidePanel(extension.context, extension.extensionId)
-    await enableImportDevFlag(panel)
     await importViaBackground(panel, docA)
     await importViaBackground(panel, docB)
     await approveViaBackground(panel, docA.id, 1)
@@ -136,7 +134,6 @@ test.describe('extension runner: hold and restart', () => {
     const first = await launchWithExtension(extensionPath, { userDataDir })
 
     const panel = await openSidePanel(first.context, first.extensionId)
-    await enableImportDevFlag(panel)
     await importViaBackground(panel, docC)
     await approveViaBackground(panel, docC.id, 1)
 

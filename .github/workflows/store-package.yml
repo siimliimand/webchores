@@ -1,0 +1,79 @@
+name: Store package
+
+# Store build packaging (add-store-thin-build tasks 1.5 + 2.4, design.md
+# decisions 6 + 7): a tag push `store/v<n>` (branch store-build, created
+# from master after merge — docs/store/build-and-submission.md) builds the
+# STORE_THIN store variant (the thin, recorder-free build — proposal: "no
+# recorder and no AI"; wxt.config.ts compiles the recorder entrypoints out
+# and the output lands in .output/chrome-mv3-store), runs the manifest guard
+# and the permission-warning check, and zips the Web-Store-ready package as
+# a workflow artifact. The scripts read STORE_THIN themselves, so they
+# self-select the store output dir. The same commit's e2e job in ci.yml runs
+# the soak build — soak parity = same git SHA (see the runbook's parity
+# check; the soak keeps the DEFAULT chrome-mv3 build with the recorder).
+
+on:
+  push:
+    tags:
+      - "store/v*"
+  workflow_dispatch:
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    env:
+      # Store-variant build flag (wxt.config.ts STORE_THIN): job-level so
+      # the build, test:manifest and both packaging scripts below all see
+      # the SAME variant selection.
+      STORE_THIN: "1"
+      # Build-time origin overrides (wxt.config.ts PROD_WEB_ORIGIN /
+      # BWA_DEFAULT_BACKEND_URL; src/manifest.test.ts honours the same env,
+      # so the manifest guard below stays consistent). Both come from GitHub
+      # repository VARIABLES — unset they stay empty and the build keeps the
+      # placeholder defaults (`https://backend.example.invalid`, matching
+      # ci.yml). BEFORE the first real submission set the two repo variables
+      # to the live origin (`https://bwa.pagepocket.app`, one origin serves
+      # API + web app) so the packaged extension can pair and restore.
+      PROD_WEB_ORIGIN: ${{ vars.PROD_WEB_ORIGIN }}
+      BWA_DEFAULT_BACKEND_URL: ${{ vars.BWA_DEFAULT_BACKEND_URL }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.9
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+        env:
+          # Same lockfile scope note as ci.yml: @playwright/test (e2e
+          # workspace) installs; browsers are not needed to package.
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+
+      - name: Record build commit (soak-parity anchor)
+        run: git rev-parse HEAD
+
+      - name: Build extension (WXT, STORE_THIN store variant — recorder-free)
+        run: pnpm --filter @bwa/extension build
+
+      - name: Extension manifest guard
+        run: pnpm --filter @bwa/extension test:manifest
+
+      - name: Permission-warning check
+        run: node apps/extension/scripts/check-permission-warnings.mjs
+
+      - name: Package for the Chrome Web Store
+        run: node apps/extension/scripts/store-pack.mjs
+
+      - name: Upload store zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-workflow-automation-store
+          path: apps/extension/dist-store/browser-workflow-automation-store.zip
+          retention-days: 90
+          if-no-files-found: error

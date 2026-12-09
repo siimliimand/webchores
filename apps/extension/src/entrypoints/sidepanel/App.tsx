@@ -2,7 +2,9 @@
  * Side panel app (tasks 4.3, 4.4, 4.12). Owns the two screens — the status
  * view (poll `get-status` every 2 s; waking the service worker is fine) and
  * the approval screen (opened from a version's Approve button or straight
- * after a successful file import) — plus the dev-flag-gated import control.
+ * after a successful file import) — plus the file import/export controls
+ * (unflagged since add-store-thin-build task 1.3; import is the
+ * user-authoring path in a build without the recorder).
  *
  * ADD-RECORDER: the status view gains the recorder section (task 2.1) above
  * the recordings list (task 4.5), and three further screens opened from
@@ -27,13 +29,14 @@ import {
 import type { DeliveryStatus, OperationResult, StatusSnapshot } from '../../lib/protocol'
 import type { EffectByStep } from '../../recorder/review'
 import * as api from './api'
-import { isImportEnabled, isRecorderInspectEnabled, toDeviceNoticeRows, toWorkflowRows } from './view-model'
+import { isRecorderInspectEnabled, toDeviceNoticeRows, toExportWorkflowRows, toWorkflowRows } from './view-model'
 import { prefillValues } from './onDemand'
 import { ApprovalScreen } from './components/ApprovalScreen'
 import { AccountSection } from './components/AccountSection'
 import { AwaySummarySection } from './components/AwaySummarySection'
 import { BadgeStrip } from './components/BadgeStrip'
 import { DeviceNoticesSection } from './components/DeviceNoticesSection'
+import { ExportControl } from './components/ExportControl'
 import { ImportControl } from './components/ImportControl'
 import { InspectView } from './components/InspectView'
 import { KillSwitchBanner } from './components/KillSwitchBanner'
@@ -45,6 +48,19 @@ import { ReplayReport } from './components/ReplayReport'
 import { SignInRequestsSection } from './components/SignInRequestsSection'
 import { StatusSections } from './components/StatusSections'
 import { WorkflowList } from './components/WorkflowList'
+
+/**
+ * Store-thin build flag (add-store-thin-build task 1.5; see wxt.config.ts).
+ * The DEFAULT build compiles it to `false` — every `STORE_THIN ? null : <…/>`
+ * gate below folds to the component and the recorder UI renders exactly as
+ * before. The STORE_THIN=1 build compiles it to `true`: the four recorder
+ * components fold to `null`, their imports (and the recorder-only modules
+ * they pull in — recorder/plainLanguage and friends) are tree-shaken out of
+ * the side-panel bundle, and the panel simply shows no recorder UI. The
+ * recorder screens can never be entered in that build: their only entry
+ * points are the gated components' callbacks.
+ */
+declare const STORE_THIN: boolean
 
 type Screen =
   | { kind: 'status' }
@@ -297,30 +313,34 @@ export function App() {
     )
   }
 
-  // add-recorder screens (opened from a recordings row).
+  // add-recorder screens (opened from a recordings row). STORE_THIN: their
+  // only setters live in the gated recorder components, so these render
+  // `null` — the fold also drops each component's import from the bundle.
   if (screen.kind === 'recording-review') {
     return (
       <main className="panel">
-        <RecordingReview
-          workflowId={screen.workflowId}
-          onDone={backToStatus}
-          onChanged={() => void refresh()}
-          onDraftCreated={(workflowId, version, effectByStep) => void handleDraftCreated(workflowId, version, effectByStep)}
-        />
+        {STORE_THIN ? null : (
+          <RecordingReview
+            workflowId={screen.workflowId}
+            onDone={backToStatus}
+            onChanged={() => void refresh()}
+            onDraftCreated={(workflowId, version, effectByStep) => void handleDraftCreated(workflowId, version, effectByStep)}
+          />
+        )}
       </main>
     )
   }
   if (screen.kind === 'inspect') {
     return (
       <main className="panel">
-        <InspectView workflowId={screen.workflowId} onDone={backToStatus} />
+        {STORE_THIN ? null : <InspectView workflowId={screen.workflowId} onDone={backToStatus} />}
       </main>
     )
   }
   if (screen.kind === 'replay-report') {
     return (
       <main className="panel">
-        <ReplayReport workflowId={screen.workflowId} runId={screen.runId} onDone={backToStatus} />
+        {STORE_THIN ? null : <ReplayReport workflowId={screen.workflowId} runId={screen.runId} onDone={backToStatus} />}
       </main>
     )
   }
@@ -385,26 +405,33 @@ export function App() {
 
           {/* The recorder (task 2.1): always visible, above the lists.
               Its session state comes from the status snapshot's dictated
-              `recorderSession` field (absent before integration = idle). */}
-          <RecordSection
-            snapshot={snapshot}
-            onOpenRecording={(workflowId) => setScreen({ kind: 'recording-review', workflowId })}
-            onChanged={() => void refresh()}
-          />
+              `recorderSession` field (absent before integration = idle).
+              STORE_THIN (add-store-thin-build): compiled out — the fold to
+              `null` also drops the component import from the bundle. */}
+          {STORE_THIN ? null : (
+            <RecordSection
+              snapshot={snapshot}
+              onOpenRecording={(workflowId) => setScreen({ kind: 'recording-review', workflowId })}
+              onChanged={() => void refresh()}
+            />
+          )}
 
           {/* The recordings list (task 4.5): review / inspect / draft /
               replay / delete per recording. Inspect is the dev-flag-gated
-              pilot tooling (task 4.4), same gating as the import control. */}
-          <RecordingsSection
-            snapshot={snapshot}
-            now={now}
-            reloadKey={recordingsReloadKey}
-            inspectEnabled={isRecorderInspectEnabled(devFlags)}
-            onOpenReview={(workflowId) => setScreen({ kind: 'recording-review', workflowId })}
-            onOpenInspect={(workflowId) => setScreen({ kind: 'inspect', workflowId })}
-            onOpenReplayReport={(workflowId, runId) => setScreen({ kind: 'replay-report', workflowId, runId })}
-            onChanged={() => void refresh()}
-          />
+              pilot tooling (task 4.4), same gating as the import control.
+              STORE_THIN: compiled out, same as the recorder above. */}
+          {STORE_THIN ? null : (
+            <RecordingsSection
+              snapshot={snapshot}
+              now={now}
+              reloadKey={recordingsReloadKey}
+              inspectEnabled={isRecorderInspectEnabled(devFlags)}
+              onOpenReview={(workflowId) => setScreen({ kind: 'recording-review', workflowId })}
+              onOpenInspect={(workflowId) => setScreen({ kind: 'inspect', workflowId })}
+              onOpenReplayReport={(workflowId, runId) => setScreen({ kind: 'replay-report', workflowId, runId })}
+              onChanged={() => void refresh()}
+            />
+          )}
 
           <section className="section" aria-label="Workflows">
             <h2 className="section-title">Workflows</h2>
@@ -432,10 +459,20 @@ export function App() {
         onRestore={() => api.restoreFromBackup()}
       />
 
-      {/* Import control gates itself on the dev flag (read straight from
-          storage), independent of get-status — the flag read works even while
-          the status handler is not implemented yet. */}
-      <ImportControl enabled={isImportEnabled(devFlags)} onImported={handleImported} />
+      {/* Import control (task 4.4, unflagged by add-store-thin-build task
+          1.3): always offered — import is the user-authoring path in a
+          build without the recorder. The sample-save affordance inside it
+          (task 1.2) hands the bundled sample to Downloads for an explicit
+          re-import; nothing auto-loads it. */}
+      <ImportControl onImported={handleImported} />
+
+      {/* Export control (task 1.3): the portable-file counterpart, next to
+          the import above. It reads the snapshot's version list (active or
+          newest version per workflow), so it renders once the first status
+          snapshot arrived. */}
+      {snapshot !== null && (
+        <ExportControl workflows={toExportWorkflowRows(toWorkflowRows(snapshot, now))} onExport={api.exportWorkflow} />
+      )}
     </main>
   )
 }

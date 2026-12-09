@@ -5,6 +5,8 @@ node_modules/
 dist/
 build/
 .output/
+# Store zip output (add-store-thin-build task 1.5)
+apps/extension/dist-store/
 coverage/
 
 # WXT (extension dev)

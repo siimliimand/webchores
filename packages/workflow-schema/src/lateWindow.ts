@@ -22,26 +22,22 @@ export const MS_PER_DAY = 24 * MS_PER_HOUR
 export const defaultLateWindowCapDays = 7
 
 /**
- * Legacy static fallback for `lateWindowMs` when the trigger declares neither
- * field. Superseded as the CONTRACTUAL default by the next-occurrence window
- * in `occurrence.ts`; kept for callers without an occurrence in hand (today:
- * the extension's sign-in expiry arms use `lateWindowMs`) so their behaviour
- * does not change under them.
- */
-export const defaultLateWindowDays = 2
-
-/**
  * How long after its scheduled due time a run may still start, for a trigger
  * with an explicit window.
  *
  * If both fields were somehow present (validation rejects that combination),
- * `lateRunDays` wins. When NEITHER field is set this returns the legacy static
- * fallback (`defaultLateWindowDays`) — the contractual default (time until the
- * next occurrence, capped at `defaultLateWindowCapDays`) needs the occurrence
- * and is computed by `lateWindowEnd` in `occurrence.ts`.
+ * `lateRunDays` wins. When NEITHER field is set this returns 0: there is no
+ * declared window, and a caller without an occurrence in hand must not
+ * invent one. The CONTRACTUAL default — the gap to the next occurrence,
+ * capped at `defaultLateWindowCapDays` — needs the occurrence and is
+ * computed by `lateWindowEnd` in `occurrence.ts`. (The former flat 2-day
+ * static fallback let an occurrence-less sign-in wait expire behind the
+ * user's back; the run-observability spec requires such a run to wait until
+ * the user responds or stops it, so the fallback is gone rather than
+ * retyped.)
  */
 export function lateWindowMs(trigger: Pick<ScheduleTrigger, 'lateRunDays' | 'lateRunHours'>): number {
   if (trigger.lateRunDays !== undefined) return trigger.lateRunDays * MS_PER_DAY
   if (trigger.lateRunHours !== undefined) return trigger.lateRunHours * MS_PER_HOUR
-  return defaultLateWindowDays * MS_PER_DAY
+  return 0
 }

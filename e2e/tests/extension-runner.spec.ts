@@ -1,4 +1,4 @@
-import { writeFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 
 import { renderWorkflow } from '@bwa/workflow-schema'
 
@@ -6,7 +6,6 @@ import { expect, test } from '../support/fixtures.js'
 import { portalUrl } from '../support/harness.js'
 import {
   STORAGE_KEYS,
-  enableImportDevFlag,
   goldenWorkflowDoc,
   openSidePanel,
   panelRequest,
@@ -30,7 +29,7 @@ import {
 test.describe('extension runner', () => {
   test.setTimeout(120_000)
 
-  test('app shell: service worker alive, panel renders idle state, import gated by the dev flag', async ({
+  test('app shell: service worker alive, panel renders idle state, import and sample-save offered', async ({
     runnerExtension: extension,
   }) => {
     // Service worker alive.
@@ -50,13 +49,14 @@ test.describe('extension runner', () => {
     // Empty workflow list.
     await expect(panel.getByText('No workflows imported yet.')).toBeVisible()
 
-    // The file-import control is disabled while the dev flag is off.
+    // The file-import control is always offered (add-store-thin-build task
+    // 1.3 — no dev flag anymore; import is the authoring path).
     const importInput = panel.getByLabel('Import workflow JSON')
-    await expect(importInput).toBeDisabled()
+    await expect(importInput).toBeEnabled()
 
-    // Setting the flag enables the control (the panel re-reads it each poll).
-    await enableImportDevFlag(panel)
-    await expect(importInput).toBeEnabled({ timeout: 10_000 })
+    // The sample-save affordance (task 1.2): the bundled sample reaches
+    // Downloads through an explicit click, never auto-loads.
+    await expect(panel.getByRole('button', { name: 'Save the sample workflow file' })).toBeEnabled()
   })
 
   test('golden path: import → approve → run on demand → succeeded, then duplicate skipped', async ({
@@ -67,8 +67,6 @@ test.describe('extension runner', () => {
     const doc = validateWorkflowAgainstSchema(goldenWorkflowDoc(origin))
 
     const panel = await openSidePanel(extension.context, extension.extensionId)
-    await enableImportDevFlag(panel)
-    await expect(panel.getByLabel('Import workflow JSON')).toBeEnabled({ timeout: 10_000 })
 
     // Import through the file control: write the doc to a temp JSON file.
     const workflowFile = test.info().outputPath('golden-path.workflow.json')
@@ -109,6 +107,28 @@ test.describe('extension runner', () => {
     await expect(row.locator('.chip--scheduled')).toBeVisible()
     await expect(row.locator('.chip--active')).toBeVisible()
     await expect(row.getByRole('button', { name: 'Run now' })).toBeEnabled()
+
+    // Export (add-store-thin-build task 1.3): the export control lists the
+    // workflow at its ACTIVE version; clicking downloads the stored
+    // document as <workflow-id>.v<n>.json, and the file carries the
+    // document verbatim (the portable-file round-trip's UI half).
+    const exportButton = panel.getByRole('button', { name: 'Export “Golden path workflow” v1' })
+    await expect(exportButton).toBeVisible()
+    const downloadPromise = panel.waitForEvent('download')
+    await exportButton.click()
+    const download = await downloadPromise
+    expect(download.suggestedFilename()).toBe('e2e_golden_path.v1.json')
+    const exportedText = readFileSync(await download.path(), 'utf8')
+    expect(JSON.parse(exportedText)).toEqual(doc)
+    // And the file round-trips through the real import handler (spec:
+    // "Export and import round-trip") — validation passes and the same
+    // version is re-stored as a draft on top of the approved one.
+    const reimport = await panelRequest<{ ok: boolean; version?: number; errors?: string[] }>(panel, {
+      type: 'import-workflow',
+      doc: JSON.parse(exportedText),
+    })
+    expect(reimport.ok, JSON.stringify(reimport)).toBe(true)
+    expect(reimport.version).toBe(1)
 
     // Run on demand. NOTE (group-4 design): the run-on-demand reply only
     // arrives after the FIRST STEP executed (the handler awaits

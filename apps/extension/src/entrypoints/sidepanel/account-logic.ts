@@ -15,6 +15,44 @@ import { formatRelativeTime } from './view-model'
 export const PAIRING_CODE_HINT = 'XXXX-XXXX'
 
 /* ------------------------------------------------------------------ */
+/* Local-only mode (task 1.4 of add-store-thin-build, decision 5)        */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Pairing is OFFERED, never required (design decision 5 of
+ * add-store-thin-build: the device is the source of truth; pairing adds
+ * backup and email notices on top of a fully working local-only build).
+ * These strings frame the unpaired state that way and carry the explicit
+ * skip action; the collapsed expander keeps pairing discoverable without
+ * nagging.
+ */
+export const PAIRING_OPTIONAL_NOTE =
+  'Optional: pairing adds account backup and email notices — everything already works without it.'
+export const PAIRING_SKIP_LABEL = 'Skip — keep this device local-only'
+export const PAIRING_DISMISSED_HEADLINE = 'This device stays local-only'
+export const PAIRING_DISMISSED_NOTE =
+  'Runs and schedules stay on this device. Pairing only adds backup and email notices.'
+export const PAIRING_REOPEN_LABEL = 'Pairing options'
+
+/**
+ * Whether the unpaired state's pairing form is collapsed to the expander:
+ * only when the stored preference says dismissed AND the user has not
+ * re-opened it in this panel session. An inline error (a failed pair
+ * attempt, a revocation notice) always forces the form open — an honest
+ * error must never hide behind a collapsed form.
+ */
+export function isPairingFormCollapsed(input: {
+  /** The persisted `settings.pairingDismissed` preference. */
+  dismissed: boolean
+  /** The user re-opened pairing in this panel session (local, not persisted). */
+  reopened: boolean
+  /** The honest inline error, when present. */
+  error: string | null
+}): boolean {
+  return input.dismissed && !input.reopened && input.error === null
+}
+
+/* ------------------------------------------------------------------ */
 /* The backend-origin permission ask (task 9.12, decision 16)           */
 /* ------------------------------------------------------------------ */
 

@@ -6,6 +6,16 @@
  * "Sync now" button. Every error renders inline and honest — 429/401 text
  * comes straight from the background's typed replies; nothing alerts.
  *
+ * LOCAL-ONLY MODE (task 1.4 of add-store-thin-build, design decision 5):
+ * pairing is offered, never required — the whole build works unpaired. The
+ * unpaired state says so ("Optional: …") and carries an explicit
+ * "Skip — keep this device local-only" action that persists the
+ * `pairingDismissed` settings flag; the dismissed form collapses to a
+ * subtle "Pairing options" expander so it stays discoverable without
+ * nagging. An inline error (failed pair, revocation) always re-opens the
+ * form — honest errors never hide behind the collapse (the pure decision
+ * lives in account-logic.ts).
+ *
  * THE BACKEND-ORIGIN GATE (task 9.12 deployment, decision 16's pairing user
  * path): the MV3 service worker may fetch the backend origin only once it
  * is GRANTED as an optional host permission (the manifest has zero
@@ -21,12 +31,18 @@ import { browser } from '#imports'
 import { useEffect, useReducer, useRef, useState } from 'react'
 import type { DeliveryStatus, OperationResult, RestoreResultReply } from '../../../lib/protocol'
 import { autoGrantOrRequest } from '../../../lib/e2eGrant'
-import { loadSettings } from '../../../lib/stores'
+import { loadSettings, updateSettings } from '../../../lib/stores'
 import {
   PAIRING_CODE_HINT,
+  PAIRING_DISMISSED_HEADLINE,
+  PAIRING_DISMISSED_NOTE,
+  PAIRING_OPTIONAL_NOTE,
+  PAIRING_REOPEN_LABEL,
+  PAIRING_SKIP_LABEL,
   backendPermissionRefusedText,
   effectiveBackendOrigin,
   initialAccountState,
+  isPairingFormCollapsed,
   reduceAccount,
   toAccountView,
 } from '../account-logic'
@@ -49,6 +65,31 @@ type BackendAccessOutcome = { ok: true } | { ok: false; origin: string }
 export function AccountSection({ status, now, onPair, onSync, onRestore }: AccountSectionProps) {
   const [state, dispatch] = useReducer(reduceAccount, undefined, initialAccountState)
   const [code, setCode] = useState('')
+  // The local-only dismissal (task 1.4 of add-store-thin-build): the
+  // persisted preference (`settings.pairingDismissed`) decides whether the
+  // unpaired form starts collapsed; `reopened` is this panel session's
+  // expander click (local — not persisted; the flag clears when the user
+  // pairs, and an inline error forces the form open regardless).
+  const [dismissed, setDismissed] = useState(false)
+  const [reopened, setReopened] = useState(false)
+
+  // The persisted preference, read on mount (a second panel instance
+  // re-reads on its own mount). A broken storage read never hides pairing —
+  // the form simply shows.
+  useEffect(() => {
+    let cancelled = false
+    void (async () => {
+      try {
+        const settings = await loadSettings()
+        if (!cancelled) setDismissed(settings.pairingDismissed === true)
+      } catch {
+        // storage unreachable — keep the pairing form visible
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   // The poll's status is the backend's truth; the reducer decides how it
   // merges with the local optimistic state (an in-flight pair is never
@@ -184,6 +225,29 @@ export function AccountSection({ status, now, onPair, onSync, onRestore }: Accou
     })
   }
 
+  /**
+   * The skip action (task 1.4): persist the preference and collapse the
+   * form to the expander. Storage failure is logged, not fatal — the local
+   * state already collapsed, and the next panel mount re-reads whatever
+   * persisted.
+   */
+  const handleDismissPairing = (): void => {
+    setDismissed(true)
+    setReopened(false)
+    void updateSettings({ pairingDismissed: true }).catch((error: unknown) => {
+      console.warn('[bwa/panel] persisting pairingDismissed failed', error)
+    })
+  }
+
+  /** The expander click: re-open the form and clear the persisted preference. */
+  const handleReopenPairing = (): void => {
+    setReopened(true)
+    setDismissed(false)
+    void updateSettings({ pairingDismissed: undefined }).catch((error: unknown) => {
+      console.warn('[bwa/panel] clearing pairingDismissed failed', error)
+    })
+  }
+
   return (
     <section className="section" aria-label="Account">
       <h2 className="section-title">Account</h2>
@@ -225,11 +289,22 @@ export function AccountSection({ status, now, onPair, onSync, onRestore }: Accou
               </p>
             )}
           </>
+        ) : isPairingFormCollapsed({ dismissed, reopened, error: view.error }) ? (
+          <>
+            <strong>{PAIRING_DISMISSED_HEADLINE}</strong>
+            <p className="muted account-meta">{PAIRING_DISMISSED_NOTE}</p>
+            <span className="account-actions">
+              <button type="button" className="btn btn--link" onClick={handleReopenPairing}>
+                {PAIRING_REOPEN_LABEL}
+              </button>
+            </span>
+          </>
         ) : (
           <>
             <strong>Pair this device</strong>
             <p className="muted account-meta">
-              Enter the one-time code from the web app ({PAIRING_CODE_HINT}) so run results and notices reach your account.
+              {PAIRING_OPTIONAL_NOTE} Enter the one-time code from the web app ({PAIRING_CODE_HINT}) so run results and
+              notices reach your account.
             </p>
             <span className="account-actions">
               <input
@@ -246,6 +321,11 @@ export function AccountSection({ status, now, onPair, onSync, onRestore }: Accou
               />
               <button type="button" className="btn btn--small btn--primary" disabled={view.pairing} onClick={handlePair}>
                 {view.pairing ? 'Pairing…' : 'Pair'}
+              </button>
+            </span>
+            <span className="account-actions">
+              <button type="button" className="btn btn--link" onClick={handleDismissPairing}>
+                {PAIRING_SKIP_LABEL}
               </button>
             </span>
           </>

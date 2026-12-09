@@ -25,6 +25,9 @@
  * requests route through `startReplayRun` / `createDraftFromRecording` over
  * the recording store and the device-only mapping store. A persisted
  * session is re-attached on every worker start path (`recorder.reattach()`).
+ * STORE_THIN builds (add-store-thin-build) compile the recorder out: the
+ * session is not constructed, the capture pair is never claimed, and every
+ * recorder-* request gets the typed RECORDER_UNAVAILABLE_ERROR reply.
  */
 
 import { browser, defineBackground } from '#imports'
@@ -51,7 +54,7 @@ import { createChromeDownloadHooks, type DownloadsApiSlice } from '../adapter/do
 import { saveCapturedFile, type DownloadsSaverDeps } from '../adapter/downloadsSaver'
 import { readActiveRunSnapshot, readRunCorrelation } from '../adapter/runReaders'
 import { ensureOffscreenDocument } from '../offscreen/ensure'
-import { loadDevFlags, loadWorkflowRecord, importWorkflow, recordApproval, recordDecline, recordScheduleChange, setActiveVersion } from '../lib/stores'
+import { loadWorkflowRecord, importWorkflow, recordApproval, recordDecline, recordScheduleChange, resolveExportVersion, setActiveVersion } from '../lib/stores'
 import { getStorageDriver } from '../lib/storage'
 import { computeApprovalRequest } from '../lib/approval'
 import { containsWithRecordedApprovals } from '../lib/e2eGrant'
@@ -102,6 +105,16 @@ import {
 
 declare const OFFSCREEN_HOST: boolean
 declare const E2E_AUTO_GRANT: boolean
+/**
+ * Store-thin build flag (add-store-thin-build task 1.5; see wxt.config.ts).
+ * The DEFAULT build compiles it to `false` — every `typeof STORE_THIN !==
+ * 'undefined' && STORE_THIN` gate below folds away and the recorder wiring
+ * stays byte-for-byte. The STORE_THIN=1 build compiles it to `true`: the
+ * recorder session below folds to `null`, the recorder-* panel routes fold
+ * to their typed unavailable replies, and the bundler dead-code-eliminates
+ * the recorder-only module graph (recorder/session, recorder/draft, …).
+ */
+declare const STORE_THIN: boolean
 
 /* ------------------------------------------------------------------ */
 /* Chrome-backed dependency implementations                            */
@@ -462,11 +475,22 @@ async function restoreFromBackup(): Promise<RestoreResultReply> {
   return { type: 'restore-result', ok: true, restored: plan.workflowIds.length, messages }
 }
 
+/**
+ * add-store-thin-build: the STORE_THIN build ships NO recorder, so any
+ * recorder-* request that still arrives (e.g. from a stale side panel opened
+ * before an extension update) gets THIS honest error in the request's own
+ * typed reply shape — the existing error-reply conventions, never an
+ * unhandled throw. In the DEFAULT build these replies sit behind the
+ * `STORE_THIN || recorder === null` guards (never taken) and the bundler
+ * folds them away with the rest of the store-only branch.
+ */
+const RECORDER_UNAVAILABLE_ERROR = 'The recorder is not part of this build — import a workflow file instead.'
+
 async function routePanelMessage(
   host: Host,
   scheduler: Scheduler,
   delivery: Delivery,
-  recorder: RecorderSession,
+  recorder: RecorderSession | null,
   raw: PanelToBackground,
 ): Promise<BackgroundToPanel> {
   switch (raw.type) {
@@ -553,12 +577,9 @@ async function routePanelMessage(
       return { type: 'approval-result', workflowId: raw.workflowId, version: raw.version, outcome: 'declined', ok: true }
     }
     case 'import-workflow': {
-      // Dev-flag gate (decision 16: hand-authored JSON reaches devices
-      // through this import; the UI gate lives in the side panel).
-      const flags = await loadDevFlags()
-      if (flags.importWorkflowFile !== true) {
-        return { type: 'import-result', ok: false, errors: ['File import is disabled: enable the developer flag first (task 4.4).'] }
-      }
+      // Unflagged (add-store-thin-build task 1.3): file import is the
+      // user-authoring path in a build without the recorder — always
+      // validated, never gated.
       // `doc` arrives untrusted over the message channel: run the one validator.
       const validation = validateWorkflow(raw.doc)
       if (!validation.ok) {
@@ -569,6 +590,29 @@ async function routePanelMessage(
       // must follow (fire-and-forget; the sync owns its retries).
       backupSync.onWorkflowsChanged()
       return { type: 'import-result', ok: true, workflowId: record.id, version: raw.doc.version }
+    }
+    case 'export-workflow': {
+      // Task 1.3 (add-store-thin-build): the panel writes a workflow file —
+      // reply with the stored document VERBATIM (no re-validation, no
+      // rewriting): the file must round-trip byte-stable at the JSON-data
+      // level (workflow-schema spec: "Workflows are portable files"). The
+      // exported version is the requested one, else the active version,
+      // else the newest — an unapproved draft stays portable.
+      const record = await loadWorkflowRecord(raw.workflowId)
+      const version = record === undefined ? undefined : resolveExportVersion(record, raw.version)
+      const doc = record !== undefined && version !== undefined ? record.versions[version]?.doc : undefined
+      if (record === undefined || version === undefined || doc === undefined) {
+        return {
+          type: 'export-workflow-result',
+          ok: false,
+          workflowId: raw.workflowId,
+          error:
+            raw.version !== undefined
+              ? `Workflow ${raw.workflowId} has no version ${raw.version}.`
+              : `Workflow ${raw.workflowId} has no versions to export.`,
+        }
+      }
+      return { type: 'export-workflow-result', ok: true, workflowId: raw.workflowId, version, doc }
     }
     case 'schedule-version': {
       // The schedule store + alarm are the scheduler's (task 5.1); only an
@@ -623,14 +667,19 @@ async function routePanelMessage(
     }
     /* ---------------------------------------------------------------- */
     /* Recorder (tasks 2.1/2.6–2.10 + 4.x of add-recorder)              */
+    /* STORE_THIN (add-store-thin-build): the flag-first guard folds to   */
+    /* `if (true)` in the store build — the typed unavailable reply IS    */
+    /* the case, and the session code below it is dead-code-eliminated.   */
     /* ---------------------------------------------------------------- */
     case 'recorder-start': {
+      if (STORE_THIN || recorder === null) return { type: 'recorder-start-result', ok: false, error: RECORDER_UNAVAILABLE_ERROR }
       const result = await recorder.start({ workflowId: raw.workflowId, name: raw.name, origin: raw.origin })
       return result.ok
         ? { type: 'recorder-start-result', ok: true, recordingId: result.workflowId, workflowId: result.workflowId }
         : { type: 'recorder-start-result', ok: false, error: result.error }
     }
     case 'recorder-stop': {
+      if (STORE_THIN || recorder === null) return { type: 'recorder-stop-result', ok: false, error: RECORDER_UNAVAILABLE_ERROR }
       const result = await recorder.stop()
       // An EMPTY recording still saves (valid per schema; the review screen
       // shows zero steps) — the reply carries the lineage id either way.
@@ -639,22 +688,29 @@ async function routePanelMessage(
         : { type: 'recorder-stop-result', ok: false, error: result.error }
     }
     case 'recorder-cancel': {
+      if (STORE_THIN || recorder === null) return { type: 'operation-result', request: raw.type, ok: false, error: RECORDER_UNAVAILABLE_ERROR }
       const result = await recorder.cancel()
       return { type: 'operation-result', request: raw.type, ok: result.ok, ...(result.ok ? {} : { error: result.error }) }
     }
     case 'recorder-list':
+      // No error field in the typed reply: the clean answer in a build
+      // without the recorder is an empty list (nothing listable).
+      if (STORE_THIN || recorder === null) return { type: 'recorder-list-result', recordings: [] }
       return { type: 'recorder-list-result', recordings: await recorder.listSummaries() }
     case 'recorder-get': {
+      if (STORE_THIN || recorder === null) return { type: 'recorder-detail', found: false, recording: null }
       const recording = await loadRecording(raw.workflowId)
       return { type: 'recorder-detail', found: recording !== undefined, recording: recording ?? null }
     }
     case 'recorder-update-step': {
+      if (STORE_THIN || recorder === null) return { type: 'operation-result', request: raw.type, ok: false, error: RECORDER_UNAVAILABLE_ERROR }
       const result = await recorder.updateStep(raw.workflowId, raw.stepId, raw.update)
       return { type: 'operation-result', request: raw.type, ok: result.ok, ...(result.ok ? {} : { error: result.error }) }
     }
     case 'recorder-request-screenshot': {
       // The masking runs in the offscreen document (task 2.9); the session's
       // `sendToOffscreen` dep ensures the document exists before the capture.
+      if (STORE_THIN || recorder === null) return { type: 'operation-result', request: raw.type, ok: false, error: RECORDER_UNAVAILABLE_ERROR }
       const result = await recorder.requestScreenshot(raw.workflowId, raw.stepId)
       return { type: 'operation-result', request: raw.type, ok: result.ok, ...(result.ok ? {} : { error: result.error }) }
     }
@@ -663,6 +719,7 @@ async function routePanelMessage(
       // recording into a validated draft document; importing it rides the
       // SAME store path as every other import, and the workflow store
       // changed → the account backup push must follow (task 9.13).
+      if (STORE_THIN || recorder === null) return { type: 'recorder-draft-result', ok: false, errors: [RECORDER_UNAVAILABLE_ERROR] }
       const recording = await loadRecording(raw.workflowId)
       if (recording === undefined) {
         return { type: 'recorder-draft-result', ok: false, errors: [`No recording exists for workflow "${raw.workflowId}".`] }
@@ -704,6 +761,7 @@ async function routePanelMessage(
       // would race the run tab's first navigation. Failure is logged and
       // non-fatal exactly like the approve path — the run then fails loudly
       // at its first page contact instead.
+      if (STORE_THIN || recorder === null) return { type: 'recorder-replay-result', ok: false, error: RECORDER_UNAVAILABLE_ERROR }
       const recording = await loadRecording(raw.workflowId)
       if (recording !== undefined) {
         try {
@@ -727,6 +785,7 @@ async function routePanelMessage(
         : { type: 'recorder-replay-result', ok: false, error: result.error }
     }
     case 'recorder-delete': {
+      if (STORE_THIN || recorder === null) return { type: 'operation-result', request: raw.type, ok: false, error: RECORDER_UNAVAILABLE_ERROR }
       const result = await recorder.deleteRecording(raw.workflowId)
       return { type: 'operation-result', request: raw.type, ok: result.ok, ...(result.ok ? {} : { error: result.error }) }
     }
@@ -736,7 +795,7 @@ async function routePanelMessage(
   throw new Error('unreachable: unhandled panel request')
 }
 
-function handleRuntimeMessage(host: Host, scheduler: Scheduler, delivery: Delivery, recorder: RecorderSession) {
+function handleRuntimeMessage(host: Host, scheduler: Scheduler, delivery: Delivery, recorder: RecorderSession | null) {
   return (raw: unknown, sender: unknown, sendResponse: (reply: BackgroundToPanel) => void): boolean => {
     if (isPanelToBackground(raw)) {
       void routePanelMessage(host, scheduler, delivery, recorder, raw).then(sendResponse, (error: unknown) => {
@@ -749,8 +808,11 @@ function handleRuntimeMessage(host: Host, scheduler: Scheduler, delivery: Delive
     // capture script posts fire-and-forget, so no reply channel is opened.
     // Panel traffic was handled above; the adapter's own listener filters by
     // type and stays untouched — this one only claims the three recorder
-    // frame types.
-    if (isRecorderFrameMessage(raw)) {
+    // frame types. STORE_THIN (add-store-thin-build): the store build ships
+    // no capture scripts, so the flag-first conjunct folds the whole branch
+    // (and the recorder/messages import) away; a stale frame is then foreign
+    // traffic — ignored, no reply, no throw.
+    if (!STORE_THIN && isRecorderFrameMessage(raw) && recorder !== null) {
       void recorder
         .handleFrameMessage(raw, sender as { tab?: { id?: number } | null })
         .catch(logHookFailure('recorderFrame'))
@@ -910,7 +972,13 @@ export default defineBackground(() => {
   // hands the toolbar back to the host's derived state when a recording
   // stops or is cancelled; the worker-restart `reattach()` runs on every
   // start path below.
-  const recorder = createRecorderSession({
+  // STORE_THIN (add-store-thin-build): the store build compiles the flag to
+  // `true`, the ternary folds to `null`, and the bundler drops
+  // createRecorderSession together with its recorder-only imports (session,
+  // draft) — every recorder-* panel route above then answers with the typed
+  // RECORDER_UNAVAILABLE_ERROR reply instead. The DEFAULT build compiles the
+  // flag to `false` and keeps this construction exactly as before.
+  const recorder: RecorderSession | null = STORE_THIN ? null : createRecorderSession({
     store: {
       loadRecorderSession,
       saveRecorderSession,
@@ -1013,7 +1081,7 @@ export default defineBackground(() => {
     console.info('[bwa] browser startup: rebuilding schedules, recovering runs')
     void runWorkerRecovery({ scheduler, host }, { interruptionReason: 'chrome-restart' }).catch(logHookFailure('workerRecovery'))
     void ensureStartupInpageRegistration().catch(logHookFailure('inpageRegistration'))
-    void recorder.reattach().catch(logHookFailure('recorderSession'))
+    if (recorder !== null) void recorder.reattach().catch(logHookFailure('recorderSession'))
     void delivery.onWorkerStart().catch(logHookFailure('delivery'))
     void schedulesSync.onWorkerStart().catch(logHookFailure('schedules-sync'))
     void backupSync.onWorkerStart().catch(logHookFailure('backup-sync'))
@@ -1025,7 +1093,7 @@ export default defineBackground(() => {
     console.info(`[bwa] installed/updated (${details.reason}): rebuilding schedules, recovering runs`)
     void runWorkerRecovery({ scheduler, host }).catch(logHookFailure('workerRecovery'))
     void ensureStartupInpageRegistration().catch(logHookFailure('inpageRegistration'))
-    void recorder.reattach().catch(logHookFailure('recorderSession'))
+    if (recorder !== null) void recorder.reattach().catch(logHookFailure('recorderSession'))
     void delivery.onWorkerStart().catch(logHookFailure('delivery'))
     void schedulesSync.onWorkerStart().catch(logHookFailure('schedules-sync'))
     void backupSync.onWorkerStart().catch(logHookFailure('backup-sync'))
@@ -1037,7 +1105,7 @@ export default defineBackground(() => {
   // the lifecycle hooks) — recover from the persisted state.
   void runWorkerRecovery({ scheduler, host }).catch(logHookFailure('workerRecovery'))
   void ensureStartupInpageRegistration().catch(logHookFailure('inpageRegistration'))
-  void recorder.reattach().catch(logHookFailure('recorderSession'))
+  if (recorder !== null) void recorder.reattach().catch(logHookFailure('recorderSession'))
   void delivery.onWorkerStart().catch(logHookFailure('delivery'))
   void schedulesSync.onWorkerStart().catch(logHookFailure('schedules-sync'))
   void backupSync.onWorkerStart().catch(logHookFailure('backup-sync'))

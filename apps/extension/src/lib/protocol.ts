@@ -32,6 +32,12 @@ export type PanelToBackground =
   | { type: 'decline-version'; workflowId: string; version: number }
   /** `doc` arrives untrusted; the background validates it (task 4.4). */
   | { type: 'import-workflow'; doc: WorkflowDocument }
+  /**
+   * Fetch the stored document for EXPORT (task 1.3 of add-store-thin-build):
+   * the panel saves the reply's `doc` verbatim as a JSON file. `version`
+   * absent → the background picks the active version, else the newest.
+   */
+  | { type: 'export-workflow'; workflowId: string; version?: number }
   | { type: 'schedule-version'; workflowId: string; version: number }
   | { type: 'unschedule-version'; workflowId: string; version: number }
   | { type: 'engage-kill-switch' }
@@ -130,6 +136,23 @@ export interface ImportResultReply {
   workflowId?: string
   version?: number
   errors?: string[]
+}
+
+/**
+ * Result of an `export-workflow` request (task 1.3 of add-store-thin-build):
+ * `doc` is the STORED document verbatim — the file the panel writes must
+ * round-trip byte-stable at the JSON-data level (workflow-schema spec:
+ * "Workflows are portable files"), so the background re-serialises nothing.
+ * `version` names the exported version (resolved active-or-newest when the
+ * request omitted it) so the panel can derive the `<id>.v<n>.json` filename.
+ */
+export interface ExportWorkflowReply {
+  type: 'export-workflow-result'
+  ok: boolean
+  workflowId: string
+  version?: number
+  doc?: WorkflowDocument
+  error?: string
 }
 
 /** `run-on-demand` acknowledgement; the run itself then appears in the queue. */
@@ -419,6 +442,7 @@ export interface BackgroundToPanelMap {
   'approve-version': ApprovalResultReply
   'decline-version': ApprovalResultReply
   'import-workflow': ImportResultReply
+  'export-workflow': ExportWorkflowReply
   'schedule-version': OperationResult
   'unschedule-version': OperationResult
   'engage-kill-switch': OperationResult
@@ -594,6 +618,7 @@ const PANEL_MESSAGE_TYPES = [
   'approve-version',
   'decline-version',
   'import-workflow',
+  'export-workflow',
   'schedule-version',
   'unschedule-version',
   'engage-kill-switch',
@@ -657,6 +682,7 @@ const BACKGROUND_TO_PANEL_TYPES = [
   'workflow-list',
   'approval-result',
   'import-result',
+  'export-workflow-result',
   'operation-result',
   'run-accepted',
   'status',

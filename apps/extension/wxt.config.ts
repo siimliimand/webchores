@@ -59,6 +59,31 @@ const OFFSCREEN_HOST = process.env.OFFSCREEN_HOST === '1'
 const E2E_AUTO_GRANT = process.env.E2E_AUTO_GRANT === '1'
 
 /**
+ * Store-thin build flag (add-store-thin-build tasks 1.5 + proposal: the thin
+ * build ships "with no recorder and no AI"; design.md decision 1). `STORE_THIN=1
+ * pnpm --filter @bwa/extension build` compiles the constant to `true` and:
+ *
+ * - builds to `.output/chrome-mv3-store` (see outDirTemplate below — a third
+ *   variant directory next to `-e2e`, so no variant clobbers another);
+ * - EXCLUDES the recorder entrypoints from the build via WXT's
+ *   `filterEntrypoints` (supported in wxt 0.21.5: an inclusion list — when
+ *   set, ONLY the named entrypoints are built, so the unlisted recorder
+ *   capture pair `recorder-capture`/`recorder-observe` never reaches the
+ *   output; per-entrypoint `include`/`exclude` options are browser-keyed and
+ *   cannot distinguish variants);
+ * - compiles the recorder session wiring (background.ts) and the recorder UI
+ *   (App.tsx) away: every gate reads the same compile-time constant, the
+ *   DEFAULT build folds it to `false` and keeps the recorder byte-for-byte,
+ *   and the store build folds it to `true` so the bundler dead-code-eliminates
+ *   the recorder-only modules (session/draft/plainLanguage/…) and their
+ *   imports entirely.
+ *
+ * The DEFAULT build (dev/soak) keeps the recorder fully functional — its
+ * behaviour is unchanged, and the recorder module tests keep passing.
+ */
+const STORE_THIN = process.env.STORE_THIN === '1'
+
+/**
  * The fixture domain the e2e workflows declare. Kept in sync BY COMMENT with
  * `E2E_PORTAL_HOSTNAME` in e2e/support/harness.ts (the harness maps it to
  * 127.0.0.1 inside the test browser via --host-resolver-rules; not imported
@@ -109,19 +134,37 @@ const EXTERNALLY_CONNECTABLE_MATCHES = E2E_AUTO_GRANT ? WEB_APP_ORIGINS : [...WE
 
 export default defineConfig({
   srcDir: 'src',
+  // The bundled sample workflow for the store build (add-store-thin-build
+  // tasks 1.1/1.2, pinned in the build output by src/manifest.test.ts).
+  // WXT resolves `publicDir` against the PROJECT ROOT, not `srcDir`
+  // (wxt 0.21.x resolve-config), so the default would be `<root>/public`
+  // and an unqualified 'public' would silently drop the file from the
+  // built package — the path must be spelled relative to the root.
+  publicDir: 'src/public',
   modules: ['@wxt-dev/module-react'],
-  // One output directory PER VARIANT (see E2E_AUTO_GRANT above): the e2e
-  // build lands in `.output/chrome-mv3-e2e`, the default (production)
-  // build stays in `.output/chrome-mv3`, so `pnpm e2e` can no longer
-  // clobber a production build loaded unpacked in a real browser.
+  // One output directory PER VARIANT (see E2E_AUTO_GRANT / STORE_THIN above):
+  // the e2e build lands in `.output/chrome-mv3-e2e`, the store-thin build in
+  // `.output/chrome-mv3-store`, the default (production) build stays in
+  // `.output/chrome-mv3`, so no variant ever replaces another (an e2e or
+  // store build must not clobber a production build a real browser still
+  // has loaded).
   // `outDirTemplate` is the leaf directory WXT appends to `outDir`
   // (default `{{browser}}-mv{{manifestVersion}}{{modeSuffix}}`); keeping
   // `{{modeSuffix}}` preserves the dev server's `-dev` suffix.
-  outDirTemplate: `chrome-mv3${E2E_AUTO_GRANT ? '-e2e' : ''}{{modeSuffix}}`,
+  outDirTemplate: `chrome-mv3${E2E_AUTO_GRANT ? '-e2e' : ''}${STORE_THIN ? '-store' : ''}{{modeSuffix}}`,
+  // Store-thin build only (see STORE_THIN above): an INCLUSION list — WXT
+  // builds exactly these entrypoints and skips the rest, dropping the
+  // recorder capture pair (`recorder-capture`/`recorder-observe`, unlisted
+  // scripts dynamically registered during recording sessions) from the
+  // output. All other entrypoints are listed explicitly so the runner,
+  // downloads, sign-in and side panel keep shipping. Unset on the default
+  // and e2e builds (everything builds, recorder included).
+  ...(STORE_THIN ? { filterEntrypoints: ['background', 'blob-catch', 'inpage', 'offscreen', 'sidepanel'] } : {}),
   vite: () => ({
     define: {
       OFFSCREEN_HOST: OFFSCREEN_HOST ? 'true' : 'false',
       E2E_AUTO_GRANT: E2E_AUTO_GRANT ? 'true' : 'false',
+      STORE_THIN: STORE_THIN ? 'true' : 'false',
       __BWA_DEFAULT_BACKEND_URL__: JSON.stringify(BWA_DEFAULT_BACKEND_URL),
     },
   }),

@@ -33,7 +33,6 @@ export const STORAGE_KEYS = {
   succeededKeys: 'succeededKeys',
   resultOutbox: 'resultOutbox',
   killSwitch: 'killSwitch',
-  devFlags: 'devFlags',
   signInRequests: 'signInRequests',
 } as const
 
@@ -244,11 +243,6 @@ export async function callTestSurface<R>(
   }, { method, arg }) as Promise<R>
 }
 
-/** Sets the developer flag that gates the side panel's file import. */
-export async function enableImportDevFlag(page: Page): Promise<void> {
-  await writeStorage(page, STORAGE_KEYS.devFlags, { importWorkflowFile: true })
-}
-
 /* ------------------------------------------------------------------ */
 /* Polling (extension-internal state is eventually consistent)         */
 /* ------------------------------------------------------------------ */
@@ -306,7 +300,11 @@ export async function panelRequest<T = unknown>(page: Page, message: unknown): P
 /* golden-path spec; later specs drive the same protocol handlers)      */
 /* ------------------------------------------------------------------ */
 
-/** Imports a document through the background's real (dev-flag-gated) handler. */
+/**
+ * Imports a document through the background's real handler (unflagged since
+ * add-store-thin-build task 1.3 — validation always runs; the reply carries
+ * the named errors when a document fails it).
+ */
 export async function importViaBackground(page: Page, doc: WorkflowDocument): Promise<void> {
   const reply = await panelRequest<{ ok: boolean; errors?: string[] }>(page, {
     type: 'import-workflow',

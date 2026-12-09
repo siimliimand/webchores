@@ -561,12 +561,14 @@ describe('kill switch', () => {
 describe('dev flags', () => {
   test('read/write with shallow merge', async () => {
     expect(await loadDevFlags()).toEqual({})
-    const afterFirst = await updateDevFlags({ importWorkflowFile: true })
-    expect(afterFirst.importWorkflowFile).toBe(true)
+    // add-store-thin-build task 1.3 removed `importWorkflowFile` — only the
+    // recorder pilot tooling stays flag-gated.
+    const afterFirst = await updateDevFlags({ recorderInspect: true })
+    expect(afterFirst.recorderInspect).toBe(true)
     // Merge keeps unknown keys and allows clearing.
-    const afterSecond = await updateDevFlags({ importWorkflowFile: false })
-    expect(afterSecond).toEqual({ importWorkflowFile: false })
-    expect(await loadDevFlags()).toEqual({ importWorkflowFile: false })
+    const afterSecond = await updateDevFlags({ recorderInspect: false })
+    expect(afterSecond).toEqual({ recorderInspect: false })
+    expect(await loadDevFlags()).toEqual({ recorderInspect: false })
   })
 })
 

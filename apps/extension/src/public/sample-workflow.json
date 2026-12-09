@@ -1,0 +1,26 @@
+{
+  "id": "rfc_fetch_sample",
+  "schema": "1.0",
+  "version": 1,
+  "name": "Sample: save a public document",
+  "kind": "fetch",
+  "permissions": { "domains": ["www.rfc-editor.org"], "writes": false },
+  "inputs": {},
+  "steps": [
+    {
+      "id": "s1",
+      "type": "navigate",
+      "url": "https://www.rfc-editor.org/rfc/rfc2324.txt",
+      "expect": { "textVisible": "Hyper Text Coffee Pot Control Protocol" },
+      "onFail": "stop"
+    },
+    {
+      "id": "s2",
+      "type": "save_page",
+      "kind": "text",
+      "saveAs": "Samples/rfc2324.txt",
+      "expect": { "mime": "text/plain", "minBytes": 2000 },
+      "onFail": "stop"
+    }
+  ]
+}

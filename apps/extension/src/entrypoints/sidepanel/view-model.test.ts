@@ -1,8 +1,8 @@
 /**
- * Pure view-model tests (task 4.12 + the import gating of 4.4): snapshot →
- * rows/sections mapping, last-run formatting and ordering, badge chips and
- * the dev-flag gating decision. No DOM, no chrome — plain Node, per
- * apps/extension/vitest.config.ts (component correctness lands in e2e later).
+ * Pure view-model tests (task 4.12): snapshot → rows/sections mapping,
+ * last-run formatting and ordering, and badge chips. No DOM, no chrome —
+ * plain Node, per apps/extension/vitest.config.ts (component correctness
+ * lands in e2e later).
  */
 
 import { describe, expect, test } from 'vitest'
@@ -11,11 +11,11 @@ import type { SignInRequestStatus, StatusSnapshot, WorkflowStatusEntry } from '.
 import type { QueueEntry, RunRecord } from '../../lib/stores'
 import {
   formatRelativeTime,
-  isImportEnabled,
   statusLabel,
   toActiveRunView,
   toAwaySummaryView,
   toBadgeChip,
+  toExportWorkflowRows,
   toPendingQuestions,
   toQueuedRuns,
   toSignInRequestRows,
@@ -542,19 +542,32 @@ describe('toAwaySummaryView', () => {
 })
 
 /* ------------------------------------------------------------------ */
-/* File-import gating (task 4.4)                                       */
+/* Export rows (task 1.3 of add-store-thin-build)                      */
 /* ------------------------------------------------------------------ */
 
-describe('isImportEnabled', () => {
-  test('enabled only when the background-owned flag is exactly true', () => {
-    expect(isImportEnabled({ importWorkflowFile: true })).toBe(true)
+describe('toExportWorkflowRows', () => {
+  test('prefers the ACTIVE version, falls back to the newest when none is active', () => {
+    const rows = toWorkflowRows(
+      snapshot({
+        workflows: [
+          entry({ id: 'wf_active', name: 'Active one', activeVersion: 1, versions: [version({ version: 2 }), version({ version: 1, active: true })] }),
+          entry({ id: 'wf_draft', name: 'Fresh draft', versions: [version({ version: 3 }), version({ version: 2 })] }),
+        ],
+      }),
+      NOW,
+    )
+    const exportRows = toExportWorkflowRows(rows)
+    expect(exportRows).toEqual([
+      // The active v1 exports, not the newer unapproved v2.
+      { workflowId: 'wf_active', name: 'Active one', version: 1 },
+      // Nothing active (fresh import) → the newest version exports.
+      { workflowId: 'wf_draft', name: 'Fresh draft', version: 3 },
+    ])
   })
 
-  test('disabled for missing, empty or falsy flags (unreachable store reads as off)', () => {
-    expect(isImportEnabled(null)).toBe(false)
-    expect(isImportEnabled(undefined)).toBe(false)
-    expect(isImportEnabled({})).toBe(false)
-    expect(isImportEnabled({ importWorkflowFile: false })).toBe(false)
+  test('a workflow without versions is skipped (nothing to export)', () => {
+    const rows = toWorkflowRows(snapshot({ workflows: [entry({ versions: [] })] }), NOW)
+    expect(toExportWorkflowRows(rows)).toEqual([])
   })
 })
 

@@ -17,6 +17,7 @@ import type {
   BackgroundToPanel,
   DeliveryStatus,
   DeliveryStatusReply,
+  ExportWorkflowReply,
   ImportResultReply,
   OperationResult,
   PanelToBackground,
@@ -90,6 +91,31 @@ export async function declineVersion(workflowId: string, version: number): Promi
 export async function importWorkflow(doc: WorkflowDocument): Promise<ImportResultReply | null> {
   const reply = await send({ type: 'import-workflow', doc })
   return replyOf<ImportResultReply>(reply, 'import-result')
+}
+
+/**
+ * Fetch the stored document for EXPORT (task 1.3 of add-store-thin-build):
+ * `version` omitted → the background picks the active version, else the
+ * newest. The reply carries the stored document verbatim; the panel writes
+ * the file itself (blob + anchor download, ExportControl.tsx).
+ */
+export async function exportWorkflow(workflowId: string, version?: number): Promise<ExportWorkflowReply | null> {
+  const reply = await send({ type: 'export-workflow', workflowId, ...(version !== undefined ? { version } : {}) })
+  return replyOf<ExportWorkflowReply>(reply, 'export-workflow-result')
+}
+
+/**
+ * The bundled sample workflow's package URL (task 1.2 of
+ * add-store-thin-build): the file ships at the package root (src/public is
+ * copied verbatim to the output). The panel only saves it to Downloads on
+ * the user's click — importing it stays an explicit file pick; nothing
+ * loads it automatically.
+ */
+export function sampleWorkflowUrl(): string {
+  // The cast mirrors background.ts's getURL dep: WXT types getURL's
+  // argument as the PublicPath union (generated), which does not know the
+  // copied-verbatim package file yet.
+  return browser.runtime.getURL('sample-workflow.json' as Parameters<typeof browser.runtime.getURL>[0])
 }
 
 export async function scheduleVersion(workflowId: string, version: number): Promise<OperationResult | null> {
@@ -245,9 +271,10 @@ export async function markAwaySummarySeen(): Promise<OperationResult | null> {
  * driver IS chrome.storage.local — no `setStorageDriver` call needed). The
  * single-writer contract stands: the worker writes flags, the panel only
  * reads. Returns null when storage is unreachable (e.g. a non-extension
- * runtime) — callers treat that as "flags off", so the import control stays
- * disabled. Re-read on every status tick so toggling the flag takes effect
- * without reloading the panel.
+ * runtime) — callers treat that as "flags off", so the recorder pilot
+ * tooling (inspect / delete, the only flags left after add-store-thin-build
+ * task 1.3 unflagged file import) stays hidden. Re-read on every status tick
+ * so toggling a flag takes effect without reloading the panel.
  */
 export async function readDevFlags(): Promise<DevFlags | null> {
   try {

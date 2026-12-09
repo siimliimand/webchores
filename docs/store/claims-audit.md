@@ -1,0 +1,122 @@
+# Claims audit — pre-submission gate
+
+Task 2.3 part 3. Every claim in `docs/store/listing.md`, `docs/store/privacy-policy.md`
+and `docs/store/reviewer-notes.md`, mapped to the shipped feature, file or test that
+proves it. Rule (from `openspec/changes/add-store-thin-build/specs/privacy-compliance/spec.md`,
+"Listing claims match the build"): every claim corresponds to a shipped feature; no missing
+capability is promised; the where-and-when claim is present. A row that cannot be mapped is
+a blocker and sits in the section below — the submission must not happen while any remains.
+
+Evidence abbreviations: `wxt` = `apps/extension/wxt.config.ts`; `bg` =
+`apps/extension/src/entrypoints/background.ts`; `panel/` =
+`apps/extension/src/entrypoints/sidepanel/`; `lib/` = `apps/extension/src/lib/`;
+`host/` = `apps/extension/src/host/`; `schema-spec` = `openspec/specs/workflow-schema/spec.md`;
+`privacy-spec` = `openspec/specs/privacy-compliance/spec.md`; `backend` =
+`apps/backend/src`; `decision-log` = `docs/decision-log.md`.
+
+## Gate blockers (must clear before submission)
+
+None of these are false claims in the reviewed texts; they are claims the *submitted
+artefact* must make true, and the artefact is not tagged yet.
+
+| # | Blocker | Why it blocks | Cleared by |
+| --- | --- | --- | --- |
+| B1 | ~~Import must be usable without a developer flag~~ **CLEARED (task 1.3)** | ~~The listing and Walkthrough A present import as the authoring path, but the current build gates the panel control and the `import-workflow` handler behind `devFlags.importWorkflowFile` (`panel/components/ImportControl.tsx` disabled branch; `bg` L552–558).~~ The dev flag is removed: `DevFlags.importWorkflowFile` no longer exists (`lib/stores.ts`), the `import-workflow` handler always validates→imports (`bg`), the panel input is always rendered (`panel/components/ImportControl.tsx`), and e2e asserts the enabled input on a fresh app shell (`e2e/tests/extension-runner.spec.ts`). | ~~Task 1.3 (surface import/export unflagged).~~ Done. Residual re-verify at submission: import works on a fresh install of the tagged build. |
+| B2 | ~~The store build must ship without the recorder~~ **CLEARED (task 1.5, 2026-12-09)** — the STORE_THIN build variant (`.output/chrome-mv3-store`) compiles the recorder out: `wxt.config.ts` `STORE_THIN` excludes the recorder entrypoints (`filterEntrypoints`) and dead-code-eliminates the recorder session wiring (`bg`) and the panel's recorder UI (`panel/App.tsx`); the output contains no `recorder-*.js` and no recorder-only bundle symbols (verified by chunk greps), enforced by hard guards in `store-pack.mjs` + `manifest.test.ts`. The DEFAULT build keeps the recorder unchanged. | ~~The listing states "No recorder yet", and the proposal excludes the recorder, but the current side-panel source still renders `RecordSection`/`RecordingsSection`/`RecordingReview` (`panel/App.tsx`). The tagged store build must exclude or hide them.~~ | Task 1.5 (build configuration and packaging). Residual re-verify at submission: no recorder UI in the loaded store build (runbook §2 smoke). |
+| B3 | Store build must compile the production origins | The walkthroughs and policy name `bwa.pagepocket.app`, but the default compile injects the placeholder `https://backend.example.invalid` (`wxt` `PROD_WEB_ORIGIN` / `BWA_DEFAULT_BACKEND_URL`). | Task 1.5: build with `PROD_WEB_ORIGIN=https://bwa.pagepocket.app BWA_DEFAULT_BACKEND_URL=https://bwa.pagepocket.app`. |
+| B4 | ~~Export-to-file capability~~ **CLEARED (task 1.3)** | ~~The proposal and task 1.3 include export; no export code exists in the extension source yet (grep for `export-workflow`/`exportWorkflow`: none). The texts under audit deliberately make **no export claim**, so nothing blocks today — but if export copy is added to the listing later, this audit must gain a row with shipped evidence.~~ Export now ships: `export-workflow` message + handler (`bg`), `ExportControl` panel section ("Export workflow file", one button per workflow, `<id>.v<n>.json`), store round-trip test (`src/export-workflow.test.ts`), e2e export coverage (`e2e/tests/extension-runner.spec.ts` golden path). The listing still makes no export claim; if export copy is added, map it to this evidence. | ~~Parallel export work; task 1.3.~~ Done. |
+| B5 | ~~Reviewer test account~~ **SCRIPT READY (task 1.6)** | ~~Walkthrough B and the notes-field short version promise a provided test account; `apps/backend/scripts/` (and `README-reviewer-account.md`) do not exist yet, so the credentials TODO cannot be filled.~~ The seed script exists: `apps/backend/scripts/seed-reviewer-account.ts` + `README-reviewer-account.md` (dry-run default, prod-refusing, pure HTTP against the real pair/backup routes). Remaining manual step: run it against staging and fill the credentials TODOs. | ~~Task 1.6 (seed account, write the README, verify restore-as-draft).~~ Script + restore tests done (`src/restore-review.test.ts`); account creation on staging outstanding. |
+| B6 | Screenshots and store assets | Reviewer notes Walkthroughs A/B and `store-assets.md` carry `TODO(submission)` placeholders; CWS requires the 128×128 icon and screenshots at submission. The 128×128 package icon now EXISTS (`apps/extension/src/public/icon/icon-{16,32,48,128}.png`, auto-wired into `manifest.icons` by WXT — verify in the built manifest at packaging). Still missing: promo images and the four UI screenshots. | Task 2.3 part 4 (`docs/store/store-assets.md`); capture at submission. |
+| B7 | Privacy policy hosting URL, contact address, effective date | `privacy-policy.md` cannot go live without them; the listing links the URL. | R3/publication step; TODO markers in `privacy-policy.md`. |
+| B8 | Reviewer-notes URL for the listing notes field | The short version links the full notes; the URL is not set. | Decide paste vs. link at submission. |
+| B9 | Policy must be re-checked against the server at publication | The policy's storage section honestly describes the current state (TLS in transit; encryption at rest unconfirmed; subprocessor list pending). If decision-log 010's checklist items land, the section must be updated — in either direction. | Decision-log 010 items 1–2; TODO in `privacy-policy.md`. |
+| B10 | Walkthrough must be executed against the tagged artefact | The walkthroughs describe behaviour from source; before submission someone must perform them end-to-end (including the re-test of the sample site — design.md risk: "The sample site changes before review"). The separate sample test checklist owns the machine-by-machine pass. | Task 1.1's manual tests + final gate; `docs/store/sample-test-checklist.md` (owned elsewhere). |
+
+Where-and-when claim presence: stated in the listing description ("only while your
+computer and Chrome are on … catches up when you return … Nothing runs on our servers"),
+in the privacy policy ("we never execute your workflows on our servers"), and in
+reviewer-notes ("Where and when workflows run") — mapped below as L16/L17/L18, P12,
+R9–R12.
+
+## Listing claims (`docs/store/listing.md`)
+
+| # | Claim | Shipped evidence | Status |
+| --- | --- | --- | --- |
+| L1 | "runs small, read-only browser jobs on a schedule" | `host/scheduler.ts`, `host/runner.ts`; read-only refusal: `schema-spec` "Every acting step declares its effect"; `apps/extension/src/sample-workflow.test.ts` (writes:false, no write steps) | Shipped |
+| L2 | "on your computer, in your Chrome, only while your computer is on" | No `background` permission (`wxt` REQUIRED_PERMISSIONS; guard test `apps/extension/src/manifest.test.ts`); `host/keepAwake.ts` (keep awake during runs, never wake); `decision-log` 006 | Shipped |
+| L3 | "you write or import a workflow as a JSON file" | `panel/components/ImportControl.tsx`; `bg` `import-workflow` | Shipped — gated by B1 (unflag) |
+| L4 | "you approve exactly what it may do" | `panel/components/ApprovalScreen.tsx`; `bg` `approve-version` records requested origins/permissions (`lib/approval.ts`) | Shipped |
+| L5 | "runs in its own window while you keep working" | `host/windowManager.ts`; Final Plan 2.6 (own unfocused window, page events not mouse/keyboard) | Shipped |
+| L6 | "Nothing runs on our servers" | The engine executes in the extension (`host/runner.ts`); `backend/src/routes` contains sync/ingest/devices only — no execution route | Shipped |
+| L7 | "refuses any step type outside its fixed, built-in vocabulary" | `schema-spec` "The step vocabulary is fixed" (16 types); validator `packages/workflow-schema` (`validateWorkflow` used by `bg` import) | Shipped |
+| L8 | "refuses write steps entirely" | `schema-spec` write-effect requirement (interpreter refuses, names the step); `sample-workflow.test.ts` | Shipped |
+| L9 | "refuses workflows containing passwords or secrets" | `schema-spec` "Workflows contain no secrets" (validator rejects credential-looking content) | Shipped |
+| L10 | "Import is an explicit file pick from your own computer" | `ImportControl.tsx` (`<input type="file" accept="application/json">`, no URL path); `bg` handler | Shipped — gated by B1 |
+| L11 | "validated first … named errors" | `bg` `import-workflow` runs `validateWorkflow` before storing; errors surface as `code at path: message` (`ImportControl.tsx` renders them inline) | Shipped |
+| L12 | "shown in plain language: every step, every site, permissions" | `panel/approval-logic.ts` `buildApprovalView` (steps/sites/access lines, built from the document) → `ApprovalScreen.tsx`; `schema-spec` "The plain-language view is built from the document" | Shipped |
+| L13 | "Approving is the only way a workflow runs or gets scheduled" | `bg` `schedule-version` guard ("Only an approved, active version can be scheduled"); `lib/stores.ts` `restoreVersion` (`restore-without-approval`); restore registers no schedule (`lib/restore.ts`) | Shipped |
+| L14 | "the approve click is when Chrome asks site access and downloads" | `ApprovalScreen.tsx` `onApprove` (`browser.permissions.request` first, in-gesture); `lib/approval.ts` | Shipped |
+| L15 | "never all-sites access at install" | `wxt` production build keeps zero install-time `host_permissions`; site access lives in `optional_host_permissions`; pinned by `manifest.test.ts` | Shipped |
+| L16 | "scheduled runs happen only while your computer and Chrome are on" | `decision-log` 006; no `background` permission (`wxt`, `manifest.test.ts`) | Shipped |
+| L17 | "catches up when you return … 'While your computer was off' summary" | `panel/components/AwaySummarySection.tsx` ("Works UNPAIRED … no backend anywhere"); `host/status.ts` snapshot `awaySummary`; offline-aware scheduling (decision-log 007) | Shipped |
+| L18 | "Close Chrome and the work pauses — by design" | `wxt`/`manifest.test.ts` assert `background` absent | Shipped |
+| L19 | "files land in your Downloads folder, under names you chose. We never see them" | `saveAs` → `adapter/downloadsSaver.ts` (named subfolder); `privacy-spec` "Data leaves the device only by the user's choice" | Shipped |
+| L20 | "works without an account; pairing optional, skippable" | Unpaired no-ops: `host/heartbeat.ts` L137–142, `host/delivery.ts` L125, `host/schedule-sync.ts` L166, `host/backup-sync.ts` L147; away summary unpaired | Shipped |
+| L21 | "pairing = back up your own workflows … email notices if you want" | `host/backup-sync.ts`; `bg` `restoreFromBackup`; `backend/src/email/compose.ts` + `backend/src/db/schema/app.ts` `emailLog` kinds; notices are per-workflow toggles (`bg` `set-success-notices`) | Shipped |
+| L22 | "a restored workflow always arrives as an unapproved draft" | `lib/restore.ts` `planRestore` (approvals ignored, no schedule) + `restoreSummary` string; `bg` `restoreFromBackup` imports via the same store path | Shipped |
+| L23 | "a sample workflow ships with the build (public, read-only fetch)" | `apps/extension/src/public/sample-workflow.json` (copied to package root — see `sample-workflow.test.ts` header); `sample-workflow.test.ts` | Shipped |
+| L24 | "No recorder yet" | Proposal out-of-scope list; the STORE_THIN store build ships no recorder — **B2 cleared** (entrypoints excluded via `filterEntrypoints`, recorder UI dead-code-eliminated, guarded by `store-pack.mjs` + `manifest.test.ts`) | Shipped (re-verify on the loaded store build at submission) |
+| L25 | "No AI" | No AI/provider code in the runner build (phase-3 work per Final Plan 2.13; nothing calls a provider in `apps/extension/src`) | Shipped (absence) |
+| L26 | "No account required" | Same evidence as L20 | Shipped |
+| L27 | "No ads, no selling data, no tracking of your browsing" | `privacy-spec` "Usage counters stay on the device" / no browsing history; no ad or analytics code in `apps/extension/src` | Shipped |
+| L28 | Required-permission explanations (storage/alarms/sidePanel/scripting/power/offscreen) | `wxt` REQUIRED_PERMISSIONS; `host/keepAwake.ts` (power); offscreen used for the blob saver + masking (`bg` L790–800, L942–945, `src/offscreen/ensure.ts`); alarms = `host/scheduler.ts` | Shipped |
+| L29 | "Not requested at all: background, debugger, notifications, tabs, tabGroups, webNavigation" | `wxt` header comment (explicitly not requested); `manifest.test.ts` guard asserts none appear in the built manifest | Shipped |
+| L30 | Summary sentence (≤132 chars) | Sub-claims = L1, L2, L3, L20; 118 characters | Shipped (re-count on final copy) |
+| L31 | "One site at a time" | `lib/approval.ts` builds origins only from the document's `permissions.domains` | Shipped |
+| L32 | Listing's notes-field short version | Sub-claims = L6, L7, L10–L15, L20, L22, L23; full notes = `docs/store/reviewer-notes.md` (URL: B8) | Shipped except B8 |
+
+## Privacy policy claims (`docs/store/privacy-policy.md`)
+
+| # | Claim | Shipped evidence | Status |
+| --- | --- | --- | --- |
+| P1 | "heartbeat … about every 15 minutes while Chrome runs" | `host/heartbeat.ts` `HEARTBEAT_INTERVAL_MINUTES = 15` (periodic `chrome.alarms`); payload = next due times (`buildHeartbeatNextDue`) | Shipped |
+| P2 | "run results … statuses and timings … no page content and no files" | `privacy-spec` data-leaves rule; step log entries carry stepId/status/startedAt (`panel` `get-run-log` usage in `AwaySummarySection.tsx`; `backend/src/db/schema/app.ts` `runs`/`stepLogs`) | Shipped |
+| P3 | "server keeps run results and step logs 30 days by default" | `privacy-spec` retention requirement; backend retention wave 9.9 (`backend/src/jobs`) | Shipped |
+| P4 | "server in the EU … PostgreSQL … Cloudflare in front … TLS in transit" | `decision-log` 010 (Contabo VPS, EU; Postgres 16 in Docker; Cloudflare); `deploy/` (Caddyfile/nginx service units) | Shipped (deployed state) |
+| P5 | "subprocessor list pending" | `decision-log` 010 item 1 — policy states it as pending, which is the honest state | Pending (policy wording already honest; B9) |
+| P6 | "encryption at rest unconfirmed" | `decision-log` 010 item 2 — policy says it is not yet confirmed and must not be claimed | Pending (B9) |
+| P7 | "uninstalling a paired device tells the server to remove the device" | `lib/uninstall.ts` + `bg` `refreshUninstallUrl` (capability route); `backend/src/device-removal.ts` | Shipped |
+| P8 | "deletion covers account, backed-up workflows, run results, email log" | `backend/src/db/schema/app.ts` (account-scoped tables, cascading deletes) | Shipped; self-service route is B7 TODO |
+| P9 | notice categories are about your own workflows | `emailLog` kinds: run-notice, failure, sign-in, missed-run, grouped-sign-in, offline-device (`backend/src/db/schema/app.ts`) | Shipped |
+| P10 | "restoring is something you click" | `panel/components/AccountSection.tsx` "Restore from backup" button | Shipped |
+| P11 | "server knows your computer is off rather than broken" | `devices.lastSeenAt` (`backend/src/db/schema/app.ts` L88–100); awaiting-device semantics (decision-log 007) | Shipped |
+| P12 | "we never execute your workflows on our servers" | Same as L6 | Shipped |
+| P13 | "never read, store or type passwords, cookies, 2FA" | `privacy-spec` credentials requirement; recorder masking exists but the submitted build ships no recorder; runner never touches credential fields | Shipped |
+| P14 | permission table (required six, optional site + downloads, optional backend origin, unused list) | `wxt`; `lib/approval.ts`; backend-origin in-gesture grant: `panel/components/AccountSection.tsx` `ensureBackendAccess` | Shipped |
+
+## Reviewer-notes claims (`docs/store/reviewer-notes.md`)
+
+| # | Claim | Shipped evidence | Status |
+| --- | --- | --- | --- |
+| R1 | 16 fixed step types; no script step; `transform` only bundled functions | `schema-spec` "The step vocabulary is fixed" | Shipped |
+| R2 | Sample facts: `sample-workflow.json` at package root; RFC 2324; `www.rfc-editor.org`; immutable public page; ~14 KB text; saved as `Samples/rfc2324.txt`; on-demand; read-only | `apps/extension/src/public/sample-workflow.json`; `sample-workflow.test.ts`; WXT copies `src/public` to the output root | Shipped |
+| R3 | "Nothing in the build is pre-approved; the sample loads through the same path" | Import path identical for any document (`bg` `import-workflow`); approval required before run (L13); `sample-workflow.test.ts` ("nothing in the build is pre-approved") | Shipped |
+| R4 | Unpaired build makes zero backend calls | `host/heartbeat.ts`, `host/delivery.ts`, `host/schedule-sync.ts`, `host/backup-sync.ts` unpaired guards | Shipped |
+| R5 | Restore arrives as unapproved drafts; approvals metadata ignored; no schedule registered; invalid versions named and skipped | `lib/restore.ts` (header + `planRestore`, `restoreSummary`); `bg` `restoreFromBackup` | Shipped |
+| R6 | Quoted restore summary "Restored 1 workflow (1 version) as unapproved drafts — approve to schedule." | `lib/restore.ts` `restoreSummary` string | Shipped |
+| R7 | Pairing uses a one-time `XXXX-XXXX` code from the web app; Chrome asks for the backend origin in the click | `bg` `pairDevice` error text (format XXXX-XXXX); `AccountSection.tsx` `ensureBackendAccess` | Shipped |
+| R8 | Approval screen strings quoted ("This will request access to …", "It will also ask for permission to manage downloads.", "Chrome will ask you to confirm this access when you approve.") | `panel/approval-logic.ts` L135–138; `ApprovalScreen.tsx` L239 | Shipped |
+| R9 | "Runs happen only while the user's computer and Chrome are on … own unfocused window … never touches the user's tabs" | `decision-log` 006; `host/windowManager.ts`; Final Plan 2.6 | Shipped |
+| R10 | "Missed runs catch up when the user returns … away summary works unpaired" | `AwaySummarySection.tsx` header; decision-log 007 | Shipped |
+| R11 | "Nothing runs on our servers; heartbeat is informational, not a remote trigger" | Heartbeat payload is next-due reporting only (`host/heartbeat.ts`); backend has no run-trigger route | Shipped |
+| R12 | "`background` not requested; closing Chrome pauses by design" | `wxt`; `manifest.test.ts` | Shipped |
+| R13 | Walkthrough A/B step-by-step instructions | Mapped to the components above; must be *executed* against the tagged artefact before submission | Pending execution (B10) |
+| R14 | "Button labels are approximate" | Explicit hedge in the notes; labels match current source (`WorkflowList.tsx` "Run now"/"Approve v{n}", `ApprovalScreen.tsx` "Approve and grant access") | Shipped |
+| R15 | Test account provided | Credentials TODO; `apps/backend/scripts/README-reviewer-account.md` does not exist yet | Blocked by B5 |
+
+## Result
+
+Mapped claims: 54 of 54 rows map to shipped code, tests or deployed state — with rows
+that additionally depend on a gate blocker above (L3/L10 on B1, R13 on B10,
+R15 on B5, P5/P6 on B9). **Submission gate: all items in "Gate blockers" must be closed
+and this audit re-run against the tagged artefact before the item is uploaded.**

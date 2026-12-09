@@ -6,11 +6,13 @@
   "scripts": {
     "dev": "wxt",
     "build": "wxt build",
+    "package:store": "STORE_THIN=1 wxt build && node scripts/store-pack.mjs",
     "typecheck": "wxt prepare && tsc --noEmit",
     "test": "vitest run",
     "test:manifest": "vitest run --config vitest.manifest.config.ts",
     "postinstall": "wxt prepare"
   },
+  "//": "package:store builds the STORE_THIN store variant (wxt.config.ts): STORE_THIN=1 compiles the recorder out and builds into .output/chrome-mv3-store; store-pack.mjs reads the same env to select that dir and hard-guards the zip against recorder-*.js. POSIX env prefix is fine — CI (store-package.yml) runs on ubuntu.",
   "dependencies": {
     "@bwa/interpreter": "workspace:*",
     "@bwa/workflow-schema": "workspace:*",
