@@ -10,6 +10,8 @@ export default tseslint.config(
       '**/test-results/**',
       '**/playwright-report/**',
       '**/coverage/**',
+      // Downloaded browser binaries (Playwright's Chrome), not source.
+      'e2e/chrome/**',
     ],
   },
   ...tseslint.configs.recommended,

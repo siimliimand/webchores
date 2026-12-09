@@ -13,6 +13,8 @@ coverage/
 # Test artifacts
 test-results/
 playwright-report/
+# Downloaded browser binaries (Playwright's Chrome)
+e2e/chrome/
 
 # Environment
 .env
