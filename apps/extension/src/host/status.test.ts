@@ -96,6 +96,28 @@ describe('buildStatusSnapshot', () => {
     expect(snapshot.queuedRuns.map((entry) => entry.runId)).toEqual(['run-q1', 'run-q2'])
   })
 
+  test('the away summary rides the snapshot and marks the badge until seen (task 2.3, unpaired too)', async () => {
+    const { recordAwaySummaryItems } = await import('../lib/stores')
+    let snapshot = await h.host.buildStatusSnapshot()
+    expect(snapshot.awaySummary).toBeNull()
+
+    await recordAwaySummaryItems(
+      [{ kind: 'expired', workflowId: 'wf_snap', workflowName: 'Fetch wf_snap', runId: 'run-away', dueTimeIso: '2026-11-25T08:00:00.000Z' }],
+      '2026-11-25T09:00:00.000Z',
+    )
+    snapshot = await h.host.buildStatusSnapshot()
+    expect(snapshot.awaySummary?.items).toHaveLength(1)
+    // Unseen summary → the away DOT, below needs-attention and above the rest.
+    expect(snapshot.badge.text).toBe('•')
+    expect(snapshot.badge.color).toBe('#5f6368')
+
+    const { markAwaySummarySeen } = await import('../lib/stores')
+    await markAwaySummarySeen()
+    snapshot = await h.host.buildStatusSnapshot()
+    expect(snapshot.awaySummary?.seen).toBe(true)
+    expect(snapshot.badge.text).toBeNull() // seen → the mark clears
+  })
+
   test('the driver round-trips the snapshot payloads (JSON-safe, decision 4)', async () => {
     const doc = makeFetchDoc('wf_json')
     await importWorkflow(doc)

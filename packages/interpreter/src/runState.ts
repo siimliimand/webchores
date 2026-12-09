@@ -10,7 +10,8 @@
  * - internal `queued`, `running` — owned by the run-queue host.
  * - waiting `sign-in-requested`, `ask-human` — see below.
  * - terminal `succeeded`, `failed-and-notified`, `expired-missed`,
- *   `skipped-duplicate`, `stopped-by-user` — final, reported to the backend.
+ *   `skipped-duplicate`, `skipped-superseded`, `stopped-by-user` — final,
+ *   reported to the backend.
  *
  * WAITING RUNS ARE NOT THE ACTIVE RUN. A run in `sign-in-requested` or
  * `ask-human` has released the device slot: the queue host may start other
@@ -33,6 +34,7 @@ export const RUN_STATUSES = [
   'failed-and-notified',
   'expired-missed',
   'skipped-duplicate',
+  'skipped-superseded',
   'stopped-by-user',
 ] as const
 export type RunStatus = (typeof RUN_STATUSES)[number]
@@ -43,6 +45,7 @@ export const TERMINAL_RUN_STATUSES = [
   'failed-and-notified',
   'expired-missed',
   'skipped-duplicate',
+  'skipped-superseded',
   'stopped-by-user',
 ] as const
 export type TerminalRunStatus = (typeof TERMINAL_RUN_STATUSES)[number]
@@ -64,9 +67,20 @@ export type WaitingRunStatus = (typeof WAITING_RUN_STATUSES)[number]
  * - waiting → `failed-and-notified` covers a watchdog deadline firing during a
  *   wait, or the sign-in flow giving up with a report.
  * - `queued` → `stopped-by-user` covers the user cancelling a held run.
+ * - `queued` → `skipped-superseded` covers a missed occurrence that a newer one
+ *   superseded (policy `latest`, design decision 6 of
+ *   add-offline-aware-scheduling) — it is decided BEFORE it runs and therefore
+ *   never reaches `running`.
  */
 export const TRANSITIONS: Record<RunStatus, readonly RunStatus[]> = {
-  queued: ['running', 'skipped-duplicate', 'failed-and-notified', 'expired-missed', 'stopped-by-user'],
+  queued: [
+    'running',
+    'skipped-duplicate',
+    'skipped-superseded',
+    'failed-and-notified',
+    'expired-missed',
+    'stopped-by-user',
+  ],
   running: [
     'running',
     'succeeded',
@@ -82,6 +96,7 @@ export const TRANSITIONS: Record<RunStatus, readonly RunStatus[]> = {
   'failed-and-notified': [],
   'expired-missed': [],
   'skipped-duplicate': [],
+  'skipped-superseded': [],
   'stopped-by-user': [],
 }
 
@@ -191,6 +206,8 @@ export interface RunState {
   failure?: { code: string; stepId?: string; message: string }
   /** Set only on waiting statuses. `message` carries the question or failure context (never page content). */
   waiting?: { reason: WaitingReason; stepId: string; sinceIso: string; message?: string }
+  /** Set only on `skipped-superseded`: the occurrence that superseded this one. */
+  supersededBy?: OccurrenceRef
   /**
    * The active `loop` frame while the machine executes a loop body
    * (single slot — v1 has no nested loops). Undefined outside a loop.

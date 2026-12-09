@@ -330,6 +330,63 @@ ol {
   color: var(--ok);
 }
 
+/* Away summary (task 2.3 of add-offline-aware-scheduling) ----------- */
+
+.away-card {
+  cursor: pointer;
+}
+
+.away-card--unseen {
+  border-color: var(--accent);
+}
+
+.away-counts {
+  margin: 0;
+  font-weight: 600;
+}
+
+.away-items {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.away-item-toggle {
+  padding: 2px 0;
+  text-align: left;
+}
+
+.away-item-log {
+  margin: 4px 0 2px;
+  padding: 6px 8px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-size: 12px;
+}
+
+.away-log-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.chip--away-ran-late {
+  color: var(--ok);
+  border-color: var(--ok);
+}
+
+.chip--away-expired {
+  color: var(--danger);
+  border-color: var(--danger);
+}
+
+.away-hint {
+  font-size: 11.5px;
+  margin: 6px 0 0;
+}
+
 .signin-feedback--error {
   color: var(--danger);
 }

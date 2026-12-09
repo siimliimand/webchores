@@ -23,6 +23,7 @@ export type RunStatus =
   | 'failed-and-notified'
   | 'expired-missed'
   | 'skipped-duplicate'
+  | 'skipped-superseded'
   | 'stopped-by-user'
   | 'sign-in-requested'
   | 'ask-human'
@@ -31,13 +32,36 @@ export type RunTriggerKind = 'schedule' | 'on-demand'
 
 export type DeviceStatus = 'active' | 'removed'
 
+/**
+ * Expected-run lifecycle states. 'awaiting-device' (design decision 2 of
+ * add-offline-aware-scheduling) holds a run whose late window ended while the
+ * device was offline: no missed-run email is sent and the row waits for the
+ * device to deliver a terminal state (decision 3), which settles it to
+ * 'received'.
+ */
 export type ExpectedRunState =
   | 'expected'
+  | 'awaiting-device'
   | 'received'
   | 'missed-notice-sent'
   | 'received-after-notice'
 
-export type EmailLogKind = 'run-notice' | 'failure' | 'sign-in' | 'missed-run' | 'grouped-sign-in'
+export type EmailLogKind =
+  | 'run-notice'
+  | 'failure'
+  | 'sign-in'
+  | 'missed-run'
+  | 'grouped-sign-in'
+  | 'offline-device'
+
+/**
+ * The occurrence a `skipped-superseded` run names as its replacement
+ * (interpreter's OccurrenceRef): the occurrence id and its due instant.
+ */
+export interface SupersededByRef {
+  id: string
+  dueTimeIso: string
+}
 
 export type EmailLogStatus = 'sent' | 'failed'
 
@@ -60,6 +84,14 @@ export const devices = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     lastSeenAt: timestamp('last_seen_at', { withTimezone: true }).notNull().defaultNow(),
     removedAt: timestamp('removed_at', { withTimezone: true }),
+    /**
+     * The offline period the last offline-alert email covered (design decision
+     * 4 of add-offline-aware-scheduling) — "one email per offline period". A
+     * period is identified by the device's current `lastSeenAt` instant
+     * (`offline:<iso>`): contact starts a new period, so a later offline
+     * stretch can email again. Null = no offline email sent yet.
+     */
+    offlineNotifiedPeriodId: text('offline_notified_period_id'),
   },
   (table) => [index('devices_account_id_idx').on(table.accountId)],
 )
@@ -164,6 +196,12 @@ export const runs = pgTable(
     noticeWanted: boolean('notice_wanted').notNull().default(false),
     /** workflowId + scheduled due time (see workflow-schema occurrence code). */
     occurrenceIdentity: text('occurrence_identity'),
+    /**
+     * Set only on 'skipped-superseded' runs: the occurrence that superseded
+     * this one (run-observability spec "Superseded occurrence"). Names and
+     * times only — never page content.
+     */
+    supersededBy: jsonb('superseded_by').$type<SupersededByRef>(),
     /** Set when the notice email for this run was sent (dedup in 9.7/9.8). */
     noticeSentAt: timestamp('notice_sent_at', { withTimezone: true }),
   },
@@ -306,3 +344,21 @@ export const emailLog = pgTable(
       .where(sql`dedupe_key is not null`),
   ],
 )
+
+/**
+ * Per-account settings (design decision 4 of add-offline-aware-scheduling).
+ * One row per account, created lazily on first PUT — reads fall back to the
+ * defaults when the row is absent, so no seed migration is needed. The
+ * "account" is the Better Auth `user` row (this product has one user per
+ * account; devices reference the same id as account_id).
+ */
+export const accountSettings = pgTable('account_settings', {
+  accountId: text('account_id')
+    .primaryKey()
+    .references(() => user.id, { onDelete: 'cascade' }),
+  /**
+   * How many days of silence before the offline-period email fires
+   * (web app setting "Alert me when my computer has been offline for … days").
+   */
+  offlineAlertAfterDays: integer('offline_alert_after_days').notNull().default(3),
+})

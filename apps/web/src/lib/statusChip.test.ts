@@ -28,6 +28,16 @@ describe('runStatusView', () => {
     expect(runStatusView('stopped-by-user').tone).toBe('neutral')
   })
 
+  test('skipped-superseded is grey like skipped-duplicate, but worded distinctly', () => {
+    // Not a reuse of the duplicate label — the reports must not call a
+    // deliberate skip a duplicate (run-observability spec).
+    expect(runStatusView('skipped-superseded')).toEqual({ label: 'Superseded', tone: 'neutral' })
+  })
+
+  test('awaiting-device is amber (waiting for an offline computer)', () => {
+    expect(runStatusView('awaiting-device')).toEqual({ label: 'Awaiting device', tone: 'wait' })
+  })
+
   test('unknown statuses stay visible verbatim, never silently mapped', () => {
     const view = runStatusView('some-future-status')
     expect(view).toEqual({ label: 'some-future-status', tone: 'neutral' })

@@ -13,8 +13,10 @@ import { registerHealthRoutes } from './routes/health.js'
 import { registerDeviceRoutes } from './routes/devices.js'
 import { registerIngestRoutes } from './routes/ingest.js'
 import { registerSyncRoutes } from './routes/sync.js'
+import { registerSettingsRoutes } from './routes/settings.js'
 import { registerWorkflowRoutes } from './routes/workflows.js'
 import { registerStaticSpa, type StaticSpaHandle } from './static-spa.js'
+import { LogAlerts, type Alerts } from './jobs/alerts.js'
 import { WebhookAlerts } from './jobs/alerts-webhook.js'
 
 export interface BuildAppOptions {
@@ -36,6 +38,8 @@ export interface AppHandle {
   jobs: JobsHandle | null
   /** Registered pg-boss workers (only when jobs are on). */
   workers: WorkersHandle | null
+  /** The alert channel shared by the workers AND the heartbeat route (tests read LogAlerts.sent). */
+  alerts: Alerts
   /** Static SPA serving state (task 9.12) — registered only when the dist dir exists. */
   staticSpa: StaticSpaHandle
   /** Closes the HTTP server, pg-boss and the Postgres pool. */
@@ -88,18 +92,19 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<AppHandle
   // pg-boss behind env (JOBS_ENABLED=1): queues exist so later waves can send
   // immediately; when jobs are on, this wave's workers register too. The
   // Alerts channel is the webhook when ALERTS_WEBHOOK_URL is set (task 9.12),
-  // otherwise startWorkers' stderr LogAlerts default.
+  // otherwise the stderr LogAlerts default — ONE instance shared by the
+  // workers and the heartbeat route, so discrepancies surface uniformly.
   const jobsEnabled = options.jobs ?? env.JOBS_ENABLED
   const jobs = jobsEnabled ? await startJobs(env.DATABASE_URL, (err) => app.log.error(err)) : null
-  const webhookAlerts = env.ALERTS_WEBHOOK_URL
+  const alerts: Alerts = env.ALERTS_WEBHOOK_URL
     ? new WebhookAlerts({ url: env.ALERTS_WEBHOOK_URL, onError: (error) => app.log.warn({ err: error }, 'alerts webhook delivery failed') })
-    : undefined
+    : new LogAlerts()
   const workers = jobs
     ? await startWorkers(jobs.boss, {
         db,
         mailer,
         env,
-        ...(webhookAlerts !== undefined ? { alerts: webhookAlerts } : {}),
+        alerts,
         log: (line) => app.log.info(line),
       })
     : null
@@ -161,7 +166,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<AppHandle
   })
   registerDeviceRoutes(app, { db, auth, authSecret: env.AUTH_SECRET, pairingLimiter })
   registerIngestRoutes(app, { db, boss: jobs?.boss ?? null })
-  registerSyncRoutes(app, { db })
+  registerSyncRoutes(app, { db, alerts })
+  registerSettingsRoutes(app, { db, auth })
   registerWorkflowRoutes(app, { db, auth })
 
   return {
@@ -171,6 +177,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<AppHandle
     mailer,
     jobs,
     workers,
+    alerts,
     staticSpa,
     async close() {
       await app.close()

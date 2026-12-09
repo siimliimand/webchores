@@ -84,6 +84,7 @@ function Shell() {
       <nav className="topnav" aria-label="Main">
         <Link to={href.dashboard}>Dashboard</Link>
         <Link to={href.devices}>Devices</Link>
+        <Link to={href.settings}>Settings</Link>
         <Link to={href.pairing}>Pair a device</Link>
         <Link to={href.totp}>Two-factor</Link>
       </nav>

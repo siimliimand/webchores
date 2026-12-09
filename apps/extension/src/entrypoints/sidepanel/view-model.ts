@@ -12,7 +12,7 @@
 import type { RunState } from '@bwa/interpreter'
 import { deriveBadge, type BadgeKind } from '../../lib/badge'
 import type { SignInRequestStatus, StatusSnapshot, WorkflowStatusEntry } from '../../lib/protocol'
-import type { DevFlags, QueueEntry, RunRecord } from '../../lib/stores'
+import type { AwaySummary, AwaySummaryItem, DevFlags, QueueEntry, RunRecord } from '../../lib/stores'
 
 /* ------------------------------------------------------------------ */
 /* Workflow list rows (task 4.12)                                      */
@@ -55,6 +55,11 @@ const STATUS_LABELS: Record<RunState['status'], string> = {
   'failed-and-notified': 'Failed',
   'expired-missed': 'Missed',
   'skipped-duplicate': 'Skipped (duplicate)',
+  // Task 2.1 (add-offline-aware-scheduling): superseded by a newer missed
+  // occurrence under the `latest` catch-up policy — deliberately NOT called
+  // a duplicate (design decision 6: reports must not rename a deliberate
+  // skip into a duplicate).
+  'skipped-superseded': 'Superseded',
   'stopped-by-user': 'Stopped by you',
 }
 
@@ -329,6 +334,7 @@ const BADGE_KIND_LABELS: Record<BadgeKind, string> = {
   idle: 'Idle',
   running: 'Running',
   'needs-signin': 'Needs sign-in',
+  away: 'Away summary',
   'needs-attention': 'Needs attention',
 }
 
@@ -352,6 +358,7 @@ export function toBadgeChip(snapshot: StatusSnapshot): BadgeChip {
     activeRun: snapshot.activeRun,
     waitingRuns: snapshot.waitingRuns,
     openSignInRequests: snapshot.signInRequests.length,
+    awayUnseen: snapshot.awaySummary !== null && !snapshot.awaySummary.seen,
   })
   const label = BADGE_KIND_LABELS[derived.kind]
   const state = derived.state
@@ -361,6 +368,60 @@ export function toBadgeChip(snapshot: StatusSnapshot): BadgeChip {
     text: snapshot.badge.text ?? state.text,
     color: snapshot.badge.color ?? state.color,
     title: snapshot.badge.title ?? state.title ?? label,
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Away summary (task 2.3 of add-offline-aware-scheduling)             */
+/* ------------------------------------------------------------------ */
+
+/** The plain words per away item kind ("Y skipped as superseded", design decision 5). */
+const AWAY_KIND_LABELS: Record<AwaySummaryItem['kind'], string> = {
+  'ran-late': 'ran late',
+  superseded: 'skipped as superseded',
+  expired: 'expired',
+}
+
+/** One processed missed occurrence, as an away-summary row renders it. */
+export interface AwayItemView {
+  kind: AwaySummaryItem['kind']
+  kindLabel: string
+  runId: string
+  workflowName: string
+  /** The occurrence's due time, relative to the shared panel clock. */
+  dueLabel: string
+}
+
+export interface AwaySummaryView {
+  /** The three counts, display order: ran late, superseded, expired. */
+  counts: Array<{ label: string; count: number }>
+  /** e.g. "2 ran late · 1 skipped as superseded · 0 expired". */
+  countsLabel: string
+  /** The item rows, in the summary's (processing) order. */
+  items: AwayItemView[]
+}
+
+/**
+ * The away summary as the card renders it (task 2.3): the three counts plus
+ * one row per processed occurrence. Pure over the stored summary — the card
+ * itself is only a renderer, so the whole away feature stays panel-side and
+ * works unpaired.
+ */
+export function toAwaySummaryView(summary: AwaySummary, now: Date): AwaySummaryView {
+  const counts = (['ran-late', 'superseded', 'expired'] as const).map((kind) => ({
+    label: AWAY_KIND_LABELS[kind],
+    count: summary.items.filter((item) => item.kind === kind).length,
+  }))
+  return {
+    counts,
+    countsLabel: counts.map((entry) => `${entry.count} ${entry.label}`).join(' · '),
+    items: summary.items.map((item) => ({
+      kind: item.kind,
+      kindLabel: AWAY_KIND_LABELS[item.kind],
+      runId: item.runId,
+      workflowName: item.workflowName,
+      dueLabel: formatRelativeTime(item.dueTimeIso, now),
+    })),
   }
 }
 

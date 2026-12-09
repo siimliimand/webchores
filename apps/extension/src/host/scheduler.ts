@@ -13,15 +13,24 @@
  * last due instant the host HANDLED. Every catch-up covers the half-open
  * window `(watermark ?? schedule start, now + skew]` via `classifyMissed`:
  *
- * - runnable occurrences (late-run window still open) enqueue oldest first,
- *   each with `resolvedInputs` computed against THAT occurrence's DUE time —
- *   never the actual start moment (delta: `previous_month` on a run due
- *   30 April that starts 2 May still resolves to March);
- * - expired occurrences are recorded as terminal `expired-missed` (history +
- *   outbox) so the backend can notify the user;
+ * - runnable occurrences (late-run window still open) are handled per the
+ *   workflow's effective catch-up policy (task 2.1, design decision 6 of
+ *   add-offline-aware-scheduling): `each` enqueues them ALL oldest first,
+ *   `latest` enqueues only the newest and records the older ones terminal
+ *   `skipped-superseded` naming it — each with `resolvedInputs` computed
+ *   against THAT occurrence's DUE time — never the actual start moment
+ *   (delta: `previous_month` on a run due 30 April that starts 2 May still
+ *   resolves to March);
+ * - expired occurrences (window closed) are recorded as terminal
+ *   `expired-missed` (history + outbox) so the backend can notify the user
+ *   — under BOTH policies, expiry is not superseding;
  * - BOTH partitions advance the watermark, so no occurrence is ever handled
  *   twice (including across DST changes — the occurrence module yields each
  *   wall-clock due time exactly once).
+ *
+ * Task 2.3: a pass that handled missed occurrences also merges the items
+ * into the persisted away summary ("While your computer was off") for the
+ * side panel — device-side only, so it works unpaired.
  *
  * After handling, the watermark equals the last handled due instant and the
  * alarm is re-created for the next future occurrence.
@@ -49,8 +58,9 @@
  * (which persists the entry and drains the queue via `maybeStartNext`).
  */
 
-import { canTransition, createRunState, type RunState } from '@bwa/interpreter'
+import { canTransition, createRunState, type OccurrenceRef, type RunState } from '@bwa/interpreter'
 import {
+  effectiveCatchUp,
   interpolate,
   nextOccurrence,
   occurrenceIdentity,
@@ -69,11 +79,13 @@ import {
   loadSchedules,
   loadWorkflowRecord,
   isRunResultOutboxEntry,
+  recordAwaySummaryItems,
   removeSchedule,
   removeScheduleWatermark,
   saveSchedule,
   saveScheduleWatermark,
   recordScheduleChange,
+  type AwaySummaryItem,
   type QueueEntry,
   type WorkflowRecord,
 } from '../lib/stores'
@@ -201,20 +213,25 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
 
   /**
    * Record one terminal state for an occurrence that will never run
-   * (expired-missed) or could not be enqueued (unresolvable inputs): fresh
-   * run id, `createRunState`-built queued state, then the
-   * canTransition-legal terminal jump (`queued → expired-missed` and
-   * `queued → failed-and-notified` are both in TRANSITIONS), persisted as
+   * (expired-missed), was superseded by a newer one (skipped-superseded,
+   * task 2.1 — design decision 6 of add-offline-aware-scheduling) or could
+   * not be enqueued (unresolvable inputs): fresh run id, `createRunState`-
+   * built queued state, then the canTransition-legal terminal jump
+   * (`queued → expired-missed`, `queued → skipped-superseded` and
+   * `queued → failed-and-notified` are all in TRANSITIONS), persisted as
    * history + outbox exactly like the host's own `recordOutcome` — the
    * shared reporter (task 8.2) fills the ingest contract's fields
    * (workflow name, scheduled due time, notice flag, log) the same way.
+   *
+   * @returns the fresh run id — the away summary's item link (task 2.3).
    */
   async function recordTerminalForOccurrence(
     workflowId: string,
     occ: Occurrence,
     status: RunState['status'],
     failure?: RunState['failure'],
-  ): Promise<void> {
+    supersededBy?: OccurrenceRef,
+  ): Promise<string> {
     const now = deps.now()
     const runId = newRunId(now)
     const identity = occurrenceIdentity(workflowId, occ.dueTimeIso)
@@ -226,17 +243,41 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
       occurrence: { id: identity, dueTimeIso: occ.dueTimeIso },
     })
     if (!canTransition(queued.status, status)) throw new Error(`illegal transition ${queued.status} -> ${status}`)
-    const state: RunState = failure === undefined ? { ...queued, status } : { ...queued, status, failure }
+    const state: RunState = {
+      ...queued,
+      status,
+      ...(failure !== undefined ? { failure } : {}),
+      ...(supersededBy !== undefined ? { supersededBy } : {}),
+    }
     await recordRunOutcome(state, { now })
+    return runId
   }
 
   /**
-   * The catch-up for `(after, now + skew]`: enqueue runnable occurrences
-   * oldest first (inputs resolved against each occurrence's DUE time),
-   * record expired ones, advance the watermark to the last handled due
-   * instant (runnable AND expired both advance it). Occurrences already
-   * enqueued/started/recorded are skipped, so a crash between the enqueues
-   * and the watermark write cannot double-run one.
+   * The catch-up for `(after, now + skew]`, under the workflow's effective
+   * catch-up policy (task 2.1 — design decision 6 of
+   * add-offline-aware-scheduling):
+   *
+   * - `each`: every runnable occurrence enqueues oldest first (inputs
+   *   resolved against each occurrence's DUE time), as always.
+   * - `latest`: only the NEWEST runnable occurrence — the last in the
+   *   oldest-first order — enqueues; every OLDER runnable one is recorded
+   *   terminal `skipped-superseded` naming it (`supersededBy`). A newest
+   *   occurrence already known (enqueued by an earlier pass that crashed
+   *   before its watermark write) still supersedes the older ones — it is
+   *   genuinely going to run.
+   * - `expired` occurrences (window closed) end `expired-missed` under BOTH
+   *   policies — they are outside their window, not superseded; the "newest
+   *   runnable" is the newest occurrence INSIDE its window.
+   *
+   * All partitions advance the watermark to the last handled due instant.
+   * Occurrences already enqueued/started/recorded are skipped, so a crash
+   * between the enqueues and the watermark write cannot double-run one.
+   *
+   * Task 2.3: when the pass handled ≥1 missed occurrence (enqueued,
+   * superseded or expired — already-known ones do not count), the items are
+   * merged into the persisted away summary ("While your computer was off")
+   * — pure device-side storage, works unpaired.
    */
   async function catchUp(workflowId: string, version: number): Promise<void> {
     const record = await loadWorkflowRecord(workflowId)
@@ -249,6 +290,12 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
     const horizon = new Date(now.getTime() + ALARM_EARLY_SKEW_MS)
     const { runnable, expired } = classifyMissed(trigger, workflowId, horizon, after)
     if (runnable.length === 0 && expired.length === 0) return
+    const policy = effectiveCatchUp(doc)
+    // Under `latest` the NEWEST runnable occurrence runs — the last in this
+    // oldest-first order. Older runnable ones are superseded BY IT even when
+    // it is already known (enqueued by an earlier pass that crashed before
+    // its watermark write): the ref names the occurrence that will run.
+    const newest = runnable.length > 0 ? runnable[runnable.length - 1] : undefined
 
     // Identities the device already knows about — a crash between the
     // enqueues below and the watermark advance must not re-enqueue them.
@@ -268,6 +315,8 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
     // Both partitions advance the watermark to the LAST handled due
     // instant; the max wins regardless of the processing order below.
     const handledDues: Date[] = []
+    /** This pass's away-summary items (merged + persisted at the end, task 2.3). */
+    const awayItems: AwaySummaryItem[] = []
 
     // Runnable oldest first — `classifyMissed` keeps expansion order. Each
     // entry carries the occurrence identity and inputs resolved against the
@@ -275,20 +324,34 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
     for (const occ of runnable) {
       handledDues.push(occ.dueTime)
       const identity = occurrenceIdentity(workflowId, occ.dueTimeIso)
+      // Task 2.1: under `latest`, everything but the NEWEST runnable
+      // occurrence (last in this oldest-first order) is superseded by it.
+      if (policy === 'latest' && newest !== undefined && occ !== newest) {
+        if (known.has(identity)) continue
+        const runId = await recordTerminalForOccurrence(workflowId, occ, 'skipped-superseded', undefined, {
+          id: occurrenceIdentity(workflowId, newest.dueTimeIso),
+          dueTimeIso: newest.dueTimeIso,
+        })
+        awayItems.push({ kind: 'superseded', workflowId, workflowName: record.name, runId, dueTimeIso: occ.dueTimeIso })
+        continue
+      }
       if (known.has(identity)) continue
       const resolved = resolveInputs(doc, {}, occ.dueTime)
       if (!resolved.ok) {
         // A required input without a default can never run: report instead
         // of hanging in the queue (every run ends in an explicit state).
+        // No away item: the failure emails and the run history cover it, and
+        // "ran late" would not be honest for a run that never started.
         await recordTerminalForOccurrence(workflowId, occ, 'failed-and-notified', {
           code: resolved.error.code,
           message: `The occurrence due ${occ.dueTimeIso} could not be enqueued: ${resolved.error.message}`,
         })
         continue
       }
+      const runId = newRunId(now)
       await deps.host.enqueue(
         makeQueueEntry({
-          runId: newRunId(now),
+          runId,
           workflowId,
           version,
           occurrence: { id: identity, dueTimeIso: occ.dueTimeIso },
@@ -297,20 +360,29 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
           now,
         }),
       )
+      // Task 2.3: an enqueued late run is "ran late" — the summary counts it.
+      awayItems.push({ kind: 'ran-late', workflowId, workflowName: record.name, runId, dueTimeIso: occ.dueTimeIso })
     }
 
     // Expired: recorded, not run — "the occurrence is not run and is
-    // recorded as expired so the backend can notify the user".
+    // recorded as expired so the backend can notify the user". Under BOTH
+    // policies: outside the window is expiry, never superseding.
     for (const occ of expired) {
       handledDues.push(occ.dueTime)
       const identity = occurrenceIdentity(workflowId, occ.dueTimeIso)
       if (known.has(identity)) continue
-      await recordTerminalForOccurrence(workflowId, occ, 'expired-missed')
+      const runId = await recordTerminalForOccurrence(workflowId, occ, 'expired-missed')
+      awayItems.push({ kind: 'expired', workflowId, workflowName: record.name, runId, dueTimeIso: occ.dueTimeIso })
     }
 
     if (handledDues.length > 0) {
       const lastHandled = handledDues.reduce((max, due) => (due.getTime() > max.getTime() ? due : max))
       await saveScheduleWatermark(workflowId, lastHandled.toISOString())
+    }
+    // Task 2.3: an UNSEEN summary keeps accumulating (a user may restart
+    // Chrome twice before opening the panel); a seen one is replaced.
+    if (awayItems.length > 0) {
+      await recordAwaySummaryItems(awayItems, deps.now().toISOString())
     }
   }
 

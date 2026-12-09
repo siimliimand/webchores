@@ -91,6 +91,16 @@ export type SavePageKind = (typeof SAVE_PAGE_KINDS)[number]
 export const FAILURE_THENS = ['pause_and_notify', 'stop'] as const
 export type FailureThen = (typeof FAILURE_THENS)[number]
 
+/**
+ * Catch-up policies for occurrences missed while the machine was off (design
+ * decision 6 of add-offline-aware-scheduling): `each` runs every missed
+ * occurrence inside its late-run window, oldest first; `latest` runs only the
+ * newest one and supersedes the older ones. Absent on the trigger means
+ * derived — see `effectiveCatchUp` in `catchUp.ts`.
+ */
+export const CATCH_UP_POLICIES = ['each', 'latest'] as const
+export type CatchUpPolicy = (typeof CATCH_UP_POLICIES)[number]
+
 /** Default per-step check timeout in ms. */
 export const defaultTimeoutMs = 15_000
 
@@ -375,6 +385,15 @@ export const scheduleTriggerSchema = z.strictObject({
   lateRunDays: z.number().int().min(0).max(60).optional(),
   /** Mutually exclusive with `lateRunDays`; enforced semantically (LATE_WINDOW_CONFLICT). */
   lateRunHours: z.number().int().min(1).max(168).optional(),
+  /**
+   * Explicit catch-up policy for occurrences missed while the machine was off
+   * (design decision 6 of add-offline-aware-scheduling). Absent means derived
+   * from the declared inputs: `each` when any input has a time-relative
+   * default (a missed occurrence would produce a DIFFERENT result), otherwise
+   * `latest`. Derivation lives in `effectiveCatchUp` (`catchUp.ts`); an
+   * explicit value here always wins over it.
+   */
+  catchUp: z.enum(CATCH_UP_POLICIES).optional(),
 })
 export type ScheduleTrigger = z.infer<typeof scheduleTriggerSchema>
 

@@ -15,6 +15,7 @@ import {
   parsePairingCode,
   parseRun,
   parseRuns,
+  parseSettings,
   parseWorkflows,
   type RunWithLogs,
   type WorkflowSummary,
@@ -64,6 +65,7 @@ const runRow: RunWithLogs = {
   scheduledDueTime: '2026-11-26T10:00:00Z',
   startedAt: '2026-11-26T10:00:01Z',
   finishedAt: '2026-11-26T10:00:05Z',
+  supersededBy: null,
   logs: [
     {
       seq: 0,
@@ -100,8 +102,28 @@ describe('parseRuns / parseRun', () => {
     })
     expect(run).toEqual({
       id: 'r', clientRunId: 'c', deviceId: 'd', status: 'sign-in-requested', triggerKind: 'on-demand',
-      scheduledDueTime: null, startedAt: '2026-11-26T10:00:00Z', finishedAt: null, logs: [],
+      scheduledDueTime: null, startedAt: '2026-11-26T10:00:00Z', finishedAt: null, supersededBy: null, logs: [],
     })
+  })
+
+  test('supersededBy parses tolerantly: present → ref, absent/malformed → null', () => {
+    const ref = { id: 'wf-1|2026-12-08T08:00Z', dueTimeIso: '2026-12-08T08:00:00.000Z' }
+    expect(parseRun({ ...runRow, status: 'skipped-superseded', supersededBy: ref })?.supersededBy).toEqual(ref)
+    // Rows from before the field existed parse as null.
+    expect(parseRun({ ...runRow })?.supersededBy).toBeNull()
+    // A malformed ref is null, never a half-guess.
+    expect(parseRun({ ...runRow, supersededBy: { id: 'only-id' } })?.supersededBy).toBeNull()
+    expect(parseRun({ ...runRow, supersededBy: 'junk' })?.supersededBy).toBeNull()
+  })
+
+  test('an awaiting-device synthetic row parses with the tolerant shape (no logs, no run uuid)', () => {
+    const awaiting = parseRun({
+      id: 'awaiting:er-1', clientRunId: 'wf-1|2026-12-01T08:00Z', deviceId: 'd-1', status: 'awaiting-device',
+      triggerKind: 'schedule', scheduledDueTime: '2026-12-01T08:00:00.000Z', startedAt: '2026-12-01T08:00:00.000Z',
+      finishedAt: null, supersededBy: null, logs: [],
+    })
+    expect(awaiting).not.toBeNull()
+    expect(awaiting!.status).toBe('awaiting-device')
   })
 
   test('missing required fields are null, never guessed', () => {
@@ -141,6 +163,16 @@ describe('parseDevices / parsePairingCode / parseOk', () => {
   test('parseOk reads only a boolean ok', () => {
     expect(parseOk({ ok: true })).toBe(true)
     expect(parseOk({ ok: 'yes' })).toBeNull()
+  })
+})
+
+describe('parseSettings', () => {
+  test('the { offlineAlertAfterDays } body parses; junk is null, never guessed', () => {
+    expect(parseSettings({ offlineAlertAfterDays: 3 })).toEqual({ offlineAlertAfterDays: 3 })
+    expect(parseSettings({ offlineAlertAfterDays: 14 })).toEqual({ offlineAlertAfterDays: 14 })
+    expect(parseSettings({ offlineAlertAfterDays: '3' })).toBeNull()
+    expect(parseSettings({})).toBeNull()
+    expect(parseSettings(null)).toBeNull()
   })
 })
 
@@ -205,6 +237,19 @@ describe('createApiClient', () => {
       'GET /api/v1/devices',
       'DELETE /api/v1/devices/d-1',
     ])
+  })
+
+  test('settings methods: GET and PUT hit /api/v1/settings with the JSON body', async () => {
+    const { impl, calls } = fetchWith((url, init) => {
+      if (url === '/api/v1/settings' && init.method === 'GET') return { status: 200, body: { offlineAlertAfterDays: 3 } }
+      if (url === '/api/v1/settings' && init.method === 'PUT') return { status: 200, body: { offlineAlertAfterDays: 7 } }
+      return undefined
+    })
+    const client = clientWith(impl)
+    expect(await client.getSettings()).toEqual({ offlineAlertAfterDays: 3 })
+    expect(await client.putSettings({ offlineAlertAfterDays: 7 })).toEqual({ offlineAlertAfterDays: 7 })
+    expect(calls.map((call) => `${call.init.method} ${call.url}`)).toEqual(['GET /api/v1/settings', 'PUT /api/v1/settings'])
+    expect(calls[1]?.init.body).toBe(JSON.stringify({ offlineAlertAfterDays: 7 }))
   })
 
   test('a JSON error body becomes an ApiError with the backend code and details', async () => {

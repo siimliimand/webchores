@@ -10,10 +10,15 @@ import { createTestDatabase, hasTestDatabase, type TestDatabase } from './helper
 import { createExpectedRun, createJobAccount, type JobAccount } from './helpers/jobs-fixtures.js'
 
 /**
- * Missed-run detection (task 9.7): expected runs past their late window plus
- * grace get a missed-run notice enqueued AND flip to 'missed-notice-sent' in
- * one transaction. Received states are ingest's — never touched. Withdrawn
- * registrations' expected runs are skipped. The grace boundary is exact.
+ * Missed-run detection (task 9.7 + design decisions 2–3 of
+ * add-offline-aware-scheduling): expected runs past their late window plus
+ * grace are CLASSIFIED by the device's server-recorded lastSeenAt —
+ * seen after the due time → 'missed-notice-sent' + notice enqueued (one
+ * transaction); not seen since before the due time → 'awaiting-device', no
+ * email. The comparison is strictly-after: a lastSeenAt exactly at the due
+ * instant counts as not seen. Received states are ingest's — never touched.
+ * Withdrawn registrations' expected runs are skipped. The grace boundary is
+ * exact.
  */
 describe.skipIf(!hasTestDatabase)('missed-run detector', () => {
   let db: TestDatabase
@@ -72,6 +77,66 @@ describe.skipIf(!hasTestDatabase)('missed-run detector', () => {
     expect(notice).toBeDefined()
     expect(notice!.data).toMatchObject({ kind: 'missed-run', accountId: account.accountId })
     await jobs.boss.deleteJob(QUEUES.email, notice!.id)
+  })
+
+  it('computer off (lastSeenAt before dueTime): flips to awaiting-device, enqueues NO email', async () => {
+    // Dedicated account: its device's last contact was BEFORE the run was due
+    // — the computer was off for the whole window (design decision 2).
+    const offAccount = await createJobAccount(db.db, { lastSeenAt: new Date(NOW.getTime() - 6 * 60 * 60 * 1000) })
+    const run = await createExpectedRun(db.db, offAccount, {
+      lateWindowEnd: new Date(cutoff.getTime() - 60 * 1000),
+    })
+
+    const before = await enqueuedNotices()
+    const result = await runMissedRunDetection(deps, { now: NOW, graceMs: GRACE_MS })
+
+    expect(await stateOf(run.id)).toBe('awaiting-device')
+    expect(result.detected).toBe(0)
+    expect(result.awaiting).toBe(1)
+    expect(await enqueuedNotices()).toBe(before) // no email job, ever, for this branch
+  })
+
+  it('computer on (lastSeenAt after dueTime): emails as before', async () => {
+    // Contact INSIDE the window (after the due time) — the run should have
+    // started, so its absence is a real missed run.
+    const onAccount = await createJobAccount(db.db, { lastSeenAt: new Date(NOW.getTime() - 30 * 60 * 1000) })
+    const run = await createExpectedRun(db.db, onAccount, {
+      lateWindowEnd: new Date(cutoff.getTime() - 60 * 1000),
+    })
+
+    const result = await runMissedRunDetection(deps, { now: NOW, graceMs: GRACE_MS })
+
+    expect(await stateOf(run.id)).toBe('missed-notice-sent')
+    expect(result.expectedRunIds).toContain(run.id)
+    const notice = (await jobs.boss.findJobs(QUEUES.email, { limit: 100 })).find((job) => (job.data as Record<string, unknown>).dedupeKey === missedRunDedupeKey(run.id))
+    expect(notice).toBeDefined()
+    await jobs.boss.deleteJob(QUEUES.email, notice!.id)
+  })
+
+  it('pins the comparison: lastSeenAt EXACTLY at dueTime is NOT seen (strictly-after emails)', async () => {
+    const dueTime = new Date(cutoff.getTime() - 30 * 60 * 1000)
+    const boundaryAccount = await createJobAccount(db.db, { lastSeenAt: dueTime })
+    const run = await createExpectedRun(db.db, boundaryAccount, {
+      lateWindowEnd: new Date(cutoff.getTime() - 60 * 1000),
+      dueTime,
+    })
+
+    await runMissedRunDetection(deps, { now: NOW, graceMs: GRACE_MS })
+
+    expect(await stateOf(run.id)).toBe('awaiting-device')
+  })
+
+  it('computer off + withdrawn registration: skipped entirely (stays expected)', async () => {
+    const withdrawnAccount = await createJobAccount(db.db, { lastSeenAt: new Date(NOW.getTime() - 6 * 60 * 60 * 1000) })
+    const run = await createExpectedRun(db.db, withdrawnAccount, {
+      lateWindowEnd: new Date(cutoff.getTime() - 60 * 1000),
+      withdrawnAt: new Date(cutoff.getTime() - 30 * 1000),
+    })
+
+    const result = await runMissedRunDetection(deps, { now: NOW, graceMs: GRACE_MS })
+
+    expect(result.expectedRunIds).not.toContain(run.id)
+    expect(await stateOf(run.id)).toBe('expected')
   })
 
   it('never touches received or received-after-notice states (ingest owns them)', async () => {

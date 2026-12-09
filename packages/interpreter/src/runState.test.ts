@@ -13,12 +13,13 @@ import {
 import { expectJsonRoundTrip } from './testSupport'
 
 describe('status sets', () => {
-  test('terminal statuses are exactly the five contractual ones', () => {
+  test('terminal statuses are exactly the six contractual ones', () => {
     expect(TERMINAL_RUN_STATUSES).toEqual([
       'succeeded',
       'failed-and-notified',
       'expired-missed',
       'skipped-duplicate',
+      'skipped-superseded',
       'stopped-by-user',
     ])
   })
@@ -43,9 +44,11 @@ describe('status sets', () => {
 describe('transition table', () => {
   /** The contract, written out pair by pair — the source of truth for the test. */
   const LEGAL: ReadonlyArray<[RunStatus, RunStatus]> = [
-    // queued: starts, turns out to be a duplicate, or is refused/expired/cancelled
+    // queued: starts, turns out to be a duplicate, is superseded by a newer
+    // missed occurrence, or is refused/expired/cancelled
     ['queued', 'running'],
     ['queued', 'skipped-duplicate'],
+    ['queued', 'skipped-superseded'],
     ['queued', 'failed-and-notified'],
     ['queued', 'expired-missed'],
     ['queued', 'stopped-by-user'],
@@ -93,6 +96,17 @@ describe('transition table', () => {
     expect(canTransition('skipped-duplicate', 'running')).toBe(false)
     expect(canTransition('running', 'queued')).toBe(false)
     expect(canTransition('sign-in-requested', 'ask-human')).toBe(false)
+  })
+
+  test('skipped-superseded is terminal and reachable only from queued, never from running', () => {
+    // A missed occurrence is superseded by a newer one BEFORE it runs (policy
+    // `latest`, design decision 6 of add-offline-aware-scheduling) — a run
+    // that already started is never superseded.
+    expect(isTerminal('skipped-superseded')).toBe(true)
+    expect(canTransition('queued', 'skipped-superseded')).toBe(true)
+    expect(canTransition('running', 'skipped-superseded')).toBe(false)
+    expect(canTransition('sign-in-requested', 'skipped-superseded')).toBe(false)
+    expect(canTransition('skipped-superseded', 'running')).toBe(false)
   })
 })
 
@@ -157,5 +171,26 @@ describe('run state shape', () => {
     const restored = expectJsonRoundTrip(busy)
     expect(restored.waiting?.reason).toBe('captcha')
     expect(restored.log[0]?.checkResults?.[0]?.check).toBe('textVisible')
+  })
+
+  test('a skipped-superseded run round-trips through JSON and names its superseder', () => {
+    const state = createRunState({
+      runId: 'run-3',
+      workflowId: 'wf-1',
+      trigger: 'scheduled',
+      startedAtDueRef: '2026-03-03T06:00:00.000Z',
+      occurrence: { id: 'wf-1@2026-03-03T06:00:00.000Z', dueTimeIso: '2026-03-03T06:00:00.000Z' },
+    })
+    const superseded: typeof state = {
+      ...state,
+      status: 'skipped-superseded',
+      supersededBy: { id: 'wf-1@2026-03-04T06:00:00.000Z', dueTimeIso: '2026-03-04T06:00:00.000Z' },
+    }
+    const restored = expectJsonRoundTrip(superseded)
+    expect(restored.status).toBe('skipped-superseded')
+    expect(restored.supersededBy).toEqual({
+      id: 'wf-1@2026-03-04T06:00:00.000Z',
+      dueTimeIso: '2026-03-04T06:00:00.000Z',
+    })
   })
 })

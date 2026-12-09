@@ -1,6 +1,6 @@
 import { and, asc, eq, isNull, lt } from 'drizzle-orm'
 import type { Db } from '../db/client.js'
-import { emailLog, expectedRuns, runs, workflows } from '../db/schema.js'
+import { devices, emailLog, expectedRuns, runs, workflows } from '../db/schema.js'
 import { missedRunDedupeKey } from './payloads.js'
 import type { Alerts } from './alerts.js'
 import type { HorizonExtender } from './horizon.js'
@@ -18,6 +18,14 @@ import type { HorizonExtender } from './horizon.js'
  *   linked run row), or
  * - a missed-run notice was SENT (email_log row with the pinned dedupe key,
  *   status 'sent').
+ *
+ * Rows held as 'awaiting-device' (design decisions 2–3 of
+ * add-offline-aware-scheduling) follow their own rule per the spec:
+ * - device lastSeenAt <= dueTime (no contact since the due time) → NOT a
+ *   discrepancy — the computer is simply still off;
+ * - contacted (lastSeenAt > dueTime) but the state still missing after the
+ *   device has been contactable for over STUCK_LAG_MS → discrepancy
+ *   ('stuck-expected-run'): the device had more than an hour to deliver.
  *
  * Everything else is a discrepancy, alerted through the Alerts channel:
  * - state 'expected' long past the window → the detector never caught it
@@ -80,6 +88,8 @@ export async function runReconciliation(deps: ReconcilerDeps, options: Reconcili
   }
 
   // 2. Sweep: expected runs past window + grace + stuck-lag, not withdrawn.
+  //    The device join carries lastSeenAt — the awaiting-device rule below
+  //    needs the server-recorded contact instant.
   const cutoff = new Date(now.getTime() - graceMs - STUCK_LAG_MS)
   const candidates = await deps.db
     .select({
@@ -89,15 +99,33 @@ export async function runReconciliation(deps: ReconcilerDeps, options: Reconcili
       runId: expectedRuns.runId,
       workflowName: workflows.name,
       dueTime: expectedRuns.dueTime,
+      lastSeenAt: devices.lastSeenAt,
     })
     .from(expectedRuns)
     .innerJoin(workflows, eq(workflows.id, expectedRuns.workflowId))
+    .innerJoin(devices, eq(devices.id, expectedRuns.deviceId))
     .where(and(isNull(expectedRuns.withdrawnAt), lt(expectedRuns.lateWindowEnd, cutoff)))
     .orderBy(asc(expectedRuns.dueTime))
     .limit(1000)
 
   let flagged = 0
   for (const row of candidates) {
+    // Awaiting rows follow the device-contact rule (device-sync spec):
+    // offline since before the due time is normal life, not a discrepancy.
+    if (row.state === 'awaiting-device') {
+      if (row.lastSeenAt.getTime() <= row.dueTime.getTime()) continue
+      // The device has been contactable since the due time — if it has been
+      // MORE than STUCK_LAG_MS since that first contact and the row still
+      // holds no state, the outbox delivery is stuck.
+      if (now.getTime() - row.lastSeenAt.getTime() <= STUCK_LAG_MS) continue
+      flagged += 1
+      await deps.alerts.alert({
+        kind: 'stuck-expected-run',
+        message: `Expected run of "${row.workflowName}" (due ${row.dueTime.toISOString()}) is held as awaiting-device but the device has been contactable for over an hour and no state arrived`,
+        details: { expectedRunId: row.id, identity: row.identity, state: row.state },
+      })
+      continue
+    }
     const accounted = await isAccountedFor(deps.db, row.id, row.state, row.runId)
     if (accounted) continue
     flagged += 1

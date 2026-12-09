@@ -1,17 +1,19 @@
 /**
- * Toolbar badge states (task 4.12): idle, running, needs sign-in, needs
- * attention. The derivation is pure so the side panel renders the same state
- * the background applies to `chrome.action`.
+ * Toolbar badge states (task 4.12): idle, running, needs sign-in, away
+ * summary, needs attention. The derivation is pure so the side panel renders
+ * the same state the background applies to `chrome.action`.
  *
  * Priority, highest first: kill-switch hold or an ask-human question → needs
- * attention; a sign-in wait → needs sign-in; an active run → running; else
- * idle.
+ * attention; an UNOPENED away summary → the away dot (task 2.3, design
+ * decision 5 of add-offline-aware-scheduling — marked until the summary is
+ * opened, below the must-act states, above the informational ones); a
+ * sign-in wait → needs sign-in; an active run → running; else idle.
  */
 
 import type { RunState } from '@bwa/interpreter'
 import type { BadgeState } from './protocol'
 
-export type BadgeKind = 'idle' | 'running' | 'needs-signin' | 'needs-attention'
+export type BadgeKind = 'idle' | 'running' | 'needs-signin' | 'away' | 'needs-attention'
 
 export interface BadgeInput {
   held: boolean
@@ -19,6 +21,11 @@ export interface BadgeInput {
   waitingRuns: RunState[]
   /** Open sign-in requests raise the badge even before a run is waiting (task 6.2). */
   openSignInRequests: number
+  /**
+   * True while an away summary exists and has not been opened (task 2.3,
+   * design decision 5): the toolbar shows a dot until the summary is opened.
+   */
+  awayUnseen: boolean
 }
 
 export interface DerivedBadge {
@@ -29,6 +36,7 @@ export interface DerivedBadge {
 const COLORS = {
   running: '#1a73e8',
   'needs-signin': '#f9ab00',
+  away: '#5f6368',
   'needs-attention': '#d93025',
 } as const
 
@@ -44,6 +52,19 @@ export function deriveBadge(input: BadgeInput): DerivedBadge {
         text: '!',
         color: COLORS['needs-attention'],
         title: input.held ? 'Runs are on hold' : 'A run needs your answer',
+      },
+    }
+  }
+  if (input.awayUnseen) {
+    return {
+      kind: 'away',
+      state: {
+        // A DOT (design decision 5: "the badge shows a dot until it is
+        // opened") — informational, not alarming; the panel's away card
+        // carries the detail.
+        text: '•',
+        color: COLORS.away,
+        title: 'Work ran while your computer was off — open the panel to see',
       },
     }
   }

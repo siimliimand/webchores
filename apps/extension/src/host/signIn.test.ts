@@ -25,7 +25,7 @@ let openRequests: number
 async function recomputeBadge(): Promise<void> {
   const requests = await loadSignInRequests()
   openRequests = requests.length
-  await applyBadge(badge, deriveBadge({ held: false, activeRun: null, waitingRuns: [], openSignInRequests: requests.length }).state)
+  await applyBadge(badge, deriveBadge({ held: false, activeRun: null, waitingRuns: [], openSignInRequests: requests.length, awayUnseen: false }).state)
 }
 
 let signIn: ReturnType<typeof createSignInManager>

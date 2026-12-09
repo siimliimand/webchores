@@ -158,6 +158,20 @@ export function ApprovalScreen({ workflowId, version, doc, onDone }: ApprovalScr
         ))}
       </ul>
 
+      {/* Schedule (task 2.4 — design decisions 6/7): the effective catch-up
+          policy and the late-run window in plain words, BEFORE the access
+          ask — the user decides about the schedule, then about access. */}
+      {view.scheduleLines.length > 0 && (
+        <div>
+          <h2 className="section-title">Schedule</h2>
+          <div className="approval-permissions">
+            {view.scheduleLines.map((line) => (
+              <p key={line}>{line}</p>
+            ))}
+          </div>
+        </div>
+      )}
+
       <h2 className="section-title">Access</h2>
       <div className="approval-permissions">
         <p>{view.accessLine}</p>

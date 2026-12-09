@@ -7,6 +7,7 @@
 import type { RunRecord } from '../lib/stores'
 import {
   loadActiveRun,
+  loadAwaySummary,
   loadKillSwitch,
   loadRunHistory,
   loadRunQueue,
@@ -64,7 +65,7 @@ export function lastRunPerWorkflow(history: RunRecord[]): Record<string, RunReco
 }
 
 export async function buildStatusSnapshot(): Promise<StatusSnapshot> {
-  const [workflows, activeRun, waitingRuns, queuedRuns, killSwitch, history, schedules, signInRequests] =
+  const [workflows, activeRun, waitingRuns, queuedRuns, killSwitch, history, schedules, signInRequests, awaySummary] =
     await Promise.all([
       loadWorkflows() as Promise<WorkflowStore>,
       loadActiveRun(),
@@ -74,6 +75,7 @@ export async function buildStatusSnapshot(): Promise<StatusSnapshot> {
       loadRunHistory(),
       loadSchedules(),
       loadSignInRequests(),
+      loadAwaySummary(),
     ])
   const held = killSwitch !== null
   return {
@@ -89,6 +91,13 @@ export async function buildStatusSnapshot(): Promise<StatusSnapshot> {
     })),
     held,
     lastRunPerWorkflow: lastRunPerWorkflow(history),
-    badge: deriveBadge({ held, activeRun, waitingRuns, openSignInRequests: signInRequests.length }).state,
+    awaySummary,
+    badge: deriveBadge({
+      held,
+      activeRun,
+      waitingRuns,
+      openSignInRequests: signInRequests.length,
+      awayUnseen: awaySummary !== null && !awaySummary.seen,
+    }).state,
   }
 }

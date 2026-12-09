@@ -10,8 +10,10 @@ import { renderWorkflow, validateWorkflow, type WorkflowDocument } from '@bwa/wo
 import {
   DECLINE_NOTICE,
   buildApprovalView,
+  catchUpPhrase,
   initialApprovalFlowState,
   interpretPermissionResult,
+  lateWindowPhrase,
   onApprovalReply,
   onDeclineReply,
   onPermissionResolved,
@@ -101,9 +103,81 @@ describe('buildApprovalView', () => {
     expect(view.accessLine).toBe('This will request access to a.example, cdn.a.example.')
   })
 
+  test('the Schedule section states the catch-up policy + the late-run window in plain words (task 2.4)', () => {
+    // No trigger → no schedule section at all.
+    expect(buildApprovalView(readDoc).scheduleLines).toEqual([])
+
+    // Declared `each` + declared 2-day window.
+    const scheduled: WorkflowDocument = {
+      ...readDoc,
+      trigger: { type: 'schedule', cron: '0 8 1 * *', timezone: 'UTC', lateRunDays: 2, catchUp: 'each' },
+    }
+    const view = buildApprovalView(scheduled)
+    expect(view.scheduleLines).toEqual([
+      'If your computer was off, each missed run is fetched.',
+      'A missed run may still start up to 2 days late.',
+    ])
+
+    // Declared `latest` + declared hour window.
+    const latestHourly: WorkflowDocument = {
+      ...readDoc,
+      trigger: { type: 'schedule', cron: '0 8 1 * *', timezone: 'UTC', lateRunHours: 6, catchUp: 'latest' },
+    }
+    expect(buildApprovalView(latestHourly).scheduleLines).toEqual([
+      'If your computer was off, it runs once when you return.',
+      'A missed run may still start up to 6 hours late.',
+    ])
+
+    // NO declared window → the contractual default phrase (design decision 7).
+    const noWindow: WorkflowDocument = {
+      ...readDoc,
+      trigger: { type: 'schedule', cron: '0 8 1 * *', timezone: 'UTC' },
+    }
+    expect(buildApprovalView(noWindow).scheduleLines[1]).toBe(
+      'A missed run may still start until the next run is due (at most 7 days late).',
+    )
+  })
+
   test('fixtures stay schema-valid (guards the tests themselves against drift)', () => {
     expect(validateWorkflow(readDoc).ok).toBe(true)
     expect(validateWorkflow(downloadDoc).ok).toBe(true)
+  })
+})
+
+/* ------------------------------------------------------------------ */
+/* The Schedule section's phrase builders (task 2.4)                   */
+/* ------------------------------------------------------------------ */
+
+describe('catchUpPhrase / lateWindowPhrase (task 2.4, design decisions 6/7)', () => {
+  const triggerOf = (overrides: Record<string, unknown>): WorkflowDocument => ({
+    ...readDoc,
+    trigger: { type: 'schedule', cron: '0 8 1 * *', timezone: 'UTC', ...overrides },
+  })
+
+  test('a time-relative input default derives each; without one it derives latest; explicit wins', () => {
+    // Derived `latest` (no time-relative inputs — a fixed-value input does
+    // NOT count, design decision 6).
+    expect(catchUpPhrase(triggerOf({}))).toBe('If your computer was off, it runs once when you return.')
+    // Derived `each`: a `previous_month` input default means every missed
+    // occurrence produces a different result.
+    const monthInputDoc: WorkflowDocument = {
+      ...readDoc,
+      inputs: { month: { type: 'month', default: 'previous_month' } },
+      trigger: { type: 'schedule', cron: '0 8 1 * *', timezone: 'UTC' },
+    }
+    expect(catchUpPhrase(monthInputDoc)).toBe('If your computer was off, each missed run is fetched.')
+    // An explicit declaration always wins.
+    expect(catchUpPhrase(triggerOf({ catchUp: 'each' }))).toBe('If your computer was off, each missed run is fetched.')
+    expect(catchUpPhrase(triggerOf({ catchUp: 'latest' }))).toBe('If your computer was off, it runs once when you return.')
+    // No trigger → empty (the section is omitted).
+    expect(catchUpPhrase(readDoc)).toBe('')
+  })
+
+  test('the window phrase: declared days/hours verbatim, else the contractual default', () => {
+    expect(lateWindowPhrase(triggerOf({ lateRunDays: 3 }))).toBe('A missed run may still start up to 3 days late.')
+    expect(lateWindowPhrase(triggerOf({ lateRunHours: 12 }))).toBe('A missed run may still start up to 12 hours late.')
+    expect(lateWindowPhrase(triggerOf({}))).toBe('A missed run may still start until the next run is due (at most 7 days late).')
+    expect(lateWindowPhrase(readDoc)).toBe('')
   })
 })
 

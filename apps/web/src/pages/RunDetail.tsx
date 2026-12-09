@@ -82,6 +82,15 @@ export function RunDetailPage({ route }: { route: Extract<Route, { kind: 'run-de
             <dd>
               <RunStatusChip status={run.status} />
             </dd>
+            {run.supersededBy !== null && (
+              <>
+                <dt>Superseded by</dt>
+                <dd>
+                  <code>{run.supersededBy.id}</code>{' '}
+                  <span className="muted">due {formatInstant(run.supersededBy.dueTimeIso) ?? run.supersededBy.dueTimeIso}</span>
+                </dd>
+              </>
+            )}
             <dt>Trigger</dt>
             <dd>{run.triggerKind}</dd>
             {run.scheduledDueTime !== null && (

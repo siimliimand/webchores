@@ -176,13 +176,15 @@ export async function authenticateDeviceToken(
     .limit(1)
   if (!device) return null
 
-  // Best-effort presence tracking; never blocks the request path.
+  // Presence tracking (design decision 1 of add-offline-aware-scheduling):
+  // the detector classifies missed runs with this instant ("seen after the
+  // due time → email, else hold as awaiting device"), so the write is AWAITED
+  // rather than fire-and-forget — a request that returned before the write
+  // landed could leave an online device wrongly offline-classified for the
+  // whole late window. One UPDATE by primary key: a single cheap indexed
+  // write on the device-auth path (ingest, sync, heartbeat, ping).
   const now = opts.now ?? new Date()
-  void db
-    .update(devices)
-    .set({ lastSeenAt: now })
-    .where(eq(devices.id, device.id))
-    .catch(() => {})
+  await db.update(devices).set({ lastSeenAt: now }).where(eq(devices.id, device.id))
 
   return device
 }

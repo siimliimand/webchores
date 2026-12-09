@@ -185,6 +185,37 @@ describe('save_page kind (task 7.7)', () => {
   })
 })
 
+describe('trigger catch-up policy (design decision 6, add-offline-aware-scheduling)', () => {
+  const withTrigger = (trigger: Record<string, unknown>): Record<string, unknown> => {
+    const doc = structuredClone(finalPlanDoc) as Record<string, unknown>
+    doc.trigger = trigger
+    return doc
+  }
+
+  test('accepts catchUp each and latest, and stays optional when absent', () => {
+    const base = structuredClone(finalPlanDoc) as Record<string, unknown>
+    const trigger = structuredClone(base.trigger) as Record<string, unknown>
+    expect(workflowDocumentSchema.safeParse(base).success).toBe(true) // no catchUp at all
+    expect(workflowDocumentSchema.safeParse(withTrigger({ ...trigger, catchUp: 'each' })).success).toBe(true)
+    expect(workflowDocumentSchema.safeParse(withTrigger({ ...trigger, catchUp: 'latest' })).success).toBe(true)
+  })
+
+  test('rejects a catchUp outside the vocabulary', () => {
+    const base = structuredClone(finalPlanDoc) as Record<string, unknown>
+    const trigger = structuredClone(base.trigger) as Record<string, unknown>
+    expect(workflowDocumentSchema.safeParse(withTrigger({ ...trigger, catchUp: 'all' })).success).toBe(false)
+    expect(workflowDocumentSchema.safeParse(withTrigger({ ...trigger, catchUp: 'LATEST' })).success).toBe(false)
+  })
+
+  test('stays strict about unknown trigger properties next to catchUp', () => {
+    const base = structuredClone(finalPlanDoc) as Record<string, unknown>
+    const trigger = structuredClone(base.trigger) as Record<string, unknown>
+    expect(workflowDocumentSchema.safeParse(withTrigger({ ...trigger, catchUp: 'each', catch_up: 'each' })).success).toBe(
+      false,
+    )
+  })
+})
+
 describe('locators', () => {
   test('parses every locator class with its contractual rank', () => {
     expect(parseLocator('role=button[name=Search]')).toEqual({ kind: 'role', rank: 0 })

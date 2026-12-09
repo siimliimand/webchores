@@ -234,6 +234,15 @@ describe('classifyMissed', () => {
     expect(runnable.map((o) => o.dueTimeIso)).toEqual([may1, may2, may3])
   })
 
+  test('default window (1 day for a daily schedule): oldest two expired, newest runnable', () => {
+    // No lateRunDays/lateRunHours: the default window ends at the next day's
+    // due time (design decision 7). May 1 and May 2 windows closed before
+    // `now`; May 3's closes at May 4 08:00, still ahead of it.
+    const { runnable, expired } = classifyMissed(daily(), 'wf_missed', now, after)
+    expect(expired.map((o) => o.dueTimeIso)).toEqual([may1, may2])
+    expect(runnable.map((o) => o.dueTimeIso)).toEqual([may3])
+  })
+
   test('the `after` watermark itself is excluded even when it is a due instant', () => {
     const { runnable, expired } = classifyMissed(
       daily({ lateRunDays: 5 }),
@@ -274,5 +283,62 @@ describe('lateWindowEnd', () => {
   test('hour-based windows are added the same way', () => {
     const occ = occurrence('wf_late', '2026-04-30T08:00:00.000Z', '2026-04-30T10:00:00')
     expect(lateWindowEnd(occ, daily({ lateRunHours: 6 }))).toEqual(new Date('2026-04-30T14:00:00Z'))
+  })
+})
+
+describe('default late-run window (design decision 7, add-offline-aware-scheduling)', () => {
+  // No lateRunDays/lateRunHours anywhere in this block: the window is the time
+  // until the next occurrence, capped at 7 days.
+
+  test('a daily schedule gets a 1-day window', () => {
+    const occ = occurrence('wf_default', '2026-05-01T08:00:00.000Z', '2026-05-01T08:00:00')
+    expect(lateWindowEnd(occ, daily())).toEqual(new Date('2026-05-02T08:00:00Z'))
+  })
+
+  test('a weekly schedule due Friday gets exactly 7 days (next Friday 18:00)', () => {
+    const weekly = daily({ cron: '0 18 * * 5' })
+    const occ = occurrence('wf_default', '2026-05-01T18:00:00.000Z', '2026-05-01T18:00:00')
+    // 7 days sits ON the cap: the whole weekend plus Monday morning is covered.
+    expect(lateWindowEnd(occ, weekly)).toEqual(new Date('2026-05-08T18:00:00Z'))
+  })
+
+  test('a monthly schedule is capped at 7 days', () => {
+    const monthly = daily({ cron: '0 18 1 * *' })
+    const occ = occurrence('wf_default', '2026-05-01T18:00:00.000Z', '2026-05-01T18:00:00')
+    // The next occurrence is a month away; the cap shortens the window to 7 days.
+    expect(lateWindowEnd(occ, monthly)).toEqual(new Date('2026-05-08T18:00:00Z'))
+  })
+
+  test('a cron-weekday schedule due Friday gets 3 days (gap to Monday)', () => {
+    const weekdays = daily({ cron: '0 18 * * 1-5' })
+    const occ = occurrence('wf_default', '2026-05-01T18:00:00.000Z', '2026-05-01T18:00:00')
+    expect(lateWindowEnd(occ, weekdays)).toEqual(new Date('2026-05-04T18:00:00Z'))
+  })
+
+  test('explicit lateRunDays still win over a longer-or-shorter default', () => {
+    const occ = occurrence('wf_default', '2026-05-01T08:00:00.000Z', '2026-05-01T08:00:00')
+    // The daily default would be 1 day; the declaration says 2.
+    expect(lateWindowEnd(occ, daily({ lateRunDays: 2 }))).toEqual(new Date('2026-05-03T08:00:00Z'))
+    expect(lateWindowEnd(occ, daily({ lateRunHours: 6 }))).toEqual(new Date('2026-05-01T14:00:00Z'))
+  })
+
+  test('spring-forward (Berlin 2026-03-29): the window ends at due + the real 23h gap', () => {
+    const berlin = daily({ timezone: 'Europe/Berlin' })
+    // Saturday is due 07:00Z (CET), Sunday's wall-clock 08:00 is 06:00Z (CEST):
+    // the gap across the boundary is 23 hours, not a calendar day.
+    const saturday = occurrence('wf_dst', '2026-03-28T07:00:00.000Z', '2026-03-28T08:00:00')
+    expect(lateWindowEnd(saturday, berlin)).toEqual(new Date('2026-03-29T06:00:00Z'))
+    const sunday = occurrence('wf_dst', '2026-03-29T06:00:00.000Z', '2026-03-29T08:00:00')
+    expect(lateWindowEnd(sunday, berlin)).toEqual(new Date('2026-03-30T06:00:00Z'))
+  })
+
+  test('fall-back (Berlin 2026-10-25): the window ends at due + the real 25h gap', () => {
+    const berlin = daily({ timezone: 'Europe/Berlin' })
+    // Saturday is due 06:00Z (CEST), Sunday's wall-clock 08:00 is 07:00Z (CET):
+    // due + 24h would close the window an hour BEFORE the next occurrence.
+    const saturday = occurrence('wf_dst', '2026-10-24T06:00:00.000Z', '2026-10-24T08:00:00')
+    expect(lateWindowEnd(saturday, berlin)).toEqual(new Date('2026-10-25T07:00:00Z'))
+    const sunday = occurrence('wf_dst', '2026-10-25T07:00:00.000Z', '2026-10-25T08:00:00')
+    expect(lateWindowEnd(sunday, berlin)).toEqual(new Date('2026-10-26T07:00:00Z'))
   })
 })

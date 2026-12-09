@@ -3,22 +3,38 @@ import type { Db } from '../db/client.js'
 import { getAccountBackup, replaceAccountBackup } from '../sync/backup.js'
 import { replaceDeviceRegistrations } from '../sync/registrations.js'
 import { extendExpectedRunHorizon } from '../sync/horizon.js'
+import { checkSchedulerHealth } from '../sync/heartbeat.js'
+import type { Alerts } from '../jobs/alerts.js'
+import { LogAlerts } from '../jobs/alerts.js'
 import { requireDevice, validateBody } from './helpers.js'
 import {
+  heartbeatBodySchema,
   syncBackupBodySchema,
   syncSchedulesBodySchema,
+  type HeartbeatBody,
   type SyncBackupBody,
   type SyncSchedulesBody,
 } from './schemas.js'
 
 export interface SyncRoutesDeps {
   db: Db
+  /**
+   * Alert channel for heartbeat scheduler-health discrepancies (defaults to
+   * the stderr LogAlerts); buildApp passes the SAME instance the workers use,
+   * so one ALERTS_WEBHOOK_URL wiring covers everything.
+   */
+  alerts?: Alerts
 }
 
 /**
- * Device sync routes (tasks 9.4 + 9.5). All device-authed; full-state
- * semantics live in `src/sync/`:
+ * Device sync routes (tasks 9.4 + 9.5 + the contact wave of
+ * add-offline-aware-scheduling). All device-authed; full-state semantics live
+ * in `src/sync/`:
  *
+ * - POST /api/v1/sync/heartbeat — the regular contact (service-worker start
+ *   + every 15 min while Chrome runs, design decision 1): refreshes
+ *   lastSeenAt (requireDevice) and compares the payload's next-due list with
+ *   the device's live registrations, alerting discrepancies at once.
  * - POST /api/v1/sync/schedules — full-state replace of THE DEVICE's
  *   registrations (`replaceDeviceRegistrations`), then the horizon extension
  *   materializes this device's new expected runs
@@ -31,6 +47,21 @@ export interface SyncRoutesDeps {
  *   decides approval — restored versions arrive unapproved).
  */
 export function registerSyncRoutes(app: FastifyInstance, deps: SyncRoutesDeps): void {
+  app.post(
+    '/api/v1/sync/heartbeat',
+    { preValidation: [requireDevice({ db: deps.db }), validateBody(heartbeatBodySchema)] },
+    async (request, reply) => {
+      const body = request.body as HeartbeatBody
+      const device = request.device!
+      await checkSchedulerHealth(deps.db, deps.alerts ?? new LogAlerts(), {
+        deviceId: device.id,
+        nextDue: body.nextDue,
+      })
+      // Pinned wire contract: 204, empty body.
+      return reply.code(204).send()
+    },
+  )
+
   app.post(
     '/api/v1/sync/schedules',
     {

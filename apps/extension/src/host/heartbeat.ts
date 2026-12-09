@@ -1,0 +1,175 @@
+/**
+ * The device heartbeat (task 2.2 — design decision 1 of
+ * add-offline-aware-scheduling): a lightweight contact call every 15 minutes
+ * while Chrome runs, plus once at service-worker start. Chrome may run for
+ * hours without a result to send, and every authenticated device call
+ * updates the backend's `devices.lastSeenAt` — this cadence keeps that fact
+ * fresh on a running Chrome (a switched-off computer sends nothing and reads
+ * as offline, which is exactly the signal the backend classifies with).
+ *
+ * THE PAYLOAD IS THE POINT: per registered schedule, the NEXT due instant
+ * the device's scheduler holds, computed with `nextOccurrence` from
+ * @bwa/workflow-schema (the ONE occurrence computation both ends share).
+ * Alarms are rebuilt from the schedules store on every worker start, so a
+ * schedule in the store with a computable next occurrence IS one the device
+ * holds an armed alarm for — an unexpandable cron (or a straggler without
+ * doc/approval/trigger) is OMITTED, which is the device-lost-its-alarm
+ * discrepancy signal the backend compares against its own expected runs.
+ *
+ * STRUCTURE follows schedule-sync.ts: alarm-name constants, a pure payload
+ * builder (unit-tested), an outcome union, never-throws handlers. Unpaired →
+ * no-op (nothing to authenticate with). Failures persist `heartbeatError` in
+ * the device settings (cleared on success — a silent dead contact loop would
+ * read as "computer off" to the backend) and NEVER crash the worker.
+ *
+ * The alarm is a true `chrome.alarms` PERIODIC alarm (`periodInMinutes`, not
+ * a re-armed one-shot like the sync loops): the contact must keep flowing
+ * even when an attempt dies with the service worker.
+ */
+
+import { nextOccurrence } from '@bwa/workflow-schema'
+import {
+  createBackendClient,
+  backendErrorText,
+  isUnauthorizedError,
+  type HeartbeatNextDueEntry,
+  type HeartbeatWirePayload,
+} from '../lib/backend'
+import { DEFAULT_BACKEND_URL } from '../lib/config'
+import { isPairedSettings, loadSchedules, loadSettings, loadWorkflows, updateSettings, type ScheduleStore, type WorkflowStore } from '../lib/stores'
+import type { AlarmsDep } from './types'
+
+/* ------------------------------------------------------------------ */
+/* Alarm name + tuning constants                                        */
+/* ------------------------------------------------------------------ */
+
+/** The 15-minute periodic contact alarm (`heartbeat`), armed at worker start. */
+export const HEARTBEAT_ALARM = 'heartbeat'
+
+/** The contact cadence in minutes (design decision 1; the soak decides whether 30 is enough). */
+export const HEARTBEAT_INTERVAL_MINUTES = 15
+
+/* ------------------------------------------------------------------ */
+/* Payload builder (pure — the schedules store IS the armed set)        */
+/* ------------------------------------------------------------------ */
+
+/**
+ * The heartbeat payload from a workflow-store + schedules-store snapshot.
+ * One entry per scheduled workflow whose scheduled version still exists, is
+ * approved and declares a trigger — exactly the set an armed alarm exists
+ * for (the same filters as the registration payload, since the backend
+ * compares against what it registered). `nextOccurrence` decides the due
+ * instant; a workflow whose cron cannot expand has no armed alarm and is
+ * honestly omitted.
+ */
+export function buildHeartbeatNextDue(workflows: WorkflowStore, schedules: ScheduleStore, now: Date): HeartbeatWirePayload {
+  const nextDue: HeartbeatNextDueEntry[] = []
+  for (const [workflowId, entry] of Object.entries(schedules)) {
+    const record = workflows[workflowId]
+    const doc = record?.versions[entry.version]?.doc
+    if (record === undefined || doc === undefined) continue
+    if (record.approvals[entry.version] === undefined) continue // never claimed without a local approval
+    if (doc.trigger === undefined) continue // no trigger → no armed alarm to report
+    const next = nextOccurrence(doc.trigger, workflowId, now)
+    if (next === null) continue // unexpandable cron → no alarm armed → the honest omission
+    nextDue.push({ workflowClientId: workflowId, nextDueTime: next.dueTime.toISOString() })
+  }
+  return { nextDue }
+}
+
+/* ------------------------------------------------------------------ */
+/* Outcomes                                                             */
+/* ------------------------------------------------------------------ */
+
+export type HeartbeatOutcome =
+  | { outcome: 'sent'; schedules: number }
+  | { outcome: 'unpaired' }
+  | { outcome: 'unauthorized' }
+  | { outcome: 'failed'; message: string }
+
+/* ------------------------------------------------------------------ */
+/* The heartbeat module                                                 */
+/* ------------------------------------------------------------------ */
+
+export interface HeartbeatDeps {
+  /** Injected clock — the payload's `now` for `nextOccurrence`. */
+  now(): Date
+  alarms: AlarmsDep
+  /** Injectable fetch (tests). Default: the ambient fetch (the service worker). */
+  fetch?: (input: string, init?: RequestInit) => Promise<Response>
+  /** Test seam for the base URL; default: the settings' backendUrl ?? DEFAULT_BACKEND_URL. */
+  backendUrl?: string
+}
+
+export interface Heartbeat {
+  /**
+   * Service-worker start path: (re-)arm the 15-minute periodic alarm, then
+   * post one contact immediately (design decision 1). Idempotent —
+   * re-creating a same-named periodic alarm replaces it.
+   */
+  onWorkerStart(): Promise<HeartbeatOutcome>
+  /**
+   * `chrome.alarms.onAlarm` handler for the heartbeat alarm: one contact
+   * attempt (the periodic alarm keeps firing on its own). Returns null for
+   * alarms this module does not own.
+   */
+  handleHeartbeatAlarm(name: string): Promise<HeartbeatOutcome | null>
+  /** One contact attempt right now (e.g. after pairing). */
+  beatNow(): Promise<HeartbeatOutcome>
+}
+
+export function createHeartbeat(deps: HeartbeatDeps): Heartbeat {
+  /** Arm the periodic cadence (chrome.alarms replaces same-named alarms). */
+  function armNextBeat(): void {
+    deps.alarms.create(HEARTBEAT_ALARM, { periodInMinutes: HEARTBEAT_INTERVAL_MINUTES })
+  }
+
+  async function beatNow(): Promise<HeartbeatOutcome> {
+    const settings = await loadSettings()
+    if (!isPairedSettings(settings)) {
+      // Unpaired: nothing to authenticate with, and the local-only build
+      // never contacts a backend — a silent no-op by contract.
+      return { outcome: 'unpaired' }
+    }
+    const [workflows, schedules] = await Promise.all([loadWorkflows(), loadSchedules()])
+    const payload = buildHeartbeatNextDue(workflows, schedules, deps.now())
+    const backendUrl = deps.backendUrl ?? settings.backendUrl ?? DEFAULT_BACKEND_URL
+    const backend = createBackendClient({ backendUrl, fetch: deps.fetch, token: async () => settings.deviceToken ?? null })
+    try {
+      await backend.heartbeat(payload)
+      await updateSettings({ heartbeatError: undefined })
+      return { outcome: 'sent', schedules: payload.nextDue.length }
+    } catch (error) {
+      if (isUnauthorizedError(error)) {
+        // Token revoked: clear it and reflect `paired: false` (the panel
+        // reflects it) — same handling as the schedule-registration sync.
+        await updateSettings({
+          deviceToken: undefined,
+          paired: false,
+          heartbeatError: 'Device access was revoked by the backend — pair this device again.',
+        })
+        return { outcome: 'unauthorized' }
+      }
+      const message = backendErrorText(error)
+      await updateSettings({ heartbeatError: message })
+      return { outcome: 'failed', message }
+    }
+  }
+
+  return {
+    beatNow,
+
+    async handleHeartbeatAlarm(name: string): Promise<HeartbeatOutcome | null> {
+      if (name !== HEARTBEAT_ALARM) return null
+      // The periodic alarm keeps firing on its own — no re-arm needed.
+      return beatNow()
+    },
+
+    async onWorkerStart(): Promise<HeartbeatOutcome> {
+      // Catch-up arming: alarms are wiped on extension updates, so the
+      // cadence is rebuilt on every start path (idempotent).
+      armNextBeat()
+      return beatNow()
+    },
+  }
+}

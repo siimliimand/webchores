@@ -61,7 +61,24 @@ export interface RunWithLogs {
   scheduledDueTime: string | null
   startedAt: string
   finishedAt: string | null
+  /**
+   * Set on 'skipped-superseded' runs: the occurrence that superseded this one
+   * (run-observability spec). Null elsewhere; absent rows parse as null.
+   */
+  supersededBy: SupersededByRef | null
   logs: StepLog[]
+}
+
+/** The occurrence a superseded run names ({ id, dueTimeIso } on the wire). */
+export interface SupersededByRef {
+  id: string
+  dueTimeIso: string
+}
+
+/** GET /api/v1/settings — the account's editable settings. */
+export interface AccountSettings {
+  /** Days of device silence before the offline-period email (1–14). */
+  offlineAlertAfterDays: number
 }
 
 /** GET /api/v1/devices row. */
@@ -210,8 +227,26 @@ function parseRunWithLogs(value: unknown): RunWithLogs | null {
     scheduledDueTime: asString(record.scheduledDueTime),
     startedAt,
     finishedAt: asString(record.finishedAt),
+    supersededBy: parseSupersededBy(record.supersededBy),
     logs,
   }
+}
+
+/** Tolerant supersededBy parse: { id, dueTimeIso } or null — never a guess. */
+function parseSupersededBy(value: unknown): SupersededByRef | null {
+  const record = asRecord(value)
+  if (record === null) return null
+  const id = asString(record.id)
+  const dueTimeIso = asString(record.dueTimeIso)
+  return id !== null && dueTimeIso !== null ? { id, dueTimeIso } : null
+}
+
+/** The `{ offlineAlertAfterDays }` settings body; null when unusable. */
+export function parseSettings(data: unknown): AccountSettings | null {
+  const record = asRecord(data)
+  if (record === null) return null
+  const days = asNumberOrNull(record.offlineAlertAfterDays)
+  return days !== null ? { offlineAlertAfterDays: days } : null
 }
 
 /* ------------------------------------------------------------------ */
@@ -319,6 +354,8 @@ export interface ApiClient {
   listDevices(): Promise<DeviceSummary[]>
   issuePairingCode(): Promise<PairingCode>
   removeDevice(deviceId: string): Promise<void>
+  getSettings(): Promise<AccountSettings>
+  putSettings(settings: AccountSettings): Promise<AccountSettings>
 }
 
 function buildQuery(query: ListRunsQuery | undefined): string {
@@ -385,6 +422,14 @@ export function createApiClient(deps: ApiClientDeps = {}): ApiClient {
     },
     async removeDevice(deviceId: string): Promise<void> {
       await request(`/devices/${encodeURIComponent(deviceId)}`, { method: 'DELETE' }, parseOk)
+    },
+    async getSettings(): Promise<AccountSettings> {
+      const body = await request('/settings', { method: 'GET' }, parseSettings)
+      return parseSettings(body)!
+    },
+    async putSettings(settings: AccountSettings): Promise<AccountSettings> {
+      const body = await request('/settings', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(settings) }, parseSettings)
+      return parseSettings(body)!
     },
   }
 }

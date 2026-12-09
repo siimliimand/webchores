@@ -14,6 +14,7 @@ import {
   isImportEnabled,
   statusLabel,
   toActiveRunView,
+  toAwaySummaryView,
   toBadgeChip,
   toPendingQuestions,
   toQueuedRuns,
@@ -105,6 +106,7 @@ function snapshot(overrides: Partial<StatusSnapshot> = {}): StatusSnapshot {
     queuedRuns: [],
     held: false,
     lastRunPerWorkflow: {},
+    awaySummary: null,
     badge: { text: null, color: null, title: null },
     ...overrides,
   }
@@ -192,6 +194,7 @@ describe('formatRelativeTime + statusLabel', () => {
     expect(statusLabel('sign-in-requested')).toBe('Waiting for sign-in')
     expect(statusLabel('ask-human')).toBe('Waiting for your answer')
     expect(statusLabel('expired-missed')).toBe('Missed')
+    expect(statusLabel('skipped-superseded')).toBe('Superseded')
     expect(statusLabel('stopped-by-user')).toBe('Stopped by you')
   })
 })
@@ -467,6 +470,51 @@ describe('toBadgeChip', () => {
     )
     expect(chip.text).toBe('2')
     expect(chip.title).toBe('Two runs need attention')
+  })
+
+  test('an unopened away summary derives the away dot; a seen one does not (task 2.3)', () => {
+    const unseen = toBadgeChip(snapshot({ awaySummary: { generatedAt: NOW.toISOString(), items: [], seen: false } }))
+    expect(unseen.kind).toBe('away')
+    expect(unseen.label).toBe('Away summary')
+    expect(unseen.text).toBe('•')
+
+    const seen = toBadgeChip(snapshot({ awaySummary: { generatedAt: NOW.toISOString(), items: [], seen: true } }))
+    expect(seen.kind).toBe('idle')
+  })
+})
+
+/* ------------------------------------------------------------------ */
+/* Away summary view (task 2.3)                                        */
+/* ------------------------------------------------------------------ */
+
+describe('toAwaySummaryView', () => {
+  test('counts the three kinds and maps each item to a row', () => {
+    const view = toAwaySummaryView(
+      {
+        generatedAt: '2026-03-01T09:00:00.000Z',
+        seen: false,
+        items: [
+          { kind: 'ran-late', workflowId: 'wf-a', workflowName: 'Weekly report', runId: 'run-1', dueTimeIso: '2026-02-27T08:00:00.000Z' },
+          { kind: 'superseded', workflowId: 'wf-a', workflowName: 'Weekly report', runId: 'run-2', dueTimeIso: '2026-02-28T08:00:00.000Z' },
+          { kind: 'expired', workflowId: 'wf-b', workflowName: 'Monthly statement', runId: 'run-3', dueTimeIso: '2026-02-26T08:00:00.000Z' },
+        ],
+      },
+      NOW,
+    )
+    expect(view.counts).toEqual([
+      { label: 'ran late', count: 1 },
+      { label: 'skipped as superseded', count: 1 },
+      { label: 'expired', count: 1 },
+    ])
+    expect(view.countsLabel).toBe('1 ran late · 1 skipped as superseded · 1 expired')
+    expect(view.items[0]).toMatchObject({ kindLabel: 'ran late', runId: 'run-1', workflowName: 'Weekly report', dueLabel: '2 d ago' })
+    expect(view.items[2]).toMatchObject({ kindLabel: 'expired', runId: 'run-3', workflowName: 'Monthly statement' })
+  })
+
+  test('zero counts still render all three labels', () => {
+    const view = toAwaySummaryView({ generatedAt: NOW.toISOString(), items: [], seen: false }, NOW)
+    expect(view.countsLabel).toBe('0 ran late · 0 skipped as superseded · 0 expired')
+    expect(view.items).toEqual([])
   })
 })
 

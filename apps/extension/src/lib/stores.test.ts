@@ -21,6 +21,7 @@ import {
   addWaitingRun,
   appendChangeLog,
   appendRunRecord,
+  clearAwaySummary,
   clearDownloadMethod,
   clearKillSwitch,
   dequeueRun,
@@ -31,6 +32,7 @@ import {
   isPairedSettings,
   isRunResultOutboxEntry,
   loadActiveRun,
+  loadAwaySummary,
   loadDevFlags,
   loadDownloadMethods,
   loadKillSwitch,
@@ -43,8 +45,11 @@ import {
   loadWorkflowRecord,
   loadWorkflows,
   markOutboxAttempts,
+  markAwaySummarySeen,
+  mergeAwaySummaries,
   peekRunQueue,
   recordApproval,
+  recordAwaySummaryItems,
   recordDownloadMethod,
   recordOutboxAttempt,
   recordScheduleChange,
@@ -58,6 +63,7 @@ import {
   updateDevFlags,
   updateSettings,
 } from './stores'
+import type { AwaySummary, AwaySummaryItem } from './stores'
 
 /* ------------------------------------------------------------------ */
 /* Fixtures                                                            */
@@ -664,5 +670,52 @@ describe('bulk outbox ops + the enqueue hook (task 8.3)', () => {
     await expect(enqueueOutboxEntry(runResultOutboxEntry('hooked-2'))).resolves.toBeUndefined() // the enqueue must not fail
     expect((await loadResultOutbox()).map((entry) => entry.id)).toEqual(['hooked', 'hooked-2'])
     setOutboxEnqueuedListener(null)
+  })
+})
+
+/* ------------------------------------------------------------------ */
+/* Away summary (task 2.3 of add-offline-aware-scheduling)             */
+/* ------------------------------------------------------------------ */
+
+describe('away summary store (task 2.3)', () => {
+  const item = (runId: string, kind: AwaySummaryItem['kind'] = 'expired'): AwaySummaryItem => ({
+    kind,
+    workflowId: 'wf_test',
+    workflowName: 'Test workflow',
+    runId,
+    dueTimeIso: '2026-05-01T08:00:00.000Z',
+  })
+
+  test('mergeAwaySummaries accumulates into an unseen summary (deduped by runId) and replaces a seen one', () => {
+    const first = mergeAwaySummaries(null, [item('run-1'), item('run-2')], '2026-05-01T09:00:00.000Z')
+    expect(first).toEqual({ generatedAt: '2026-05-01T09:00:00.000Z', items: [item('run-1'), item('run-2')], seen: false })
+
+    // Unseen + new items → merged, previous items win the dedupe.
+    const merged = mergeAwaySummaries(first, [item('run-1'), item('run-3')], '2026-05-02T09:00:00.000Z')
+    expect(merged.items.map((entry) => entry.runId)).toEqual(['run-1', 'run-2', 'run-3'])
+    expect(merged.seen).toBe(false)
+
+    // Seen + new items → replaced outright (the period was closed).
+    const seen: AwaySummary = { ...first, seen: true }
+    const replaced = mergeAwaySummaries(seen, [item('run-9')], '2026-05-03T09:00:00.000Z')
+    expect(replaced.items.map((entry) => entry.runId)).toEqual(['run-9'])
+    expect(replaced.seen).toBe(false)
+  })
+
+  test('recordAwaySummaryItems persists the merge; markAwaySummarySeen flips seen once; clearAwaySummary removes', async () => {
+    expect(await loadAwaySummary()).toBeNull()
+    await recordAwaySummaryItems([item('run-1', 'ran-late')], '2026-05-01T09:00:00.000Z')
+    await recordAwaySummaryItems([item('run-2', 'superseded')], '2026-05-02T09:00:00.000Z')
+    const summary = await loadAwaySummary()
+    expect(summary?.items.map((entry) => entry.kind)).toEqual(['ran-late', 'superseded'])
+    expect(summary?.generatedAt).toBe('2026-05-02T09:00:00.000Z')
+
+    await markAwaySummarySeen()
+    expect((await loadAwaySummary())?.seen).toBe(true)
+    await markAwaySummarySeen() // idempotent
+    expect((await loadAwaySummary())?.seen).toBe(true)
+
+    await clearAwaySummary()
+    expect(await loadAwaySummary()).toBeNull()
   })
 })

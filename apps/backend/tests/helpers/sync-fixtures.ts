@@ -112,7 +112,9 @@ export interface RunResultFactoryInput {
   runId?: string
   workflowClientId?: string
   workflowName?: string
-  status?: 'succeeded' | 'failed-and-notified' | 'expired-missed' | 'skipped-duplicate' | 'stopped-by-user' | 'sign-in-requested' | 'ask-human'
+  status?: 'succeeded' | 'failed-and-notified' | 'expired-missed' | 'skipped-duplicate' | 'skipped-superseded' | 'stopped-by-user' | 'sign-in-requested' | 'ask-human'
+  /** Only with status 'skipped-superseded' (pinned wire contract). */
+  supersededBy?: { id: string; dueTimeIso: string }
   startedAt?: string
   finishedAt?: string | null
   scheduledDueTime?: string | null
@@ -129,6 +131,7 @@ export function runResultEntry(input: RunResultFactoryInput = {}) {
     workflowClientId: input.workflowClientId ?? 'wf-1',
     workflowName: input.workflowName ?? 'Monthly statements',
     status: input.status ?? ('succeeded' as const),
+    ...(input.supersededBy !== undefined ? { supersededBy: input.supersededBy } : {}),
     startedAt: input.startedAt ?? '2026-11-26T09:00:00.000Z',
     finishedAt: input.finishedAt === undefined ? '2026-11-26T09:01:30.000Z' : input.finishedAt,
     scheduledDueTime: input.scheduledDueTime === undefined ? '2026-12-01T08:00:00.000Z' : input.scheduledDueTime,

@@ -1,7 +1,7 @@
-import { and, asc, eq } from 'drizzle-orm'
+import { and, asc, eq, isNull } from 'drizzle-orm'
 import type { PgBoss } from 'pg-boss'
 import type { Db } from '../db/client.js'
-import { emailLog, expectedRuns, runs, stepLogs, workflows, type EmailLogStatus } from '../db/schema.js'
+import { devices, emailLog, expectedRuns, runs, stepLogs, workflows, type EmailLogStatus } from '../db/schema.js'
 import type { Mailer } from '../auth/mailer.js'
 import { composeEmail, type ComposeData } from '../email/compose.js'
 import { QUEUES } from '../boss.js'
@@ -9,10 +9,14 @@ import { emailJobPayloadSchema, NOTICE_KINDS, type EmailJobPayload } from './pay
 import { recipientForAccount } from './recipients.js'
 import type { Alerts } from './alerts.js'
 
+/** Waiting runs listed in one offline email; the rest are counted, not named. */
+export const MAX_OFFLINE_RUNS_LISTED = 5
+
 /**
  * The email worker (task 9.8). Consumes the `email` queue (pinned seam):
  * dedupe check → resolve stored data → compose → send → email_log row →
- * complete. Runs notice / failure / sign-in / grouped-sign-in / missed-run.
+ * complete. Runs notice / failure / sign-in / grouped-sign-in / missed-run /
+ * offline-device.
  *
  * Visibility beats delivery (baseline rule): every ATTEMPT that gets as far
  * as knowing recipient + subject leaves its outcome in `email_log` — 'sent'
@@ -135,6 +139,39 @@ async function resolveComposeData(deps: EmailWorkerDeps, payload: EmailJobPayloa
         .limit(1)
       if (!row) throw new Error(`expected run ${expectedRunId} not found for missed-run email job ${payload.dedupeKey}`)
       return { kind: 'missed-run', workflowName: row.name, dueTime: row.dueTime }
+    }
+    case 'offline-device': {
+      // Design decision 4 (add-offline-aware-scheduling): name the device and
+      // the runs waiting for it — resolved FRESH at send time, so the list is
+      // current even if the job sat queued. Names + times only (privacy).
+      if (!payload.deviceId) throw new Error(`offline-device email job ${payload.dedupeKey} is missing deviceId`)
+      const [device] = await deps.db
+        .select({ name: devices.name, lastSeenAt: devices.lastSeenAt })
+        .from(devices)
+        .where(eq(devices.id, payload.deviceId))
+        .limit(1)
+      if (!device) throw new Error(`device ${payload.deviceId} not found for offline-device email job ${payload.dedupeKey}`)
+      const waiting = await deps.db
+        .select({ workflowName: workflows.name, dueTime: expectedRuns.dueTime })
+        .from(expectedRuns)
+        .innerJoin(workflows, eq(workflows.id, expectedRuns.workflowId))
+        .where(
+          and(
+            eq(expectedRuns.deviceId, payload.deviceId),
+            eq(expectedRuns.state, 'awaiting-device'),
+            isNull(expectedRuns.withdrawnAt),
+          ),
+        )
+        .orderBy(asc(expectedRuns.dueTime))
+        .limit(MAX_OFFLINE_RUNS_LISTED + 1)
+      const moreWaitingCount = Math.max(0, waiting.length - MAX_OFFLINE_RUNS_LISTED)
+      return {
+        kind: 'offline-device',
+        deviceName: device.name,
+        offlineSince: device.lastSeenAt,
+        waitingRuns: waiting.slice(0, MAX_OFFLINE_RUNS_LISTED),
+        moreWaitingCount,
+      }
     }
     case 'sign-in':
     case 'grouped-sign-in': {

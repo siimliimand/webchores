@@ -14,6 +14,7 @@ describe('parseRoute', () => {
     expect(parseRoute('/totp', '')).toEqual({ kind: 'totp' })
     expect(parseRoute('/pairing', '')).toEqual({ kind: 'pairing' })
     expect(parseRoute('/devices', '')).toEqual({ kind: 'devices' })
+    expect(parseRoute('/settings', '')).toEqual({ kind: 'settings' })
     expect(parseRoute('/bring-forward', '?ext=abc&site=x')).toEqual({ kind: 'bring-forward' })
   })
 
@@ -48,11 +49,12 @@ describe('parseRoute', () => {
 })
 
 describe('isProtectedRoute', () => {
-  test('the six app routes need a session; auth pages and bring-forward do not', () => {
+  test('the app routes need a session; auth pages and bring-forward do not', () => {
     expect(isProtectedRoute({ kind: 'dashboard' })).toBe(true)
     expect(isProtectedRoute({ kind: 'totp' })).toBe(true)
     expect(isProtectedRoute({ kind: 'pairing' })).toBe(true)
     expect(isProtectedRoute({ kind: 'devices' })).toBe(true)
+    expect(isProtectedRoute({ kind: 'settings' })).toBe(true)
     expect(isProtectedRoute({ kind: 'workflow-runs', workflowId: 'w' })).toBe(true)
     expect(isProtectedRoute({ kind: 'run-detail', runId: 'r' })).toBe(true)
     expect(isProtectedRoute({ kind: 'signin' })).toBe(false)
@@ -73,6 +75,8 @@ describe('href', () => {
     expect(parseRoute(href.runDetail('r/1'), '')).toEqual({ kind: 'run-detail', runId: 'r/1' })
     expect(parseRoute('/runs/r%20x', '')).toEqual({ kind: 'run-detail', runId: 'r x' })
     expect(href.signin).toBe('/signin')
+    expect(href.settings).toBe('/settings')
+    expect(parseRoute(href.settings, '')).toEqual({ kind: 'settings' })
     expect(href.bringForward).toBe('/bring-forward')
   })
 })

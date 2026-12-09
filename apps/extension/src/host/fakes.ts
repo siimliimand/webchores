@@ -25,11 +25,11 @@ import type { AutomationWindowManager } from './windowManager'
 /* ------------------------------------------------------------------ */
 
 export class FakeAlarms implements AlarmsDep {
-  readonly created = new Map<string, { when: number }>()
+  readonly created = new Map<string, { when?: number; periodInMinutes?: number }>()
   readonly cleared: string[] = []
 
-  create(name: string, info: { when: number }): void {
-    this.created.set(name, { when: info.when })
+  create(name: string, info: { when?: number; periodInMinutes?: number }): void {
+    this.created.set(name, { ...info })
   }
 
   async clear(name: string): Promise<boolean> {

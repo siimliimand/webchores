@@ -22,6 +22,7 @@ import type {
   PanelToBackground,
   RestoreResultReply,
   RunAcceptedReply,
+  RunLogReply,
   StatusReply,
   StatusSnapshot,
 } from '../../lib/protocol'
@@ -159,6 +160,31 @@ export async function getDeliveryStatus(): Promise<DeliveryStatus | null> {
 export async function restoreFromBackup(): Promise<RestoreResultReply | null> {
   const reply = await send({ type: 'restore-from-backup' })
   return replyOf<RestoreResultReply>(reply, 'restore-result')
+}
+
+/* ------------------------------------------------------------------ */
+/* Away summary (task 2.3 of add-offline-aware-scheduling)             */
+/* ------------------------------------------------------------------ */
+
+/**
+ * One run's step log from run history (the away summary's item expansion —
+ * the panel has no run-detail page, so the log expands in place). `null`
+ * means the background did not answer; `found: false` means no history
+ * record carries the runId.
+ */
+export async function getRunLog(runId: string): Promise<RunLogReply | null> {
+  const reply = await send({ type: 'get-run-log', runId })
+  return replyOf<RunLogReply>(reply, 'run-log')
+}
+
+/**
+ * The user opened the away summary: `seen` flips and the badge mark clears
+ * in the background (it recomputes the toolbar badge itself).
+ */
+export async function markAwaySummarySeen(): Promise<OperationResult | null> {
+  const reply = await send({ type: 'mark-away-summary-seen' })
+  const result = replyOf<OperationResult>(reply, 'operation-result')
+  return result !== null && result.request === 'mark-away-summary-seen' ? result : null
 }
 
 /* ------------------------------------------------------------------ */

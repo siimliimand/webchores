@@ -5,7 +5,7 @@ import { createTestDatabase, hasTestDatabase, type TestDatabase } from './helper
 import { createTestApp, withBearer, type TestApp } from './helpers/test-app.js'
 import { createVerifiedAccount, pairDevice, runResultEntry, stepLog, type Account } from './helpers/sync-fixtures.js'
 import { applyIngestEntries } from '../src/ingest/apply.js'
-import { runs, stepLogs, workflowVersions, workflows } from '../src/db/schema.js'
+import { expectedRuns, runs, scheduleRegistrations, stepLogs, workflowVersions, workflows } from '../src/db/schema.js'
 
 /**
  * Web-app read routes (task 9.10 builds the UI on these): session auth,
@@ -181,5 +181,72 @@ describe.skipIf(!hasTestDatabase)('workflow read routes (session auth)', () => {
     expect(runRow!.occurrenceIdentity).toBe(occurrenceIdentity('wf-a', '2026-11-22T09:00:00.000Z'))
     const logs = await db.db.select().from(stepLogs).where(eq(stepLogs.runId, scheduledRunId))
     expect(logs).toHaveLength(1)
+  })
+
+  it('run history prepends awaiting-device rows on page 1 only, and carries supersededBy', async () => {
+    // Seed: one schedule registration with an awaiting-device expected run,
+    // plus a skipped-superseded run that names its replacement.
+    const [registration] = await db.db
+      .insert(scheduleRegistrations)
+      .values({ deviceId: deviceA.deviceId, workflowId: workflowAId, trigger: { type: 'schedule', cron: '0 9 * * *', timezone: 'UTC' }, workflowVersion: 1 })
+      .returning({ id: scheduleRegistrations.id })
+    const awaitingDue = new Date('2026-11-25T09:00:00.000Z')
+    await db.db.insert(expectedRuns).values({
+      scheduleRegistrationId: registration!.id,
+      workflowId: workflowAId,
+      deviceId: deviceA.deviceId,
+      dueTime: awaitingDue,
+      identity: occurrenceIdentity('wf-a', awaitingDue.toISOString()),
+      lateWindowEnd: new Date('2026-11-26T09:00:00.000Z'),
+      state: 'awaiting-device',
+    })
+    await applyIngestEntries({ db: db.db, boss: null }, { id: deviceA.deviceId, accountId: accountA.userId, name: 'Browser extension' }, {
+      entries: [
+        runResultEntry({
+          runId: 'run-superseded-read',
+          workflowClientId: 'wf-a',
+          workflowName: 'A workflow',
+          status: 'skipped-superseded',
+          startedAt: '2026-11-23T09:00:00.000Z',
+          finishedAt: null,
+          scheduledDueTime: '2026-11-23T09:00:00.000Z',
+          triggerKind: 'schedule',
+          noticeWanted: false,
+          log: [],
+          supersededBy: { id: 'wf-a|2026-11-24T09:00Z', dueTimeIso: '2026-11-24T09:00:00.000Z' },
+        }),
+      ],
+    })
+
+    // Page 1: the awaiting projection comes FIRST (newest due first), then
+    // the real runs, newest first.
+    const page1 = await app.app.inject({ method: 'GET', url: `/api/v1/workflows/${workflowAId}/runs`, headers: { cookie: accountA.sessionCookie } })
+    expect(page1.statusCode).toBe(200)
+    const p1 = page1.json() as { runs: Array<{ id: string; status: string; clientRunId: string; startedAt: string; scheduledDueTime: string | null; triggerKind: string; logs: unknown[]; supersededBy: { id: string; dueTimeIso: string } | null }> }
+    const awaitingRow = p1.runs[0]!
+    expect(awaitingRow.status).toBe('awaiting-device')
+    expect(awaitingRow.id).toMatch(/^awaiting:/)
+    expect(awaitingRow.scheduledDueTime).toBe(awaitingDue.toISOString())
+    expect(awaitingRow.triggerKind).toBe('schedule')
+    expect(awaitingRow.logs).toEqual([])
+    expect(p1.runs.filter((run) => run.status === 'awaiting-device')).toHaveLength(1)
+    // The superseded run carries the reference.
+    const superseded = p1.runs.find((run) => run.status === 'skipped-superseded')!
+    expect(superseded.supersededBy).toEqual({ id: 'wf-a|2026-11-24T09:00Z', dueTimeIso: '2026-11-24T09:00:00.000Z' })
+
+    // Page 2 (keyset cursor from the last REAL run) has no synthetic rows.
+    const lastReal = p1.runs.filter((run) => !run.id.startsWith('awaiting:')).at(-1)!
+    const page2 = await app.app.inject({ method: 'GET', url: `/api/v1/workflows/${workflowAId}/runs?before=${encodeURIComponent(lastReal.startedAt)}`, headers: { cookie: accountA.sessionCookie } })
+    const p2 = page2.json() as { runs: Array<{ id: string; status: string }> }
+    expect(p2.runs.every((run) => !run.id.startsWith('awaiting:'))).toBe(true)
+
+    // The single-run endpoint surfaces supersededBy too.
+    const one = await app.app.inject({ method: 'GET', url: `/api/v1/runs/${superseded.id}`, headers: { cookie: accountA.sessionCookie } })
+    expect((one.json() as { supersededBy: { id: string } | null }).supersededBy?.id).toBe('wf-a|2026-11-24T09:00Z')
+
+    // Withdrawn awaiting rows leave the list.
+    await db.db.update(expectedRuns).set({ withdrawnAt: new Date() }).where(eq(expectedRuns.state, 'awaiting-device'))
+    const after = await app.app.inject({ method: 'GET', url: `/api/v1/workflows/${workflowAId}/runs`, headers: { cookie: accountA.sessionCookie } })
+    expect(((after.json() as { runs: Array<{ status: string }> }).runs).some((run) => run.status === 'awaiting-device')).toBe(false)
   })
 })

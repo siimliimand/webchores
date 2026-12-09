@@ -6,24 +6,32 @@ import { QUEUES } from '../boss.js'
 import { LogAlerts, type Alerts } from './alerts.js'
 import { registerEmailWorker } from './email-worker.js'
 import { runMissedRunDetection } from './detector.js'
+import { runOfflineAlert } from './offline-alert.js'
 import { runReconciliation } from './reconcile.js'
 import { runSelfCheck } from './self-check.js'
 import { runRetention } from './retention.js'
 import { loadHorizonExtender } from './horizon.js'
-import { missedRunDetectionJobSchema, reconciliationJobSchema, retentionJobSchema } from './payloads.js'
+import {
+  missedRunDetectionJobSchema,
+  offlineAlertJobSchema,
+  reconciliationJobSchema,
+  retentionJobSchema,
+} from './payloads.js'
 
 /**
- * Worker + cron registration (tasks 9.7, 9.8, 9.9, 9.11). Called by
- * src/server.ts right after startJobs() when jobs are enabled (JOBS_ENABLED).
- * All business logic lives in the exported run* functions — the handlers
- * here are thin shells that parse the payload and delegate, so tests drive
- * the exact production path without pg-boss.
+ * Worker + cron registration (tasks 9.7, 9.8, 9.9, 9.11 + the offline wave of
+ * add-offline-aware-scheduling). Called by src/server.ts right after
+ * startJobs() when jobs are enabled (JOBS_ENABLED). All business logic lives
+ * in the exported run* functions — the handlers here are thin shells that
+ * parse the payload and delegate, so tests drive the exact production path
+ * without pg-boss.
  *
  * Crons (pg-boss `schedule`, env-tunable; see .env.example):
  * - missed-run-detection: JOBS_MISSED_RUN_CRON      (default every 10 min)
  * - reconciliation:       JOBS_RECONCILIATION_CRON  (default hourly at :05)
  * - reconciliation:       JOBS_SELF_CHECK_CRON      (default daily 03:45 UTC)
  * - retention:            JOBS_RETENTION_CRON       (default daily 03:30 UTC)
+ * - offline-alert:        JOBS_OFFLINE_ALERT_CRON   (default daily 04:00 UTC)
  * The reconciliation queue carries two schedules (reconcile + self-check),
  * distinguished by payload kind. `schedule()` upserts per (name, key), so
  * repeated boots are safe.
@@ -89,17 +97,28 @@ export async function startWorkers(boss: PgBoss, deps: WorkersDeps): Promise<Wor
     }
   })
 
+  // --- offline-period alerts (design decision 4 of add-offline-aware-scheduling)
+  const offlineAlertWorkId = await boss.work(QUEUES.offlineAlert, { batchSize: 1 }, async (jobs) => {
+    for (const job of jobs) {
+      const parsed = offlineAlertJobSchema.safeParse(job.data)
+      if (!parsed.success) throw new Error(`invalid ${QUEUES.offlineAlert} payload: ${parsed.error.message}`)
+      await runOfflineAlert({ db: deps.db, boss, alerts, log })
+    }
+  })
+
   // --- crons ----------------------------------------------------------------
   await boss.schedule(QUEUES.missedRunDetection, deps.env.JOBS_MISSED_RUN_CRON, { kind: 'sweep' }, { key: 'detector' })
   await boss.schedule(QUEUES.reconciliation, deps.env.JOBS_RECONCILIATION_CRON, { kind: 'reconcile' }, { key: 'reconcile' })
   await boss.schedule(QUEUES.reconciliation, deps.env.JOBS_SELF_CHECK_CRON, { kind: 'self-check' }, { key: 'self-check' })
   await boss.schedule(QUEUES.retention, deps.env.JOBS_RETENTION_CRON, { kind: 'sweep' }, { key: 'retention' })
+  await boss.schedule(QUEUES.offlineAlert, deps.env.JOBS_OFFLINE_ALERT_CRON, { kind: 'sweep' }, { key: 'offline-alert' })
 
   return {
     async stop() {
       await boss.offWork(QUEUES.missedRunDetection, { id: detectorWorkId })
       await boss.offWork(QUEUES.reconciliation, { id: reconcileWorkId })
       await boss.offWork(QUEUES.retention, { id: retentionWorkId })
+      await boss.offWork(QUEUES.offlineAlert, { id: offlineAlertWorkId })
     },
   }
 }

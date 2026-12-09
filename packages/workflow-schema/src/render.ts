@@ -182,7 +182,9 @@ function lateWindowPhrase(doc: WorkflowDocument): string {
   if (trigger === undefined) return ''
   if (trigger.lateRunHours !== undefined) return `, and may start up to ${trigger.lateRunHours} hours late`
   if (trigger.lateRunDays !== undefined) return `, and may start up to ${trigger.lateRunDays} days late`
-  return ', and may start up to 2 days late'
+  // Default window (design decision 7 of add-offline-aware-scheduling): until
+  // the next occurrence is due, at most 7 days.
+  return ', and a missed run may still start until the next one is due (at most 7 days late)'
 }
 
 /** Renders the user-facing summary, step sentences and site list from the document itself. */

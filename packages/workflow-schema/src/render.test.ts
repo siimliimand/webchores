@@ -92,6 +92,19 @@ describe('renderWorkflow', () => {
     expect(renderWorkflow(doc).summary).toContain('runs only when you start it')
   })
 
+  test('the default late window reads as until the next occurrence, capped at 7 days', () => {
+    // Design decision 7 of add-offline-aware-scheduling: without declared
+    // fields the summary must not claim the old flat 2-day window.
+    const doc = {
+      ...allTypesDoc,
+      trigger: { type: 'schedule', cron: '0 8 1 * *', timezone: 'Europe/Berlin' },
+    } as WorkflowDocument
+    const summary = renderWorkflow(doc).summary
+    expect(summary).toContain('until the next one is due')
+    expect(summary).toContain('at most 7 days late')
+    expect(summary).not.toContain('2 days late')
+  })
+
   test('declared inputs read naturally; computed values say where they came from', () => {
     const rendered = renderWorkflow(allTypesDoc)
     expect(rendered.steps[2]).toContain('the month you pick')

@@ -49,6 +49,8 @@ export const envSchema = z.object({
   JOBS_RETENTION_CRON: z.string().default('30 3 * * *'),
   /** Cron (pg-boss): detector self-check (9.11) — the monitor monitoring itself. */
   JOBS_SELF_CHECK_CRON: z.string().default('45 3 * * *'),
+  /** Cron (pg-boss): offline-period alert sweep (daily; design decision 4 of add-offline-aware-scheduling). */
+  JOBS_OFFLINE_ALERT_CRON: z.string().default('0 4 * * *'),
   /** Run logs older than this many days are deleted; run rows stay as the history skeleton (privacy spec: 30). */
   JOBS_RETENTION_LOG_DAYS: z.coerce.number().int().positive().default(30),
   /**
@@ -63,9 +65,10 @@ export const envSchema = z.object({
   WEB_DIST: z.string().min(1).optional(),
   /**
    * When set, job alerts (detector-gap, stuck-expected-run, notice-undelivered,
-   * self-check-failed) POST as JSON to this webhook URL instead of only
-   * logging to stderr (task 9.12). Delivery never throws — a webhook failure
-   * is logged and dropped, it must never break a worker.
+   * missing-schedule-alarm, unexpected-schedule, self-check-failed) POST as
+   * JSON to this webhook URL instead of only logging to stderr (task 9.12).
+   * Delivery never throws — a webhook failure is logged and dropped, it must
+   * never break a worker.
    */
   ALERTS_WEBHOOK_URL: z.string().url().optional(),
   /** Fastify/pino log level. */

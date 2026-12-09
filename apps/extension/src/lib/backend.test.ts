@@ -284,6 +284,44 @@ describe('pair', () => {
 })
 
 /* ------------------------------------------------------------------ */
+/* Client: device heartbeat (task 2.2, design decision 1)               */
+/* ------------------------------------------------------------------ */
+
+describe('heartbeat', () => {
+  const payload = { nextDue: [{ workflowClientId: 'wf_daily', nextDueTime: '2026-11-26T08:00:00.000Z' }] }
+
+  test('POSTs exactly `{ nextDue: [...] }` with the bearer token to /api/v1/sync/heartbeat', async () => {
+    const fake = new FakeFetch(() => new Response(undefined, { status: 204 }))
+    const client = createBackendClient({ backendUrl: 'https://backend.test', token: async () => 'tok-1', fetch: fake.fetch })
+
+    await expect(client.heartbeat(payload)).resolves.toEqual({ ok: true })
+
+    expect(fake.last?.url).toBe('https://backend.test/api/v1/sync/heartbeat')
+    expect(fake.last?.init?.method).toBe('POST')
+    expect((fake.last?.init?.headers as Record<string, string>).authorization).toBe('Bearer tok-1')
+    expect(JSON.parse(String(fake.last?.init?.body))).toEqual(payload)
+  })
+
+  test('the pinned 204-empty contract: any other status is a BackendError', async () => {
+    for (const status of [200, 400, 401, 429, 500]) {
+      const fake = new FakeFetch(() => new Response(undefined, { status }))
+      const client = createBackendClient({ backendUrl: 'https://backend.test', token: async () => 'tok-1', fetch: fake.fetch })
+      const error = await client.heartbeat(payload).catch((e: unknown) => e)
+      expect((error as BackendError).name).toBe('BackendError')
+      expect((error as BackendError).status).toBe(status)
+    }
+  })
+
+  test('no stored token throws unauthorized WITHOUT calling', async () => {
+    const fake = new FakeFetch(() => new Response(undefined, { status: 204 }))
+    const client = createBackendClient({ backendUrl: 'https://backend.test', fetch: fake.fetch })
+    const error = await client.heartbeat(payload).catch((e: unknown) => e)
+    expect((error as BackendError).kind).toBe('unauthorized')
+    expect(fake.calls).toHaveLength(0)
+  })
+})
+
+/* ------------------------------------------------------------------ */
 /* Stored → wire mapping                                                */
 /* ------------------------------------------------------------------ */
 
@@ -325,6 +363,27 @@ describe('toIngestEntry (the contract the backend wave must match)', () => {
     const onDemand = toRunResultWireEntry(makeStoredRunResult({ triggerKind: 'on-demand', scheduledDueTime: null }))
     expect(onDemand?.triggerKind).toBe('on-demand')
     expect(onDemand?.scheduledDueTime).toBeNull()
+  })
+
+  test('skipped-superseded carries supersededBy; other statuses never do (pinned contract, task 2.1)', () => {
+    const superseded = toRunResultWireEntry(
+      makeStoredRunResult({
+        summary: { status: 'skipped-superseded', endedAt: '2026-11-25T08:00:05.000Z' },
+        supersededBy: { id: 'wf_monthly@2026-12-25T08:00:00.000Z', dueTimeIso: '2026-12-25T08:00:00.000Z' },
+      }),
+    )
+    expect(superseded?.status).toBe('skipped-superseded')
+    expect(superseded?.supersededBy).toEqual({ id: 'wf_monthly@2026-12-25T08:00:00.000Z', dueTimeIso: '2026-12-25T08:00:00.000Z' })
+
+    // The field is present ONLY on skipped-superseded — even when a buggy
+    // entry (or a future format) carries one elsewhere.
+    const succeeded = toRunResultWireEntry(
+      makeStoredRunResult({
+        supersededBy: { id: 'wf_monthly@2026-12-25T08:00:00.000Z', dueTimeIso: '2026-12-25T08:00:00.000Z' },
+      }),
+    )
+    expect(succeeded?.supersededBy).toBeUndefined()
+    expect('supersededBy' in (succeeded ?? {})).toBe(false)
   })
 
   test('sign-in-email entries ride the union untouched', () => {

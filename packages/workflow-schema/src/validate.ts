@@ -338,7 +338,7 @@ function lateWindowIssues(doc: WorkflowDocument): ValidationIssue[] {
       code: 'LATE_WINDOW_CONFLICT',
       path: 'trigger',
       message:
-        'trigger declares both lateRunDays and lateRunHours; declare exactly one of the two (neither means a 2-day window).',
+        'trigger declares both lateRunDays and lateRunHours; declare exactly one of the two (neither means a window until the next occurrence, at most 7 days).',
     })
   }
   return issues

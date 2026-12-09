@@ -56,8 +56,8 @@ Revisit trigger: pilot data showing that missed runs, not sign-ins, are a leadin
 
 Specified in the `add-offline-aware-scheduling` change.
 
-1. **Missed-run email only if the device made contact after the due time** (server-recorded `lastSeenAt`, refreshed by a 15-minute heartbeat while Chrome runs). Otherwise the run is held as awaiting the device, with no email, and is settled when the device returns and delivers its state.
-2. **One email per offline period** after the account's threshold (default 3 days) when runs are waiting. This keeps the no-silent-failure rule for a broken, stolen or retired computer.
+1. **Missed-run email only if the device made contact after the due time** (server-recorded `lastSeenAt`, refreshed by a heartbeat while Chrome runs — every 15 minutes as **proposed, pending the soak's measurement**: the soak measures heartbeat cost and decides 15 vs 30 minutes). Otherwise the run is held as awaiting the device, with no email, and is settled when the device returns and delivers its state.
+2. **One email per offline period** after the account's threshold (default 3 days, bounds 1 to 14 days — **proposed, pending the soak's measurement** of how often the email fires) when runs are waiting. This keeps the no-silent-failure rule for a broken, stolen or retired computer.
 3. **"While you were away" summary on the device** at Chrome start, paired or not.
 4. **Catch-up policy `each` | `latest`**, derived when absent: `each` if any input has a time-relative default or the idempotency key references an input, otherwise `latest`. The new terminal state `skipped-superseded` covers occurrences that `latest` skips. The 2026-12-09 review first proposed "latest only" for every workflow; that was rejected because it would silently drop the missed months of a "previous month" job.
 5. **Default late-run window: the time until the next occurrence, capped at 7 days.** This **supersedes the 2-day default in decision 002** (the `lateRunDays` XOR `lateRunHours` rule stands). Two days was shorter than a weekend.

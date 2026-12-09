@@ -16,6 +16,7 @@ function run(id: string, startedAt: string): RunWithLogs {
     scheduledDueTime: null,
     startedAt,
     finishedAt: null,
+    supersededBy: null,
     logs: [],
   }
 }

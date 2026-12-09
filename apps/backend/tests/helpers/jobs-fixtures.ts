@@ -18,7 +18,7 @@ export interface JobAccount {
 
 export async function createJobAccount(
   db: Db,
-  overrides: { accountId?: string; withdrawnAt?: Date } = {},
+  overrides: { accountId?: string; withdrawnAt?: Date; lastSeenAt?: Date } = {},
 ): Promise<JobAccount> {
   const accountId = overrides.accountId ?? randomUUID()
   const deviceId = randomUUID()
@@ -35,6 +35,9 @@ export async function createJobAccount(
     accountId,
     name: 'Browser extension',
     tokenHash: randomUUID(), // uniqueness is all tests need here
+    // The detector's online/offline classification reads this instant, so
+    // offline-device tests pin it explicitly (default: server now — online).
+    ...(overrides.lastSeenAt !== undefined ? { lastSeenAt: overrides.lastSeenAt } : {}),
   })
   await db.insert(workflows).values({
     id: workflowId,
@@ -70,6 +73,8 @@ export async function createExpectedRun(
     state?: ExpectedRunState
     withdrawnAt?: Date | null
     identitySuffix?: string
+    /** Overrides the default `${workflowId}@${dueIso}` identity — ingest-matching tests pass occurrenceIdentity(clientId, dueIso). */
+    identity?: string
   },
 ): Promise<ExpectedRunFixture> {
   const id = randomUUID()
@@ -80,7 +85,9 @@ export async function createExpectedRun(
     workflowId: account.workflowId,
     deviceId: account.deviceId,
     dueTime,
-    identity: `${account.workflowId}@${dueTime.toISOString()}${opts.identitySuffix ? `#${opts.identitySuffix}` : ''}`,
+    identity:
+      opts.identity ??
+      `${account.workflowId}@${dueTime.toISOString()}${opts.identitySuffix ? `#${opts.identitySuffix}` : ''}`,
     lateWindowEnd: opts.lateWindowEnd,
     state: opts.state ?? 'expected',
     withdrawnAt: opts.withdrawnAt ?? null,

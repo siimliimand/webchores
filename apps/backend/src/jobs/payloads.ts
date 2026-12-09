@@ -11,17 +11,21 @@ import { QUEUES } from '../boss.js'
  *
  * `expectedRunId` is an additive optional field used by the missed-run kind:
  * a missed run has no run row yet, so the worker needs the expected_runs id to
- * resolve workflow name + due time.
+ * resolve workflow name + due time. `deviceId` is additive the same way for
+ * the offline-device kind (add-offline-aware-scheduling): the worker resolves
+ * the device's name, its lastSeenAt and its waiting runs from the row.
  */
 
 export const emailJobPayloadSchema = z.object({
-  kind: z.enum(['run-notice', 'failure', 'sign-in', 'missed-run', 'grouped-sign-in']),
+  kind: z.enum(['run-notice', 'failure', 'sign-in', 'missed-run', 'grouped-sign-in', 'offline-device']),
   accountId: z.string().min(1),
   runId: z.string().uuid().optional(),
   sites: z.array(z.string().min(1)).min(1).optional(),
   extId: z.string().min(1).optional(),
   /** Additive (this wave): the missed-run worker resolves the run from expected_runs. */
   expectedRunId: z.string().uuid().optional(),
+  /** Additive (offline-aware wave): the offline-device worker resolves the device row. */
+  deviceId: z.string().min(1).optional(),
   dedupeKey: z.string().min(1),
 })
 
@@ -40,8 +44,21 @@ export function missedRunDedupeKey(expectedRunId: string): string {
   return `missed-run:${expectedRunId}`
 }
 
+/**
+ * One send per device per offline period (design decision 4 of
+ * add-offline-aware-scheduling): the period id (`offline:<lastSeenAtIso>`)
+ * is part of the key, so a later offline period emails again while retries
+ * within one period stay single-send.
+ */
+export function offlineDeviceDedupeKey(deviceId: string, periodId: string): string {
+  return `offline-device:${deviceId}:${periodId}`
+}
+
 export const missedRunDetectionJobSchema = z.object({ kind: z.literal('sweep') }).strict()
 export type MissedRunDetectionJob = z.infer<typeof missedRunDetectionJobSchema>
+
+export const offlineAlertJobSchema = z.object({ kind: z.literal('sweep') }).strict()
+export type OfflineAlertJob = z.infer<typeof offlineAlertJobSchema>
 
 export const reconciliationJobSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('reconcile') }).strict(),

@@ -1,7 +1,7 @@
 /**
  * Run-status → chip view (the dashboard's and run pages' status colouring,
- * per the run-observability spec's seven states). Pure module: plain data in,
- * `{label, tone}` out — the component only renders.
+ * per the run-observability spec's terminal states + waiting states). Pure
+ * module: plain data in, `{label, tone}` out — the component only renders.
  *
  *   succeeded              → green (ok)
  *   failed-and-notified    → red   (the user was emailed)
@@ -9,7 +9,9 @@
  *   sign-in-requested      → amber (waiting)
  *   ask-human              → amber (waiting)
  *   skipped-duplicate      → grey  (neutral)
+ *   skipped-superseded     → grey  (neutral, consistent with skipped-duplicate)
  *   stopped-by-user        → grey  (neutral)
+ *   awaiting-device        → amber (waiting: held for an offline computer)
  *
  * Unknown statuses stay visible verbatim (neutral) — never silently mapped.
  */
@@ -28,7 +30,9 @@ const VIEWS: Record<string, StatusChipView> = {
   'sign-in-requested': { label: 'Waiting: sign-in', tone: 'wait' },
   'ask-human': { label: 'Waiting: question', tone: 'wait' },
   'skipped-duplicate': { label: 'Skipped (duplicate)', tone: 'neutral' },
+  'skipped-superseded': { label: 'Superseded', tone: 'neutral' },
   'stopped-by-user': { label: 'Stopped by user', tone: 'neutral' },
+  'awaiting-device': { label: 'Awaiting device', tone: 'wait' },
 }
 
 /** Maps a run status string (as stored by ingest) to its chip view. */

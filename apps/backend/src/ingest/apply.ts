@@ -17,14 +17,19 @@ import type { IngestBody, RunResultEntry, SignInEmailEntry } from '../routes/sch
  *
  * - `runs` upserts by (deviceId, clientRunId), last write wins: a waiting
  *   entry ('sign-in-requested', 'ask-human') followed by the terminal entry
- *   for the same clientRunId updates the row in place.
+ *   for the same clientRunId updates the row in place. A 'skipped-superseded'
+ *   entry carries `supersededBy` (the occurrence that replaced it), stored
+ *   verbatim on the row.
  * - `step_logs` are replaced wholesale per run (delete + insert by seq), so a
  *   re-delivered entry cannot duplicate or append logs.
  * - Expected-run matching (pinned seam 1): an entry with a scheduledDueTime
  *   matches `expected_runs` by (deviceId, occurrenceIdentity(workflowClientId,
  *   dueIso)) — the SAME identity function the device schedules with. 'expected'
  *   → 'received'; 'missed-notice-sent' → 'received-after-notice' (a late real
- *   outcome still lands after a missed-run notice went out). The transitions
+ *   outcome still lands after a missed-run notice went out); 'awaiting-device'
+ *   → 'received' (design decision 3 of add-offline-aware-scheduling: the
+ *   device settles the rows it was holding, silently — no notice was ever sent
+ *   for an awaiting run, and a late arrival emails nothing). The transitions
  *   are conditional updates: once out of a matchable state, re-delivery is a
  *   no-op. On-demand entries (null due time) store directly without matching.
  * - Email jobs (pinned seam 2) enqueue through the jobs wave's
@@ -149,6 +154,9 @@ async function applyRunResultEntry(
         : occurrenceIdentity(entry.workflowClientId, scheduledDueTime.toISOString())
 
     // Last-write-wins upsert: waiting → terminal re-delivery updates the row.
+    // supersededBy is stored verbatim (present only on skipped-superseded —
+    // the schema's cross-field refinement rejects it on any other status).
+    const supersededBy = entry.supersededBy ?? null
     const [run] = await tx
       .insert(runs)
       .values({
@@ -162,6 +170,7 @@ async function applyRunResultEntry(
         triggerKind: entry.triggerKind,
         noticeWanted: entry.noticeWanted,
         occurrenceIdentity: occurrenceIdentityValue,
+        supersededBy,
       })
       .onConflictDoUpdate({
         target: [runs.deviceId, runs.clientRunId],
@@ -174,6 +183,7 @@ async function applyRunResultEntry(
           triggerKind: entry.triggerKind,
           noticeWanted: entry.noticeWanted,
           occurrenceIdentity: occurrenceIdentityValue,
+          supersededBy,
         },
       })
       .returning({ id: runs.id, noticeSentAt: runs.noticeSentAt })
@@ -197,9 +207,12 @@ async function applyRunResultEntry(
       )
     }
 
-    // Pinned seam 1: match the expected run by (deviceId, identity). Two
+    // Pinned seam 1: match the expected run by (deviceId, identity). Three
     // conditional updates — each fires at most once per expected run, so
-    // re-delivery cannot flip the state back.
+    // re-delivery cannot flip the state back. The awaiting-device settle is
+    // detected via returning() because it silences the notice below (spec
+    // "Device returns": a settled awaiting run never emails).
+    let settledFromAwaiting = false
     if (occurrenceIdentityValue !== null) {
       await tx
         .update(expectedRuns)
@@ -221,15 +234,31 @@ async function applyRunResultEntry(
             eq(expectedRuns.state, 'missed-notice-sent'),
           ),
         )
+      const settled = await tx
+        .update(expectedRuns)
+        .set({ state: 'received', runId: run!.id })
+        .where(
+          and(
+            eq(expectedRuns.deviceId, device.id),
+            eq(expectedRuns.identity, occurrenceIdentityValue),
+            eq(expectedRuns.state, 'awaiting-device'),
+          ),
+        )
+        .returning({ id: expectedRuns.id })
+      settledFromAwaiting = settled.length > 0
     }
 
     // Pinned seam 2: one notice per run, terminal outcomes only, gated on the
     // worker's durable marker (runs.noticeSentAt — the email worker sets it
     // after sending). kind 'failure' for failed-and-notified, else 'run-notice'.
+    // A run settled from 'awaiting-device' never emails (design decision 3):
+    // no missed-run notice went out for it, and its late arrival IS the
+    // outcome — e.g. an expired-missed settles silently.
     if (
       entry.noticeWanted &&
       isTerminalRunStatus(entry.status) &&
-      run!.noticeSentAt === null
+      run!.noticeSentAt === null &&
+      !settledFromAwaiting
     ) {
       ctx.postCommitJobs.push({
         kind: entry.status === 'failed-and-notified' ? 'failure' : 'run-notice',

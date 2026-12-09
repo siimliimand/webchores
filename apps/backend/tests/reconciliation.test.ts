@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { eq } from 'drizzle-orm'
-import { emailLog, expectedRuns, runs } from '../src/db/schema.js'
+import { devices, emailLog, expectedRuns, runs } from '../src/db/schema.js'
 import { missedRunDedupeKey } from '../src/jobs/payloads.js'
 import { isAccountedFor, runReconciliation, STUCK_LAG_MS, type ReconcilerDeps } from '../src/jobs/reconcile.js'
 import { createTestDatabase, hasTestDatabase, type TestDatabase } from './helpers/test-db.js'
@@ -170,6 +170,67 @@ describe.skipIf(!hasTestDatabase)('reconciliation', () => {
       withdrawnAt: PAST_WINDOW,
       identitySuffix: 'withdrawn',
     })
+
+    alerts.length = 0
+    const result = await runReconciliation(deps, { now: NOW, graceMs: GRACE_MS })
+
+    expect(result.flagged).toBe(0)
+    expect(recentAlerts()).toHaveLength(0)
+  })
+
+  it('an awaiting-device row whose device never contacted since the due time is NOT a discrepancy', async () => {
+    // The device is offline (lastSeenAt before the due time): the run is
+    // simply waiting for the computer to come back — nothing to surface.
+    const offline = await createExpectedRun(db.db, account, {
+      lateWindowEnd: PAST_WINDOW,
+      state: 'awaiting-device',
+      identitySuffix: 'offline',
+    })
+    await db.db
+      .update(devices)
+      .set({ lastSeenAt: new Date(offline.dueTime.getTime() - 60 * 60 * 1000) })
+      .where(eq(devices.id, account.deviceId))
+
+    alerts.length = 0
+    const result = await runReconciliation(deps, { now: NOW, graceMs: GRACE_MS })
+
+    expect(result.flagged).toBe(0)
+    expect(recentAlerts()).toHaveLength(0)
+  })
+
+  it('an awaiting-device row with the device contactable for OVER an hour surfaces stuck-expected-run', async () => {
+    // The device returned (contact after the due time) more than an hour ago
+    // but the state never arrived — a stuck delivery (design decision 3).
+    const run = await createExpectedRun(db.db, account, {
+      lateWindowEnd: PAST_WINDOW,
+      state: 'awaiting-device',
+      identitySuffix: 'stuck',
+    })
+    await db.db
+      .update(devices)
+      .set({ lastSeenAt: new Date(NOW.getTime() - 2 * 60 * 60 * 1000) })
+      .where(eq(devices.id, account.deviceId))
+
+    alerts.length = 0
+    const result = await runReconciliation(deps, { now: NOW, graceMs: GRACE_MS })
+
+    expect(result.flagged).toBe(1)
+    expect(recentAlerts()).toHaveLength(1)
+    expect(recentAlerts()[0]!.kind).toBe('stuck-expected-run')
+    expect(recentAlerts()[0]!.message).toContain('awaiting-device')
+    void run
+  })
+
+  it('an awaiting-device row whose device contacted LESS than an hour ago stays silent', async () => {
+    await createExpectedRun(db.db, account, {
+      lateWindowEnd: PAST_WINDOW,
+      state: 'awaiting-device',
+      identitySuffix: 'fresh-contact',
+    })
+    await db.db
+      .update(devices)
+      .set({ lastSeenAt: new Date(NOW.getTime() - 10 * 60 * 1000) })
+      .where(eq(devices.id, account.deviceId))
 
     alerts.length = 0
     const result = await runReconciliation(deps, { now: NOW, graceMs: GRACE_MS })

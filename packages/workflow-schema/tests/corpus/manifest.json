@@ -3,6 +3,7 @@
   "docs": [
     { "file": "valid-final-plan.json", "expect": "accept" },
     { "file": "valid-late-run-hours.json", "expect": "accept" },
+    { "file": "valid-catch-up.json", "expect": "accept" },
     { "file": "valid-minimal-on-demand.json", "expect": "accept" },
     { "file": "valid-loop-branch.json", "expect": "accept" },
     { "file": "valid-many-step-types.json", "expect": "accept" },

@@ -10,6 +10,7 @@ export const RUN_RESULT_STATUSES = [
   'failed-and-notified',
   'expired-missed',
   'skipped-duplicate',
+  'skipped-superseded',
   'stopped-by-user',
   'sign-in-requested',
   'ask-human',
@@ -34,20 +35,44 @@ export const stepLogEntrySchema = z.strictObject({
 
 export type StepLogEntry = z.infer<typeof stepLogEntrySchema>
 
-export const runResultEntrySchema = z.strictObject({
-  id: z.string().min(1),
-  kind: z.literal('run-result').optional(),
-  runId: z.string().min(1),
-  workflowClientId: z.string().min(1),
-  workflowName: z.string().min(1),
-  status: z.enum(RUN_RESULT_STATUSES),
-  startedAt: isoInstant,
-  finishedAt: isoInstant.nullable(),
-  scheduledDueTime: isoInstant.nullable(),
-  triggerKind: z.enum(['schedule', 'on-demand']),
-  noticeWanted: z.boolean(),
-  log: z.array(stepLogEntrySchema),
-})
+export const runResultEntrySchema = z
+  .strictObject({
+    id: z.string().min(1),
+    kind: z.literal('run-result').optional(),
+    runId: z.string().min(1),
+    workflowClientId: z.string().min(1),
+    workflowName: z.string().min(1),
+    status: z.enum(RUN_RESULT_STATUSES),
+    /**
+     * Present ONLY with status 'skipped-superseded' (pinned wire contract,
+     * add-offline-aware-scheduling): the occurrence that superseded this one,
+     * stored verbatim on the runs row. strictObject already rejects unknown
+     * extras; the refinement below rejects the field on every other status.
+     */
+    supersededBy: z
+      .strictObject({
+        id: z.string().min(1),
+        dueTimeIso: z.string().min(1),
+      })
+      .optional(),
+    startedAt: isoInstant,
+    finishedAt: isoInstant.nullable(),
+    scheduledDueTime: isoInstant.nullable(),
+    triggerKind: z.enum(['schedule', 'on-demand']),
+    noticeWanted: z.boolean(),
+    log: z.array(stepLogEntrySchema),
+  })
+  // Cross-field rule: supersededBy is meaningless without the status that
+  // carries it — contract drift must surface as a 400, not as silent data.
+  .superRefine((entry, ctx) => {
+    if (entry.supersededBy !== undefined && entry.status !== 'skipped-superseded') {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['supersededBy'],
+        message: 'supersededBy is only allowed with status "skipped-superseded"',
+      })
+    }
+  })
 
 export type RunResultEntry = z.infer<typeof runResultEntrySchema>
 
@@ -115,6 +140,28 @@ export const syncBackupBodySchema = z.strictObject({
 })
 
 export type SyncBackupBody = z.infer<typeof syncBackupBodySchema>
+
+/**
+ * POST /api/v1/sync/heartbeat (pinned wire contract, add-offline-aware-
+ * scheduling): the regular device contact. `nextDueTime` is the ISO UTC
+ * instant of the next due occurrence the device holds an armed alarm for —
+ * a REGISTERED schedule missing from the list, or a listed clientId with no
+ * active registration, is a scheduler-health discrepancy (surfaced at once,
+ * not after a late window). Pinned EXACTLY — the extension implements the
+ * other side of this shape.
+ */
+export const heartbeatBodySchema = z.strictObject({
+  nextDue: z
+    .array(
+      z.strictObject({
+        workflowClientId: z.string().min(1),
+        nextDueTime: z.string().min(1),
+      }),
+    )
+    .max(1000),
+})
+
+export type HeartbeatBody = z.infer<typeof heartbeatBodySchema>
 
 export const pairRequestBodySchema = z.strictObject({
   code: z.string().min(1).max(32),

@@ -3,7 +3,7 @@ import { z } from 'zod'
 import type { FastifyInstance } from 'fastify'
 import type { Auth } from '../auth/auth.js'
 import type { Db } from '../db/client.js'
-import { runs, stepLogs, workflowVersions, workflows } from '../db/schema.js'
+import { runs, stepLogs, workflowVersions, workflows, expectedRuns } from '../db/schema.js'
 import { httpError, requireUser } from './helpers.js'
 
 export interface WorkflowRoutesDeps {
@@ -29,15 +29,25 @@ export interface WorkflowRoutesDeps {
  *   LAST item's `startedAt` ISO instant from the previous page; runs at
  *   exactly that instant are excluded (two runs started at the same
  *   millisecond can straddle pages — acceptable for a history UI).
- * - GET /api/v1/runs/:id → one RunWithLogs.
+ * - GET  /api/v1/runs/:id → one RunWithLogs.
  *
  * RunWithLogs = `{ id, clientRunId, deviceId, status, triggerKind,
- * scheduledDueTime, startedAt, finishedAt, logs: [step log rows in seq
- * order] }` — logs are metadata only (no page content, privacy spec).
+ * scheduledDueTime, startedAt, finishedAt, supersededBy, logs: [...] }` —
+ * logs are metadata only (no page content, privacy spec). `supersededBy`
+ * names the occurrence that replaced a 'skipped-superseded' run. Awaiting
+ * rows (state 'awaiting-device') are prepended to page 1 as synthetic rows —
+ * see the runs-list route below.
  */
 
 const DEFAULT_PAGE_LIMIT = 50
 const MAX_PAGE_LIMIT = 200
+
+/**
+ * Cap on synthetic awaiting-device rows prepended to page 1 — a UI-sized
+ * page; there is no honest "older awaiting" pagination (they carry no run
+ * timestamps to keyset on).
+ */
+const MAX_AWAITING_ROWS = 20
 
 const runsQuerySchema = z.strictObject({
   limit: z.coerce.number().int().min(1).max(MAX_PAGE_LIMIT).optional(),
@@ -54,6 +64,8 @@ interface RunWithLogs {
   scheduledDueTime: string | null
   startedAt: string
   finishedAt: string | null
+  /** Set on 'skipped-superseded': the occurrence that superseded this run. */
+  supersededBy: { id: string; dueTimeIso: string } | null
   logs: Array<{
     seq: number
     stepId: string
@@ -77,6 +89,7 @@ function serializeRun(run: typeof runs.$inferSelect, logs: Array<typeof stepLogs
     scheduledDueTime: run.scheduledDueTime?.toISOString() ?? null,
     startedAt: run.startedAt.toISOString(),
     finishedAt: run.finishedAt?.toISOString() ?? null,
+    supersededBy: run.supersededBy ?? null,
     logs: logs.map((log) => ({
       seq: log.seq,
       stepId: log.stepId,
@@ -88,6 +101,29 @@ function serializeRun(run: typeof runs.$inferSelect, logs: Array<typeof stepLogs
       checks: log.checks,
       error: log.error,
     })),
+  }
+}
+
+/**
+ * Synthetic run-history rows for runs still WAITING for an offline device
+ * (expected_runs state 'awaiting-device'): no run row exists yet, so the
+ * expected run itself is projected into the RunWithLogs shape. The id is
+ * `awaiting:<expectedRunId>` (NOT a run uuid — the UI must not link it to
+ * /runs/:id); the occurrence identity rides in clientRunId and the due
+ * instant in scheduledDueTime + startedAt so the table sorts it sensibly.
+ */
+function serializeAwaitingRun(expected: typeof expectedRuns.$inferSelect): RunWithLogs {
+  return {
+    id: `awaiting:${expected.id}`,
+    clientRunId: expected.identity,
+    deviceId: expected.deviceId,
+    status: 'awaiting-device',
+    triggerKind: 'schedule',
+    scheduledDueTime: expected.dueTime.toISOString(),
+    startedAt: expected.dueTime.toISOString(),
+    finishedAt: null,
+    supersededBy: null,
+    logs: [],
   }
 }
 
@@ -201,7 +237,7 @@ export function registerWorkflowRoutes(app: FastifyInstance, deps: WorkflowRoute
         })
       }
       const limit = query.data.limit ?? DEFAULT_PAGE_LIMIT
-      const before = query.data.before !== undefined ? new Date(query.data.before) : null
+      const before = query.data.before !== null && query.data.before !== undefined ? new Date(query.data.before) : null
 
       const runRows = await deps.db
         .select()
@@ -215,7 +251,28 @@ export function registerWorkflowRoutes(app: FastifyInstance, deps: WorkflowRoute
         .orderBy(desc(runs.startedAt), desc(runs.id))
         .limit(limit)
 
-      return reply.code(200).send({ runs: await runsWithLogs(deps.db, runRows) })
+      // Page 1 only: prepend the runs still waiting for an offline device.
+      // Later pages are run-only, so the keyset cursor (a run startedAt) is
+      // never polluted by synthetic rows — the documented simpler approach
+      // instead of interleaving them into the keyset order.
+      let awaitingRows: RunWithLogs[] = []
+      if (before === null) {
+        const awaiting = await deps.db
+          .select()
+          .from(expectedRuns)
+          .where(
+            and(
+              eq(expectedRuns.workflowId, workflow.id),
+              eq(expectedRuns.state, 'awaiting-device'),
+              isNull(expectedRuns.withdrawnAt),
+            ),
+          )
+          .orderBy(desc(expectedRuns.dueTime))
+          .limit(MAX_AWAITING_ROWS)
+        awaitingRows = awaiting.map(serializeAwaitingRun)
+      }
+
+      return reply.code(200).send({ runs: [...awaitingRows, ...(await runsWithLogs(deps.db, runRows))] })
     },
   )
 

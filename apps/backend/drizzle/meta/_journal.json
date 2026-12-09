@@ -15,6 +15,13 @@
       "when": 1795696355372,
       "tag": "0001_panoramic_stellaris",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1796822947486,
+      "tag": "0002_melted_the_initiative",
+      "breakpoints": true
     }
   ]
 }

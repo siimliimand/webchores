@@ -129,6 +129,21 @@ describe('buildRunResultEntry (task 8.2)', () => {
     expect(entry.startedAt).toBe(recordedAt)
     expect(entry.summary.failure).toEqual(failed.failure)
   })
+
+  test('a skipped-superseded state carries supersededBy; other statuses omit the field (task 2.1)', () => {
+    const supersedingRef = { id: 'wf_rep@2026-12-25T08:00:00.000Z', dueTimeIso: '2026-12-25T08:00:00.000Z' }
+    const entry = buildRunResultEntry({ ...makeState('skipped-superseded', { occurrence }), supersededBy: supersedingRef }, { workflowName: 'W', recordedAt })
+    expect(entry.summary.status).toBe('skipped-superseded')
+    expect(entry.supersededBy).toEqual(supersedingRef)
+
+    // ONLY skipped-superseded: an expired occurrence is expiry, not
+    // superseding — no field even if a state somehow carried one.
+    const expired = buildRunResultEntry(
+      { ...makeState('expired-missed', { occurrence }), supersededBy: supersedingRef },
+      { workflowName: 'W', recordedAt },
+    )
+    expect('supersededBy' in expired).toBe(false)
+  })
 })
 
 /* ------------------------------------------------------------------ */

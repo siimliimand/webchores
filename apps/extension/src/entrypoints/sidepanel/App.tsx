@@ -17,6 +17,7 @@ import * as api from './api'
 import { isImportEnabled, toWorkflowRows } from './view-model'
 import { ApprovalScreen } from './components/ApprovalScreen'
 import { AccountSection } from './components/AccountSection'
+import { AwaySummarySection } from './components/AwaySummarySection'
 import { BadgeStrip } from './components/BadgeStrip'
 import { ImportControl } from './components/ImportControl'
 import { KillSwitchBanner } from './components/KillSwitchBanner'
@@ -192,6 +193,11 @@ export function App() {
             now={now}
             onBringForward={(site) => handleBringForward(site)}
           />
+
+          {/* The away summary (task 2.3): what the catch-up did while the
+              computer was off — above the workflows, below the must-act
+              section, present unpaired too. */}
+          <AwaySummarySection snapshot={snapshot} now={now} onSeen={() => void refresh()} />
 
           <section className="section" aria-label="Workflows">
             <h2 className="section-title">Workflows</h2>

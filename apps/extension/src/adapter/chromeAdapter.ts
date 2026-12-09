@@ -150,8 +150,12 @@ export interface ChromePageAdapterDeps {
 
 export interface ObservedAlarms {
   alarms: AlarmsDep
-  /** Subscribe to `alarms.create` calls; returns the unsubscribe function. */
-  onCreated(listener: (name: string, info: { when: number }) => void): () => void
+  /**
+   * Subscribe to `alarms.create` calls; returns the unsubscribe function.
+   * The info is the FULL create info (`when` for one-shots,
+   * `periodInMinutes` for the heartbeat's periodic contact alarm).
+   */
+  onCreated(listener: (name: string, info: { when?: number; periodInMinutes?: number }) => void): () => void
 }
 
 /**
@@ -160,7 +164,10 @@ export interface ObservedAlarms {
  * wrapper to the adapter — the host code is untouched.
  */
 export function createObservedAlarms(base: AlarmsDep): ObservedAlarms {
-  const listeners = new Set<(name: string, info: { when: number }) => void>()
+  // The listener sees the FULL create info (the heartbeat's periodic arm
+  // carries `periodInMinutes`, not `when` — design decision 1); the pump
+  // consumers only react to `when` arms.
+  const listeners = new Set<(name: string, info: { when?: number; periodInMinutes?: number }) => void>()
   return {
     alarms: {
       create: (name, info) => {

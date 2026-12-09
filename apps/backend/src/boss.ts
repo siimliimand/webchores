@@ -20,6 +20,8 @@ export const QUEUES = {
   email: 'email',
   /** Retention deletion of old step logs (9.9). */
   retention: 'retention',
+  /** Offline-period alert sweeps (add-offline-aware-scheduling, design 4). */
+  offlineAlert: 'offline-alert',
 } as const
 
 export interface JobsHandle {

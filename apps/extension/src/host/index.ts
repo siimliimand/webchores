@@ -80,3 +80,12 @@ export {
   type BackupSyncDeps,
   type BackupSyncOutcome,
 } from './backup-sync'
+export {
+  createHeartbeat,
+  buildHeartbeatNextDue,
+  HEARTBEAT_ALARM,
+  HEARTBEAT_INTERVAL_MINUTES,
+  type Heartbeat,
+  type HeartbeatDeps,
+  type HeartbeatOutcome,
+} from './heartbeat'

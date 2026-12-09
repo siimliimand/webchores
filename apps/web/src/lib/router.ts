@@ -24,6 +24,8 @@ export type Route =
   | { kind: 'pairing' }
   /** `/devices` — paired devices + remove. */
   | { kind: 'devices' }
+  /** `/settings` — account settings (offline-alert threshold). */
+  | { kind: 'settings' }
   /** `/workflows/:id` — run history of one workflow. */
   | { kind: 'workflow-runs'; workflowId: string }
   /** `/runs/:id` — one run with its step log. */
@@ -38,6 +40,7 @@ const PROTECTED_KINDS: ReadonlySet<Route['kind']> = new Set([
   'totp',
   'pairing',
   'devices',
+  'settings',
   'workflow-runs',
   'run-detail',
 ])
@@ -81,6 +84,8 @@ export function parseRoute(pathname: string, search: string): Route {
       return { kind: 'pairing' }
     case '/devices':
       return { kind: 'devices' }
+    case '/settings':
+      return { kind: 'settings' }
     case '/bring-forward':
       return { kind: 'bring-forward' }
   }
@@ -101,6 +106,7 @@ export const href = {
   totp: '/totp',
   pairing: '/pairing',
   devices: '/devices',
+  settings: '/settings',
   bringForward: '/bring-forward',
   workflowRuns: (workflowId: string): string => `/workflows/${encodeURIComponent(workflowId)}`,
   runDetail: (runId: string): string => `/runs/${encodeURIComponent(runId)}`,

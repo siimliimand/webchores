@@ -16,6 +16,7 @@ export const placeholder = 'workflow-schema' as const
 export * from './schema'
 export * from './lateWindow'
 export * from './interpolate'
+export * from './catchUp'
 export * from './validate'
 export * from './render'
 export * from './jsonSchema'

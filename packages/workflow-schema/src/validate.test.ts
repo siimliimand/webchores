@@ -316,13 +316,17 @@ describe('named semantic errors', () => {
   })
 
   test('LATE_WINDOW_CONFLICT when both late windows are declared', () => {
-    expect(
-      codesOf(
-        baseDoc({
-          trigger: { type: 'schedule', cron: '0 8 1 * *', timezone: 'Europe/Berlin', lateRunDays: 5, lateRunHours: 6 },
-        }),
-      ),
-    ).toContain('LATE_WINDOW_CONFLICT')
+    const errors = expectReject(
+      baseDoc({
+        trigger: { type: 'schedule', cron: '0 8 1 * *', timezone: 'Europe/Berlin', lateRunDays: 5, lateRunHours: 6 },
+      }),
+    )
+    expect(errors.map((issue) => issue.code)).toContain('LATE_WINDOW_CONFLICT')
+    // The plain-words default follows design decision 7 of
+    // add-offline-aware-scheduling (no longer the flat 2-day window).
+    const message = errors.find((issue) => issue.code === 'LATE_WINDOW_CONFLICT')?.message ?? ''
+    expect(message).toContain('until the next occurrence, at most 7 days')
+    expect(message).not.toContain('2-day')
   })
 
   test('INPUT_DEFAULT_INVALID when previous_month is used for a non-month input', () => {

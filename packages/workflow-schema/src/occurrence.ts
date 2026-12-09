@@ -25,7 +25,7 @@
  * ends cannot drift.
  */
 import { Cron } from 'croner'
-import { MS_PER_HOUR, lateWindowMs } from './lateWindow'
+import { MS_PER_DAY, MS_PER_HOUR, defaultLateWindowCapDays, lateWindowMs } from './lateWindow'
 import type { ScheduleTrigger } from './schema'
 
 // ---------------------------------------------------------------------------
@@ -197,9 +197,33 @@ export function nextOccurrence(
 // Late runs
 // ---------------------------------------------------------------------------
 
-/** When the late-run window of an occurrence closes: due time plus the window. */
+/**
+ * The DEFAULT late-run window (design decision 7 of add-offline-aware-scheduling):
+ * the time until the NEXT occurrence, capped at `defaultLateWindowCapDays` — a
+ * daily schedule gets a 1-day window, a weekly one up to 7 days, a monthly one
+ * the cap. Supersedes the former flat 2-day default, so a machine off over a
+ * weekend still catches a weekly job on Monday. Needs the occurrence (the gap
+ * is measured from ITS due time), so it lives here, not in `lateWindowMs`.
+ */
+function defaultLateWindowMs(occ: Occurrence, trigger: ScheduleTrigger): number {
+  const cap = defaultLateWindowCapDays * MS_PER_DAY
+  const next = nextOccurrence(trigger, occ.workflowId, occ.dueTime)
+  if (next === null) return cap // defensive: an unexpandable cron still gets the cap window
+  return Math.min(next.dueTime.getTime() - occ.dueTime.getTime(), cap)
+}
+
+/**
+ * When the late-run window of an occurrence closes: due time plus the window.
+ * A trigger with an explicit `lateRunDays`/`lateRunHours` uses that window;
+ * otherwise the default window applies (design decision 7 of
+ * add-offline-aware-scheduling): due time plus the gap to the next occurrence,
+ * capped at `defaultLateWindowCapDays` days.
+ */
 export function lateWindowEnd(occ: Occurrence, trigger: ScheduleTrigger): Date {
-  return new Date(occ.dueTime.getTime() + lateWindowMs(trigger))
+  if (trigger.lateRunDays !== undefined || trigger.lateRunHours !== undefined) {
+    return new Date(occ.dueTime.getTime() + lateWindowMs(trigger))
+  }
+  return new Date(occ.dueTime.getTime() + defaultLateWindowMs(occ, trigger))
 }
 
 /**

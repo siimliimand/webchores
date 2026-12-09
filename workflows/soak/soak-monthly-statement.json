@@ -11,8 +11,7 @@
   "trigger": {
     "type": "schedule",
     "cron": "0 9 15 * *",
-    "timezone": "Europe/Tallinn",
-    "lateRunDays": 2
+    "timezone": "Europe/Tallinn"
   },
   "steps": [
     {

@@ -55,6 +55,7 @@ import {
   SCHEDULES_SYNC_SOON_ALARM,
 } from '../host/schedule-sync'
 import { createBackupSync, BACKUP_SYNC_ALARM, BACKUP_SYNC_SOON_ALARM } from '../host/backup-sync'
+import { createHeartbeat, HEARTBEAT_ALARM, HEARTBEAT_INTERVAL_MINUTES } from '../host/heartbeat'
 import { runWorkerRecovery } from '../host/recovery'
 import { createBackendClient, backendErrorText, type BackupRestorePayload } from '../lib/backend'
 import { planRestore, restoreSummary } from '../lib/restore'
@@ -63,7 +64,9 @@ import { computeUninstallUrl } from '../lib/uninstall'
 import {
   isPairedSettings,
   loadResultOutbox,
+  loadRunHistory,
   loadSettings,
+  markAwaySummarySeen,
   setOutboxEnqueuedListener,
   updateSettings,
 } from '../lib/stores'
@@ -76,7 +79,14 @@ declare const E2E_AUTO_GRANT: boolean
 /* ------------------------------------------------------------------ */
 
 const alarms: AlarmsDep = {
-  create: (name, info) => browser.alarms.create(name, { when: info.when }),
+  create: (name, info) =>
+    // `when` arms one-shots (every cadence but the heartbeat); the heartbeat
+    // (design decision 1) arms a true periodic alarm via `periodInMinutes`.
+    // The chrome API's AlarmCreateInfo is a XOR union, so the two arm shapes
+    // take distinct call paths.
+    info.when !== undefined
+      ? browser.alarms.create(name, { when: info.when })
+      : browser.alarms.create(name, { periodInMinutes: info.periodInMinutes ?? HEARTBEAT_INTERVAL_MINUTES }),
   clear: (name) => browser.alarms.clear(name),
   // The delivery loop's arm-if-absent debounce reads pending alarms (task 8.3).
   get: async (name) => {
@@ -161,6 +171,13 @@ const outboxDelivery: Delivery = createDelivery({ now: () => new Date(), alarms 
  */
 const schedulesSync = createScheduleSync({ now: () => new Date(), alarms })
 const backupSync = createBackupSync({ now: () => new Date(), alarms })
+
+/**
+ * The device heartbeat (task 2.2, design decision 1): module-level like the
+ * other sync loops — every worker revival re-arms its 15-minute periodic
+ * alarm and posts one contact immediately.
+ */
+const heartbeat = createHeartbeat({ now: () => new Date(), alarms })
 
 /* ------------------------------------------------------------------ */
 /* Uninstall deregistration (task 9.12)                                 */
@@ -475,6 +492,28 @@ async function routePanelMessage(host: Host, scheduler: Scheduler, delivery: Del
       return getDeliveryStatus()
     case 'restore-from-backup':
       return restoreFromBackup()
+    case 'get-run-log': {
+      // The away summary's item expansion (task 2.3): the run's step log
+      // straight from run history — no backend involved (works unpaired).
+      // A run appears once per recorded transition, so the LAST matching
+      // record carries the freshest (terminal) log.
+      const history = await loadRunHistory()
+      const record = history.filter((candidate) => candidate.runId === raw.runId).at(-1)
+      return {
+        type: 'run-log',
+        runId: raw.runId,
+        found: record !== undefined,
+        log: record?.state.log ?? [],
+      }
+    }
+    case 'mark-away-summary-seen': {
+      // Task 2.3: `seen` flips (the record stays for later re-reading) and
+      // the badge mark is derived from `seen` — recompute so the toolbar dot
+      // clears the moment the summary is opened.
+      await markAwaySummarySeen()
+      await host.recomputeBadge()
+      return { type: 'operation-result', request: raw.type, ok: true }
+    }
   }
   // The switch covers every PanelToBackground member (raw is `never` here);
   // the tail keeps the promise from resolving undefined.
@@ -693,6 +732,7 @@ export default defineBackground(() => {
     void delivery.onWorkerStart().catch(logHookFailure('delivery'))
     void schedulesSync.onWorkerStart().catch(logHookFailure('schedules-sync'))
     void backupSync.onWorkerStart().catch(logHookFailure('backup-sync'))
+    void heartbeat.onWorkerStart().catch(logHookFailure('heartbeat'))
     void refreshUninstallUrl().catch(logHookFailure('uninstallUrl'))
   })
 
@@ -703,6 +743,7 @@ export default defineBackground(() => {
     void delivery.onWorkerStart().catch(logHookFailure('delivery'))
     void schedulesSync.onWorkerStart().catch(logHookFailure('schedules-sync'))
     void backupSync.onWorkerStart().catch(logHookFailure('backup-sync'))
+    void heartbeat.onWorkerStart().catch(logHookFailure('heartbeat'))
     void refreshUninstallUrl().catch(logHookFailure('uninstallUrl'))
   })
 
@@ -713,6 +754,7 @@ export default defineBackground(() => {
   void delivery.onWorkerStart().catch(logHookFailure('delivery'))
   void schedulesSync.onWorkerStart().catch(logHookFailure('schedules-sync'))
   void backupSync.onWorkerStart().catch(logHookFailure('backup-sync'))
+  void heartbeat.onWorkerStart().catch(logHookFailure('heartbeat'))
   void refreshUninstallUrl().catch(logHookFailure('uninstallUrl'))
 
   // Side panel traffic (task 4.1 protocol). Content-script traffic (the
@@ -763,6 +805,12 @@ export default defineBackground(() => {
     }
     if (alarm.name === BACKUP_SYNC_ALARM || alarm.name === BACKUP_SYNC_SOON_ALARM) {
       void backupSync.handleSyncAlarm(alarm.name).catch(logHookFailure('onAlarm(backup-sync)'))
+      return
+    }
+    // Device heartbeat (task 2.2, design decision 1): the 15-minute
+    // periodic contact alarm carries each armed schedule's next due instant.
+    if (alarm.name === HEARTBEAT_ALARM) {
+      void heartbeat.handleHeartbeatAlarm(alarm.name).catch(logHookFailure('onAlarm(heartbeat)'))
       return
     }
     if (parseStepAlarmName(alarm.name) === null) return

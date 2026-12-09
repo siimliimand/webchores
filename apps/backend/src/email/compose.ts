@@ -58,7 +58,24 @@ export interface MissedRunData {
   dueTime: Date
 }
 
-export type ComposeData = RunNoticeData | FailureData | SignInData | MissedRunData
+/** One waiting run listed in the offline email (names + times only). */
+export interface WaitingRunRef {
+  workflowName: string
+  dueTime: Date
+}
+
+export interface OfflineDeviceData {
+  kind: 'offline-device'
+  deviceName: string
+  /** The device's lastSeenAt — the start of the CURRENT offline period. */
+  offlineSince: Date
+  /** Waiting runs (state 'awaiting-device'), capped at a sane listing size. */
+  waitingRuns: WaitingRunRef[]
+  /** How many waiting runs beyond the cap (0 when all are listed). */
+  moreWaitingCount: number
+}
+
+export type ComposeData = RunNoticeData | FailureData | SignInData | MissedRunData | OfflineDeviceData
 
 /** `2026-11-26 14:05 UTC` — explicit UTC; the server does not know the user's zone. */
 function formatInstant(date: Date): string {
@@ -157,6 +174,39 @@ function composeMissedRun(data: MissedRunData): ComposedEmail {
   )
 }
 
+/**
+ * The offline-period email (design decision 4 of add-offline-aware-scheduling):
+ * "Your computer has been offline since …; N runs are waiting" — device name,
+ * instants and counts only, never page content (privacy baseline).
+ */
+function composeOfflineDevice(data: OfflineDeviceData): ComposedEmail {
+  const waitingCount = data.waitingRuns.length + data.moreWaitingCount
+  const lines: Line[] = [
+    {
+      text: `Your computer "${data.deviceName}" has been offline since ${formatInstant(data.offlineSince)}.`,
+      bold: true,
+    },
+    {
+      text:
+        waitingCount === 1
+          ? '1 scheduled run is waiting for it.'
+          : `${waitingCount} scheduled runs are waiting for it.`,
+    },
+  ]
+  for (const run of data.waitingRuns) {
+    lines.push({ text: `- "${run.workflowName}" (due ${formatInstant(run.dueTime)})` })
+  }
+  if (data.moreWaitingCount > 0) {
+    lines.push({ text: `…and ${data.moreWaitingCount} more waiting run(s) — see the web app for the full list.` })
+  }
+  lines.push({ text: 'Turn the computer on and open Chrome; the missed work will catch up on its own.' })
+  const subject =
+    waitingCount === 1
+      ? `Your computer has been offline since ${formatInstant(data.offlineSince)} — 1 run is waiting`
+      : `Your computer has been offline since ${formatInstant(data.offlineSince)} — ${waitingCount} runs are waiting`
+  return compose('offline-device', subject, lines)
+}
+
 /** The one entry point the email worker calls. */
 export function composeEmail(data: ComposeData): ComposedEmail {
   switch (data.kind) {
@@ -169,5 +219,7 @@ export function composeEmail(data: ComposeData): ComposedEmail {
       return composeSignIn(data)
     case 'missed-run':
       return composeMissedRun(data)
+    case 'offline-device':
+      return composeOfflineDevice(data)
   }
 }

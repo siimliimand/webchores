@@ -84,8 +84,10 @@ describe('the late-window expiry (task 6.4)', () => {
     await enqueueOnDemand(makeSignInDoc('wf_expire'), 'run-exp')
     const tabId = await wh.host.automation.openTab(STATEMENTS, 'run-exp')
 
-    // On-demand run: the due instant is the enqueue moment (decision 7), the
-    // default late window is 2 days (decision-log 002) → expiry at +2 days.
+    // On-demand run: the due instant is the enqueue moment (decision 7).
+    // No occurrence exists, so the expiry uses the LEGACY static fallback
+    // (`lateWindowMs`, 2 days — task 2.1 keeps it for occurrence-less runs);
+    // occurrence-bearing runs use the contractual `lateWindowEnd`.
     expect(wh.alarms.created.get(signInExpireAlarmName('run-exp'))?.when).toBe(Date.parse('2026-11-27T08:00:00.000Z'))
 
     // Past the window end: the run is still waiting → expired-missed.
@@ -146,6 +148,43 @@ describe('the late-window expiry (task 6.4)', () => {
     const recorded = (await loadRunHistory()).filter((record) => record.runId === 'run-sched').at(-1)?.state
     expect(recorded?.status).toBe('expired-missed')
     expect(recorded?.occurrence?.id).toBe(`${doc.id}@2026-11-25T08:00:00.000Z`) // occurrence identity kept
+  })
+
+  test('a scheduled run with NO declared window expires at the contractual default (due + gap to next occurrence, task 2.1)', async () => {
+    // Daily 08:00 UTC, NO lateRunDays/lateRunHours: the occurrence-based
+    // `lateWindowEnd` (design decision 7 of add-offline-aware-scheduling)
+    // gives the gap to the NEXT occurrence — 1 day — instead of the legacy
+    // static 2 days.
+    const doc = makeDoc({
+      id: 'wf_default_window',
+      schema: '1.0',
+      version: 1,
+      name: 'Default window sign-in',
+      kind: 'fetch',
+      trigger: { type: 'schedule', cron: '0 8 * * *', timezone: 'UTC', catchUp: 'each' },
+      permissions: { domains: [portal], writes: false },
+      inputs: {},
+      steps: [
+        { id: 's1', type: 'navigate', url: STATEMENTS, expect: { textVisible: 'Statements' }, onFail: 'request_sign_in' },
+      ],
+    })
+    await wh.activate(doc)
+    await enqueueRun(
+      makeQueueEntry({
+        runId: 'run-default',
+        workflowId: doc.id,
+        version: doc.version,
+        occurrence: { id: `${doc.id}@2026-11-25T08:00:00.000Z`, dueTimeIso: '2026-11-25T08:00:00.000Z' },
+        trigger: 'scheduled',
+        resolvedInputs: {},
+        now: wh.clock.now(),
+      }),
+    )
+    await wh.host.maybeStartNext('enqueued')
+    expect((await loadWaitingRuns()).map((run) => run.runId)).toEqual(['run-default'])
+
+    // due + 1 day (the next occurrence's gap) — NOT the legacy due + 2 days.
+    expect(wh.alarms.created.get(signInExpireAlarmName('run-default'))?.when).toBe(Date.parse('2026-11-26T08:00:00.000Z'))
   })
 
   test('a stale expiry alarm (resumed run, unknown run) is a no-op', async () => {

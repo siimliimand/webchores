@@ -61,6 +61,12 @@ export function buildRunResultEntry(
       ...(terminal ? { endedAt: params.recordedAt } : {}),
       ...(state.failure !== undefined ? { failure: state.failure } : {}),
     },
+    // Task 2.1 (add-offline-aware-scheduling): a superseded occurrence names
+    // the one that superseded it — pinned contract field, present ONLY on
+    // 'skipped-superseded' (the wire layer carries it verbatim).
+    ...(state.status === 'skipped-superseded' && state.supersededBy !== undefined
+      ? { supersededBy: { id: state.supersededBy.id, dueTimeIso: state.supersededBy.dueTimeIso } }
+      : {}),
     attempts: 0,
     queuedAt: params.recordedAt,
     workflowName: params.workflowName,

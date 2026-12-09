@@ -17,7 +17,13 @@ import type { PowerDep } from './keepAwake'
 
 /** The `chrome.alarms` slice the watchdog uses (injected for tests). */
 export interface AlarmsDep {
-  create(name: string, info: { when: number }): unknown
+  /**
+   * `when` arms a one-shot alarm (everything but the heartbeat);
+   * `periodInMinutes` arms a periodic one (the device heartbeat, design
+   * decision 1 of add-offline-aware-scheduling). Same-named alarms are
+   * replaced — re-arming is idempotent.
+   */
+  create(name: string, info: { when?: number; periodInMinutes?: number }): unknown
   clear(name: string): Promise<boolean> | boolean
   /**
    * Look up a PENDING alarm by name (task 8.3's arm-if-absent debounce —

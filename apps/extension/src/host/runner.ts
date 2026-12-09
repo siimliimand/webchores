@@ -30,7 +30,7 @@ import {
   type MachineEvent,
   type RunState,
 } from '@bwa/interpreter'
-import { defaultTimeoutMs, lateWindowMs, resolveInputs, type WorkflowDocument, type WorkflowStep } from '@bwa/workflow-schema'
+import { defaultTimeoutMs, lateWindowEnd, lateWindowMs, resolveInputs, type WorkflowDocument, type WorkflowStep } from '@bwa/workflow-schema'
 import { applyBadge, deriveBadge } from '../lib/badge'
 import { computeApprovalRequest } from '../lib/approval'
 import {
@@ -39,6 +39,7 @@ import {
   dequeueRun,
   enqueueRun,
   loadActiveRun,
+  loadAwaySummary,
   loadKillSwitch,
   loadRunHistory,
   loadRunQueue,
@@ -198,27 +199,51 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
 
   async function recomputeBadge(): Promise<void> {
     if (deps.badge === undefined) return
-    const [activeRun, waitingRuns, killSwitch, signInRequests] = await Promise.all([
+    const [activeRun, waitingRuns, killSwitch, signInRequests, awaySummary] = await Promise.all([
       loadActiveRun(),
       loadWaitingRuns(),
       loadKillSwitch(),
       loadSignInRequests(),
+      loadAwaySummary(),
     ])
     const { state } = deriveBadge({
       held: killSwitch !== null,
       activeRun,
       waitingRuns,
       openSignInRequests: signInRequests.length,
+      awayUnseen: awaySummary !== null && !awaySummary.seen,
     })
     await applyBadge(deps.badge, state)
+  }
+
+  /**
+   * When a waiting run's sign-in late window ends (task 6.4, migrated by
+   * task 2.1 of add-offline-aware-scheduling): a run WITH an occurrence uses
+   * the contractual occurrence-based `lateWindowEnd` (design decision 7 —
+   * the default window is the gap to the NEXT occurrence, capped at 7 days,
+   * not a flat 2 days); an on-demand run has NO occurrence, so the legacy
+   * static fallback stands (`lateWindowMs`, its documented honest limit).
+   */
+  function signInExpiryWhen(run: Pick<RunState, 'workflowId' | 'occurrence'>, doc: WorkflowDocument | undefined, due: Date): number {
+    const trigger = doc?.trigger
+    if (run.occurrence !== null && trigger !== undefined) {
+      return lateWindowEnd(
+        // `localDueIso` is unused by the window computation (it reads the
+        // workflow id + due instant only) and is not persisted on the run.
+        { workflowId: run.workflowId, dueTime: due, dueTimeIso: run.occurrence.dueTimeIso, localDueIso: '' },
+        trigger,
+      ).getTime()
+    }
+    return due.getTime() + lateWindowMs(trigger ?? {})
   }
 
   /**
    * Re-arm every waiting sign-in run's late-window expiry (task 6.4, the
    * service-worker restart path): alarms are wiped on extension updates, so
    * the window ends are rebuilt from the waiting runs' occurrence due times
-   * + the workflow's declared window (decision 002: days XOR hours, default
-   * 2 days). Idempotent — chrome.alarms replaces same-named alarms.
+   * + the contractual window (occurrence-based default where the occurrence
+   * is in hand — see `signInExpiryWhen`). Idempotent — chrome.alarms
+   * replaces same-named alarms.
    */
   async function rearmWaitingExpiryAlarms(): Promise<void> {
     for (const run of await loadWaitingRuns()) {
@@ -226,7 +251,7 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
       const due = runDueInstant(run)
       if (due === null) continue
       const doc = await loadRunDoc(run.workflowId)
-      armSignInExpiry(deps.alarms, run.runId, due.getTime() + lateWindowMs(doc?.trigger ?? {}))
+      armSignInExpiry(deps.alarms, run.runId, signInExpiryWhen(run, doc, due))
     }
   }
 
@@ -282,7 +307,7 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
       })
       const due = runDueInstant(next)
       if (due !== null) {
-        armSignInExpiry(deps.alarms, next.runId, due.getTime() + lateWindowMs(doc.trigger ?? {}))
+        armSignInExpiry(deps.alarms, next.runId, signInExpiryWhen(next, doc, due))
       }
     }
     await setActiveRun(null)

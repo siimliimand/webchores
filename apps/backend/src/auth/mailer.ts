@@ -18,6 +18,7 @@ export type EmailKind =
   | 'sign-in'
   | 'missed-run'
   | 'grouped-sign-in'
+  | 'offline-device'
 
 export interface OutgoingEmail {
   to: string

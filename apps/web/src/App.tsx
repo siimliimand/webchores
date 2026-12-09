@@ -18,6 +18,7 @@ import { ResetPasswordPage } from './pages/ResetPassword'
 import { TotpPage } from './pages/Totp'
 import { PairingPage } from './pages/Pairing'
 import { DevicesPage } from './pages/Devices'
+import { SettingsPage } from './pages/Settings'
 import { DashboardPage } from './pages/Dashboard'
 import { WorkflowRunsPage } from './pages/WorkflowRuns'
 import { RunDetailPage } from './pages/RunDetail'
@@ -50,6 +51,8 @@ function RoutePage({ route }: { route: Route }) {
       return <PairingPage />
     case 'devices':
       return <DevicesPage />
+    case 'settings':
+      return <SettingsPage />
     case 'dashboard':
       return <DashboardPage />
     case 'workflow-runs':

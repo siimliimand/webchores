@@ -197,6 +197,49 @@ describe.skipIf(!hasTestDatabase)('email worker', () => {
     expect(sent.text).toContain('did not run')
   })
 
+  it('composes the offline-device email: device name, offline-since, waiting runs (names only)', async () => {
+    const { createExpectedRun, createJobAccount } = await import('./helpers/jobs-fixtures.js')
+    const offlineAccount = await createJobAccount(db.db, {
+      // Device unseen since the period start — this instant names the email.
+      lastSeenAt: new Date('2026-11-22T06:00:00.000Z'),
+    })
+    await createExpectedRun(db.db, offlineAccount, {
+      lateWindowEnd: new Date(NOW.getTime() - 60 * 60 * 1000),
+      dueTime: new Date('2026-11-24T08:00:00.000Z'),
+      state: 'awaiting-device',
+      identitySuffix: 'w1',
+    })
+    await createExpectedRun(db.db, offlineAccount, {
+      lateWindowEnd: new Date(NOW.getTime() - 60 * 60 * 1000),
+      dueTime: new Date('2026-11-25T08:00:00.000Z'),
+      state: 'awaiting-device',
+      identitySuffix: 'w2',
+    })
+    // A received run must NOT be listed as waiting.
+    await createExpectedRun(db.db, offlineAccount, {
+      lateWindowEnd: new Date(NOW.getTime() - 60 * 60 * 1000),
+      state: 'received',
+      identitySuffix: 'done',
+    })
+    const payload = {
+      kind: 'offline-device',
+      accountId: offlineAccount.accountId,
+      deviceId: offlineAccount.deviceId,
+      dedupeKey: `offline-device:${offlineAccount.deviceId}:offline-test`,
+    }
+
+    expect(await processEmailJob(depsFor(consoleMailer), payload, 0)).toBe('sent')
+
+    const sent = consoleMailer.sent.at(-1)!
+    expect(sent.kind).toBe('offline-device')
+    expect(sent.text).toContain('has been offline since 2026-11-22 06:00 UTC')
+    expect(sent.text).toContain('2 scheduled runs are waiting')
+    expect(sent.text).toContain('"Test workflow" (due 2026-11-24 08:00 UTC)')
+    expect(sent.text).toContain('"Test workflow" (due 2026-11-25 08:00 UTC)')
+    // Privacy baseline: names, times, counts — never page content.
+    expect(sent.text).not.toMatch(/locator|element matched|checks/i)
+  })
+
   it('sign-in emails carry the bring-forward link (ext+site) or the web origin fallback', async () => {
     const single = {
       kind: 'sign-in',

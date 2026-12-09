@@ -48,11 +48,19 @@ function makeScheduledDoc(id: string, trigger: ScheduleTrigger, inputs: Record<s
   })
 }
 
+/**
+ * The daily trigger helper. `catchUp: 'each'` is DECLARED on purpose: the
+ * derived default for an input-less doc is `latest` (task 2.1 — design
+ * decision 6 of add-offline-aware-scheduling), and the scenarios below pin
+ * the legacy catch-up-everything behaviour. The `latest` policy and the
+ * derivation have their own describes further down.
+ */
 const daily = (overrides: Partial<ScheduleTrigger> = {}): ScheduleTrigger => ({
   type: 'schedule',
   cron: '0 8 * * *',
   timezone: 'UTC',
   lateRunDays: 2,
+  catchUp: 'each',
   ...overrides,
 })
 
@@ -296,6 +304,207 @@ describe('watermark correctness (task 5.6)', () => {
     expect(await loadRunQueue()).toEqual(queueAfterCatchUp)
     expect(await loadRunHistory()).toEqual(historyAfterCatchUp)
     expect((await loadActiveRun())?.runId).toBe(activeAfterCatchUp?.runId)
+  })
+})
+
+/* ------------------------------------------------------------------ */
+/* Catch-up policy latest (task 2.1 — design decision 6)                */
+/* ------------------------------------------------------------------ */
+
+import { loadAwaySummary } from '../lib/stores'
+import { effectiveCatchUp } from '@bwa/workflow-schema'
+
+describe('catch-up policy latest (task 2.1)', () => {
+  test('the long-weekend scenario: only Monday runs; Saturday and Sunday end skipped-superseded referring to Monday', async () => {
+    // Daily 08:00 UTC with the spec's three-day window, policy latest.
+    const doc = makeScheduledDoc('wf_long_weekend', daily({ lateRunDays: 3, catchUp: 'latest' }))
+    h.clock.set('2026-05-01T12:00:00Z') // Friday — scheduling moment
+    await h.activate(doc)
+    await scheduler.scheduleWorkflow('wf_long_weekend', 1)
+
+    // Chrome starts TUESDAY 07:00 — before Tuesday's due time, so exactly
+    // Saturday, Sunday and Monday were missed, all inside their 3-day
+    // windows (Saturday's window closes Tuesday 08:00, after the restart).
+    h.clock.set('2026-05-05T07:00:00Z')
+    await scheduler.rebuildSchedules()
+
+    // Only the NEWEST runnable occurrence (Monday) runs.
+    const active = await loadActiveRun()
+    expect(active?.occurrence?.id).toBe('wf_long_weekend@2026-05-04T08:00:00.000Z')
+    expect(await loadRunQueue()).toEqual([])
+
+    // Saturday and Sunday end `skipped-superseded` NAMING Monday's
+    // occurrence — history AND outbox, exactly like the expired records.
+    const history = await loadRunHistory()
+    const superseded = history.filter((record) => record.state.status === 'skipped-superseded')
+    expect(superseded.map((record) => record.occurrenceId)).toEqual([
+      'wf_long_weekend@2026-05-02T08:00:00.000Z',
+      'wf_long_weekend@2026-05-03T08:00:00.000Z',
+    ])
+    for (const record of superseded) {
+      expect(record.state.supersededBy).toEqual({ id: 'wf_long_weekend@2026-05-04T08:00:00.000Z', dueTimeIso: '2026-05-04T08:00:00.000Z' })
+    }
+    const outbox = (await loadResultOutbox()).filter(isRunResultOutboxEntry)
+    const supersededEntries = outbox.filter((entry) => entry.summary.status === 'skipped-superseded')
+    expect(supersededEntries).toHaveLength(2)
+    for (const entry of supersededEntries) {
+      expect(entry.supersededBy).toEqual({ id: 'wf_long_weekend@2026-05-04T08:00:00.000Z', dueTimeIso: '2026-05-04T08:00:00.000Z' })
+    }
+
+    // The watermark advanced past EVERYTHING handled (superseded AND run).
+    expect((await loadScheduleWatermarks())['wf_long_weekend']).toBe('2026-05-04T08:00:00.000Z')
+    // The alarm targets the NEXT occurrence (Tuesday), not a superseded one.
+    expect(h.alarms.created.get('workflow:wf_long_weekend')?.when).toBe(Date.parse('2026-05-05T08:00:00Z'))
+  })
+
+  test('occurrences outside their windows stay expired-missed under latest; the newest IN-WINDOW one runs', async () => {
+    const doc = makeScheduledDoc('wf_latest_window', daily({ lateRunDays: 2, catchUp: 'latest' }))
+    h.clock.set('2026-04-28T12:00:00Z')
+    await h.activate(doc)
+    await scheduler.scheduleWorkflow('wf_latest_window', 1)
+
+    // Restart 3 May 09:00 — five missed dues; with a 2-day window the
+    // Apr 29–May 1 occurrences are OUTSIDE their windows (expired), while
+    // May 2 and May 3 are still runnable. Policy latest: only May 3 runs.
+    h.clock.set('2026-05-03T09:00:00Z')
+    await scheduler.rebuildSchedules()
+
+    const active = await loadActiveRun()
+    expect(active?.occurrence?.id).toBe('wf_latest_window@2026-05-03T08:00:00.000Z')
+    const history = await loadRunHistory()
+    expect(history.filter((record) => record.state.status === 'expired-missed').map((record) => record.occurrenceId)).toEqual([
+      'wf_latest_window@2026-04-29T08:00:00.000Z',
+      'wf_latest_window@2026-04-30T08:00:00.000Z',
+      'wf_latest_window@2026-05-01T08:00:00.000Z',
+    ])
+    expect(history.filter((record) => record.state.status === 'skipped-superseded').map((record) => record.occurrenceId)).toEqual([
+      'wf_latest_window@2026-05-02T08:00:00.000Z',
+    ])
+    // The watermark still covers ALL handled dues in both partitions.
+    expect((await loadScheduleWatermarks())['wf_latest_window']).toBe('2026-05-03T08:00:00.000Z')
+  })
+
+  test('a derived policy (no time-relative inputs) is latest; a previous_month input derives each', async () => {
+    const plain = makeScheduledDoc('wf_derived_latest', daily({ catchUp: undefined }))
+    expect(effectiveCatchUp(plain)).toBe('latest')
+    const monthInput = makeScheduledDoc('wf_derived_each', daily({ catchUp: undefined }), {
+      month: { type: 'month', default: 'previous_month' },
+    })
+    expect(effectiveCatchUp(monthInput)).toBe('each')
+    // An explicit declaration always wins over the derivation.
+    expect(effectiveCatchUp(makeScheduledDoc('wf_explicit', daily({ catchUp: 'each' })))).toBe('each')
+  })
+
+  test('a crash before the watermark write: a re-pass over known occurrences records nothing new', async () => {
+    const doc = makeScheduledDoc('wf_known_newest', daily({ lateRunDays: 5, catchUp: 'latest' }))
+    h.clock.set('2026-04-28T12:00:00Z')
+    await h.activate(doc)
+    await scheduler.scheduleWorkflow('wf_known_newest', 1)
+
+    // First catch-up: Apr 29–May 2 handled under latest (May 2 runs), but
+    // the watermark write is "lost" (rewound to the schedule start) — the
+    // exact crash window the identity filter exists for.
+    h.clock.set('2026-05-03T09:00:00Z')
+    await scheduler.rebuildSchedules()
+    const historyAfterFirstPass = await loadRunHistory()
+    expect(historyAfterFirstPass.filter((record) => record.state.status === 'skipped-superseded')).toHaveLength(4)
+    const summaryAfterFirstPass = await loadAwaySummary()
+    const { saveScheduleWatermark } = await import('../lib/stores')
+    await saveScheduleWatermark('wf_known_newest', '2026-04-28T12:00:00.000Z')
+
+    await scheduler.handleWorkflowAlarm('wf_known_newest')
+
+    // Every identity is now known (history/queue/active) — the re-pass
+    // skips them in BOTH partitions: no new records, no new away items.
+    expect(await loadRunHistory()).toEqual(historyAfterFirstPass)
+    expect(await loadAwaySummary()).toEqual(summaryAfterFirstPass)
+  })
+})
+
+/* ------------------------------------------------------------------ */
+/* Away summary (task 2.3 — design decision 5)                          */
+/* ------------------------------------------------------------------ */
+
+describe('away summary (task 2.3)', () => {
+  test('a catch-up pass that ran, superseded and expired occurrences records all three kinds', async () => {
+    const doc = makeScheduledDoc('wf_away', daily({ lateRunDays: 2, catchUp: 'latest' }))
+    h.clock.set('2026-04-28T12:00:00Z')
+    await h.activate(doc)
+    await scheduler.scheduleWorkflow('wf_away', 1)
+
+    h.clock.set('2026-05-03T09:00:00Z')
+    await scheduler.rebuildSchedules()
+
+    const summary = await loadAwaySummary()
+    expect(summary).not.toBeNull()
+    expect(summary?.seen).toBe(false)
+    // One expired (Apr 29–May 1 → three), one superseded (May 2), one ran
+    // late (May 3, the enqueued run's id).
+    expect(summary?.items.filter((item) => item.kind === 'expired')).toHaveLength(3)
+    expect(summary?.items.filter((item) => item.kind === 'superseded')).toHaveLength(1)
+    const ranLate = summary?.items.filter((item) => item.kind === 'ran-late') ?? []
+    expect(ranLate).toHaveLength(1)
+    expect(ranLate[0]?.workflowName).toBe('Sched wf_away')
+    expect(ranLate[0]?.dueTimeIso).toBe('2026-05-03T08:00:00.000Z')
+    // Every item's runId is a real recorded/enqueued run.
+    const historyRunIds = new Set((await loadRunHistory()).map((record) => record.runId))
+    for (const item of summary?.items.filter((candidate) => candidate.kind !== 'ran-late') ?? []) {
+      expect(historyRunIds.has(item.runId)).toBe(true)
+    }
+    const queue = await loadRunQueue()
+    expect(ranLate[0]?.runId).toBe((await loadActiveRun())?.runId ?? queue[0]?.runId)
+  })
+
+  test('an unseen summary keeps accumulating across restarts (deduped by runId); a seen one is replaced', async () => {
+    const doc = makeScheduledDoc('wf_away_merge', daily({ lateRunDays: 2, catchUp: 'each' }))
+    h.clock.set('2026-04-28T12:00:00Z')
+    await h.activate(doc)
+    await scheduler.scheduleWorkflow('wf_away_merge', 1)
+
+    // First away period: Apr 29 missed-expired + Apr 30 and May 1 enqueued
+    // late (the 09:00 restart is past May 1's 08:00 due).
+    h.clock.set('2026-05-01T09:00:00Z')
+    await scheduler.rebuildSchedules()
+    const first = await loadAwaySummary()
+    expect(first?.items).toHaveLength(3)
+
+    // Second restart WITHOUT the panel ever being opened (two more dues):
+    // the items merge, deduped by runId.
+    h.clock.set('2026-05-02T09:00:00Z')
+    await scheduler.rebuildSchedules()
+    const merged = await loadAwaySummary()
+    expect(merged?.items).toHaveLength(4)
+    const runIds = merged?.items.map((item) => item.runId) ?? []
+    expect(new Set(runIds).size).toBe(runIds.length)
+    expect(merged?.seen).toBe(false)
+
+    // The user opens the panel (seen flips), then a THIRD away period
+    // happens: the seen summary is replaced, not merged.
+    const { markAwaySummarySeen } = await import('../lib/stores')
+    await markAwaySummarySeen()
+    h.clock.set('2026-05-04T09:00:00Z')
+    await scheduler.rebuildSchedules()
+    const replaced = await loadAwaySummary()
+    expect(replaced?.seen).toBe(false)
+    expect(replaced?.items.map((item) => item.dueTimeIso)).toEqual(['2026-05-03T08:00:00.000Z', '2026-05-04T08:00:00.000Z'])
+  })
+
+  test('a pass where everything was already known records no away summary', async () => {
+    const doc = makeScheduledDoc('wf_away_known', daily())
+    h.clock.set('2026-04-28T12:00:00Z')
+    await h.activate(doc)
+    await scheduler.scheduleWorkflow('wf_away_known', 1)
+    h.clock.set('2026-05-03T09:00:00Z')
+    await scheduler.rebuildSchedules()
+    expect(await loadAwaySummary()).not.toBeNull()
+
+    // A second pass over the SAME handled dues (rewound watermark): every
+    // identity is known → no items → the stored summary is untouched.
+    const { saveScheduleWatermark } = await import('../lib/stores')
+    await saveScheduleWatermark('wf_away_known', '2026-04-28T12:00:00.000Z')
+    await scheduler.handleWorkflowAlarm('wf_away_known')
+    const summary = await loadAwaySummary()
+    expect(summary?.items).toHaveLength(5) // 3 expired + 2 ran-late from the FIRST pass
   })
 })
 

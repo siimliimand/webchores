@@ -117,19 +117,23 @@ export function WorkflowRunsPage({ route }: { route: Extract<Route, { kind: 'wor
 
 function RunRow({ run, nowMs }: { run: RunWithLogs; nowMs: number }) {
   const duration = formatDuration(parseInstantMs(run.startedAt), run.finishedAt === null ? null : parseInstantMs(run.finishedAt))
+  // Awaiting-device rows are projections of expected runs — no run page
+  // exists yet (their id is `awaiting:<expectedRunId>`, not a run uuid).
+  const awaiting = run.status === 'awaiting-device'
   return (
     <tr>
       <td>
         <RunStatusChip status={run.status} />
+        {run.supersededBy !== null && (
+          <span className="muted"> superseded by {formatInstant(run.supersededBy.dueTimeIso) ?? run.supersededBy.dueTimeIso}</span>
+        )}
       </td>
       <td>{run.triggerKind}</td>
       <td>
         {formatInstant(run.startedAt) ?? run.startedAt} <span className="muted">({relativeTime(run.startedAt, nowMs)})</span>
       </td>
-      <td>{duration ?? '—'}</td>
-      <td>
-        <Link to={href.runDetail(run.id)}>Details</Link>
-      </td>
+      <td>{awaiting ? '—' : (duration ?? '—')}</td>
+      <td>{awaiting ? <span className="muted">waiting for the device</span> : <Link to={href.runDetail(run.id)}>Details</Link>}</td>
     </tr>
   )
 }

@@ -12,12 +12,48 @@
  * `chrome.*`.
  */
 
-import { renderWorkflow, type WorkflowDocument } from '@bwa/workflow-schema'
+import { effectiveCatchUp, renderWorkflow, type WorkflowDocument } from '@bwa/workflow-schema'
 import { computeApprovalRequest } from '../../lib/approval'
 import type { ApprovalResultReply, OperationResult } from '../../lib/protocol'
 
 /** Surfaced inline whenever the permission request is declined or cancelled. */
 export const DECLINE_NOTICE = 'Access declined — the version stays unscheduled.'
+
+/* ------------------------------------------------------------------ */
+/* The Schedule section's plain words (task 2.4, design decisions 6/7)  */
+/* ------------------------------------------------------------------ */
+
+/**
+ * The effective catch-up policy in plain words (design decision 6 of
+ * add-offline-aware-scheduling): `each` — every missed occurrence inside its
+ * late-run window fetches again, each with its own due-time inputs — vs
+ * `latest` — only the newest one is worth running, since older ones would
+ * produce the same (or an outdated) result. Derived by default via
+ * `effectiveCatchUp` (a time-relative input default such as
+ * `previous_month` makes it `each`); an explicit `trigger.catchUp` wins.
+ * Kept simple and honest: no period wording, the sentence reads the same
+ * for daily and monthly schedules.
+ */
+export function catchUpPhrase(doc: WorkflowDocument): string {
+  if (doc.trigger === undefined) return ''
+  return effectiveCatchUp(doc) === 'each'
+    ? 'If your computer was off, each missed run is fetched.'
+    : 'If your computer was off, it runs once when you return.'
+}
+
+/**
+ * The late-run window in plain words (design decision 7): the DECLARED
+ * `lateRunDays`/`lateRunHours` when the document declares one, otherwise the
+ * contractual default — the gap to the next occurrence, capped at 7 days
+ * (the same wording shape `renderWorkflow` uses for its schedule sentence).
+ */
+export function lateWindowPhrase(doc: WorkflowDocument): string {
+  const trigger = doc.trigger
+  if (trigger === undefined) return ''
+  if (trigger.lateRunHours !== undefined) return `A missed run may still start up to ${trigger.lateRunHours} hours late.`
+  if (trigger.lateRunDays !== undefined) return `A missed run may still start up to ${trigger.lateRunDays} days late.`
+  return 'A missed run may still start until the next run is due (at most 7 days late).'
+}
 
 /* ------------------------------------------------------------------ */
 /* Approval screen content (task 4.3)                                  */
@@ -35,6 +71,12 @@ export interface ApprovalView {
   accessLine: string
   /** "It will also ask for permission to manage downloads." — when applicable. */
   downloadsLine: string | null
+  /**
+   * The Schedule section's plain words (task 2.4): the effective catch-up
+   * policy + the late-run window. Empty for trigger-less docs — the section
+   * is omitted when there is no schedule to describe.
+   */
+  scheduleLines: string[]
 }
 
 /** `*://*.domain/*` → `domain`; anything else passes through unchanged. */
@@ -56,6 +98,10 @@ export function buildApprovalView(doc: WorkflowDocument): ApprovalView {
     downloadsLine: request.optionalPermissions.includes('downloads')
       ? 'It will also ask for permission to manage downloads.'
       : null,
+    scheduleLines:
+      doc.trigger === undefined
+        ? []
+        : [catchUpPhrase(doc), lateWindowPhrase(doc)],
   }
 }
 

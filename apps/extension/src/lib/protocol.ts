@@ -15,9 +15,9 @@
  * handler (workflow docs additionally through `validateWorkflow`).
  */
 
-import type { WaitCheck, PlainEvent, ReadResult, RunState, WaitOutcome, Locator } from '@bwa/interpreter'
+import type { StepLogEntry, WaitCheck, PlainEvent, ReadResult, RunState, WaitOutcome, Locator } from '@bwa/interpreter'
 import type { Target, WorkflowDocument } from '@bwa/workflow-schema'
-import type { QueueEntry, RunRecord } from './stores'
+import type { AwaySummary, QueueEntry, RunRecord } from './stores'
 
 /* ------------------------------------------------------------------ */
 /* Panel → Background                                                  */
@@ -48,6 +48,10 @@ export type PanelToBackground =
   | { type: 'get-delivery-status' }
   /** Restore every backed-up workflow as unapproved drafts (task 9.13, paired only). */
   | { type: 'restore-from-backup' }
+  /** Fetch one run's step log from run history (the away summary's item expansion, task 2.3). */
+  | { type: 'get-run-log'; runId: string }
+  /** The user opened the away summary — `seen` flips, the badge mark clears (task 2.3). */
+  | { type: 'mark-away-summary-seen' }
 
 /* ------------------------------------------------------------------ */
 /* Background → Panel replies (typed per request)                      */
@@ -133,6 +137,20 @@ export interface RestoreResultReply {
   error?: string
 }
 
+/**
+ * One run's step log, fetched from run history (`get-run-log`, task 2.3 of
+ * add-offline-aware-scheduling): the away summary's items link here because
+ * the panel has no run-detail page. `found` is false when no history record
+ * carries the runId (capped history, unknown id).
+ */
+export interface RunLogReply {
+  type: 'run-log'
+  runId: string
+  found: boolean
+  /** The full per-step log (empty when not found). NEVER page content (task 8.1). */
+  log: StepLogEntry[]
+}
+
 /** One workflow with its versions, approval state and schedule flags. */
 export interface WorkflowStatusEntry {
   id: string
@@ -187,6 +205,13 @@ export interface StatusSnapshot {
   held: boolean
   /** Workflow id → most recent recorded run (from run history). */
   lastRunPerWorkflow: Record<string, RunRecord>
+  /**
+   * The away summary ("While your computer was off", task 2.3 of
+   * add-offline-aware-scheduling): the last away period's processed
+   * occurrences with their `seen` flag; null when none was ever recorded.
+   * Built on the device — present unpaired too.
+   */
+  awaySummary: AwaySummary | null
   badge: BadgeState
 }
 
@@ -224,6 +249,8 @@ export interface BackgroundToPanelMap {
   'sync-now': OperationResult
   'get-delivery-status': DeliveryStatusReply
   'restore-from-backup': RestoreResultReply
+  'get-run-log': RunLogReply
+  'mark-away-summary-seen': OperationResult
 }
 
 export type BackgroundToPanel = BackgroundToPanelMap[keyof BackgroundToPanelMap] | NotImplementedReply
@@ -358,6 +385,8 @@ const PANEL_MESSAGE_TYPES = [
   'sync-now',
   'get-delivery-status',
   'restore-from-backup',
+  'get-run-log',
+  'mark-away-summary-seen',
 ] as const
 
 const BACKGROUND_TO_CONTENT_TYPES = [
@@ -396,6 +425,7 @@ const BACKGROUND_TO_PANEL_TYPES = [
   'status',
   'delivery-status',
   'restore-result',
+  'run-log',
   'not-implemented',
 ] as const
 

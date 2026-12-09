@@ -11,9 +11,17 @@ device.
 
 | File | Cadence | Cron (Europe/Tallinn) | Late window | Soak evidence |
 |---|---|---|---|---|
-| `soak-monthly-statement.json` | Monthly | `0 9 15 * *` (9:00 on the 15th) | `lateRunDays: 2` | Month input defaults to `previous_month`, so a December run fetches November and a January run fetches December — the two-months requirement completes in January. |
-| `soak-weekly-report.json` | Weekly | `0 9 * * 1` (Mondays 9:00) | `lateRunDays: 2` | ≥3 occurrences inside the soak window. |
-| `soak-daily-digest.json` | Daily | `0 8 * * *` (daily 8:00) | `lateRunHours: 12` | High-frequency occurrence + idempotency observation. |
+| `soak-monthly-statement.json` | Monthly | `0 9 15 * *` (9:00 on the 15th) | default: 7-day cap (gap to next occurrence) | Month input defaults to `previous_month`, so a December run fetches November and a January run fetches December — the two-months requirement completes in January. |
+| `soak-weekly-report.json` | Weekly | `0 9 * * 1` (Mondays 9:00) | default: 7 days (gap to next occurrence) | ≥3 occurrences inside the soak window. |
+| `soak-daily-digest.json` | Daily | `0 8 * * *` (daily 8:00) | default: 1 day (gap to next occurrence) | High-frequency occurrence + idempotency observation. |
+
+Re-validated against `add-offline-aware-scheduling` (task 4.2): no trigger declares a
+late-run window any more, so the soak exercises the new default window and the derived
+catch-up policy — `latest` for the digest and the weekly report (they fetch what the
+portal currently shows), `each` for the monthly statement (its `month` input defaults to
+`previous_month`, so every missed month is fetched). No explicit `catchUp` value is set:
+the derivation is right for each job's purpose, and the soak then exercises the
+derivation and its plain-words approval screen too.
 
 ## Sign-in model
 

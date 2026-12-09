@@ -9,8 +9,7 @@
   "trigger": {
     "type": "schedule",
     "cron": "0 8 * * *",
-    "timezone": "Europe/Tallinn",
-    "lateRunHours": 12
+    "timezone": "Europe/Tallinn"
   },
   "steps": [
     {

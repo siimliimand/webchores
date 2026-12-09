@@ -1,0 +1,14 @@
+{
+  "id": "wf_weekly_digest",
+  "schema": "1.0",
+  "version": 1,
+  "name": "Fetch weekly digest",
+  "kind": "fetch",
+  "trigger": { "type": "schedule", "cron": "0 9 * * 1", "timezone": "UTC", "catchUp": "each" },
+  "permissions": { "domains": ["digest.internal.example"], "writes": false },
+  "inputs": {},
+  "steps": [
+    { "id": "w1", "type": "navigate", "url": "https://digest.internal.example/week", "expect": { "textVisible": "Week" } },
+    { "id": "w2", "type": "output", "kind": "local_file" }
+  ]
+}

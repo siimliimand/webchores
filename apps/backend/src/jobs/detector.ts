@@ -3,23 +3,36 @@ import { fromDrizzle } from 'pg-boss'
 import type { PgBoss } from 'pg-boss'
 import { sql } from 'drizzle-orm'
 import type { Db } from '../db/client.js'
-import { expectedRuns, workflows } from '../db/schema.js'
+import { devices, expectedRuns, workflows } from '../db/schema.js'
 import { QUEUES } from '../boss.js'
 import { EMAIL_SEND_OPTIONS, missedRunDedupeKey, type EmailJobPayload } from './payloads.js'
 import type { Alerts } from './alerts.js'
 
 /**
  * Missed-run detection (task 9.7, device-sync spec "Missed runs are detected
- * and reported"). A scheduled run whose late window ended more than GRACE
- * ago without a result counts as missed: the detector enqueues a missed-run
- * email job (pinned seam, dedupeKey `missed-run:<expectedRunId>`) and flips
- * the expected run to 'missed-notice-sent' — the flip and the enqueue happen
- * in ONE database transaction (pg-boss send through the drizzle adapter), so
- * neither can happen without the other.
+ * and reported", design decision 2 of add-offline-aware-scheduling). A
+ * scheduled run whose late window ended more than GRACE ago without a result
+ * is CLASSIFIED by whether the device was there to run it — using the
+ * server-recorded `devices.lastSeenAt`, never a device-reported time:
+ *
+ * - lastSeenAt AFTER the due time → missed while online: the missed-run email
+ *   job is enqueued (pinned seam, dedupeKey `missed-run:<expectedRunId>`) and
+ *   the expected run flips to 'missed-notice-sent'.
+ * - lastSeenAt null-or-before the due time → the computer was off: NO email.
+ *   The row flips to 'awaiting-device' and waits for the device to deliver a
+ *   terminal state (ingest settles it silently, design decision 3).
+ *
+ * Both branches claim the row with the SAME single-transaction conditional
+ * UPDATE (pg-boss send through the drizzle adapter on the email branch), so
+ * neither can happen without the other and two concurrent passes can never
+ * both process one row. The comparison is STRICTLY after the due time: a
+ * device seen exactly at the due instant has not proven it was present during
+ * the window.
  *
  * The detector ONLY touches state='expected' rows. States 'received' /
  * 'received-after-notice' belong to the ingest wave — a result arriving after
- * the notice is theirs to record, never ours to overwrite.
+ * the notice is theirs to record, never ours to overwrite. 'awaiting-device'
+ * rows are final for this sweep: they wait for the device, not for us.
  */
 
 export interface DetectorDeps {
@@ -47,6 +60,8 @@ export interface DetectorOptions {
 export interface DetectionResult {
   /** Rows this pass flipped to 'missed-notice-sent' and enqueued a notice for. */
   detected: number
+  /** Rows this pass flipped to 'awaiting-device' (offline device — no email). */
+  awaiting: number
   expectedRunIds: string[]
 }
 
@@ -72,16 +87,43 @@ export async function runMissedRunDetection(deps: DetectorDeps, options: Detecto
     conditions.push(or(...options.scopeExpectedRunIds.map((id) => eq(expectedRuns.id, id)))!)
   }
 
+  // The classification joins the DEVICE row: lastSeenAt is the backend's own
+  // record of contact (design decision 1), dueTime the occurrence's instant.
   const candidates = await deps.db
-    .select({ id: expectedRuns.id })
+    .select({
+      id: expectedRuns.id,
+      dueTime: expectedRuns.dueTime,
+      lastSeenAt: devices.lastSeenAt,
+    })
     .from(expectedRuns)
+    .innerJoin(devices, eq(devices.id, expectedRuns.deviceId))
     .where(and(...conditions))
     .limit(500)
 
   const flippedIds: string[] = []
+  let awaitingCount = 0
   for (const candidate of candidates) {
     const expectedRunId = candidate.id
+    // "Seen after the due time" is the online test (design decision 2): if
+    // Chrome was open at any point after the run was due, the late run should
+    // have started, so its absence is a real problem. Equal instants count as
+    // NOT seen (strictly-after comparison, pinned in the tests).
+    const seenAfterDue = candidate.lastSeenAt.getTime() > candidate.dueTime.getTime()
     try {
+      if (!seenAfterDue) {
+        // Computer off: claim to 'awaiting-device', send nothing. Same
+        // conditional-UPDATE claim as the email branch — one winner.
+        const claimed = await deps.db
+          .update(expectedRuns)
+          .set({ state: 'awaiting-device' })
+          .where(and(eq(expectedRuns.id, expectedRunId), eq(expectedRuns.state, 'expected'), isNull(expectedRuns.withdrawnAt)))
+          .returning({ id: expectedRuns.id })
+        if (claimed.length > 0) {
+          awaitingCount += 1
+        }
+        continue
+      }
+
       // The email queue needs the account on the payload (pinned seam);
       // expected_runs reaches it via its workflow row. A row that vanished
       // mid-sweep (device unpaired) skips with a note instead of aborting.
@@ -135,9 +177,8 @@ export async function runMissedRunDetection(deps: DetectorDeps, options: Detecto
     }
   }
 
-  if (flippedIds.length > 0) {
-    deps.log(`[jobs:detector] detected ${flippedIds.length} missed run(s)`)
+  if (flippedIds.length > 0 || awaitingCount > 0) {
+    deps.log(`[jobs:detector] detected ${flippedIds.length} missed run(s), held ${awaitingCount} as awaiting-device`)
   }
-  return { detected: flippedIds.length, expectedRunIds: flippedIds }
+  return { detected: flippedIds.length, awaiting: awaitingCount, expectedRunIds: flippedIds }
 }
-

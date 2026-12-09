@@ -46,6 +46,13 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 168
+        },
+        "catchUp": {
+          "type": "string",
+          "enum": [
+            "each",
+            "latest"
+          ]
         }
       },
       "required": [

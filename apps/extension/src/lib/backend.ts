@@ -17,6 +17,11 @@
  *   replace. `GET /api/v1/sync/backup` returns the same shape back as the
  *   restore payload (approvals are METADATA there — restoring devices
  *   decide approval). Replies `200 { ok: true }` on POST.
+ * - `POST /api/v1/sync/heartbeat` — the device contact call (design
+ *   decision 1 of add-offline-aware-scheduling): body exactly
+ *   `{ nextDue: [{ workflowClientId, nextDueTime }] }`, one entry ONLY for
+ *   schedules the device holds an armed alarm for. Replies `204`, empty
+ *   body; any other status is an error.
  *
  * Everything else — network error, 5xx, non-JSON body — is a RETRYABLE
  * failure: the delivery loop keeps the entries and tries again on its next
@@ -49,6 +54,7 @@ export type IngestRunStatus =
   | 'failed-and-notified'
   | 'expired-missed'
   | 'skipped-duplicate'
+  | 'skipped-superseded'
   | 'stopped-by-user'
   | 'sign-in-requested'
   | 'ask-human'
@@ -76,6 +82,13 @@ export interface RunResultWireEntry {
   noticeWanted: boolean
   /** The per-step log. NEVER page content (task 8.1, pinned by tests). */
   log: StepLogEntry[]
+  /**
+   * Present ONLY when `status === 'skipped-superseded'` (pinned contract,
+   * add-offline-aware-scheduling): the occurrence that superseded this one —
+   * its identity (`"${workflowClientId}@${dueTimeIso}"`) and due instant,
+   * so the backend can name the run that actually happened.
+   */
+  supersededBy?: { id: string; dueTimeIso: string }
 }
 
 /** One "these sites need you to sign in" email request (the sign-in flow's entry). */
@@ -141,6 +154,24 @@ export interface SyncBackupWirePayload {
 /** The `GET /api/v1/sync/backup` restore payload (same shape as the POST body). */
 export type BackupRestorePayload = SyncBackupWirePayload
 
+/**
+ * One schedule's next due instant, as the device heartbeat (design decision
+ * 1 of add-offline-aware-scheduling) reports it. The array carries an entry
+ * ONLY for schedules the device holds an armed alarm for — a registered
+ * schedule absent from the list tells the backend the device lost its
+ * alarm, which is the discrepancy signal compared server-side.
+ */
+export interface HeartbeatNextDueEntry {
+  workflowClientId: string
+  /** The NEXT due occurrence's instant, ISO UTC. */
+  nextDueTime: string
+}
+
+/** The `POST /api/v1/sync/heartbeat` body — exactly `{ nextDue: [...] }`. */
+export interface HeartbeatWirePayload {
+  nextDue: HeartbeatNextDueEntry[]
+}
+
 /* ------------------------------------------------------------------ */
 /* Stored → wire mapping                                                */
 /* ------------------------------------------------------------------ */
@@ -184,6 +215,12 @@ export function toRunResultWireEntry(entry: RunResultOutboxEntry): RunResultWire
     triggerKind: entry.triggerKind === 'scheduled' ? 'schedule' : 'on-demand',
     noticeWanted: entry.noticeWanted !== false, // default true (task 8.4)
     log: legacyLog(entry.log),
+    // Pinned ingest contract (add-offline-aware-scheduling task 2.1):
+    // present ONLY on 'skipped-superseded' — the occurrence that superseded
+    // this one, verbatim from the stored entry.
+    ...(status === 'skipped-superseded' && entry.supersededBy !== undefined
+      ? { supersededBy: { id: entry.supersededBy.id, dueTimeIso: entry.supersededBy.dueTimeIso } }
+      : {}),
   }
 }
 
@@ -275,6 +312,12 @@ export interface BackendClient {
   pushBackup(payload: SyncBackupWirePayload): Promise<{ ok: boolean }>
   /** `GET /api/v1/sync/backup` — the restore payload. Bearer deviceToken. */
   fetchBackup(): Promise<BackupRestorePayload>
+  /**
+   * `POST /api/v1/sync/heartbeat` — the periodic device contact (design
+   * decision 1 of add-offline-aware-scheduling). Bearer deviceToken.
+   * Replies `204` with an empty body; anything else throws `BackendError`.
+   */
+  heartbeat(payload: HeartbeatWirePayload): Promise<{ ok: boolean }>
 }
 
 function joinUrl(base: string, path: string): string {
@@ -392,6 +435,25 @@ export function createBackendClient(deps: BackendClientDeps): BackendClient {
         throw new BackendError('server', 200, 'The backup reply did not carry a `workflows` array.')
       }
       return { workflows: workflows as BackupWorkflowWire[] }
+    },
+
+    async heartbeat(payload: HeartbeatWirePayload): Promise<{ ok: boolean }> {
+      const token = await requireToken()
+      // The generic request() helper validates a JSON body; the pinned
+      // heartbeat contract is a bare `204` with NO body, so success is the
+      // exact status — anything else is the typed error.
+      let response: Response
+      try {
+        response = await doFetch(joinUrl(base, '/api/v1/sync/heartbeat'), {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+          body: JSON.stringify(payload),
+        })
+      } catch (error) {
+        throw new BackendError('network', null, `The backend could not be reached: ${error instanceof Error ? error.message : String(error)}`)
+      }
+      if (response.status !== 204) throw errorForStatus(response.status, await readBody(response))
+      return { ok: true }
     },
   }
 }

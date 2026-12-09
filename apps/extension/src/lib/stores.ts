@@ -47,6 +47,8 @@ export const STORAGE_KEYS = {
   downloadMethods: 'downloadMethods',
   /** Device settings: backend URL override, pairing (token/device id), last sync (task 8.3). */
   settings: 'settings',
+  /** "While your computer was off" (task 2.3 of add-offline-aware-scheduling) — built on the device, works unpaired. */
+  awaySummary: 'awaySummary',
 } as const
 
 /* ------------------------------------------------------------------ */
@@ -173,6 +175,12 @@ export interface RunResultOutboxEntry {
   noticeWanted: boolean
   /** The full per-step log — status, timing, matched locator, checks. NEVER page content (task 8.1). */
   log: StepLogEntry[]
+  /**
+   * Set ONLY on `skipped-superseded` (task 2.1 of add-offline-aware-scheduling):
+   * the occurrence that superseded this one. The pinned ingest contract
+   * carries it verbatim as `supersededBy` (`lib/backend.ts`).
+   */
+  supersededBy?: { id: string; dueTimeIso: string }
 }
 
 /** One pending "these sites need you to sign in" email (task 6.2). */
@@ -824,6 +832,82 @@ export async function clearKillSwitch(): Promise<void> {
 }
 
 /* ------------------------------------------------------------------ */
+/* Away summary (task 2.3 of add-offline-aware-scheduling)             */
+/* ------------------------------------------------------------------ */
+
+/**
+ * One missed occurrence the catch-up handled, as the away summary lists it.
+ * `runId` is the recorded/enqueued run's id — the panel expands the item
+ * into that run's step log from run history, so the summary stays a pure
+ * device-side record (works unpaired).
+ */
+export interface AwaySummaryItem {
+  kind: 'ran-late' | 'superseded' | 'expired'
+  workflowId: string
+  workflowName: string
+  runId: string
+  dueTimeIso: string
+}
+
+/**
+ * "While your computer was off" (design decision 5 of
+ * add-offline-aware-scheduling): what the catch-up did for the missed
+ * occurrences, shown once in the side panel. The record is KEPT after the
+ * user opens it (only `seen` flips) so the panel can still render it; the
+ * next away period with new items replaces a SEEN summary and merges into
+ * an UNSEEN one (Chrome may restart twice before the panel is opened).
+ */
+export interface AwaySummary {
+  /** When the summary was last (re)written, ISO. */
+  generatedAt: string
+  items: AwaySummaryItem[]
+  seen: boolean
+}
+
+/**
+ * Merge one catch-up pass's items into the previous summary (pure): an
+ * unseen summary keeps accumulating (deduped by runId — a crash between the
+ * recording and the watermark write could otherwise double-list one);
+ * a seen (or absent) one is replaced outright — its period was closed.
+ */
+export function mergeAwaySummaries(previous: AwaySummary | null, items: AwaySummaryItem[], generatedAt: string): AwaySummary {
+  const merged = previous !== null && !previous.seen ? [...previous.items, ...items] : [...items]
+  const listed = new Set<string>()
+  const deduped = merged.filter((item) => {
+    if (listed.has(item.runId)) return false
+    listed.add(item.runId)
+    return true
+  })
+  return { generatedAt, items: deduped, seen: false }
+}
+
+export async function loadAwaySummary(): Promise<AwaySummary | null> {
+  return (await getStorageDriver().get<AwaySummary | null>(STORAGE_KEYS.awaySummary)) ?? null
+}
+
+/** Merge one catch-up pass's items into the stored summary (never drops unopened items). */
+export async function recordAwaySummaryItems(items: AwaySummaryItem[], generatedAt: string): Promise<AwaySummary> {
+  return withStoreLock(STORAGE_KEYS.awaySummary, async () => {
+    const next = mergeAwaySummaries(await loadAwaySummary(), items, generatedAt)
+    await getStorageDriver().set(STORAGE_KEYS.awaySummary, next)
+    return next
+  })
+}
+
+/** The user opened the summary: `seen` flips, the record stays (the badge mark derives from `seen`). */
+export async function markAwaySummarySeen(): Promise<void> {
+  await withStoreLock(STORAGE_KEYS.awaySummary, async () => {
+    const summary = await loadAwaySummary()
+    if (summary === null || summary.seen) return
+    await getStorageDriver().set(STORAGE_KEYS.awaySummary, { ...summary, seen: true })
+  })
+}
+
+export async function clearAwaySummary(): Promise<void> {
+  await getStorageDriver().remove(STORAGE_KEYS.awaySummary)
+}
+
+/* ------------------------------------------------------------------ */
 /* Dev flags                                                           */
 /* ------------------------------------------------------------------ */
 
@@ -871,6 +955,14 @@ export interface DeviceSettings {
   backupDirty?: boolean
   /** The last backup-push failure's honest text; cleared on success; surfaced in the delivery status. */
   backupSyncError?: string
+  /**
+   * The device heartbeat's last failure (design decision 1 of
+   * add-offline-aware-scheduling); cleared on success. The heartbeat is
+   * best-effort contact — a failure never blocks anything, but a silently
+   * dead contact loop would read as "computer off" to the backend, so the
+   * honest text is kept here.
+   */
+  heartbeatError?: string
 }
 
 export async function loadSettings(): Promise<DeviceSettings> {
