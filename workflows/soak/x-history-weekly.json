@@ -1,7 +1,7 @@
 {
   "id": "x_history_weekly",
   "schema": "1.0",
-  "version": 2,
+  "version": 3,
   "name": "X history weekly snapshot",
   "kind": "fetch",
   "permissions": { "domains": ["x.com"], "writes": false },
@@ -23,8 +23,8 @@
     {
       "id": "s2",
       "type": "assert",
-      "target": { "locators": ["css=[data-testid=tweet]"] },
-      "expect": { "elementPresent": "css=[data-testid=tweet]" }
+      "target": { "locators": ["css=[data-testid=primaryColumn]"] },
+      "expect": { "elementPresent": "css=[data-testid=tweet]", "timeoutMs": 30000 }
     },
     {
       "id": "s3",
