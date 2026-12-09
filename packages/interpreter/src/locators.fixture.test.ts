@@ -40,7 +40,7 @@ import { JSDOM } from 'jsdom'
 import { driftHtml } from '../../../fixtures/src/drift'
 import { signinPage } from '../../../fixtures/src/pages/signin'
 import { statementsPage } from '../../../fixtures/src/pages/statements'
-import { resolveLocator } from './locators'
+import { resolveLocator, resolveWithin } from './locators'
 
 /** Renders a portal page string without executing its inline scripts. */
 function pageDocument(html: string): Document {
@@ -175,5 +175,68 @@ describe('open shadow roots attached to fixture elements are pierced', () => {
     // The extra shadow tree does not disturb resolution in the light DOM.
     expect(resolved(doc, 'role=button[name=Search]')).toBe(doc.getElementById('search-button'))
     expect(resolved(doc, 'label=Month')).toBe(doc.getElementById('month-filter'))
+  })
+})
+
+describe('match counting and within scopes on the fixture portal (harden-run-correctness)', () => {
+  test('the Download locator is ambiguous page-wide: one visible match per data row (12)', () => {
+    const doc = undriftedStatements()
+    const match = resolveLocator('role=link[name=Download]', doc)
+    expect(match?.element).toBe(doc.querySelector('table tbody a')) // first row's link, as before
+    expect(match?.matchCount).toBe(12) // a link in EVERY row — the spec's ambiguity scenario
+  })
+
+  test('within the October 2026 row the same locator resolves uniquely to that row’s link', () => {
+    const doc = undriftedStatements()
+    const scope = resolveWithin({ role: 'row', containsText: 'October 2026' }, doc)
+    if (!scope.ok) throw new Error('fixture broken: the October row scope should resolve')
+    expect(scope.container).toBe(doc.querySelector('tr[data-month="2026-10"]'))
+    const link = resolveLocator('role=link[name=Download]', scope.container)
+    expect(link?.matchCount).toBe(1)
+    expect(link?.element).toBe(doc.querySelector('tr[data-month="2026-10"] a'))
+  })
+
+  test('the row scope survives the drifted table wrapper (rows are drift-stable)', () => {
+    const doc = driftedStatements()
+    const scope = resolveWithin({ role: 'row', containsText: 'October 2026' }, doc)
+    expect(scope.ok).toBe(true)
+    if (!scope.ok) return
+    const link = resolveLocator('role=link[name=Download]', scope.container)
+    expect(link?.matchCount).toBe(1)
+    expect(link?.element).toBe(doc.querySelector('tr[data-month="2026-10"] a'))
+    // Page-wide the drifted page keeps the ambiguity loud.
+    expect(resolveLocator('role=link[name=Download]', doc)?.matchCount).toBe(12)
+  })
+
+  test('a scope too loose to name one row is an ambiguity naming the count', () => {
+    // "2026" is in every DATA row (the header row says "Month"/"Download"):
+    // 12 candidates, the step must fail loudly instead of guessing.
+    expect(resolveWithin({ role: 'row', containsText: '2026' }, undriftedStatements())).toEqual({
+      ok: false,
+      kind: 'ambiguous',
+      count: 12,
+    })
+  })
+
+  test('a month that is not listed is a not-found scope', () => {
+    expect(resolveWithin({ role: 'row', containsText: 'September 2099' }, undriftedStatements())).toEqual({
+      ok: false,
+      kind: 'not-found',
+      count: 0,
+    })
+  })
+
+  test('the month filter row-restriction keeps the scope working: one visible row remains', () => {
+    // The fixture's filter hides every non-matching row (the inert inline
+    // script here, the real page's behaviour there): a hidden row neither
+    // counts as a container nor answers locators inside it.
+    const doc = undriftedStatements()
+    for (const row of doc.querySelectorAll('table tbody tr')) {
+      if (row.getAttribute('data-month') !== '2026-10') row.setAttribute('hidden', '')
+    }
+    const scope = resolveWithin({ role: 'row', containsText: 'October 2026' }, doc)
+    expect(scope.ok).toBe(true)
+    // The hidden rows' download links stopped counting with them.
+    expect(resolveLocator('role=link[name=Download]', doc)?.matchCount).toBe(1)
   })
 })

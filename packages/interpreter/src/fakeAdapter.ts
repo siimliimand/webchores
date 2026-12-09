@@ -5,8 +5,20 @@
  * prefix wins). Scripting vocabulary:
  * - `elements` — fake elements; `matchLocatorIndex: 0` means "this element
  *   answers locators[0]" (index-scripted resolution, honouring the locator's
- *   declared match), `locators` lists exact locator strings the element
- *   answers for `dispatch` and `elementPresent` waits.
+ *   declared match; when such an element also declares `locators`, it only
+ *   answers strings consistent with that index), `locators` lists exact
+ *   locator strings an element WITHOUT a `matchLocatorIndex` answers for
+ *   `read`, `dispatch` and `elementPresent` waits.
+ * - counting (task 2.1): `read` reports HOW MANY elements answer the first
+ *   matching locator (`matchCount`); script SEVERAL elements answering the
+ *   same locator to stage an ambiguity — the engine turns that into
+ *   AMBIGUOUS_MATCH for uniqueness-bound steps.
+ * - `within` scopes (task 2.3): elements declare `role` (scope candidates,
+ *   matched against the scope's role + contained text) and `inside` (the
+ *   `id` of the container they sit in). A target with `within` resolves to
+ *   exactly one container first; only elements inside it answer the target's
+ *   locators, and the session's `dispatch` re-resolves inside that container
+ *   — the real in-page side must do the same.
  * - reactions — an element's `onEvent` fires when an event is dispatched
  *   onto it: `goto` moves the page (URL change), `reveal` makes text visible,
  *   `setField` sets the field value, `showCaptcha` arms the captcha probe.
@@ -50,6 +62,7 @@ import type {
   WaitCheck,
   WaitOutcome,
 } from './adapter'
+import type { Within } from '@bwa/workflow-schema'
 
 /** Injectable clock: the engine sees only `now()`. */
 export class FakeClock {
@@ -117,6 +130,24 @@ export interface FakeElement {
    * until the injected clock has moved that far.
    */
   appearsAfterMs?: number
+  /**
+   * Element id, referenced by other elements' `inside` — the scripting
+   * vocabulary for `within` scopes (task 2.3).
+   */
+  id?: string
+  /**
+   * The element's role for `within` scope resolution: a present element
+   * whose `role` equals the scope's role and whose `text` contains the
+   * scope's (engine-interpolated) `containsText` is a container candidate.
+   */
+  role?: string
+  /**
+   * The `id` of the container element this element sits inside. When a
+   * target declares `within`, only elements inside the ONE resolved
+   * container answer its locators, and the session's dispatch re-resolves
+   * inside that same container (what the real in-page side must do too).
+   */
+  inside?: string
 }
 
 export type StallPoint = 'openPage' | 'waitFor' | 'dispatch' | 'read' | 'captchaProbe'
@@ -165,6 +196,13 @@ interface LiveSessionState {
   closed: boolean
   /** The clock time at which the session opened (`appearsAfterMs` measures from here). */
   openedAtMs: number
+  /**
+   * The container the LAST scoped `read` resolved (its element `id`), or
+   * undefined after an unscoped read. Dispatch re-resolves inside it —
+   * the fake's model of the real adapter's in-page dispatch, which must
+   * also stay inside the scope the engine resolved.
+   */
+  scopedContainerId: string | undefined
 }
 
 class FakePageSession implements PageSession {
@@ -194,7 +232,12 @@ class FakePageSession implements PageSession {
 
   async dispatch(locator: string, event: PlainEvent): Promise<void> {
     await this.adapter.gate('dispatch', this.state.script)
-    const element = this.presentElements().find((el) => el.locators?.includes(locator) === true)
+    const scoped = this.state.scopedContainerId
+    const element = this.presentElements().find(
+      (el) =>
+        el.locators?.includes(locator) === true &&
+        (scoped === undefined || el.inside === scoped || el.id === scoped),
+    )
     if (element === undefined) {
       throw new Error(`FakePageSession: no scripted element answers locator "${locator}"`)
     }
@@ -210,26 +253,86 @@ class FakePageSession implements PageSession {
     if (reaction.showCaptcha === true) this.state.captcha = true
   }
 
-  async read(target: { locators: string[] }): Promise<ReadResult> {
+  /**
+   * Which scripting mechanism answers a locator for an element: an element
+   * declaring `matchLocatorIndex` answers positionally — locators[index] —
+   * and, when it also declares `locators`, only for strings consistent with
+   * that index (a mirrored target list must not make the element answer a
+   * locator it only carries for `dispatch`). An element with only `locators`
+   * answers those exact strings — the way several elements stage an
+   * ambiguity for the counting (task 2.1).
+   */
+  private answers(el: FakeElement, index: number, locator: string): boolean {
+    if (el.matchLocatorIndex !== undefined) {
+      if (el.matchLocatorIndex !== index) return false
+      return el.locators === undefined || el.locators.includes(locator)
+    }
+    return el.locators?.includes(locator) === true
+  }
+
+  async read(target: { locators: string[]; within?: Within }): Promise<ReadResult> {
     await this.adapter.gate('read', this.state.script)
-    // Index-scripted resolution: element A answers locators[0], element B
-    // locators[1], as the test declared.
     const present = this.presentElements()
-    for (let index = 0; index < target.locators.length; index++) {
-      const locator = target.locators[index]
-      const element = present.find((el) => el.matchLocatorIndex === index)
-      if (element !== undefined) {
+    const miss: ReadResult = { matched: false, locatorIndex: null, matchedLocator: null, text: '' }
+
+    // `within` scope first (task 2.3): exactly ONE container — a present
+    // element with the scope's role whose text contains the (engine-
+    // interpolated) containsText — or the read reports the scope outcome
+    // and the engine writes the failure. The elements inside the resolved
+    // container are the only locator candidates afterwards.
+    if (target.within !== undefined) {
+      const scope = target.within
+      const containers = present.filter(
+        (el) => el.role === scope.role && (el.text ?? '').includes(scope.containsText),
+      )
+      if (containers.length !== 1) {
+        this.state.scopedContainerId = undefined
         return {
-          matched: true,
-          locatorIndex: index,
-          matchedLocator: locator ?? null,
-          text: element.text ?? '',
-          tag: element.tag,
-          fieldValue: element.fieldValue,
+          ...miss,
+          scope:
+            containers.length === 0
+              ? { kind: 'not-found', count: 0 }
+              : { kind: 'ambiguous', count: containers.length },
         }
       }
+      const container = containers[0]
+      if (container === undefined || container.id === undefined) {
+        // A scope container without an id cannot be referenced by `inside`;
+        // treat it as not found (a scripting gap, reported loudly).
+        this.state.scopedContainerId = undefined
+        return { ...miss, scope: { kind: 'not-found', count: 0 } }
+      }
+      this.state.scopedContainerId = container.id
+    } else {
+      this.state.scopedContainerId = undefined
     }
-    return { matched: false, locatorIndex: null, matchedLocator: null, text: '' }
+    const scoped = this.state.scopedContainerId
+
+    // Ranked resolution (task 3.4) with counting (task 2.1): the FIRST
+    // locator with any answering element wins — zero answers fall through
+    // to the next locator — and the answer count rides the result so the
+    // engine can enforce uniqueness (design decision 2). Several answers
+    // are NOT resolved here: picking among them is the engine's call.
+    for (let index = 0; index < target.locators.length; index++) {
+      const locator = target.locators[index]
+      if (locator === undefined) continue
+      const answering = present.filter(
+        (el) => this.answers(el, index, locator) && (scoped === undefined || el.inside === scoped),
+      )
+      if (answering.length === 0) continue
+      const element = answering[0]
+      if (element === undefined) continue
+      return {
+        matched: true,
+        locatorIndex: index,
+        matchedLocator: locator,
+        text: element.text ?? '',
+        tag: element.tag,
+        fieldValue: element.fieldValue,
+        matchCount: answering.length,
+      }
+    }
+    return miss
   }
 
   async waitFor(check: WaitCheck, deadline: Date): Promise<WaitOutcome> {
@@ -428,6 +531,7 @@ export class FakePageAdapter implements PageAdapter {
       captcha: script.captcha ?? false,
       closed: false,
       openedAtMs: this.clock.now().getTime(),
+      scopedContainerId: undefined,
     }
     this.sessions.push(state)
     return new FakePageSession(this, state)

@@ -229,6 +229,18 @@ export interface RunState {
   jumpCount?: number
   /** Retry bookkeeping for the CURRENT step: how many retries already ran. */
   stepRetry?: { stepId: string; attempt: number }
+  /**
+   * Set to `true` only when the run was finalized as `failed-and-notified`
+   * FROM A STEP FAILURE — the step's own `onFail` and the workflow's
+   * `onFailure.retry` exhausted (harden-run-correctness task 2.4) — and the
+   * workflow declares `onFailure.then: "pause_and_notify"`. The interpreter
+   * only SURFACES the flag: pausing the schedule until the user resumes it
+   * is the HOST's move (resuming re-establishes `enabledAt`). `stop` (the
+   * default) or no `onFailure.then` leaves the flag unset, and endings that
+   * are not step failures — the watchdog deadline, refusals, interruptions
+   * — never set it.
+   */
+  pauseSchedule?: boolean
 }
 
 export interface CreateRunStateParams {

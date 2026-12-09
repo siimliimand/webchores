@@ -42,7 +42,17 @@
  * sites); without a signal the run ends `failed-and-notified` with
  * `BROKEN_PAGE`. `ask_human` → `ask-human` (both waiting; the queue ignores
  * waiting runs), `stop`/absent → `failed-and-notified` naming the step and
- * the failed check.
+ * the failed check. On THAT finalization the workflow's failure policy
+ * applies (task 2.4): `onFailure.then: "pause_and_notify"` sets
+ * `pauseSchedule` on the run state for the host to pause the schedule
+ * (`stop`/absent leave it unset; watchdog, refusals and interruptions are
+ * not step failures and never set it).
+ *
+ * Target uniqueness (tasks 2.1–2.3, design decisions 1–3): a locator that
+ * matches several visible elements ends uniqueness-bound steps with
+ * `AMBIGUOUS_MATCH` naming the locator and the count — no fall-through to
+ * later locators; a `within` scope must resolve to exactly one container
+ * before the target's locators try inside it.
  *
  * Control flow (tasks 3.5/3.6): the flat machine knows ONE next step
  * (`stepIndex`). `branch` jumps via a `{kind:'jump'}` outcome the advance
@@ -98,6 +108,15 @@ export const FAILURE_CODES = {
   ADAPTER_REJECTED: 'ADAPTER_REJECTED',
   /** None of a target's locators matched anything on the page (task 3.4). */
   LOCATOR_MISS: 'LOCATOR_MISS',
+  /**
+   * A locator (or a `within` scope) matched MORE THAN ONE visible element
+   * (task 2.1): the step ends naming the locator string and the count —
+   * it never falls through to later locators nor guesses among the
+   * candidates (design decision 1). Not retryable: the ambiguity is
+   * structural (the document needs a `within` scope), not a page timing
+   * problem.
+   */
+  AMBIGUOUS_MATCH: 'AMBIGUOUS_MATCH',
   /**
    * The expected page was missing AND the page showed no sign-in signal
    * (task 6.1): a broken-page report ends the run instead of a sign-in
@@ -388,8 +407,12 @@ registerExecutor('transform', transformExecutor)
 // task 3.4) → the plain event(s) → the declared expected result via the
 // adapter's observer wait. A mismatch fails the step naming the check
 // (`EXPECT_MISMATCH`), a target that matches nothing fails with
-// `LOCATOR_MISS`; both are retryable within the workflow's retry policy
-// (read-only steps only) before the `onFail` hook applies.
+// `LOCATOR_MISS`, and a target that matches SEVERAL visible elements fails
+// uniqueness-bound steps with `AMBIGUOUS_MATCH` — no fall-through, no
+// guessing (tasks 2.1–2.3). A miss stays retryable within the workflow's
+// retry policy (read-only steps) before the `onFail` hook applies; the
+// ambiguity deliberately is not — running the step again cannot make two
+// candidates one.
 // ---------------------------------------------------------------------------
 
 function stepIndexById(doc: WorkflowDocument, id: string): number | undefined {
@@ -419,10 +442,46 @@ async function assertOnSite(ctx: StepContext, session: PageSession): Promise<Ste
 type TargetResolution = { ok: true; read: ReadResult } | { ok: false; outcome: StepOutcome }
 
 /**
- * Resolves a step's target by trying its locators IN DECLARED ORDER. Logs
- * the matched locator; a fallback match (index > 0) logs a warning naming
- * the locator that was used, which upgrades the log entry to `warned`
- * (baseline "ranked order with warnings").
+ * Whether the step's target MUST resolve to exactly one visible element
+ * (design decision 2, task 2.2): the acting steps (`click`, `type`,
+ * `select`, `check`, `download`) and single-value `extract`/`assert`. A
+ * list/table `extract` names its container via `within` — the container
+ * itself must be unique (the scope resolution enforces that) but its ROWS
+ * are the expected multiplicity, so the locators inside are exempt.
+ * `wait_for` (presence) and `save_page` (page anchor) targets are
+ * existence-style and stay outside the rule.
+ */
+function targetMustBeUnique(step: WorkflowStep): boolean {
+  switch (step.type) {
+    case 'click':
+    case 'type':
+    case 'select':
+    case 'check':
+    case 'download':
+    case 'assert':
+      return true
+    case 'extract':
+      return step.target.within === undefined
+    default:
+      return false
+  }
+}
+
+/**
+ * Resolves a step's target by trying its locators IN DECLARED ORDER. The
+ * adapter stops at the first locator with any visible match and reports its
+ * candidate count; THIS module enforces the policies (design decision 2):
+ * - a `within` scope that is not exactly one container ends the step
+ *   (several → `AMBIGUOUS_MATCH`, none → `LOCATOR_MISS`), naming the scope;
+ * - a matched locator that saw several visible elements ends the step with
+ *   `AMBIGUOUS_MATCH` naming the locator string and the count — never a
+ *   fall-through to later locators — for uniqueness-bound steps only;
+ * - nothing matching at all stays the `LOCATOR_MISS` miss.
+ *
+ * Logs the matched locator; a fallback match (index > 0) logs a warning
+ * naming the locator that was used, which upgrades the log entry to
+ * `warned` (baseline "ranked order with warnings"). Every report is
+ * log-safe: locator strings and counts, never page content.
  */
 async function resolveTarget(ctx: StepContext, session: PageSession): Promise<TargetResolution> {
   const step = ctx.step
@@ -436,7 +495,74 @@ async function resolveTarget(ctx: StepContext, session: PageSession): Promise<Ta
       },
     }
   }
-  const read = await session.read(step.target)
+
+  // The `within` scope's containsText is a placeholder surface (task 2.3):
+  // the ENGINE interpolates it with the run's values — the adapter receives
+  // the resolved text, the declared template stays in the document.
+  let target = step.target
+  if (target.within !== undefined) {
+    const scope = interpolateOr(target.within.containsText, ctx.values)
+    if (!scope.ok) {
+      return {
+        ok: false,
+        outcome: {
+          kind: 'failed',
+          code: scope.error.code,
+          message: `Step "${step.id}" has an unresolvable placeholder in its within scope: ${scope.error.message}`,
+        },
+      }
+    }
+    target = { ...target, within: { ...target.within, containsText: scope.value } }
+  }
+
+  const read = await session.read(target)
+
+  // Scope outcome (task 2.3): exactly one container, or the step ends —
+  // several containers are an ambiguity, none a not-found miss (which the
+  // retry policy may answer: the container can still appear).
+  if (read.scope !== undefined) {
+    const declared = step.target.within
+    const scopeDesc = `within scope (role "${declared?.role ?? ''}" containing ${JSON.stringify(target.within?.containsText ?? '')})`
+    if (read.scope.kind === 'ambiguous') {
+      ctx.logger.warn(`${scopeDesc} matched ${read.scope.count} containers; no fall-through to the target's locators`)
+      return {
+        ok: false,
+        outcome: {
+          kind: 'failed',
+          code: FAILURE_CODES.AMBIGUOUS_MATCH,
+          message: `Step "${step.id}" ${scopeDesc} matches ${read.scope.count} visible containers; the step ends instead of guessing which one.`,
+        },
+      }
+    }
+    ctx.logger.warn(`${scopeDesc} matched no container`)
+    return {
+      ok: false,
+      outcome: {
+        kind: 'failed',
+        code: FAILURE_CODES.LOCATOR_MISS,
+        message: `Step "${step.id}" ${scopeDesc} matches no visible container; the run stops for repair instead of guessing.`,
+      },
+    }
+  }
+
+  // Ambiguity (task 2.1): more than one visible element for the FIRST
+  // locator that matched anything. Uniqueness-bound steps end here — later
+  // locators are structural (CSS path, position) and were captured on the
+  // recorded item, so falling through would fetch the WRONG element.
+  const matchCount = read.matchCount ?? 1
+  if (read.matched && matchCount > 1 && targetMustBeUnique(step)) {
+    const locator = read.matchedLocator ?? ''
+    ctx.logger.warn(`locator "${locator}" matched ${matchCount} visible elements; no fall-through to later locators`)
+    return {
+      ok: false,
+      outcome: {
+        kind: 'failed',
+        code: FAILURE_CODES.AMBIGUOUS_MATCH,
+        message: `Step "${step.id}" locator "${locator}" matches ${matchCount} visible elements; the step ends instead of guessing which one, and later locators are not tried.`,
+      },
+    }
+  }
+
   if (!read.matched) {
     return {
       ok: false,
@@ -1237,13 +1363,17 @@ function assertTransition(from: RunState['status'], to: RunState['status'], what
   }
 }
 
-function failRun(state: RunState, failure: { code: string; stepId?: string; message: string }): RunState {
+function failRun(state: RunState, failure: { code: string; stepId?: string; message: string }, opts?: { pauseSchedule?: boolean }): RunState {
   assertTransition(state.status, 'failed-and-notified', `failure ${failure.code}`)
   return {
     ...state,
     status: 'failed-and-notified',
     failure,
     waiting: undefined,
+    // Task 2.4: the flag rides ONLY the step-failure-after-retry path (see
+    // `applyFailure`); the watchdog, refusals and interruptions finalize
+    // through the two-argument form and never set it.
+    ...(opts?.pauseSchedule === true ? { pauseSchedule: true as const } : {}),
   }
 }
 
@@ -1329,6 +1459,13 @@ async function detectSignInSignal(ctx: StepContext, doc: WorkflowDocument): Prom
  * run as `sign-in-requested` with the signal recorded in the log; WITHOUT a
  * signal the run ends `failed-and-notified` with `BROKEN_PAGE` — a broken
  * page must not raise a sign-in request.
+ *
+ * Failure policy (task 2.4, design decision 7): THIS is the
+ * step-failure-after-`onFail`-and-retry path, so a run finalized here
+ * carries `pauseSchedule: true` when the workflow declares
+ * `onFailure.then: "pause_and_notify"` (`stop` / absent leave it unset).
+ * The interpreter only surfaces the flag — pausing the schedule is the
+ * host's move.
  */
 async function applyFailure(
   state: RunState,
@@ -1340,6 +1477,7 @@ async function applyFailure(
   const step = currentStep(doc, state)
   const onFail = step !== undefined && 'onFail' in step ? step.onFail : undefined
   const stepId = step?.id
+  const pauseSchedule = doc.onFailure?.then === 'pause_and_notify'
   if (onFail === 'request_sign_in') {
     const signal = await detectSignInSignal(ctx, doc)
     if (signal.present) {
@@ -1350,12 +1488,12 @@ async function applyFailure(
       code: FAILURE_CODES.BROKEN_PAGE,
       stepId,
       message: `${outcome.message}; the page shows no sign-in form either, so the run reports a broken page instead of asking the user to sign in.`,
-    })
+    }, { pauseSchedule })
   }
   if (onFail === 'ask_human') {
     return waitForUser(state, 'question', stepId ?? '', now, outcome.message)
   }
-  return failRun(state, { code: outcome.code, stepId, message: outcome.message })
+  return failRun(state, { code: outcome.code, stepId, message: outcome.message }, { pauseSchedule })
 }
 
 // ---------------------------------------------------------------------------

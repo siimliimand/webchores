@@ -7,7 +7,7 @@
  */
 import { describe, expect, test } from 'vitest'
 import { JSDOM } from 'jsdom'
-import { accessibleName, deepQueryAll, isElementVisible, resolveLocator } from './locators'
+import { accessibleName, deepQueryAll, isElementVisible, resolveLocator, resolveWithin } from './locators'
 
 function dom(html: string): { root: ParentNode; win: Window } {
   const jsdom = new JSDOM(`<!doctype html><html><body>${html}</body></html>`)
@@ -191,5 +191,119 @@ describe('unknown locators match nothing', () => {
     const d = dom('<button>Whatever</button>')
     expect(resolveLocator('xpath=//button', d.root)).toBeNull()
     expect(resolveLocator('role=button[name="Whatever"]', d.root, { elementFromPoint: () => null })).not.toBeNull()
+  })
+})
+
+describe('match counting (task 2.1: ambiguity without fall-through)', () => {
+  test('css= counts visible matches only; zero matches answer null', () => {
+    const d = dom('<ul><li class="row">A</li><li class="row">B</li><li class="row" hidden>C</li></ul>')
+    const match = resolveLocator('css=li.row', d.root)
+    expect(match?.element).toBe(el(d, 'li')) // first candidate, as before
+    expect(match?.matchCount).toBe(2) // the hidden row is not counted
+    expect(resolveLocator('css=li.missing', d.root)).toBeNull()
+  })
+
+  test('role= counts every visible role+name match across the page', () => {
+    const d = dom('<button>Save</button><div role="button">Save</div><button hidden>Save</button>')
+    expect(resolveLocator('role=button[name=Save]', d.root)?.matchCount).toBe(2)
+  })
+
+  test('attr: counts attribute matches', () => {
+    const d = dom('<input data-test="month-field"><input data-test="month-field" disabled>')
+    expect(resolveLocator('attr:data-test=month-field', d.root)?.matchCount).toBe(2)
+  })
+
+  test('text= counts INDEPENDENT matches — an element and its containers are one hit', () => {
+    const d = dom('<section><p>February statement total</p></section><div>February statement total</div>')
+    // The <p> and the sibling <div> are two independent hits; the wrapping
+    // <section> (and body/html) are the same hit one level up — not counted.
+    expect(resolveLocator('text=February statement total', d.root)?.matchCount).toBe(2)
+    // The resolved element keeps the documented most-specific choice.
+    expect(resolveLocator('text=February statement total', d.root)?.element.tagName).toBe('P')
+  })
+
+  test('label= counts the controls of duplicate labels', () => {
+    const d = dom('<label for="a">Email</label><input id="a"><label for="b">Email</label><input id="b">')
+    const match = resolveLocator('label=Email', d.root)
+    expect(match?.matchCount).toBe(2)
+    expect(match?.element).toBe(el(d, '#a'))
+  })
+
+  test('a unique match reports exactly 1; positional resolution answers 0/1', () => {
+    const d = dom('<button id="only">One</button>')
+    expect(resolveLocator('role=button[name=One]', d.root)?.matchCount).toBe(1)
+    expect(resolveLocator('pos=1,2', d.root, { elementFromPoint: () => el(d, '#only') })?.matchCount).toBe(1)
+    expect(resolveLocator('pos=1,2', d.root, { elementFromPoint: () => null })).toBeNull()
+  })
+})
+
+describe('within scope resolution (task 2.3)', () => {
+  test('exactly one container by role + contained text; locators then resolve inside it', () => {
+    const d = dom(`
+      <table><tbody>
+        <tr><td>September 2026</td><td><a href="/s9">Download</a></td></tr>
+        <tr id="oct"><td>October 2026</td><td><a href="/s10">Download</a></td></tr>
+        <tr><td>November 2026</td><td><a href="/s11">Download</a></td></tr>
+      </tbody></table>
+    `)
+    // Page-wide, the Download link is ambiguous (one per row)…
+    expect(resolveLocator('role=link[name=Download]', d.root)?.matchCount).toBe(3)
+    // …but inside the ONE row that contains the month label it is unique.
+    const scope = resolveWithin({ role: 'row', containsText: 'October 2026' }, d.root)
+    expect(scope.ok).toBe(true)
+    if (!scope.ok) return
+    expect(scope.container).toBe(el(d, '#oct'))
+    const link = resolveLocator('role=link[name=Download]', scope.container)
+    expect(link?.matchCount).toBe(1)
+    expect(link?.element).toBe(el(d, '#oct a'))
+  })
+
+  test('several containers are an ambiguity carrying the count', () => {
+    const d = dom('<div role="row">October 2026</div><div role="row">October 2026</div><div role="row">November</div>')
+    expect(resolveWithin({ role: 'row', containsText: 'October 2026' }, d.root)).toEqual({
+      ok: false,
+      kind: 'ambiguous',
+      count: 2,
+    })
+  })
+
+  test('zero containers are not-found', () => {
+    const d = dom('<div role="row">October 2026</div>')
+    expect(resolveWithin({ role: 'row', containsText: 'December 2026' }, d.root)).toEqual({
+      ok: false,
+      kind: 'not-found',
+      count: 0,
+    })
+  })
+
+  test('hidden containers do not count and cannot be resolved into', () => {
+    const d = dom('<div role="row" hidden>October 2026</div><div role="row">October 2026</div>')
+    const scope = resolveWithin({ role: 'row', containsText: 'October 2026' }, d.root)
+    expect(scope.ok).toBe(true)
+    if (scope.ok) expect(scope.container.hasAttribute('hidden')).toBe(false)
+  })
+
+  test('tr, td and th carry their implicit ARIA roles, so table parts scope naturally', () => {
+    const d = dom('<table><tr><th>Month</th></tr><tr><td>October 2026</td></tr></table>')
+    expect(resolveLocator('role=row', d.root)?.matchCount).toBe(2)
+    expect(resolveLocator('role=columnheader[name=Month]', d.root)?.element).toBe(el(d, 'th'))
+    const scope = resolveWithin({ role: 'row', containsText: 'October 2026' }, d.root)
+    expect(scope.ok).toBe(true)
+    if (!scope.ok) return
+    expect(resolveLocator('role=cell', scope.container)?.element).toBe(el(d, 'td'))
+  })
+
+  test('the scope sees only its own subtree: candidates outside the container are invisible to it', () => {
+    const d = dom(`
+      <table><tbody>
+        <tr id="row"><td>October 2026</td><td><a href="/s10">Download</a></td></tr>
+      </tbody></table>
+      <a href="/elsewhere">Download</a>
+    `)
+    const scope = resolveWithin({ role: 'row', containsText: 'October 2026' }, d.root)
+    if (!scope.ok) throw new Error('scope should resolve')
+    const link = resolveLocator('role=link[name=Download]', scope.container)
+    expect(link?.element).toBe(el(d, '#row a'))
+    expect(link?.matchCount).toBe(1)
   })
 })

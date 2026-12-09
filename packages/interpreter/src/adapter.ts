@@ -80,6 +80,24 @@ export interface ReadResult {
   tag?: string
   /** The element's field value, when it is a field (for `fieldEquals`). */
   fieldValue?: string
+  /**
+   * How many VISIBLE elements the matched locator saw (task 2.1,
+   * harden-run-correctness). Resolution stops at the FIRST locator with any
+   * visible match — a locator with zero matches falls through to the next
+   * one, as before — and this count tells the engine 1 from N: the ENGINE
+   * enforces the no-fall-through uniqueness policy per step type (design
+   * decision 2), failing uniqueness-bound steps with `AMBIGUOUS_MATCH`
+   * instead of guessing among the candidates. A scoped list `extract` is
+   * the one step that EXPECTS the multiplicity (its rows).
+   */
+  matchCount?: number
+  /**
+   * The `within` scope did not resolve to exactly one visible container
+   * (task 2.3): `matched` is false and this carries the outcome —
+   * `ambiguous` for several candidates (count ≥ 2), `not-found` for none.
+   * The engine reports the failure naming the scope.
+   */
+  scope?: { kind: 'ambiguous' | 'not-found'; count: number }
 }
 
 /** One open page the run acts in. The engine holds no DOM references. */
@@ -94,7 +112,11 @@ export interface PageSession {
   dispatch(locator: Locator, event: PlainEvent): Promise<void>
   /**
    * Resolve a target by trying its locators in declared order. Returns which
-   * locator index matched so the run log can record fallback matches.
+   * locator index matched so the run log can record fallback matches. The
+   * read STOPS at the first locator with any visible match and reports its
+   * visible candidate count (`matchCount`) plus the `within` scope outcome
+   * (`scope`) — deciding what the counts mean is the ENGINE's policy
+   * (uniqueness vs. expected multiplicity, design decision 2).
    */
   read(target: Target): Promise<ReadResult>
   /**

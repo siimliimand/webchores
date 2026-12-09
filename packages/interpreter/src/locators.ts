@@ -9,6 +9,16 @@
  * Rules this module implements:
  * - Resolution order is the workflow's DECLARED order: the engine tries a
  *   target's locators one by one; this module resolves a single one.
+ * - Match COUNTING (harden-run-correctness task 2.1): every locator reports
+ *   HOW MANY visible elements it matches (`matchCount`). Zero matches answer
+ *   null (the caller falls through to the next locator, as before); more
+ *   than one is an AMBIGUITY the ENGINE turns into a step failure for
+ *   uniqueness-bound targets (design decision 2) — the engine stays
+ *   DOM-free, this module only counts.
+ * - `within` scopes (harden-run-correctness task 2.3): `resolveWithin`
+ *   resolves the scope to exactly ONE visible container (role + contained
+ *   text); the target's locators then resolve against that container as the
+ *   root, with the same counting.
  * - Deep queries pierce OPEN shadow roots, for every locator class.
  * - Visibility filter: elements that are hidden (the `hidden` attribute,
  *   `input[type=hidden]`, or `display:none` / `visibility:hidden` on the
@@ -21,8 +31,9 @@
  * Coverage notes (kept pragmatic for v1):
  * - `role=` supports an explicit `role` attribute and an implicit-role table
  *   for the common roles: button, link, textbox, combobox, checkbox, radio,
- *   heading, table, img, option, list, listitem, navigation, main, form,
- *   dialog. Everything else only matches via an explicit `role` attribute.
+ *   heading, table, row, cell, columnheader, img, option, list, listitem,
+ *   navigation, main, form, dialog. Everything else only matches via an
+ *   explicit `role` attribute.
  * - Accessible name, in contractual order: `aria-label`, `aria-labelledby`
  *   (targets' text joined), `alt` on images, `label[for]` association, the
  *   text of a wrapping `label`, the `legend` of a wrapping `fieldset`, and
@@ -32,6 +43,14 @@
  *   jsdom has no layout, so an implementation can be injected via
  *   `opts.elementFromPoint`; the default delegates to the root's document
  *   and answers null where the API is unavailable.
+ * - `text=` counts INDEPENDENT matches: an element whose (composed)
+ *   descendant also contains the text is the same textual hit one level up,
+ *   not a second candidate — otherwise every text= locator would be
+ *   ambiguous with its own ancestors. The resolved element keeps the
+ *   documented "deepest, ties least text" choice among the independents.
+ * - `role=` resolves through the implicit-role table below; table parts are
+ *   covered (`tr` → row, `td` → cell, `th` → columnheader) so a `within`
+ *   scope can name "the row that contains …".
  */
 
 /// <reference lib="dom" />
@@ -53,7 +72,32 @@ export interface LocatorMatch {
   element: Element
   /** Log-safe: the locator string that matched (from the workflow document). */
   matchedVia: string
+  /**
+   * How many VISIBLE elements this locator matches (harden-run-correctness
+   * task 2.1). 1 for a unique match; more than one is the ambiguity the
+   * ENGINE reports for uniqueness-bound targets (design decision 2) —
+   * this module only counts, it never picks among the candidates beyond
+   * the documented first/most-specific choice.
+   */
+  matchCount: number
 }
+
+/** The `target.within` scope of the schema package (structural subset). */
+export interface WithinScope {
+  role: string
+  containsText: string
+}
+
+/**
+ * The `within` scope outcome (task 2.3): exactly one visible container with
+ * the given role whose text contains the (engine-interpolated) text — or
+ * the count that made the step fail (zero → `not-found`, several →
+ * `ambiguous`).
+ */
+export type WithinResolution =
+  | { ok: true; container: Element }
+  | { ok: false; kind: 'not-found'; count: 0 }
+  | { ok: false; kind: 'ambiguous'; count: number }
 
 const ROLE_PATTERN = /^role=([a-z]+)(?:\[name=([^\]]*)\])?$/
 const LABEL_PATTERN = /^label=(.+)$/s
@@ -182,6 +226,12 @@ function implicitRole(el: Element): string | null {
       return 'list'
     case 'li':
       return 'listitem'
+    case 'tr':
+      return 'row'
+    case 'td':
+      return 'cell'
+    case 'th':
+      return 'columnheader'
     case 'nav':
       return 'navigation'
     case 'main':
@@ -260,85 +310,108 @@ export function accessibleName(el: Element, root: ParentNode): string {
   return norm(el.textContent)
 }
 
-function firstVisible(elements: Element[], opts: LocatorOptions): Element | null {
-  for (const el of elements) {
-    if (isElementVisible(el, opts)) return el
-  }
-  return null
+function visibleAll(elements: Element[], opts: LocatorOptions): Element[] {
+  return elements.filter((el) => isElementVisible(el, opts))
 }
 
-function resolveRole(locator: string, root: ParentNode, opts: LocatorOptions): Element | null {
+/**
+ * True when `node` lies inside `ancestor` in the COMPOSED tree (crossing
+ * shadow boundaries the same way the depth comparisons do).
+ */
+function composedContains(ancestor: Element, node: Element): boolean {
+  for (let current: Element | null = node; current !== null; current = composedParent(current)) {
+    if (current === ancestor) return true
+  }
+  return false
+}
+
+/** The element's depth in the composed tree (shadow boundaries crossed). */
+function composedDepth(el: Element): number {
+  let depth = 0
+  for (let node: Element | null = el; node !== null; node = composedParent(node)) depth++
+  return depth
+}
+
+function resolveRole(locator: string, root: ParentNode, opts: LocatorOptions): Element[] {
   const match = ROLE_PATTERN.exec(locator)
-  if (match === null) return null
+  if (match === null) return []
   const wanted = match[1] ?? ''
   const wantedName = match[2] !== undefined ? norm(unquote(match[2])) : null
+  const out: Element[] = []
   for (const el of deepQueryAll(root, '*')) {
     if (roleOf(el) !== wanted) continue
     if (wantedName !== null && accessibleName(el, root) !== wantedName) continue
     if (!isElementVisible(el, opts)) continue
-    return el
+    out.push(el)
   }
-  return null
+  return out
 }
 
-function resolveLabel(locator: string, root: ParentNode, opts: LocatorOptions): Element | null {
+function resolveLabel(locator: string, root: ParentNode, opts: LocatorOptions): Element[] {
   const match = LABEL_PATTERN.exec(locator)
-  if (match === null) return null
+  if (match === null) return []
   const wanted = norm(unquote(match[1] ?? ''))
+  const out: Element[] = []
   for (const label of deepQueryAll(root, 'label')) {
     if (norm(label.textContent) !== wanted) continue
-    // for/ID association first, then a control wrapped by the label.
+    // for/ID association first, then a control wrapped by the label — one
+    // control per label either way.
+    let resolved: Element | undefined
     const forId = label.getAttribute('for')
     if (forId !== null && forId !== '') {
       const control = byId(root, forId)
-      if (control !== undefined && isElementVisible(control, opts)) return control
+      if (control !== undefined && isElementVisible(control, opts)) resolved = control
     }
-    const wrapped = label.querySelector('input, select, textarea')
-    if (wrapped !== null && isElementVisible(wrapped, opts)) return wrapped
+    if (resolved === undefined) {
+      const wrapped = label.querySelector('input, select, textarea')
+      if (wrapped !== null && isElementVisible(wrapped, opts)) resolved = wrapped
+    }
+    if (resolved !== undefined && !out.includes(resolved)) out.push(resolved)
   }
-  return null
+  return out
 }
 
-function resolveAttr(locator: string, root: ParentNode, opts: LocatorOptions): Element | null {
+function resolveAttr(locator: string, root: ParentNode, opts: LocatorOptions): Element[] {
   const match = ATTR_PATTERN.exec(locator)
-  if (match === null) return null
+  if (match === null) return []
   const name = match[1] ?? ''
   const value = unquote(match[2] ?? '')
-  return firstVisible(deepQueryAll(root, `[${name}="${cssEscape(value)}"]`), opts)
+  return visibleAll(deepQueryAll(root, `[${name}="${cssEscape(value)}"]`), opts)
 }
 
-function resolveText(locator: string, root: ParentNode, opts: LocatorOptions): Element | null {
+function resolveText(locator: string, root: ParentNode, opts: LocatorOptions): Element[] {
   const match = TEXT_PATTERN.exec(locator)
-  if (match === null) return null
+  if (match === null) return []
   const wanted = unquote(match[1] ?? '')
-  // Deepest visible element whose text contains T; ties go to the element
-  // with the least text (the most specific match).
-  let best: Element | null = null
-  let bestDepth = -1
-  let bestLength = Number.POSITIVE_INFINITY
+  const matches: Element[] = []
   for (const el of deepQueryAll(root, '*')) {
     const text = el.textContent ?? ''
     if (!text.includes(wanted)) continue
     if (!isElementVisible(el, opts)) continue
-    let depth = 0
-    for (let node: Element | null = el; node !== null; node = composedParent(node)) depth++
-    if (depth > bestDepth || (depth === bestDepth && text.length < bestLength)) {
-      best = el
-      bestDepth = depth
-      bestLength = text.length
-    }
+    matches.push(el)
   }
-  return best
+  // Independent candidates only: an element containing another match is the
+  // same textual hit one level up (see the module docs). The resolved
+  // element keeps the documented tie-break — deepest first, ties by least
+  // text — which the previous best-match selection also followed.
+  const independent = matches.filter(
+    (el) => !matches.some((other) => other !== el && composedContains(el, other)),
+  )
+  return independent.sort((a, b) => {
+    const depthDelta = composedDepth(b) - composedDepth(a)
+    if (depthDelta !== 0) return depthDelta
+    return (a.textContent ?? '').length - (b.textContent ?? '').length
+  })
 }
 
-function resolveCss(locator: string, root: ParentNode, opts: LocatorOptions): Element | null {
+function resolveCss(locator: string, root: ParentNode, opts: LocatorOptions): Element[] {
   const match = CSS_PATTERN.exec(locator)
-  if (match === null) return null
+  if (match === null) return []
   const selector = unquote(match[1] ?? '')
   try {
-    return firstVisible(deepQueryAll(root, selector), opts)
+    return visibleAll(deepQueryAll(root, selector), opts)
   } catch {
-    return null // invalid selector matches nothing
+    return [] // invalid selector matches nothing
   }
 }
 
@@ -355,46 +428,73 @@ function defaultElementFromPoint(root: ParentNode): (x: number, y: number) => El
   }
 }
 
-function resolvePos(locator: string, root: ParentNode, opts: LocatorOptions): Element | null {
+function resolvePos(locator: string, root: ParentNode, opts: LocatorOptions): Element[] {
   const match = POS_PATTERN.exec(locator)
-  if (match === null) return null
+  if (match === null) return []
   const x = Number(match[1])
   const y = Number(match[2])
   const fromPoint = opts.elementFromPoint ?? defaultElementFromPoint(root)
   const el = fromPoint(x, y)
-  if (el === null || !isElementVisible(el, opts)) return null
-  return el
+  if (el === null || !isElementVisible(el, opts)) return []
+  return [el]
 }
 
 /**
  * Resolves ONE locator against `root`. Returns null when the locator's
- * syntax is unknown or nothing visible matches. The caller (the engine, via
- * the adapter) tries a target's locators in their declared order.
+ * syntax is unknown or nothing visible matches; a match carries the count
+ * of visible candidates (`matchCount`) so the caller can tell 0 / 1 / N
+ * apart (task 2.1). The caller (the engine, via the adapter) tries a
+ * target's locators in their declared order and enforces the uniqueness
+ * policy — this module stays policy-free.
  */
 export function resolveLocator(locator: string, root: ParentNode, opts: LocatorOptions = {}): LocatorMatch | null {
   const parsed = parseLocator(locator)
   if (parsed === null) return null
-  let element: Element | null
+  let candidates: Element[]
   switch (parsed.kind) {
     case 'role':
-      element = resolveRole(locator, root, opts)
+      candidates = resolveRole(locator, root, opts)
       break
     case 'label':
-      element = resolveLabel(locator, root, opts)
+      candidates = resolveLabel(locator, root, opts)
       break
     case 'attr':
-      element = resolveAttr(locator, root, opts)
+      candidates = resolveAttr(locator, root, opts)
       break
     case 'text':
-      element = resolveText(locator, root, opts)
+      candidates = resolveText(locator, root, opts)
       break
     case 'css':
-      element = resolveCss(locator, root, opts)
+      candidates = resolveCss(locator, root, opts)
       break
     case 'pos':
-      element = resolvePos(locator, root, opts)
+      candidates = resolvePos(locator, root, opts)
       break
   }
-  if (element === null) return null
-  return { element, matchedVia: locator }
+  const element = candidates[0]
+  if (element === undefined) return null
+  return { element, matchedVia: locator, matchCount: candidates.length }
+}
+
+/**
+ * Resolves a `target.within` scope (task 2.3): the ONE visible element with
+ * the given role whose text contains the (already engine-interpolated)
+ * `containsText`. Zero candidates answer `not-found`, several answer
+ * `ambiguous` with the count — both end the step (the engine names the
+ * scope in the report). The caller then resolves the target's locators
+ * against `container` as the root, with the same uniqueness counting.
+ */
+export function resolveWithin(within: WithinScope, root: ParentNode, opts: LocatorOptions = {}): WithinResolution {
+  const wanted = norm(within.containsText)
+  const candidates: Element[] = []
+  for (const el of deepQueryAll(root, '*')) {
+    if (roleOf(el) !== within.role) continue
+    if (!norm(el.textContent).includes(wanted)) continue
+    if (!isElementVisible(el, opts)) continue
+    candidates.push(el)
+  }
+  const container = candidates[0]
+  if (container === undefined) return { ok: false, kind: 'not-found', count: 0 }
+  if (candidates.length > 1) return { ok: false, kind: 'ambiguous', count: candidates.length }
+  return { ok: true, container }
 }

@@ -282,7 +282,14 @@ describe('stop request (kill switch)', () => {
 describe('pre-run gates through startRun', () => {
   test('a duplicate idempotency key ends as skipped-duplicate without running', async () => {
     const { adapter } = makeAdapter([PORTAL_PAGE])
-    const doc = makeDoc(undefined, { idempotencyKey: 'wf-statements:2026-02' })
+    // Task 1.3's key rule: the declared key must be built from a
+    // time-relative input — `statement:{{month}}` with `month` defaulting
+    // to `previous_month`. The HOST resolves the key per occurrence; the
+    // resolved keys passed to startRun below are unchanged.
+    const doc = makeDoc(undefined, {
+      idempotencyKey: 'statement:{{month}}',
+      inputs: { month_input: { type: 'month', required: true }, month: { type: 'month', default: 'previous_month' } },
+    })
     const state = await startRun(doc, OK_INPUTS, makeState(), {
       ...opts(adapter),
       succeededKeys: new Set(['wf-statements:2026-02']),
@@ -295,7 +302,10 @@ describe('pre-run gates through startRun', () => {
 
   test('a fresh idempotency key runs', async () => {
     const { adapter } = makeAdapter([PORTAL_PAGE])
-    const doc = makeDoc(undefined, { idempotencyKey: 'wf-statements:2026-02' })
+    const doc = makeDoc(undefined, {
+      idempotencyKey: 'statement:{{month}}',
+      inputs: { month_input: { type: 'month', required: true }, month: { type: 'month', default: 'previous_month' } },
+    })
     const state = await startRun(doc, OK_INPUTS, makeState(), {
       ...opts(adapter),
       succeededKeys: new Set(['wf-statements:2026-01']),
