@@ -1,12 +1,23 @@
 # Privacy Policy — Browser Workflow Automation
 
+<!--
+Internal notes for future editors (not rendered on the public page):
+
 Publishable privacy policy for the Chrome Web Store listing (task 2.3 part 2). It
 describes the submitted build only. Where a statement depends on the paired (optional)
 backend, it reflects what the backend actually stores today; anything still open is marked
 `TODO(submission):` and must be resolved before this page goes live.
 
-- `TODO(submission):` host this policy at a public URL (for example
-  `https://bwa.pagepocket.app/privacy`) and put that URL in the listing.
+The encryption-at-rest statements below describe the post-migration state; publish this
+page only after deploy/README.md §encryption-at-rest is complete (decision-log 012).
+-->
+
+This policy describes Browser Workflow Automation and applies to the extension as
+submitted to the Chrome Web Store and — only if you pair — to the paired server side.
+Statements about the server reflect what it stores today.
+
+- This policy lives at [bwa.pagepocket.app/legal/privacy](https://bwa.pagepocket.app/legal/privacy)
+  — that URL is the one in the Chrome Web Store listing.
 - Effective date: `TODO(submission):` set on publication.
 - Contact: `TODO(submission):` insert the support email address before publication.
 

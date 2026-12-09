@@ -15,6 +15,10 @@ export type Route =
   | { kind: 'signin' }
   /** `/account-deleted` — post-deletion confirmation; public (no session left). */
   | { kind: 'account-deleted' }
+  /** `/legal/privacy` — the published privacy policy (public). */
+  | { kind: 'legal-privacy' }
+  /** `/legal/subprocessors` — the published subprocessor list (public). */
+  | { kind: 'legal-subprocessors' }
   | { kind: 'signup' }
   /** `/verify-email` — landing for the verification link's token. */
   | { kind: 'verify-email'; token: string | null }
@@ -76,6 +80,10 @@ export function parseRoute(pathname: string, search: string): Route {
       return { kind: 'signin' }
     case '/account-deleted':
       return { kind: 'account-deleted' }
+    case '/legal/privacy':
+      return { kind: 'legal-privacy' }
+    case '/legal/subprocessors':
+      return { kind: 'legal-subprocessors' }
     case '/signup':
       return { kind: 'signup' }
     case '/verify-email':
@@ -105,6 +113,8 @@ export const href = {
   dashboard: '/',
   signin: '/signin',
   accountDeleted: '/account-deleted',
+  legalPrivacy: '/legal/privacy',
+  legalSubprocessors: '/legal/subprocessors',
   signup: '/signup',
   verifyEmail: '/verify-email',
   resetPassword: '/reset-password',

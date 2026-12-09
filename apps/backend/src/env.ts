@@ -9,6 +9,13 @@ import { z } from 'zod'
  */
 
 export const envSchema = z.object({
+  /**
+   * Arms the production-only rules below (see superRefine: alerts must reach
+   * a person, a console mailer never counts). The systemd unit
+   * (deploy/bwa-api.service) sets it in production; another unit handles that
+   * file.
+   */
+  NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   /** Standard Postgres connection string. The only DB configuration there is. */
   DATABASE_URL: z.string().min(1, 'DATABASE_URL is required'),
   /** Better Auth secret (>= 32 chars). Generate with `openssl rand -base64 32`. */
@@ -62,8 +69,6 @@ export const envSchema = z.object({
    * a plain 401.
    */
   REVOKED_DEVICE_TOKEN_DAYS: z.coerce.number().int().positive().default(90),
-  /** Run logs older than this many days are deleted; run rows stay as the history skeleton (privacy spec: 30). */
-  JOBS_RETENTION_LOG_DAYS: z.coerce.number().int().positive().default(30),
   /**
    * Directory of the built web app (apps/web/dist) to serve statically as the
    * SPA fallback (task 9.12, design 15: one origin serves API + web). When
@@ -82,22 +87,62 @@ export const envSchema = z.object({
    * never break a worker.
    */
   ALERTS_WEBHOOK_URL: z.string().url().optional(),
+  /**
+   * Ops mailbox that receives job alerts through the Mailer — rate-limited to
+   * one email per alert kind per 15 minutes (see jobs/alerts-email.ts). The
+   * fallback channel when no ALERTS_WEBHOOK_URL is configured; production
+   * requires at least one of the two (superRefine below), so alerts can never
+   * silently fall back to stderr.
+   */
+  ALERTS_EMAIL: z.string().email().optional(),
   /** Fastify/pino log level. */
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
+  /**
+   * Comma-separated list of trusted proxy addresses/CIDRs (e.g. `127.0.0.1`).
+   * When set, Fastify derives `request.ip` as the right-most untrusted
+   * X-Forwarded-For entry — the real client address behind nginx/Cloudflare.
+   * Deliberately NEVER `true`: an explicit list only, so a client-supplied
+   * forwarded header can never spoof the address the pairing limiter keys on
+   * when the port is exposed directly. Unset (the default — dev, tests)
+   * keeps today's behaviour: `request.ip` is the direct peer address.
+   */
+  TRUST_PROXY: z
+    .string()
+    .trim()
+    .min(1)
+    .optional()
+    .transform((v) =>
+      v === undefined ? undefined : v.split(',').map((s) => s.trim()).filter((s) => s.length > 0),
+    ),
   /** Pairing rate limit: consecutive bad codes allowed per IP within the window. */
   PAIRING_MAX_FAILURES: z.coerce.number().int().positive().default(5),
   /** Pairing rate limit window in milliseconds. */
   PAIRING_FAILURE_WINDOW_MS: z.coerce.number().int().positive().default(600_000),
 })
-  // Cross-field rule: a half-configured Postmark mailer must fail at startup,
-  // not at the first verification email.
+  // Cross-field rules: a half-configured Postmark mailer — or a production
+  // deployment whose alerts would land nowhere a human reads — must fail at
+  // startup, not at the first verification email or the first lost run.
   .superRefine((env, ctx) => {
-    if (env.MAILER !== 'postmark') return
-    if (!env.POSTMARK_TOKEN) {
-      ctx.addIssue({ code: 'custom', path: ['POSTMARK_TOKEN'], message: 'POSTMARK_TOKEN is required when MAILER=postmark' })
+    // The Postmark rules only bite when Postmark is selected; the production
+    // honesty rules below run for every mailer.
+    if (env.MAILER === 'postmark') {
+      if (!env.POSTMARK_TOKEN) {
+        ctx.addIssue({ code: 'custom', path: ['POSTMARK_TOKEN'], message: 'POSTMARK_TOKEN is required when MAILER=postmark' })
+      }
+      if (!env.POSTMARK_FROM) {
+        ctx.addIssue({ code: 'custom', path: ['POSTMARK_FROM'], message: 'POSTMARK_FROM is required when MAILER=postmark' })
+      }
     }
-    if (!env.POSTMARK_FROM) {
-      ctx.addIssue({ code: 'custom', path: ['POSTMARK_FROM'], message: 'POSTMARK_FROM is required when MAILER=postmark' })
+    // superRefine runs AFTER transforms: TRUST_PROXY is already
+    // string[] | undefined here.
+    if (env.TRUST_PROXY !== undefined && env.TRUST_PROXY.length === 0) {
+      ctx.addIssue({ code: 'custom', path: ['TRUST_PROXY'], message: 'TRUST_PROXY is set but parses to no addresses (comma-separated list expected)' })
+    }
+    if (env.NODE_ENV === 'production' && !env.ALERTS_WEBHOOK_URL && !env.ALERTS_EMAIL) {
+      ctx.addIssue({ code: 'custom', path: ['ALERTS_WEBHOOK_URL'], message: 'ALERTS_WEBHOOK_URL or ALERTS_EMAIL is required when NODE_ENV=production — alerts must reach a person, never fall back to stderr' })
+    }
+    if (env.NODE_ENV === 'production' && env.ALERTS_EMAIL && env.MAILER !== 'postmark') {
+      ctx.addIssue({ code: 'custom', path: ['ALERTS_EMAIL'], message: 'ALERTS_EMAIL requires MAILER=postmark when NODE_ENV=production — a console mailer never reaches a person' })
     }
   })
 

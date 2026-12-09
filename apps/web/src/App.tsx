@@ -20,6 +20,8 @@ import { PairingPage } from './pages/Pairing'
 import { DevicesPage } from './pages/Devices'
 import { SettingsPage } from './pages/Settings'
 import { AccountDeletedPage } from './pages/AccountDeleted'
+import { LegalPrivacyPage } from './pages/LegalPrivacy'
+import { LegalSubprocessorsPage } from './pages/LegalSubprocessors'
 import { DashboardPage } from './pages/Dashboard'
 import { WorkflowRunsPage } from './pages/WorkflowRuns'
 import { RunDetailPage } from './pages/RunDetail'
@@ -56,6 +58,10 @@ function RoutePage({ route }: { route: Route }) {
       return <SettingsPage />
     case 'account-deleted':
       return <AccountDeletedPage />
+    case 'legal-privacy':
+      return <LegalPrivacyPage />
+    case 'legal-subprocessors':
+      return <LegalSubprocessorsPage />
     case 'dashboard':
       return <DashboardPage />
     case 'workflow-runs':

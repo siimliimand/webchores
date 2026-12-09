@@ -20,6 +20,7 @@ import { registerAccountRoutes } from './routes/account.js'
 import { registerStaticSpa, type StaticSpaHandle } from './static-spa.js'
 import { LogAlerts, type Alerts } from './jobs/alerts.js'
 import { WebhookAlerts } from './jobs/alerts-webhook.js'
+import { EmailAlerts } from './jobs/alerts-email.js'
 
 export interface BuildAppOptions {
   /** Full env source; omit to use the process env (cached) for the server. */
@@ -74,7 +75,13 @@ function resolveMailer(env: Env): Mailer {
 export async function buildApp(options: BuildAppOptions = {}): Promise<AppHandle> {
   const env = options.envSource ? loadEnv(options.envSource) : getEnv()
 
-  const app = Fastify({ logger: { level: env.LOG_LEVEL } })
+  const app = Fastify({ logger: { level: env.LOG_LEVEL }, trustProxy: env.TRUST_PROXY })
+  // When a trusted-proxy list is configured, say so once at startup: the
+  // pairing/uninstall rate limiters key on request.ip, which now comes from
+  // X-Forwarded-For — that change of identity is worth a log line.
+  if (env.TRUST_PROXY !== undefined) {
+    app.log.info({ trustProxy: env.TRUST_PROXY }, `trusting X-Forwarded-For from: ${env.TRUST_PROXY.join(', ')}`)
+  }
   const pool = createPool(env.DATABASE_URL)
   const db = createDb(pool)
   const mailer = options.mailer ?? resolveMailer(env)
@@ -93,14 +100,22 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<AppHandle
 
   // pg-boss behind env (JOBS_ENABLED=1): queues exist so later waves can send
   // immediately; when jobs are on, this wave's workers register too. The
-  // Alerts channel is the webhook when ALERTS_WEBHOOK_URL is set (task 9.12),
-  // otherwise the stderr LogAlerts default — ONE instance shared by the
-  // workers and the heartbeat route, so discrepancies surface uniformly.
+  // Alerts channel: the webhook when ALERTS_WEBHOOK_URL is set (task 9.12),
+  // else the rate-limited ops mailbox when ALERTS_EMAIL is set
+  // (jobs/alerts-email.ts — one email per alert kind per 15 minutes), else
+  // the stderr LogAlerts default. The webhook wins when both are set — it is
+  // the richer channel; email is the rate-limited fallback channel. ONE
+  // instance shared by the workers and the heartbeat route, so discrepancies
+  // surface uniformly.
   const jobsEnabled = options.jobs ?? env.JOBS_ENABLED
   const jobs = jobsEnabled ? await startJobs(env.DATABASE_URL, (err) => app.log.error(err)) : null
   const alerts: Alerts = env.ALERTS_WEBHOOK_URL
     ? new WebhookAlerts({ url: env.ALERTS_WEBHOOK_URL, onError: (error) => app.log.warn({ err: error }, 'alerts webhook delivery failed') })
-    : new LogAlerts()
+    : env.ALERTS_EMAIL
+      ? new EmailAlerts({ mailer, to: env.ALERTS_EMAIL, onError: (error) => app.log.warn({ err: error }, 'alerts email delivery failed') })
+      : new LogAlerts()
+  const alertsChannel = env.ALERTS_WEBHOOK_URL ? 'webhook' : env.ALERTS_EMAIL ? 'email' : 'stderr'
+  app.log.info({ alerts: alertsChannel }, `alerts channel: ${alertsChannel}`)
   const workers = jobs
     ? await startWorkers(jobs.boss, {
         db,
