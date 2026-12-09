@@ -12,6 +12,7 @@ import { beforeEach, describe, expect, test } from 'vitest'
 import { FakeClock } from '@bwa/interpreter'
 import { MemoryDriver, setStorageDriver } from '../lib/storage'
 import type { FetchLike } from '../lib/backend'
+import { ACCOUNT_DELETED_NOTICE } from '../lib/backend'
 import {
   enqueueOutboxEntry,
   loadResultOutbox,
@@ -224,6 +225,23 @@ describe('flushNow', () => {
     expect(settings.paired).toBe(false)
     expect(settings.lastSyncError).toContain('revoked')
     expect(await loadResultOutbox()).toHaveLength(1) // entries stay queued for the next pairing
+  })
+
+  test('a 410 (account deleted) clears the pairing, flags the deletion and keeps the entries queued', async () => {
+    await pair()
+    await enqueueOutboxEntry(makeRunResultEntry('e1'))
+    t.respond(() => jsonResponse(410, { error: 'account-deleted' }))
+
+    const outcome = await t.delivery.flushNow()
+
+    expect(outcome).toEqual({ outcome: 'account-deleted' })
+    const settings = await loadSettings()
+    expect(settings.deviceToken).toBeUndefined()
+    expect(settings.paired).toBe(false)
+    expect(settings.accountDeleted).toBe(true)
+    expect(settings.accountDeletedNoticeSeen).toBe(false) // the panel's one-time notice is armed
+    expect(settings.lastSyncError).toBe(ACCOUNT_DELETED_NOTICE)
+    expect(await loadResultOutbox()).toHaveLength(1) // local data is untouched — entries stay queued
   })
 })
 

@@ -282,4 +282,76 @@ describe('createApiClient', () => {
     expect(isAuthError(error)).toBe(true)
     expect(isAuthError(new Error('nope'))).toBe(false)
   })
+
+  test('deleteRunHistory POSTs /account/delete-runs with no body and parses the counts', async () => {
+    const { impl, calls } = fetchWith(() => ({ status: 200, body: { ok: true, deletedRuns: 12, deletedStepLogs: 340 } }))
+    expect(await clientWith(impl).deleteRunHistory()).toEqual({ ok: true, deletedRuns: 12, deletedStepLogs: 340 })
+    expect(calls.map((call) => `${call.init.method} ${call.url}`)).toEqual(['POST /api/v1/account/delete-runs'])
+  })
+
+  test('deleteRunHistory refuses to guess an unrecognisable 200 body', async () => {
+    const { impl } = fetchWith(() => ({ status: 200, body: { ok: 'sure', deletedRuns: 1, deletedStepLogs: 2 } }))
+    await expect(clientWith(impl).deleteRunHistory()).rejects.toMatchObject({ code: 'invalid-response' })
+  })
+
+  test('deleteAccount POSTs /account/delete with the JSON body and accepts { ok: true }', async () => {
+    const { impl, calls } = fetchWith(() => ({ status: 200, body: { ok: true } }))
+    const input = { password: 'pw', totpCode: '123456', confirmation: 'delete my account' }
+    await expect(clientWith(impl).deleteAccount(input)).resolves.toBeUndefined()
+    expect(calls[0]?.url).toBe('/api/v1/account/delete')
+    expect(calls[0]?.init.method).toBe('POST')
+    expect(calls[0]?.init.body).toBe(JSON.stringify(input))
+  })
+
+  test('deleteAccount omits totpCode from the body when no code is given', async () => {
+    const { impl, calls } = fetchWith(() => ({ status: 200, body: { ok: true } }))
+    await clientWith(impl).deleteAccount({ password: 'pw', confirmation: 'delete my account' })
+    expect(calls[0]?.init.body).toBe(JSON.stringify({ password: 'pw', confirmation: 'delete my account' }))
+  })
+
+  test('a 403 reauth-failed is an ApiError 403 with the code — NOT an auth error', async () => {
+    const { impl } = fetchWith(() => ({ status: 403, body: { error: 'reauth-failed' } }))
+    const error = await clientWith(impl)
+      .deleteAccount({ password: 'pw', confirmation: 'delete my account' })
+      .catch((cause: unknown) => cause)
+    expect(error).toBeInstanceOf(ApiError)
+    expect(error).toMatchObject({ status: 403, code: 'reauth-failed' })
+    expect(isAuthError(error)).toBe(false)
+  })
+
+  test('exportMyData POSTs /account/export and hands back the blob + attachment filename', async () => {
+    const calls: Array<{ url: string; init: RequestInit }> = []
+    const impl = (async (url: string | URL | Request, init: RequestInit = {}): Promise<Response> => {
+      calls.push({ url: typeof url === 'string' ? url : url.toString(), init })
+      return new Response('{"about":{}}', {
+        status: 200,
+        headers: {
+          'content-disposition': 'attachment; filename="bwa-export-2026-12-09.json"',
+          'content-type': 'application/json',
+        },
+      })
+    }) as typeof fetch
+    const exported = await clientWith(impl).exportMyData({ password: 'pw', totpCode: '123456' })
+    expect(calls[0]?.url).toBe('/api/v1/account/export')
+    expect(calls[0]?.init.method).toBe('POST')
+    expect(calls[0]?.init.body).toBe(JSON.stringify({ password: 'pw', totpCode: '123456' }))
+    expect(exported.filename).toBe('bwa-export-2026-12-09.json')
+    expect(exported.blob).toBeInstanceOf(Blob)
+    await expect(exported.blob.text()).resolves.toBe('{"about":{}}')
+  })
+
+  test('exportMyData falls back to bwa-export-<today>.json when the header has no filename', async () => {
+    const impl = (async (): Promise<Response> => new Response('{}', { status: 200 })) as typeof fetch
+    const exported = await clientWith(impl).exportMyData({ password: 'pw' })
+    expect(exported.filename).toBe(`bwa-export-${new Date().toISOString().slice(0, 10)}.json`)
+  })
+
+  test('exportMyData maps a non-ok body to ApiError.fromResponse like request() does', async () => {
+    const impl = (async (): Promise<Response> =>
+      new Response(JSON.stringify({ error: 'reauth-failed' }), { status: 403 })) as typeof fetch
+    await expect(clientWith(impl).exportMyData({ password: 'bad' })).rejects.toMatchObject({
+      status: 403,
+      code: 'reauth-failed',
+    })
+  })
 })

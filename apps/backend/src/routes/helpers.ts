@@ -1,10 +1,15 @@
 import type { FastifyReply, FastifyRequest } from 'fastify'
 import { z } from 'zod'
 import { fromNodeHeaders } from 'better-auth/node'
-import { and, eq, isNull } from 'drizzle-orm'
+import { and, eq, gt, isNull } from 'drizzle-orm'
 import type { Auth, SessionUser } from '../auth/auth.js'
-import { authenticateDeviceToken, type AuthenticatedDevice } from '../pairing.js'
-import { expectedRuns } from '../db/schema.js'
+import {
+  authenticateDeviceToken,
+  hashDeviceToken,
+  isPlausibleDeviceToken,
+  type AuthenticatedDevice,
+} from '../pairing.js'
+import { expectedRuns, revokedDeviceTokens } from '../db/schema.js'
 import type { Db } from '../db/client.js'
 
 declare module 'fastify' {
@@ -87,6 +92,15 @@ export interface DeviceAuthDeps {
 /**
  * Device-token guard: Authorization: Bearer <deviceToken> (sha256 lookup).
  *
+ * Deleted-account tokens (add-account-data-rights): when the token matches NO
+ * device, its sha256 hash is checked against `revoked_device_tokens`
+ * (unexpired rows only) — the account-deletion job moves the hashes of the
+ * devices it deletes there. A revoked token answers the distinctive
+ * `410 account-deleted` so the extension can say "this account was deleted"
+ * instead of a bare "unauthorized"; an unknown token keeps the classic
+ * `401 unauthorized`. Expiry is part of the lookup: a row past its
+ * `expires_at` (purge window, env REVOKED_DEVICE_TOKEN_DAYS) degrades to 401.
+ *
  * Also stamps the device's return on its awaiting runs (defect 2 of
  * fix-offline-and-recorder-review, device-sync spec "Expected runs are
  * reconciled against received results"): ONE statement sets
@@ -110,6 +124,20 @@ export function requireDevice(deps: DeviceAuthDeps) {
     const now = new Date()
     const device = token ? await authenticateDeviceToken(deps.db, token, { now }) : null
     if (!device) {
+      // Deleted-account 410 path: only PLAUSIBLE tokens are worth a revoked
+      // lookup (a malformed bearer can never have been a device token, and
+      // hashing arbitrary junk buys nothing).
+      if (token !== null && isPlausibleDeviceToken(token)) {
+        const [revoked] = await deps.db
+          .select({ tokenHash: revokedDeviceTokens.tokenHash })
+          .from(revokedDeviceTokens)
+          .where(and(eq(revokedDeviceTokens.tokenHash, hashDeviceToken(token)), gt(revokedDeviceTokens.expiresAt, now)))
+          .limit(1)
+        if (revoked) {
+          await reply.code(410).send({ error: 'account-deleted' })
+          return
+        }
+      }
       await reply.code(401).send({ error: 'unauthorized' })
       return
     }

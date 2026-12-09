@@ -33,6 +33,9 @@ import type { Alerts } from './alerts.js'
  * 'received-after-notice' belong to the ingest wave — a result arriving after
  * the notice is theirs to record, never ours to overwrite. 'awaiting-device'
  * rows are final for this sweep: they wait for the device, not for us.
+ * 'deleted-by-user' rows (add-account-data-rights) are user-erased history:
+ * by construction they are never selected, so an erased history can never
+ * email.
  */
 
 export interface DetectorDeps {

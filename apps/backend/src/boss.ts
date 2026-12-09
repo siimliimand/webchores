@@ -22,6 +22,8 @@ export const QUEUES = {
   retention: 'retention',
   /** Offline-period alert sweeps (add-offline-aware-scheduling, design 4). */
   offlineAlert: 'offline-alert',
+  /** Whole-account deletion jobs (add-account-data-rights, task 1.3). */
+  accountDeletion: 'account-deletion',
 } as const
 
 export interface JobsHandle {

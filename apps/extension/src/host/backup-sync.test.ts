@@ -11,6 +11,7 @@ import { beforeEach, describe, expect, test } from 'vitest'
 import { FakeClock } from '@bwa/interpreter'
 import { MemoryDriver, setStorageDriver } from '../lib/storage'
 import type { BackupWorkflowWire, FetchLike, SyncBackupWirePayload } from '../lib/backend'
+import { ACCOUNT_DELETED_NOTICE } from '../lib/backend'
 import { importWorkflow, loadSettings, recordApproval, updateSettings } from '../lib/stores'
 import type { WorkflowDocument } from '@bwa/workflow-schema'
 import {
@@ -231,6 +232,23 @@ describe('the sync lifecycle', () => {
     expect(settings.paired).toBe(false)
     expect(settings.backupSyncError).toContain('revoked')
     expect(settings.backupDirty).toBe(true)
+  })
+
+  test('a 410 (account deleted) clears the token, sets paired false and flags the deletion', async () => {
+    await pair()
+    t.sync.onWorkflowsChanged()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    t.respond(() => jsonResponse(410, { error: 'account-deleted' }))
+
+    const outcome = await t.sync.handleSyncAlarm(BACKUP_SYNC_ALARM)
+    expect(outcome).toEqual({ outcome: 'account-deleted' })
+    const settings = await loadSettings()
+    expect(settings.deviceToken).toBeUndefined()
+    expect(settings.paired).toBe(false)
+    expect(settings.accountDeleted).toBe(true)
+    expect(settings.accountDeletedNoticeSeen).toBe(false)
+    expect(settings.backupSyncError).toBe(ACCOUNT_DELETED_NOTICE)
+    expect(settings.backupDirty).toBe(true) // local state untouched — stays for a later pairing
   })
 
   test('a foreign alarm is not ours (null)', async () => {

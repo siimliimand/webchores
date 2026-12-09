@@ -9,6 +9,7 @@ import { describe, expect, test } from 'vitest'
 import type { DeliveryStatus } from '../../lib/protocol'
 import { DEFAULT_BACKEND_URL } from '../../lib/config'
 import {
+  ACCOUNT_DELETED_NOTICE,
   PAIRING_CODE_HINT,
   backendPermissionRefusedText,
   effectiveBackendOrigin,
@@ -30,12 +31,14 @@ function pairedStatus(overrides: Partial<DeliveryStatus> = {}): DeliveryStatus {
     pendingCount: 0,
     schedulesSyncError: null,
     backupSyncError: null,
+    accountDeleted: false,
+    accountDeletedNoticeSeen: false,
     ...overrides,
   }
 }
 
 function unpairedStatus(overrides: Partial<DeliveryStatus> = {}): DeliveryStatus {
-  return { paired: false, lastSyncAt: null, lastSyncError: null, pendingCount: 0, schedulesSyncError: null, backupSyncError: null, ...overrides }
+  return { paired: false, lastSyncAt: null, lastSyncError: null, pendingCount: 0, schedulesSyncError: null, backupSyncError: null, accountDeleted: false, accountDeletedNoticeSeen: false, ...overrides }
 }
 
 function drive(events: AccountEvent[]): AccountState {
@@ -237,6 +240,51 @@ describe('the task-9.13 sync-error + restore states', () => {
   test('the view renders the restore summary line', () => {
     const view = toAccountView(pairedState({ restoreSummary: 'The backup is empty — nothing to restore.' }), NOW)
     expect(view.restoreSummary).toBe('The backup is empty — nothing to restore.')
+  })
+})
+
+describe('the account-deleted notice (add-account-data-rights)', () => {
+  /** The deletion status the background replies with after a loop cleared the pairing on 410. */
+  function deletedStatus(seen: boolean): DeliveryStatus {
+    return unpairedStatus({ accountDeleted: true, accountDeletedNoticeSeen: seen, lastSyncError: ACCOUNT_DELETED_NOTICE })
+  }
+
+  test('a status naming the deletion flips paired → unpaired with the pinned notice', () => {
+    const paired = drive([
+      { type: 'pair-submitted', code: 'ABCD-1234' },
+      { type: 'pair-succeeded' },
+      { type: 'status', status: pairedStatus() },
+    ])
+    const deleted = reduceAccount(paired, { type: 'status', status: deletedStatus(false) })
+    expect(deleted).toEqual({ phase: 'unpaired', error: ACCOUNT_DELETED_NOTICE })
+    // The message survives the 2 s polls (seen still false — the panel has
+    // not persisted it within the same ticks).
+    expect(reduceAccount(deleted, { type: 'status', status: deletedStatus(false) })).toEqual(deleted)
+  })
+
+  test('once the panel persisted the seen flag, the notice never re-shows — the unpaired state persists', () => {
+    const paired = drive([
+      { type: 'pair-submitted', code: 'ABCD-1234' },
+      { type: 'pair-succeeded' },
+      { type: 'status', status: pairedStatus() },
+    ])
+    const seen = reduceAccount(paired, { type: 'status', status: deletedStatus(true) })
+    expect(seen).toEqual({ phase: 'unpaired', error: null })
+    // Later polls keep it that way.
+    expect(reduceAccount(seen, { type: 'status', status: deletedStatus(true) })).toEqual(seen)
+  })
+
+  test('a panel opened AFTER the deletion still owes the notice — exactly once', () => {
+    // Fresh mount (unpaired, no error yet): the first deletion status shows it.
+    const noticed = reduceAccount(initialAccountState(), { type: 'status', status: deletedStatus(false) })
+    expect(noticed).toEqual({ phase: 'unpaired', error: ACCOUNT_DELETED_NOTICE })
+    // The panel persisted seen=true meanwhile; further polls keep the state.
+    expect(reduceAccount(noticed, { type: 'status', status: deletedStatus(true) })).toEqual(noticed)
+  })
+
+  test('a pairing in flight is never downgraded by a deletion status', () => {
+    const pairing = drive([{ type: 'pair-submitted', code: 'ABCD-1234' }])
+    expect(reduceAccount(pairing, { type: 'status', status: deletedStatus(false) })).toEqual(pairing)
   })
 })
 

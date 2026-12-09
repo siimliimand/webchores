@@ -6,12 +6,14 @@ import { QUEUES } from '../boss.js'
 import { LogAlerts, type Alerts } from './alerts.js'
 import { registerEmailWorker } from './email-worker.js'
 import { runMissedRunDetection } from './detector.js'
+import { runAccountDeletion } from './account-deletion.js'
 import { runOfflineAlert } from './offline-alert.js'
 import { runReconciliation } from './reconcile.js'
 import { runSelfCheck } from './self-check.js'
 import { runRetention } from './retention.js'
 import { loadHorizonExtender } from './horizon.js'
 import {
+  accountDeletionJobSchema,
   missedRunDetectionJobSchema,
   offlineAlertJobSchema,
   reconciliationJobSchema,
@@ -106,6 +108,19 @@ export async function startWorkers(boss: PgBoss, deps: WorkersDeps): Promise<Wor
     }
   })
 
+  // --- whole-account deletion (add-account-data-rights, task 1.3) -----------
+  const accountDeletionWorkId = await boss.work(QUEUES.accountDeletion, { batchSize: 1 }, async (jobs) => {
+    for (const job of jobs) {
+      const parsed = accountDeletionJobSchema.safeParse(job.data)
+      if (!parsed.success) throw new Error(`invalid ${QUEUES.accountDeletion} payload: ${parsed.error.message}`)
+      await runAccountDeletion(
+        { db: deps.db, boss, log },
+        parsed.data,
+        { revokedTokenDays: deps.env.REVOKED_DEVICE_TOKEN_DAYS },
+      )
+    }
+  })
+
   // --- crons ----------------------------------------------------------------
   await boss.schedule(QUEUES.missedRunDetection, deps.env.JOBS_MISSED_RUN_CRON, { kind: 'sweep' }, { key: 'detector' })
   await boss.schedule(QUEUES.reconciliation, deps.env.JOBS_RECONCILIATION_CRON, { kind: 'reconcile' }, { key: 'reconcile' })
@@ -119,6 +134,7 @@ export async function startWorkers(boss: PgBoss, deps: WorkersDeps): Promise<Wor
       await boss.offWork(QUEUES.reconciliation, { id: reconcileWorkId })
       await boss.offWork(QUEUES.retention, { id: retentionWorkId })
       await boss.offWork(QUEUES.offlineAlert, { id: offlineAlertWorkId })
+      await boss.offWork(QUEUES.accountDeletion, { id: accountDeletionWorkId })
     },
   }
 }

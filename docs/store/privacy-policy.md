@@ -93,24 +93,44 @@ Traffic to and from the server is encrypted in transit (TLS).
 Honest state of the storage, so this policy matches reality:
 
 - Run results and their step logs on the server are kept for 30 days by default, then
-  deleted; workflow backups are kept until you delete them or ask us to.
-- We are finishing a pre-launch checklist for the server before any real customer data
-  lands beyond your own backups: confirming disk/volume encryption at rest, publishing the
-  subprocessor list (hosting provider and Cloudflare, which terminates TLS and therefore
-  sees requests to the server), and per-account deletion tooling. See decision-log 010 in
-  the project's decision log for the exact list.
-  - `TODO(submission):` before this policy is published, verify and update this section —
-    state plainly whether encryption at rest is in place; do not claim it before it is
-    confirmed (decision-log 010 item 2).
+  deleted; you can remove them yourself at any time (see Deletion below). Workflow
+  backups are kept until you delete them or ask us to.
+- The database volume is encrypted at rest: the PostgreSQL data lives on a
+  LUKS-encrypted volume, and database backups are encrypted before they leave the server.
+- The parties that can see server data are named in our public
+  [subprocessor list](https://bwa.pagepocket.app/legal/subprocessors): Contabo (the
+  hosting provider), Cloudflare (the TLS proxy — it sees every request it proxies),
+  and Postmark (email, from the day transactional email goes live).
 
 ## Deletion
 
 - On the device: removing the workflow in the panel, or removing the extension, deletes
   the on-device data. Uninstalling a paired device also tells the server to remove the
   device.
-- On the server: `TODO(submission):` name the self-service route (web app account
-  deletion) and the email route once the contact address above exists. Deletion covers
-  your account, backed-up workflows, run results and the email log of notices we sent you.
+- On the server: if you paired, you can do all of this yourself. Sign in to the web app,
+  open Settings and find the "Your data" section:
+  - **Download my data** gives you a one-time JSON file of everything the server holds for
+    your account: your profile, your devices, backed-up workflows and their versions, run
+    results, step logs and settings. It is built when you ask for it and is not stored on
+    the server.
+  - **Delete run history** removes every run result and step log the server holds, in one
+    go. Upcoming scheduled runs keep being monitored; only the recorded history goes.
+  - **Delete account** removes everything the server holds for you: your account, your
+    devices, backed-up workflows and their versions, approvals, run results, step logs,
+    schedule registrations, expected runs, the email log of notices we sent you, and your
+    settings. Every session and device token is revoked too, so nothing can sign in to
+    your account afterwards. Because this cannot be undone, you type `delete my account`
+    and re-enter your password (and your 2FA code, if you use one) before it happens.
+- After account deletion, a paired device learns on its next contact with the server that
+  the account is gone. It unpairs itself, keeps your local workflows, schedules and run
+  history, and shows a one-time notice that it continues in local-only mode.
+- Each deletion leaves one internal record on the server: when it happened and how many
+  rows were removed. It contains no personal data — no email, no account id. It is kept
+  for up to 90 days, so a device whose token was revoked can still be told its account is
+  gone (and show the notice above); then the record expires.
+- If you cannot use the web app, you can still ask us to delete your account by email to
+  the support address above. We carry that out with the same machinery as the self-service
+  route.
 
 ## Changes to this policy
 

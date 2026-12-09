@@ -15,6 +15,7 @@ import { registerIngestRoutes } from './routes/ingest.js'
 import { registerSyncRoutes } from './routes/sync.js'
 import { registerSettingsRoutes } from './routes/settings.js'
 import { registerWorkflowRoutes } from './routes/workflows.js'
+import { registerAccountRoutes } from './routes/account.js'
 import { registerStaticSpa, type StaticSpaHandle } from './static-spa.js'
 import { LogAlerts, type Alerts } from './jobs/alerts.js'
 import { WebhookAlerts } from './jobs/alerts-webhook.js'
@@ -169,6 +170,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<AppHandle
   registerSyncRoutes(app, { db, alerts })
   registerSettingsRoutes(app, { db, auth })
   registerWorkflowRoutes(app, { db, auth })
+  registerAccountRoutes(app, { db, auth, authSecret: env.AUTH_SECRET, boss: jobs?.boss ?? null })
 
   return {
     app,

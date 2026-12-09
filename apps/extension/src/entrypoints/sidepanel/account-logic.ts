@@ -8,8 +8,12 @@
  */
 
 import type { DeliveryStatus } from '../../lib/protocol'
+import { ACCOUNT_DELETED_NOTICE } from '../../lib/backend'
 import { resolveBackendUrl } from '../../lib/config'
 import { formatRelativeTime } from './view-model'
+
+/** Re-exported for the panel component and its tests — the pinned one-time notice (add-account-data-rights). */
+export { ACCOUNT_DELETED_NOTICE }
 
 /** The pairing code's shape, quoted in hints and honest errors. */
 export const PAIRING_CODE_HINT = 'XXXX-XXXX'
@@ -180,9 +184,27 @@ export function reduceAccount(state: AccountState, event: AccountEvent): Account
       // an unpaired phase STAYS (its inline error — a failed pair attempt or
       // the revocation notice — must survive the 2 s status polls).
       if (state.phase === 'pairing') return state
+      // The account-DELETED notice (add-account-data-rights): the pinned
+      // message replaces the generic revocation text while the backend flags
+      // the deletion AND the panel has not yet persisted that the notice was
+      // seen (the seen flag arrives on the same status). Once shown, the
+      // panel writes `accountDeletedNoticeSeen: true`; later polls/re-opens
+      // keep the unpaired state but never repeat the notice — including via
+      // `lastSyncError`, which the 410 loops also set to the pinned text.
+      const deletionNoticeDue = status.accountDeleted && !status.accountDeletedNoticeSeen
+      const unpairedError = deletionNoticeDue
+        ? ACCOUNT_DELETED_NOTICE
+        : status.lastSyncError === ACCOUNT_DELETED_NOTICE
+          ? null
+          : status.lastSyncError
       if (state.phase === 'paired') {
         // A revoke (401) flips the device back to unpaired — show why.
-        return { phase: 'unpaired', error: status.lastSyncError }
+        return { phase: 'unpaired', error: unpairedError }
+      }
+      if (deletionNoticeDue && state.error !== ACCOUNT_DELETED_NOTICE) {
+        // A panel opened AFTER the deletion (the 410 landed while it was
+        // closed) still owes the user the notice — exactly once.
+        return { phase: 'unpaired', error: ACCOUNT_DELETED_NOTICE }
       }
       return state
     }

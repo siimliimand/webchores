@@ -13,6 +13,8 @@ export type Route =
   /** `/` — workflow list + devices summary. */
   | { kind: 'dashboard' }
   | { kind: 'signin' }
+  /** `/account-deleted` — post-deletion confirmation; public (no session left). */
+  | { kind: 'account-deleted' }
   | { kind: 'signup' }
   /** `/verify-email` — landing for the verification link's token. */
   | { kind: 'verify-email'; token: string | null }
@@ -72,6 +74,8 @@ export function parseRoute(pathname: string, search: string): Route {
       return { kind: 'dashboard' }
     case '/signin':
       return { kind: 'signin' }
+    case '/account-deleted':
+      return { kind: 'account-deleted' }
     case '/signup':
       return { kind: 'signup' }
     case '/verify-email':
@@ -100,6 +104,7 @@ export function parseRoute(pathname: string, search: string): Route {
 export const href = {
   dashboard: '/',
   signin: '/signin',
+  accountDeleted: '/account-deleted',
   signup: '/signup',
   verifyEmail: '/verify-email',
   resetPassword: '/reset-password',

@@ -33,6 +33,7 @@ import type { DeliveryStatus, OperationResult, RestoreResultReply } from '../../
 import { autoGrantOrRequest } from '../../../lib/e2eGrant'
 import { loadSettings, updateSettings } from '../../../lib/stores'
 import {
+  ACCOUNT_DELETED_NOTICE,
   PAIRING_CODE_HINT,
   PAIRING_DISMISSED_HEADLINE,
   PAIRING_DISMISSED_NOTE,
@@ -132,6 +133,24 @@ export function AccountSection({ status, now, onPair, onSync, onRestore }: Accou
   }, [status])
 
   const view = toAccountView(state, now)
+
+  /**
+   * The ONE-TIME account-deleted notice (add-account-data-rights): the first
+   * render of the pinned message persists `accountDeletedNoticeSeen: true`
+   * through the same direct-settings seam the pairing-dismiss preference
+   * uses — later 2 s polls, panel re-opens and reducer runs see the flag and
+   * never re-show it. The ref keeps this a single write per panel session;
+   * a storage failure is logged, not fatal (the notice would simply show
+   * again on the next mount).
+   */
+  const noticePersisted = useRef(false)
+  useEffect(() => {
+    if (view.phase !== 'unpaired' || view.error !== ACCOUNT_DELETED_NOTICE || noticePersisted.current) return
+    noticePersisted.current = true
+    void updateSettings({ accountDeletedNoticeSeen: true }).catch((error: unknown) => {
+      console.warn('[bwa/panel] persisting accountDeletedNoticeSeen failed', error)
+    })
+  }, [view.phase, view.error])
 
   /**
    * The click-time half of the backend-origin gate: called synchronously

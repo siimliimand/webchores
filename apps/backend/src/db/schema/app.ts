@@ -45,6 +45,14 @@ export type ExpectedRunState =
   | 'received'
   | 'missed-notice-sent'
   | 'received-after-notice'
+  /**
+   * 'deleted-by-user' (change add-account-data-rights): the user erased their
+   * run history. PAST occurrences (dueTime <= now at deletion time) flip to
+   * this state so the detector and reconciliation stay quiet on them forever
+   * (the linked run rows are gone); FUTURE occurrences stay 'expected' so
+   * monitoring continues uninterrupted.
+   */
+  | 'deleted-by-user'
 
 export type EmailLogKind =
   | 'run-notice'
@@ -520,3 +528,54 @@ export const supportLog = pgTable(
   },
   (table) => [index('support_log_account_idx').on(table.accountId)],
 )
+
+/**
+ * Data-rights tables (change add-account-data-rights). Both are deliberately
+ * ACCOUNT-ANONYMOUS — no user/account FK and no identifier columns at all:
+ *
+ * - `deletion_log` must SURVIVE the account deletion it records (the log row
+ *   written by the deletion job commits in the same transaction that removes
+ *   the user row, and an FK to `user` would cascade it away again);
+ * - `revoked_device_tokens` outlives its (deleted) devices so a device token
+ *   presented AFTER its account was deleted answers 410 account-deleted
+ *   instead of 401.
+ */
+
+/** What a deletion_log row records: a whole-account deletion or a history wipe. */
+export type DeletionLogKind = 'account' | 'runs'
+
+/** Who triggered the deletion: the user (self) or an operator script. */
+export type DeletionRequestedVia = 'self' | 'operator'
+
+/**
+ * One row per completed data-rights deletion. Written by the account-deletion
+ * job (kind 'account') and the delete-runs route (kind 'runs') in the SAME
+ * transaction as the deletions themselves. `counts` is the honest per-table
+ * deletion report (e.g. `{ runs, stepLogs, expectedRunsMarked }` for kind
+ * 'runs'); by design it carries numbers only — never an account id, email or
+ * device token (the whole point of a deletion is that nothing identifiable
+ * remains).
+ */
+export const deletionLog = pgTable('deletion_log', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  deletedAt: timestamp('deleted_at', { withTimezone: true }).notNull().defaultNow(),
+  kind: text('kind').$type<DeletionLogKind>().notNull(),
+  counts: jsonb('counts').$type<Record<string, number>>().notNull(),
+  requestedVia: text('requested_via').$type<DeletionRequestedVia>().notNull(),
+})
+
+/**
+ * sha256 hex hashes of device tokens belonging to DELETED accounts (same hash
+ * format as `devices.tokenHash` — a plain sha256 of the 43-char base64url
+ * token). Written by the account-deletion job so the device-auth path
+ * (requireDevice) can tell "token of a deleted account" (410 account-deleted)
+ * from "unknown token" (401). Rows expire (retention purges them once past
+ * `expiresAt`); lookups filter on the expiry so a purged row degrades to the
+ * plain 401.
+ */
+export const revokedDeviceTokens = pgTable('revoked_device_tokens', {
+  /** sha256 hex of the raw device token (the PK — lookups are always by hash). */
+  tokenHash: text('token_hash').primaryKey(),
+  /** Past this instant the row is purgeable and no longer answers 410. */
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+})

@@ -71,7 +71,7 @@ import {
 import { createBackupSync, BACKUP_SYNC_ALARM, BACKUP_SYNC_SOON_ALARM } from '../host/backup-sync'
 import { createHeartbeat, HEARTBEAT_ALARM, HEARTBEAT_INTERVAL_MINUTES } from '../host/heartbeat'
 import { runWorkerRecovery } from '../host/recovery'
-import { createBackendClient, backendErrorText, resolveScheduleOwner, type BackupRestorePayload } from '../lib/backend'
+import { ACCOUNT_DELETED_NOTICE, createBackendClient, backendErrorText, resolveScheduleOwner, type BackupRestorePayload } from '../lib/backend'
 import { planRestore, restoreSummary } from '../lib/restore'
 import { DEFAULT_BACKEND_URL } from '../lib/config'
 import { computeUninstallUrl } from '../lib/uninstall'
@@ -412,7 +412,9 @@ async function pairDevice(raw: Extract<PanelToBackground, { type: 'pair-device' 
   const client = createBackendClient({ backendUrl: settings.backendUrl ?? DEFAULT_BACKEND_URL })
   try {
     const { deviceToken, deviceId } = await client.pair(code)
-    await updateSettings({ deviceToken, deviceId, paired: true, lastSyncError: undefined })
+    // add-account-data-rights: a successful pairing RESETS the deletion
+    // flags, so a later deletion can notify the user again.
+    await updateSettings({ deviceToken, deviceId, paired: true, lastSyncError: undefined, accountDeleted: undefined, accountDeletedNoticeSeen: undefined })
     // Task 9.12: the pairing state changed — (re)set the uninstall URL so
     // removing the extension deregisters this device (capability route).
     await refreshUninstallUrl()
@@ -441,6 +443,8 @@ async function syncNow(delivery: Delivery): Promise<OperationResult> {
       return { type: 'operation-result', request: 'sync-now', ok: false, error: 'This device is not paired — enter a pairing code first.' }
     case 'unauthorized':
       return { type: 'operation-result', request: 'sync-now', ok: false, error: 'Device access was revoked — pair this device again.' }
+    case 'account-deleted':
+      return { type: 'operation-result', request: 'sync-now', ok: false, error: ACCOUNT_DELETED_NOTICE }
     case 'failed':
       return { type: 'operation-result', request: 'sync-now', ok: false, error: outcome.message }
     default:
@@ -461,6 +465,8 @@ async function getDeliveryStatus(): Promise<DeliveryStatusReply> {
       pendingCount: outbox.length,
       schedulesSyncError: settings.schedulesSyncError ?? null,
       backupSyncError: settings.backupSyncError ?? null,
+      accountDeleted: settings.accountDeleted === true,
+      accountDeletedNoticeSeen: settings.accountDeletedNoticeSeen === true,
     },
   }
 }

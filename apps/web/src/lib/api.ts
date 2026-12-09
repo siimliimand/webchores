@@ -1,6 +1,7 @@
 /**
  * Typed fetch wrappers for the pinned read + device routes (backend contract
- * rows 2–4 and 9–11) and the response parsers for them. Pure module — the
+ * rows 2–4 and 9–11), the account data-rights routes (add-account-data-rights)
+ * and the response parsers for them. Pure module — the
  * fetch implementation and base URL arrive as parameters (defaults:
  * `globalThis.fetch`, same-origin `/api/v1`), so vitest in plain Node drives
  * every path with a fake fetch and `new Response(...)`.
@@ -10,6 +11,8 @@
  * body does not match the pinned shape is an honest `invalid-response` error,
  * never a guessed success.
  */
+
+import { exportFallbackFilename, parseAttachmentFilename } from './dataRights'
 
 /* ------------------------------------------------------------------ */
 /* Wire shapes (mirror the backend's pinned contract — the apps do not */
@@ -94,6 +97,35 @@ export interface DeviceSummary {
 export interface PairingCode {
   code: string
   expiresAt: string
+}
+
+/** POST /api/v1/account/delete-runs response — what was removed. */
+export interface DeleteRunsResult {
+  ok: boolean
+  deletedRuns: number
+  deletedStepLogs: number
+}
+
+/** POST /api/v1/account/export body — the re-auth proof. */
+export interface ExportMyDataInput {
+  password: string
+  /** Required only when the account has two-factor enrolled. */
+  totpCode?: string
+}
+
+/** The export result: the file's bytes plus its download name. */
+export interface ExportMyDataResult {
+  blob: Blob
+  filename: string
+}
+
+/** POST /api/v1/account/delete body — re-auth proof plus the typed confirmation. */
+export interface DeleteAccountInput {
+  password: string
+  /** Required only when the account has two-factor enrolled. */
+  totpCode?: string
+  /** Must equal `delete my account` exactly (the server rejects anything else). */
+  confirmation: string
 }
 
 /* ------------------------------------------------------------------ */
@@ -330,6 +362,15 @@ export function parseOk(data: unknown): boolean | null {
   return asBool(record.ok)
 }
 
+/** `{ ok: true, deletedRuns, deletedStepLogs }` — null when unrecognisable. */
+export function parseDeleteRuns(data: unknown): DeleteRunsResult | null {
+  const record = asRecord(data)
+  if (record === null || record.ok !== true) return null
+  const deletedRuns = asNumberOrNull(record.deletedRuns)
+  const deletedStepLogs = asNumberOrNull(record.deletedStepLogs)
+  return deletedRuns !== null && deletedStepLogs !== null ? { ok: true, deletedRuns, deletedStepLogs } : null
+}
+
 /* ------------------------------------------------------------------ */
 /* Client                                                              */
 /* ------------------------------------------------------------------ */
@@ -356,6 +397,9 @@ export interface ApiClient {
   removeDevice(deviceId: string): Promise<void>
   getSettings(): Promise<AccountSettings>
   putSettings(settings: AccountSettings): Promise<AccountSettings>
+  exportMyData(input: ExportMyDataInput): Promise<ExportMyDataResult>
+  deleteRunHistory(): Promise<DeleteRunsResult>
+  deleteAccount(input: DeleteAccountInput): Promise<void>
 }
 
 function buildQuery(query: ListRunsQuery | undefined): string {
@@ -368,6 +412,17 @@ function buildQuery(query: ListRunsQuery | undefined): string {
 }
 
 export const DEFAULT_API_BASE = '/api/v1'
+
+/** Reads a response body as JSON when possible; null for empty/unparseable bodies. */
+async function responseJson(response: Response): Promise<unknown> {
+  const text = await response.text()
+  if (text === '') return null
+  try {
+    return JSON.parse(text) as unknown
+  } catch {
+    return null
+  }
+}
 
 /**
  * The one HTTP client the pages use. Same-origin only: the session cookie is
@@ -430,6 +485,32 @@ export function createApiClient(deps: ApiClientDeps = {}): ApiClient {
     async putSettings(settings: AccountSettings): Promise<AccountSettings> {
       const body = await request('/settings', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(settings) }, parseSettings)
       return parseSettings(body)!
+    },
+    async exportMyData(input: ExportMyDataInput): Promise<ExportMyDataResult> {
+      let response: Response
+      try {
+        response = await fetchImpl(base + '/account/export', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ password: input.password, totpCode: input.totpCode }),
+        })
+      } catch (cause) {
+        throw new ApiError(`Network request failed: ${cause instanceof Error ? cause.message : 'unknown error'}`, 0, 'network-error')
+      }
+      // A file download, not a JSON envelope: the bytes go to the caller
+      // untouched (this deliberately bypasses the JSON-parsing request()).
+      if (!response.ok) throw ApiError.fromResponse(response.status, await responseJson(response))
+      const filename =
+        parseAttachmentFilename(response.headers.get('content-disposition')) ?? exportFallbackFilename(new Date())
+      return { blob: await response.blob(), filename }
+    },
+    async deleteRunHistory(): Promise<DeleteRunsResult> {
+      const body = await request('/account/delete-runs', { method: 'POST' }, parseDeleteRuns)
+      return parseDeleteRuns(body)!
+    },
+    async deleteAccount(input: DeleteAccountInput): Promise<void> {
+      await request('/account/delete', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input) }, parseOk)
     },
   }
 }

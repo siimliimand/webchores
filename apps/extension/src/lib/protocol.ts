@@ -201,6 +201,14 @@ export interface DeliveryStatus {
   schedulesSyncError: string | null
   /** The account-backup push's last failure; null when fine or never attempted. */
   backupSyncError: string | null
+  /**
+   * add-account-data-rights: true when the backend answered
+   * `410 account-deleted` for this device's token — the account was deleted,
+   * the pairing is cleared, and every local workflow keeps running.
+   */
+  accountDeleted: boolean
+  /** Whether the panel has already shown the one-time deletion notice (the persisted settings flag). */
+  accountDeletedNoticeSeen: boolean
 }
 
 export interface DeliveryStatusReply {

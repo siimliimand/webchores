@@ -27,7 +27,7 @@
  * - a (dirty-gated) attempt on every SERVICE-WORKER START.
  */
 
-import { createBackendClient, BackendError, backendErrorText, isUnauthorizedError, type SyncSchedulesWirePayload, type ScheduleRegistrationWire } from '../lib/backend'
+import { ACCOUNT_DELETED_NOTICE, BackendError, backendErrorText, createBackendClient, isAccountDeletedError, isUnauthorizedError, type SyncSchedulesWirePayload, type ScheduleRegistrationWire } from '../lib/backend'
 import { DEFAULT_BACKEND_URL } from '../lib/config'
 import { isPairedSettings, loadSchedules, loadSettings, loadWorkflows, updateSettings, type ScheduleStore, type WorkflowStore } from '../lib/stores'
 import { applyWithdrawnWorkflows } from './withdrawals'
@@ -85,6 +85,7 @@ export type ScheduleSyncOutcome =
   | { outcome: 'unpaired' }
   | { outcome: 'synced'; registered: number }
   | { outcome: 'unauthorized' }
+  | { outcome: 'account-deleted' }
   | { outcome: 'failed'; reason: 'network' | 'server' | 'rate-limited' | 'bad-request'; message: string }
 
 /* ------------------------------------------------------------------ */
@@ -197,6 +198,19 @@ export function createScheduleSync(deps: ScheduleSyncDeps): ScheduleSync {
       }
       return { outcome: 'synced', registered: payload.schedules.length }
     } catch (error) {
+      if (isAccountDeletedError(error)) {
+        // The account was deleted (410, add-account-data-rights — see
+        // host/delivery.ts): clear the pairing like the 401 path and flag
+        // the deletion; the dirty flag stays, harmless while unpaired.
+        await updateSettings({
+          deviceToken: undefined,
+          paired: false,
+          accountDeleted: true,
+          accountDeletedNoticeSeen: false,
+          schedulesSyncError: ACCOUNT_DELETED_NOTICE,
+        })
+        return { outcome: 'account-deleted' }
+      }
       if (isUnauthorizedError(error)) {
         // Token revoked: clear it and reflect `paired: false` (the panel
         // reflects it); the dirty flag stays for the next pairing.
@@ -208,7 +222,7 @@ export function createScheduleSync(deps: ScheduleSyncDeps): ScheduleSync {
         return { outcome: 'unauthorized' }
       }
       const reason: 'network' | 'server' | 'rate-limited' | 'bad-request' =
-        error instanceof BackendError && error.kind !== 'unauthorized' ? error.kind : 'network'
+        error instanceof BackendError && error.kind !== 'unauthorized' && error.kind !== 'account-deleted' ? error.kind : 'network'
       const message = backendErrorText(error)
       await updateSettings({ schedulesSyncError: message })
       return { outcome: 'failed', reason, message }

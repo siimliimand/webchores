@@ -1,6 +1,6 @@
 import { lt } from 'drizzle-orm'
 import type { Db } from '../db/client.js'
-import { stepLogs } from '../db/schema.js'
+import { revokedDeviceTokens, stepLogs } from '../db/schema.js'
 
 /**
  * Retention (task 9.9, privacy spec "Run logs MUST be kept 30 days"):
@@ -8,6 +8,11 @@ import { stepLogs } from '../db/schema.js'
  * STAY — they are the history skeleton (status, times, identity); only the
  * per-step detail logs expire. Deleted-on-request (whole account) is handled
  * by ON DELETE CASCADE from the user row, not by this job.
+ *
+ * The sweep also purges EXPIRED `revoked_device_tokens` rows
+ * (add-account-data-rights): once past their expiresAt the 410
+ * account-deleted answer is no longer owed, so the hash — a derived secret —
+ * is deleted like any other expired data. Unexpired rows are kept.
  */
 
 export interface RetentionDeps {
@@ -25,6 +30,8 @@ export interface RetentionResult {
   /** Number of step_log rows deleted. */
   deletedLogs: number
   cutoff: Date
+  /** Number of expired revoked-device-token rows purged (add-account-data-rights). */
+  purgedRevokedTokens: number
 }
 
 /** Spec default: run logs are kept 30 days. */
@@ -42,6 +49,15 @@ export async function runRetention(deps: RetentionDeps, options: RetentionOption
     .where(lt(stepLogs.startedAt, cutoff))
     .returning({ id: stepLogs.id })
 
+  // Expired revoked device-token hashes (expiresAt strictly past → purgeable).
+  const purgedTokens = await deps.db
+    .delete(revokedDeviceTokens)
+    .where(lt(revokedDeviceTokens.expiresAt, now))
+    .returning({ tokenHash: revokedDeviceTokens.tokenHash })
+
   deps.log(`[jobs:retention] deleted ${deleted.length} step log(s) older than ${days}d (started before ${cutoff.toISOString()})`)
-  return { deletedLogs: deleted.length, cutoff }
+  if (purgedTokens.length > 0) {
+    deps.log(`[jobs:retention] purged ${purgedTokens.length} expired revoked device-token hash(es)`)
+  }
+  return { deletedLogs: deleted.length, cutoff, purgedRevokedTokens: purgedTokens.length }
 }

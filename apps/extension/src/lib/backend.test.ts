@@ -6,7 +6,7 @@
  */
 
 import { beforeEach, describe, expect, test } from 'vitest'
-import { BackendError, backendErrorText, createBackendClient, resolveScheduleOwner, toIngestEntry, toRunResultWireEntry, type FetchLike, type IngestEntry, type RunResultWireEntry, type SyncBackupWirePayload } from './backend'
+import { BackendError, ACCOUNT_DELETED_NOTICE, backendErrorText, createBackendClient, isAccountDeletedError, resolveScheduleOwner, toIngestEntry, toRunResultWireEntry, type FetchLike, type IngestEntry, type RunResultWireEntry, type SyncBackupWirePayload } from './backend'
 import { DEFAULT_BACKEND_URL } from './config'
 import type { OutboxEntry, RunResultOutboxEntry } from './stores'
 
@@ -207,6 +207,21 @@ describe('ingest', () => {
     expect((error as BackendError).status).toBe(401)
     expect(backendErrorText(error)).toContain('revoked')
   })
+
+  test('410 with error account-deleted maps to the account-deleted kind (add-account-data-rights)', async () => {
+    fake = new FakeFetch(() => jsonResponse(410, { error: 'account-deleted' }))
+    const client = createBackendClient({ backendUrl: 'https://backend.test', token: async () => 'tok-1', fetch: fake.fetch })
+    const error = await client.ingest([makeWireEntry('a')]).catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(BackendError)
+    expect((error as BackendError).kind).toBe('account-deleted')
+    expect((error as BackendError).status).toBe(410)
+    expect(isAccountDeletedError(error)).toBe(true)
+    // The pinned one-time panel notice, verbatim.
+    expect(backendErrorText(error)).toBe(ACCOUNT_DELETED_NOTICE)
+    // A plain unknown token keeps its plain meaning — 410 is ONLY the deleted account.
+    expect(isAccountDeletedError(new BackendError('unauthorized', 401, 'nope'))).toBe(false)
+  })
+
 
   test('5xx and network errors are retryable failures', async () => {
     const server = createBackendClient({

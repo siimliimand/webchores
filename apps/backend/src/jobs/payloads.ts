@@ -69,6 +69,42 @@ export type ReconciliationJob = z.infer<typeof reconciliationJobSchema>
 export const retentionJobSchema = z.object({ kind: z.literal('sweep') }).strict()
 export type RetentionJob = z.infer<typeof retentionJobSchema>
 
+/**
+ * Whole-account deletion job (add-account-data-rights, task 1.3). Enqueued by
+ * POST /api/v1/account/delete after re-authentication; the operator script
+ * calls the job function directly with requestedVia 'operator'. The payload
+ * carries the better-auth user id — by design NOTHING else (the job reads
+ * every other fact from the rows it is about to delete, and nothing
+ * identifiable may remain behind afterwards).
+ */
+export const accountDeletionJobSchema = z
+  .object({
+    accountId: z.string().min(1),
+    requestedVia: z.enum(['self', 'operator']),
+  })
+  .strict()
+export type AccountDeletionJob = z.infer<typeof accountDeletionJobSchema>
+
+/** Send options for the account-deletion job: bounded retries, one at a time. */
+export const ACCOUNT_DELETION_SEND_OPTIONS = {
+  retryLimit: 2,
+  retryDelay: 300,
+  retryBackoff: true,
+  expireInSeconds: 3600,
+} as const
+
+/**
+ * Enqueue one whole-account deletion job (POST /api/v1/account/delete; the
+ * operator script runs the job function directly instead, so it can report
+ * the real per-table counts).
+ */
+export function enqueueAccountDeletion(
+  boss: { send: (name: string, data: object | null, options?: object) => Promise<string | null> },
+  payload: AccountDeletionJob,
+): Promise<string | null> {
+  return boss.send(QUEUES.accountDeletion, payload, ACCOUNT_DELETION_SEND_OPTIONS)
+}
+
 /** Send options for email jobs: bounded retries (3 tries total), keyed for observability. */
 export const EMAIL_SEND_OPTIONS = {
   retryLimit: 2,

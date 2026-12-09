@@ -356,12 +356,22 @@ export type BackendErrorKind =
   | 'network'
   /** 401: revoked token (ingest) or invalid/expired/used code (pair). */
   | 'unauthorized'
+  /** 410: the account this device token belonged to was DELETED (add-account-data-rights) — pairing is over for good. */
+  | 'account-deleted'
   /** 429: rate limited — retry with patience. */
   | 'rate-limited'
   /** 5xx — retry later. */
   | 'server'
   /** Other 4xx — our request was malformed; retrying unchanged is futile, but entries stay queued. */
   | 'bad-request'
+
+/**
+ * The pinned one-time panel notice for `410 account-deleted`
+ * (add-account-data-rights) — the exact wording is part of the change's
+ * contract, shared by the backend error text, the sync loops' settings
+ * writes and the panel's reducer.
+ */
+export const ACCOUNT_DELETED_NOTICE = 'Your account was deleted. This computer keeps running your workflows locally.'
 
 /** Typed failure of one backend call; `status` is null for network errors. */
 export class BackendError extends Error {
@@ -380,6 +390,11 @@ export function isUnauthorizedError(error: unknown): error is BackendError {
   return error instanceof BackendError && error.kind === 'unauthorized'
 }
 
+/** The device token belonged to a deleted account (`410 account-deleted`): the pairing is over for good. */
+export function isAccountDeletedError(error: unknown): error is BackendError {
+  return error instanceof BackendError && error.kind === 'account-deleted'
+}
+
 export function isRateLimitedError(error: unknown): error is BackendError {
   return error instanceof BackendError && error.kind === 'rate-limited'
 }
@@ -390,6 +405,8 @@ export function backendErrorText(error: unknown): string {
     switch (error.kind) {
       case 'unauthorized':
         return 'The backend rejected the request (401): for a pairing code that means it is invalid, expired, or already used; for a device token it means access was revoked.'
+      case 'account-deleted':
+        return ACCOUNT_DELETED_NOTICE
       case 'rate-limited':
         return 'Too many requests — the backend is rate-limiting (429). Wait a minute and try again.'
       case 'server':
@@ -454,7 +471,15 @@ async function readBody(response: Response): Promise<unknown> {
 
 function errorForStatus(status: number, body: unknown): BackendError {
   const kind: BackendErrorKind =
-    status === 401 ? 'unauthorized' : status === 429 ? 'rate-limited' : status >= 500 ? 'server' : 'bad-request'
+    status === 401
+      ? 'unauthorized'
+      : status === 410
+        ? 'account-deleted'
+        : status === 429
+          ? 'rate-limited'
+          : status >= 500
+            ? 'server'
+            : 'bad-request'
   const detail =
     body !== undefined && typeof body === 'object' && body !== null && typeof (body as { error?: unknown }).error === 'string'
       ? `: ${(body as { error: string }).error}`

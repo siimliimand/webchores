@@ -23,7 +23,7 @@
  * `backup-sync-soon` 30 SECONDS after a mutation — the delivery.ts shape.
  */
 
-import { createBackendClient, BackendError, backendErrorText, isUnauthorizedError, type SyncBackupWirePayload, type BackupWorkflowWire } from '../lib/backend'
+import { ACCOUNT_DELETED_NOTICE, BackendError, backendErrorText, createBackendClient, isAccountDeletedError, isUnauthorizedError, type SyncBackupWirePayload, type BackupWorkflowWire } from '../lib/backend'
 import { DEFAULT_BACKEND_URL } from '../lib/config'
 import { isPairedSettings, loadSettings, loadWorkflows, updateSettings, type WorkflowStore } from '../lib/stores'
 import type { AlarmsDep } from './types'
@@ -84,6 +84,7 @@ export type BackupSyncOutcome =
   | { outcome: 'unpaired' }
   | { outcome: 'synced'; pushed: number }
   | { outcome: 'unauthorized' }
+  | { outcome: 'account-deleted' }
   | { outcome: 'failed'; reason: 'network' | 'server' | 'rate-limited' | 'bad-request'; message: string }
 
 /* ------------------------------------------------------------------ */
@@ -160,6 +161,19 @@ export function createBackupSync(deps: BackupSyncDeps): BackupSync {
       }
       return { outcome: 'synced', pushed: payload.workflows.length }
     } catch (error) {
+      if (isAccountDeletedError(error)) {
+        // The account was deleted (410, add-account-data-rights — see
+        // host/delivery.ts): clear the pairing like the 401 path and flag
+        // the deletion; the dirty flag stays, harmless while unpaired.
+        await updateSettings({
+          deviceToken: undefined,
+          paired: false,
+          accountDeleted: true,
+          accountDeletedNoticeSeen: false,
+          backupSyncError: ACCOUNT_DELETED_NOTICE,
+        })
+        return { outcome: 'account-deleted' }
+      }
       if (isUnauthorizedError(error)) {
         await updateSettings({
           deviceToken: undefined,
@@ -169,7 +183,7 @@ export function createBackupSync(deps: BackupSyncDeps): BackupSync {
         return { outcome: 'unauthorized' }
       }
       const reason: 'network' | 'server' | 'rate-limited' | 'bad-request' =
-        error instanceof BackendError && error.kind !== 'unauthorized' ? error.kind : 'network'
+        error instanceof BackendError && error.kind !== 'unauthorized' && error.kind !== 'account-deleted' ? error.kind : 'network'
       const message = backendErrorText(error)
       await updateSettings({ backupSyncError: message })
       return { outcome: 'failed', reason, message }

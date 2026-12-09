@@ -51,6 +51,13 @@ export const envSchema = z.object({
   JOBS_SELF_CHECK_CRON: z.string().default('45 3 * * *'),
   /** Cron (pg-boss): offline-period alert sweep (daily; design decision 4 of add-offline-aware-scheduling). */
   JOBS_OFFLINE_ALERT_CRON: z.string().default('0 4 * * *'),
+  /**
+   * How long a revoked device-token hash keeps answering 410
+   * account-deleted after its account was deleted (add-account-data-rights).
+   * After the window the row is purged by retention and the token degrades to
+   * a plain 401.
+   */
+  REVOKED_DEVICE_TOKEN_DAYS: z.coerce.number().int().positive().default(90),
   /** Run logs older than this many days are deleted; run rows stay as the history skeleton (privacy spec: 30). */
   JOBS_RETENTION_LOG_DAYS: z.coerce.number().int().positive().default(30),
   /**

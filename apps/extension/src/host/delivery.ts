@@ -22,6 +22,7 @@
  * stored token is cleared and the `paired: false` status set (the panel
  * reflects it); entries stay queued for the next pairing.
  *
+ *
  * ISOLATION: delivery is a pure background concern. Runs are NEVER blocked
  * by it — the only coupling to the run flow is the fire-and-forget enqueue
  * hook (`setOutboxEnqueuedListener`), and nothing here touches run state.
@@ -32,7 +33,7 @@
  * later task asks for a repeated-failure indicator.
  */
 
-import { createBackendClient, isUnauthorizedError, toIngestEntry, backendErrorText, BackendError, type IngestEntry } from '../lib/backend'
+import { ACCOUNT_DELETED_NOTICE, BackendError, backendErrorText, createBackendClient, isAccountDeletedError, isUnauthorizedError, toIngestEntry, type IngestEntry } from '../lib/backend'
 import { DEFAULT_BACKEND_URL } from '../lib/config'
 import {
   isPairedSettings,
@@ -67,6 +68,7 @@ export type FlushOutcome =
   | { outcome: 'unpaired' }
   | { outcome: 'delivered'; accepted: number; remaining: number; clearedIds: string[] }
   | { outcome: 'unauthorized' }
+  | { outcome: 'account-deleted' }
   | { outcome: 'failed'; reason: 'network' | 'server' | 'rate-limited' | 'bad-request'; message: string }
 
 /* ------------------------------------------------------------------ */
@@ -159,6 +161,24 @@ export function createDelivery(deps: DeliveryDeps): Delivery {
           clearedIds.push(...ids)
           await removeOutboxEntries(ids)
         } catch (error) {
+          if (isAccountDeletedError(error)) {
+            // The account itself was DELETED (410 account-deleted,
+            // add-account-data-rights): clear the pairing exactly like the
+            // 401 path below, plus flag the deletion for the panel's
+            // one-time notice. The unpaired no-op IS the stop-calling
+            // mechanism — the local schedules, alarms and run stores are
+            // deliberately untouched, so this computer keeps running its
+            // workflows with zero backend contact. `accountDeletedNoticeSeen:
+            // false` re-arms the panel notice for a fresh deletion.
+            await updateSettings({
+              deviceToken: undefined,
+              paired: false,
+              accountDeleted: true,
+              accountDeletedNoticeSeen: false,
+              lastSyncError: ACCOUNT_DELETED_NOTICE,
+            })
+            return { outcome: 'account-deleted' }
+          }
           if (isUnauthorizedError(error)) {
             // Token revoked: clear it and reflect `paired: false` in the
             // panel; entries stay queued for the next pairing.
@@ -169,10 +189,10 @@ export function createDelivery(deps: DeliveryDeps): Delivery {
             })
             return { outcome: 'unauthorized' }
           }
-          // `kind` cannot be 'unauthorized' here (handled above); the
-          // mapping keeps the outcome type honest regardless.
+          // `kind` cannot be 'unauthorized' or 'account-deleted' here (both
+          // handled above); the mapping keeps the outcome type honest regardless.
           const reason: 'network' | 'server' | 'rate-limited' | 'bad-request' =
-            error instanceof BackendError && error.kind !== 'unauthorized' ? error.kind : 'network'
+            error instanceof BackendError && error.kind !== 'unauthorized' && error.kind !== 'account-deleted' ? error.kind : 'network'
           const message = backendErrorText(error)
           await markOutboxAttempts(batch.map((entry) => entry.id))
           await updateSettings({ lastSyncError: message })

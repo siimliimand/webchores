@@ -17,7 +17,7 @@ import { beforeEach, describe, expect, test } from 'vitest'
 import { FakeClock } from '@bwa/interpreter'
 import { MemoryDriver, setStorageDriver } from '../lib/storage'
 import type { FetchLike } from '../lib/backend'
-import { BackendError } from '../lib/backend'
+import { ACCOUNT_DELETED_NOTICE, BackendError } from '../lib/backend'
 import { loadDeviceNotices, loadSchedules, loadSettings, saveSchedule, updateSettings } from '../lib/stores'
 import { HEARTBEAT_ALARM, HEARTBEAT_INTERVAL_MINUTES, buildHeartbeatNextDue, createHeartbeat, type Heartbeat, type HeartbeatOutcome } from './heartbeat'
 import { FakeAlarms, makeDoc } from './fakes'
@@ -288,6 +288,19 @@ describe('beatNow / handleHeartbeatAlarm / onWorkerStart', () => {
     expect(settings.paired).toBe(false)
     expect(settings.deviceToken).toBeUndefined()
     expect(settings.heartbeatError).toContain('revoked')
+  })
+
+  test('a 410 (account deleted) clears the token, flips paired off and flags the deletion', async () => {
+    await pair()
+    t.respond(() => jsonResponse(410, { error: 'account-deleted' }))
+    const outcome = await t.heartbeat.beatNow()
+    expect(outcome).toEqual({ outcome: 'account-deleted' })
+    const settings = await loadSettings()
+    expect(settings.paired).toBe(false)
+    expect(settings.deviceToken).toBeUndefined()
+    expect(settings.accountDeleted).toBe(true)
+    expect(settings.accountDeletedNoticeSeen).toBe(false)
+    expect(settings.heartbeatError).toBe(ACCOUNT_DELETED_NOTICE)
   })
 
   test('handleHeartbeatAlarm answers only the heartbeat alarm', async () => {

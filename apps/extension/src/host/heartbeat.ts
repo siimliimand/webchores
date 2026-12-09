@@ -30,8 +30,10 @@
  */
 
 import {
-  createBackendClient,
+  ACCOUNT_DELETED_NOTICE,
   backendErrorText,
+  createBackendClient,
+  isAccountDeletedError,
   isUnauthorizedError,
   type HeartbeatNextDueEntry,
   type HeartbeatWirePayload,
@@ -100,6 +102,7 @@ export type HeartbeatOutcome =
   | { outcome: 'sent'; schedules: number }
   | { outcome: 'unpaired' }
   | { outcome: 'unauthorized' }
+  | { outcome: 'account-deleted' }
   | { outcome: 'failed'; message: string }
 
 /* ------------------------------------------------------------------ */
@@ -186,6 +189,19 @@ export function createHeartbeat(deps: HeartbeatDeps): Heartbeat {
       }
       return { outcome: 'sent', schedules: payload.nextDue.length }
     } catch (error) {
+      if (isAccountDeletedError(error)) {
+        // The account was deleted (410, add-account-data-rights — see
+        // host/delivery.ts): clear the pairing like the 401 path below and
+        // flag the deletion for the panel's one-time notice.
+        await updateSettings({
+          deviceToken: undefined,
+          paired: false,
+          accountDeleted: true,
+          accountDeletedNoticeSeen: false,
+          heartbeatError: ACCOUNT_DELETED_NOTICE,
+        })
+        return { outcome: 'account-deleted' }
+      }
       if (isUnauthorizedError(error)) {
         // Token revoked: clear it and reflect `paired: false` (the panel
         // reflects it) — same handling as the schedule-registration sync.

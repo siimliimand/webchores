@@ -17,7 +17,9 @@ import type { HorizonExtender } from './horizon.js'
  * - a terminal result exists (state 'received' / 'received-after-notice' or a
  *   linked run row), or
  * - a missed-run notice was SENT (email_log row with the pinned dedupe key,
- *   status 'sent').
+ *   status 'sent'), or
+ * - the user erased their run history (state 'deleted-by-user',
+ *   add-account-data-rights): the account's own request, never a discrepancy.
  *
  * Rows held as 'awaiting-device' (design decisions 2–3 of
  * add-offline-aware-scheduling) follow their own rule per the spec
@@ -150,8 +152,10 @@ export async function runReconciliation(deps: ReconcilerDeps, options: Reconcili
         details: { expectedRunId: row.id, identity: row.identity, state: row.state },
       })
     } else {
-      // 'received'/'received-after-notice' are accounted for above; anything
-      // else here is a state we do not recognise — surface it anyway.
+      // 'received'/'received-after-notice'/'deleted-by-user' are accounted
+      // for above (deleted-by-user in isAccountedFor — the user erased the
+      // history, it can never be a discrepancy); anything else here is a
+      // state we do not recognise — surface it anyway.
       await deps.alerts.alert({
         kind: 'stuck-expected-run',
         message: `Expected run ${row.id} is in unknown state ${row.state} past its window`,
@@ -168,10 +172,13 @@ export async function runReconciliation(deps: ReconcilerDeps, options: Reconcili
  * The accounting rule, exported for tests:
  * - terminal result (received states or a linked run) → accounted;
  * - a SENT missed-run notice → accounted;
+ * - 'deleted-by-user' (add-account-data-rights) → accounted: the user erased
+ *   their run history; the linked run rows are gone by their own request and
+ *   must never resurface as a discrepancy or alert;
  * - notice state with only failed/missing email_log rows → NOT accounted.
  */
 export async function isAccountedFor(db: Db, expectedRunId: string, state: string, runId: string | null): Promise<boolean> {
-  if (state === 'received' || state === 'received-after-notice') return true
+  if (state === 'received' || state === 'received-after-notice' || state === 'deleted-by-user') return true
   if (runId) {
     // A linked run row counts as a received result even in a pre-receive state.
     const [run] = await db.select({ id: runs.id }).from(runs).where(eq(runs.id, runId)).limit(1)

@@ -1245,6 +1245,22 @@ export interface DeviceSettings {
    * reads it.
    */
   pairingDismissed?: boolean
+  /**
+   * add-account-data-rights: the backend answered `410 account-deleted` for
+   * this device's token — the ACCOUNT itself was deleted. The pairing is
+   * cleared (the sync loops then no-op unpaired — that IS the stop-calling
+   * mechanism) while every local store stays: workflows, schedules, alarms
+   * and run history keep working on this computer. Set by the sync loops'
+   * 410 branch; cleared (undefined) on a successful re-pair.
+   */
+  accountDeleted?: boolean
+  /**
+   * Whether the side panel has already SHOWN the one-time deletion notice:
+   * the panel persists `true` after its first render of the notice so later
+   * panels and 2 s polls do not repeat it. Cleared (undefined) on a
+   * successful re-pair, so a later deletion can notify again.
+   */
+  accountDeletedNoticeSeen?: boolean
 }
 
 export async function loadSettings(): Promise<DeviceSettings> {

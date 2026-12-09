@@ -9,6 +9,7 @@ import { href, isProtectedRoute, parseRoute } from './router'
 describe('parseRoute', () => {
   test('the pinned routes', () => {
     expect(parseRoute('/', '')).toEqual({ kind: 'dashboard' })
+    expect(parseRoute('/account-deleted', '')).toEqual({ kind: 'account-deleted' })
     expect(parseRoute('/signin', '')).toEqual({ kind: 'signin' })
     expect(parseRoute('/signup', '')).toEqual({ kind: 'signup' })
     expect(parseRoute('/totp', '')).toEqual({ kind: 'totp' })
@@ -51,6 +52,7 @@ describe('parseRoute', () => {
 describe('isProtectedRoute', () => {
   test('the app routes need a session; auth pages and bring-forward do not', () => {
     expect(isProtectedRoute({ kind: 'dashboard' })).toBe(true)
+    expect(isProtectedRoute({ kind: 'account-deleted' })).toBe(false)
     expect(isProtectedRoute({ kind: 'totp' })).toBe(true)
     expect(isProtectedRoute({ kind: 'pairing' })).toBe(true)
     expect(isProtectedRoute({ kind: 'devices' })).toBe(true)
@@ -75,6 +77,8 @@ describe('href', () => {
     expect(parseRoute(href.runDetail('r/1'), '')).toEqual({ kind: 'run-detail', runId: 'r/1' })
     expect(parseRoute('/runs/r%20x', '')).toEqual({ kind: 'run-detail', runId: 'r x' })
     expect(href.signin).toBe('/signin')
+    expect(href.accountDeleted).toBe('/account-deleted')
+    expect(parseRoute(href.accountDeleted, '')).toEqual({ kind: 'account-deleted' })
     expect(href.settings).toBe('/settings')
     expect(parseRoute(href.settings, '')).toEqual({ kind: 'settings' })
     expect(href.bringForward).toBe('/bring-forward')
