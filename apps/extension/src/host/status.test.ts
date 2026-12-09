@@ -169,3 +169,48 @@ describe('buildStatusSnapshot', () => {
     expect(snapshot.recorderSession).toBeNull()
   })
 })
+
+/* ------------------------------------------------------------------ */
+/* Paused schedules + notices + prefs (tasks 3.3/5.2/6.1)               */
+/* ------------------------------------------------------------------ */
+
+import { addDeviceNotice, saveNoticePref, setSchedulePaused } from '../lib/stores'
+
+describe('the snapshot\u2019s schedule state and notices (tasks 3.3/5.2/6.1)', () => {
+  test('schedulePaused + successNotices ride the workflow entry; device notices ride the snapshot', async () => {
+    const doc = makeFetchDoc('wf_panel')
+    await importWorkflow(doc)
+    await recordApproval('wf_panel', 1, { requestedOrigins: [], requestedOptionalPermissions: [] })
+    await setActiveVersion('wf_panel', 1)
+    await saveSchedule('wf_panel', { version: 1, enabledAt: '2026-11-25T08:00:00.000Z' })
+
+    // Nothing paused, no toggle: the fields stay absent (additive convention).
+    let snapshot = await h.host.buildStatusSnapshot()
+    expect(snapshot.workflows[0]?.schedulePaused).toBeUndefined()
+    expect(snapshot.workflows[0]?.successNotices).toBeUndefined()
+    expect(snapshot.deviceNotices).toEqual([])
+
+    // Pause + toggle + a notice: all three surface.
+    await setSchedulePaused('wf_panel', true)
+    await saveNoticePref('wf_panel', { successNotices: true })
+    await addDeviceNotice({ kind: 'schedule-paused', workflowId: 'wf_panel', workflowName: doc.name, text: 'paused' }, h.clock.now())
+
+    snapshot = await h.host.buildStatusSnapshot()
+    expect(snapshot.workflows[0]?.schedulePaused).toBe(true)
+    expect(snapshot.workflows[0]?.successNotices).toBe(true)
+    expect(snapshot.deviceNotices).toHaveLength(1)
+    expect(snapshot.deviceNotices![0]).toMatchObject({ kind: 'schedule-paused', workflowId: 'wf_panel', workflowName: doc.name })
+  })
+
+  test('a withdrawn notice surfaces the same way (the heartbeat/schedules-sync duty)', async () => {
+    const doc = makeFetchDoc('wf_withdrawn')
+    await importWorkflow(doc)
+    await addDeviceNotice(
+      { kind: 'withdrawn', workflowId: 'wf_withdrawn', workflowName: doc.name, text: 'moved to another device' },
+      h.clock.now(),
+    )
+    const snapshot = await h.host.buildStatusSnapshot()
+    expect(snapshot.deviceNotices).toHaveLength(1)
+    expect(snapshot.deviceNotices![0]).toMatchObject({ kind: 'withdrawn', workflowId: 'wf_withdrawn' })
+  })
+})

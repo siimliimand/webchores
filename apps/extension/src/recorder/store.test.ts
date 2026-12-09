@@ -13,7 +13,6 @@ import { MemoryDriver, setStorageDriver } from '../lib/storage'
 import {
   MAX_RECORDING_JSON_CHARS,
   RECORDER_STORAGE_KEYS,
-  RecorderStoreError,
   clearRecorderSession,
   deleteMapping,
   deleteRecording,

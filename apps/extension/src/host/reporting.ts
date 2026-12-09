@@ -22,7 +22,9 @@
 import { isTerminal, type RunState } from '@bwa/interpreter'
 import {
   appendRunRecord,
+  countSuccessForVersion,
   enqueueOutboxEntry,
+  loadNoticePrefs,
   loadWorkflowRecord,
   type RunResultOutboxEntry,
 } from '../lib/stores'
@@ -33,6 +35,37 @@ export interface RecordOutcomeOptions {
   now: Date
   /** The workflow's display name when the caller has the doc; loaded from the workflow store otherwise. */
   workflowName?: string
+}
+
+/**
+ * How many successes of the current approved version still notify under the
+ * default limit (task 6.1, design decision 9): "The first two send a
+ * success notice; after that success notices are off unless the user turns
+ * them on for that workflow."
+ */
+export const SUCCESS_NOTICE_LIMIT = 2
+
+/**
+ * The success-notice decision for one recorded state (task 6.1): undefined
+ * for every state whose notice flag keeps its built-in meaning (failures,
+ * sign-in, missed runs, duplicates — all unaffected; waiting; replays).
+ * For a `succeeded` run the DEVICE counts successful runs per approved
+ * version (reset when a new version is approved, i.e. when the record's
+ * `activeVersion` changes): the first `SUCCESS_NOTICE_LIMIT` successes of
+ * the version notify, later ones only when the per-workflow toggle is on.
+ * Replays never count (they are diagnostic runs that never notify).
+ */
+async function successNoticeDecision(state: RunState): Promise<boolean | undefined> {
+  if (state.status !== 'succeeded' || state.replay === true) return undefined
+  const record = await loadWorkflowRecord(state.workflowId)
+  const version = record?.activeVersion
+  if (version === undefined) return undefined // never approved here: keep the built-in flag
+  const [prefs, count] = await Promise.all([
+    loadNoticePrefs(),
+    countSuccessForVersion(state.workflowId, version),
+  ])
+  if (prefs[state.workflowId]?.successNotices === true) return true // the user turned them on
+  return count.successes <= SUCCESS_NOTICE_LIMIT
 }
 
 /**
@@ -48,7 +81,7 @@ export function runStartedAt(state: RunState, recordedAt: string): string {
 /** Build the run-result outbox entry for one recorded state (pure). */
 export function buildRunResultEntry(
   state: RunState,
-  params: { workflowName: string; recordedAt: string },
+  params: { workflowName: string; recordedAt: string; noticeWanted?: boolean },
 ): RunResultOutboxEntry {
   const terminal = isTerminal(state.status)
   return {
@@ -82,7 +115,11 @@ export function buildRunResultEntry(
     // add-recorder, design decision 8) is a diagnostic replay of a recording:
     // its result lands in history and the outbox for the record, but it must
     // not email the user like a fetched result.
-    noticeWanted: terminal && state.replay !== true,
+    // Task 6.1: `recordRunOutcome` overrides this for SUCCESSES — the
+    // success-notice limit (first two per approved version, unless the
+    // per-workflow toggle is on). Failure/sign-in/missed-run notices keep
+    // the built-in flag (task 6.2: always on).
+    noticeWanted: params.noticeWanted ?? (terminal && state.replay !== true),
     // The full per-step log (task 8.1). It carries NO page content — the
     // no-leak invariant is pinned by tests on both this entry and history.
     log: state.log,
@@ -91,7 +128,11 @@ export function buildRunResultEntry(
 
 /**
  * Record one state: append the history record (the FULL RunState — the log
- * rides along) and enqueue the run-result entry. Returns the entry.
+ * rides along) and enqueue the run-result entry. Returns the entry. For a
+ * `succeeded` state the success-notice decision is computed first (task
+ * 6.1 — the count and the per-workflow toggle), so the entry's
+ * `noticeWanted` reflects the limit; every other state keeps the built-in
+ * flag.
  */
 export async function recordRunOutcome(state: RunState, opts: RecordOutcomeOptions): Promise<RunResultOutboxEntry> {
   const recordedAt = opts.now.toISOString()
@@ -104,7 +145,8 @@ export async function recordRunOutcome(state: RunState, opts: RecordOutcomeOptio
     state,
     recordedAt,
   })
-  const entry = buildRunResultEntry(state, { workflowName, recordedAt })
+  const noticeWanted = await successNoticeDecision(state)
+  const entry = buildRunResultEntry(state, { workflowName, recordedAt, ...(noticeWanted !== undefined ? { noticeWanted } : {}) })
   await enqueueOutboxEntry(entry)
   return entry
 }

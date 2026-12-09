@@ -21,6 +21,7 @@ export { runWorkerRecovery, type WorkerRecoveryDeps, type WorkerRecoveryResult }
 export { engageKillSwitchFlow, releaseKillSwitchFlow } from './killSwitch'
 export {
   createScheduler,
+  pauseWorkflowScheduleNow,
   workflowAlarmName,
   parseWorkflowAlarmName,
   ALARM_EARLY_SKEW_MS,

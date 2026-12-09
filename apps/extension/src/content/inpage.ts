@@ -14,7 +14,7 @@
  * runtime slice, which keeps this module importable from plain Node tests.
  */
 
-import { resolveLocator } from '@bwa/interpreter'
+import { resolveLocator, resolveWithin } from '@bwa/interpreter'
 import { isBackgroundToContent, type BackgroundToContent, type ContentToBackground } from '../lib/protocol'
 import {
   applyEvent,
@@ -132,21 +132,45 @@ export function startInpage(runtime: InpageRuntime, doc: Document = document): (
     const command = raw as BackgroundToContent
     switch (command.type) {
       case 'resolve-locator': {
-        const reply = resolveInDocument(doc, command.locators)
+        const reply = resolveInDocument(doc, command.locators, command.within)
         sendResponse({
           type: 'resolve-locator-result',
           matched: reply.ok,
           locatorIndex: reply.ok ? reply.locatorIndex : null,
           matchedLocator: reply.ok ? reply.matchedLocator : null,
+          ...(reply.ok && reply.matchCount !== undefined ? { matchCount: reply.matchCount } : {}),
+          ...(!reply.ok && reply.scope !== undefined ? { scope: reply.scope } : {}),
           ...(reply.ok ? { frameUrl: reply.frameUrl } : {}),
         })
         return false
       }
       case 'dispatch-event': {
         // One locator — the one that matched during the run's read — applied
-        // in THIS frame. A miss here means the page drifted between read and
-        // act: report it instead of guessing at another element.
-        const element = resolveLocator(command.locator, doc)?.element
+        // in THIS frame. HARDEN-RUN-CORRECTNESS: when the read carried a
+        // `within` scope, the SAME scope is re-resolved here (exactly one
+        // container, same ambiguity policy) and the locator resolves INSIDE
+        // it — the fake adapter's model of "dispatch inside the last
+        // resolved container" across a JSON messaging boundary. A miss here
+        // means the page drifted between read and act: report it instead of
+        // guessing at another element.
+        let root: ParentNode = doc
+        if (command.within !== undefined) {
+          const scope = resolveWithin(command.within, doc)
+          if (!scope.ok) {
+            sendResponse({
+              type: 'dispatch-event-result',
+              ok: false,
+              error:
+                scope.kind === 'ambiguous'
+                  ? `the within scope (role "${command.within.role}") matches ${scope.count} containers; the event was not dispatched`
+                  : `the within scope (role "${command.within.role}") matches no container; the event was not dispatched`,
+            })
+            return false
+          }
+          root = scope.container
+        }
+        const match = resolveLocator(command.locator, root)
+        const element = match?.element
         if (element === undefined || element === null) {
           sendResponse({ type: 'dispatch-event-result', ok: false, error: `locator "${command.locator}" no longer matches in this frame` })
           return false
@@ -168,7 +192,10 @@ export function startInpage(runtime: InpageRuntime, doc: Document = document): (
         return true
       }
       case 'read-page': {
-        const reply = resolveInDocument(doc, command.target.locators)
+        // The full schema Target (its `within` scope included) reaches the
+        // page side: the reply reports the counted match AND the scope
+        // outcome (task 2.1/2.3) — the ENGINE decides what they mean.
+        const reply = resolveInDocument(doc, command.target.locators, command.target.within)
         sendResponse({
           type: 'read-page-result',
           result: {
@@ -178,6 +205,8 @@ export function startInpage(runtime: InpageRuntime, doc: Document = document): (
             text: reply.ok ? reply.text : '',
             ...(reply.ok ? { tag: reply.tag } : {}),
             ...(reply.ok && reply.value !== undefined ? { fieldValue: reply.value } : {}),
+            ...(reply.ok && reply.matchCount !== undefined ? { matchCount: reply.matchCount } : {}),
+            ...(!reply.ok && reply.scope !== undefined ? { scope: reply.scope } : {}),
           },
           ...(reply.ok ? { frameUrl: reply.frameUrl } : {}),
         })

@@ -37,6 +37,7 @@ import {
 } from '../lib/backend'
 import { DEFAULT_BACKEND_URL } from '../lib/config'
 import { isPairedSettings, loadSchedules, loadSettings, loadWorkflows, updateSettings, type ScheduleStore, type WorkflowStore } from '../lib/stores'
+import { applyWithdrawnWorkflows } from './withdrawals'
 import type { AlarmsDep } from './types'
 
 /* ------------------------------------------------------------------ */
@@ -65,6 +66,7 @@ export const HEARTBEAT_INTERVAL_MINUTES = 15
 export function buildHeartbeatNextDue(workflows: WorkflowStore, schedules: ScheduleStore, now: Date): HeartbeatWirePayload {
   const nextDue: HeartbeatNextDueEntry[] = []
   for (const [workflowId, entry] of Object.entries(schedules)) {
+    if (entry.paused === true) continue // paused: no armed alarm exists (task 3.3 of harden-run-correctness)
     const record = workflows[workflowId]
     const doc = record?.versions[entry.version]?.doc
     if (record === undefined || doc === undefined) continue
@@ -99,6 +101,13 @@ export interface HeartbeatDeps {
   fetch?: (input: string, init?: RequestInit) => Promise<Response>
   /** Test seam for the base URL; default: the settings' backendUrl ?? DEFAULT_BACKEND_URL. */
   backendUrl?: string
+  /**
+   * Called when a contact response withdrew schedules from this device
+   * (harden-run-correctness task 5.2, design decision 8): the backend
+   * payload changed, so the full-state registration push must follow
+   * (the ack). Fire-and-forget by contract. Absent → no sync.
+   */
+  onSchedulesChanged?: () => void
 }
 
 export interface Heartbeat {
@@ -136,8 +145,20 @@ export function createHeartbeat(deps: HeartbeatDeps): Heartbeat {
     const backendUrl = deps.backendUrl ?? settings.backendUrl ?? DEFAULT_BACKEND_URL
     const backend = createBackendClient({ backendUrl, fetch: deps.fetch, token: async () => settings.deviceToken ?? null })
     try {
-      await backend.heartbeat(payload)
+      const result = await backend.heartbeat(payload)
       await updateSettings({ heartbeatError: undefined })
+      // Harden-run-correctness task 5.2 (design decision 8): the contact
+      // response lists schedules withdrawn from this device by ownership
+      // moves — disable them locally (+ side-panel notice). The list
+      // re-delivers until this device's next schedules sync omits the
+      // workflow, which `onSchedulesChanged` triggers (the ack).
+      if (result.withdrawnWorkflows.length > 0) {
+        await applyWithdrawnWorkflows(result.withdrawnWorkflows, {
+          now: deps.now(),
+          alarms: deps.alarms,
+          onSchedulesChanged: deps.onSchedulesChanged,
+        })
+      }
       return { outcome: 'sent', schedules: payload.nextDue.length }
     } catch (error) {
       if (isUnauthorizedError(error)) {

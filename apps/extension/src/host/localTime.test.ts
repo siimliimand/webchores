@@ -41,18 +41,18 @@ describe('wallClockInTzToInstant', () => {
 })
 
 describe('earlyCheckInstantFor', () => {
-  test('places 08:00 of the due DAY in the trigger timezone', () => {
+  test('places 06:00 of the due DAY in the trigger timezone (task 4.1)', () => {
     const dueTime = new Date('2026-04-30T08:00:00.000Z') // a UTC due instant
-    expect(earlyCheckInstantFor({ timezone: 'UTC' }, dueTime).toISOString()).toBe('2026-04-30T08:00:00.000Z')
+    expect(earlyCheckInstantFor({ timezone: 'UTC' }, dueTime).toISOString()).toBe('2026-04-30T06:00:00.000Z')
   })
 
-  test('a non-UTC trigger: 08:00 Berlin on the day that day is, not the UTC day', () => {
-    // The occurrence is due 05:00Z = 07:00 Berlin time, SAME Berlin day.
-    const dueTime = new Date('2026-11-26T05:00:00.000Z')
-    expect(earlyCheckInstantFor({ timezone: 'Europe/Berlin' }, dueTime).toISOString()).toBe('2026-11-26T07:00:00.000Z')
+  test('a non-UTC trigger: 06:00 Berlin on the day that day is, not the UTC day', () => {
+    // The occurrence is due 07:30Z = 08:30 Berlin time, SAME Berlin day.
+    const dueTime = new Date('2026-11-26T07:30:00.000Z')
+    expect(earlyCheckInstantFor({ timezone: 'Europe/Berlin' }, dueTime).toISOString()).toBe('2026-11-26T05:00:00.000Z')
   })
 
-  test('the hour constant is the documented default (soak-tunable)', () => {
-    expect(EARLY_CHECK_HOUR_LOCAL).toBe(8)
+  test('the hour constant is the documented 06:00 floor (soak-tunable)', () => {
+    expect(EARLY_CHECK_HOUR_LOCAL).toBe(6)
   })
 })

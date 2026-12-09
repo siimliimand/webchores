@@ -591,3 +591,77 @@ describe('serializePageInDocument', () => {
     expect(result.html).toContain('data:image/gif;base64,R0lGOD')
   })
 })
+
+/* ------------------------------------------------------------------ */
+/* within scopes + counting (harden-run-correctness tasks 2.1/2.3)      */
+/* ------------------------------------------------------------------ */
+
+describe('resolveInDocument with a within scope', () => {
+  /** A table with two rows; only October's row carries the "Download" link. */
+  function scopedDoc(): Document {
+    return docWith(`
+      <table>
+        <tr><td>September 2026</td><td><a id="sep-link" href="#">Download</a></td></tr>
+        <tr><td>October 2026</td><td><a id="oct-link" href="#">Download</a></td></tr>
+      </table>
+    `)
+  }
+
+  test('without the scope the first document-order match wins (the wrong row)', () => {
+    const reply = resolveInDocument(scopedDoc(), ['css=a'])
+    expect(reply.ok).toBe(true)
+    if (!reply.ok) return
+    expect(reply.text).toBe('Download')
+  })
+
+  test('with the scope the locator resolves INSIDE the row that contains the text', () => {
+    const reply = resolveInDocument(scopedDoc(), ['css=a'], { role: 'row', containsText: 'October 2026' })
+    expect(reply.ok).toBe(true)
+    if (!reply.ok) return
+    expect(reply.matchedLocator).toBe('css=a')
+    // The matched element is the October row's link (only one <a> in that
+    // row; the count confirms the resolution stayed inside the container).
+    expect(reply.matchCount).toBe(1)
+  })
+
+  test('an ambiguous container (two rows contain the text) reports the scope outcome, no locator is tried', () => {
+    const doc = docWith(`
+      <table>
+        <tr><td>October 2026 statement</td><td><a href="#">Download</a></td></tr>
+        <tr><td>October 2026 receipt</td><td><a href="#">Download</a></td></tr>
+      </table>
+    `)
+    const reply = resolveInDocument(doc, ['css=a'], { role: 'row', containsText: 'October 2026' })
+    expect(reply.ok).toBe(false)
+    if (reply.ok) return
+    expect(reply.scope).toEqual({ kind: 'ambiguous', count: 2 })
+  })
+
+  test('a container that matches nothing reports not-found, no locator is tried', () => {
+    const reply = resolveInDocument(scopedDoc(), ['css=a'], { role: 'row', containsText: 'November 2026' })
+    expect(reply.ok).toBe(false)
+    if (reply.ok) return
+    expect(reply.scope).toEqual({ kind: 'not-found', count: 0 })
+  })
+
+  test('an ambiguous locator INSIDE the scope carries the candidate count', () => {
+    const doc = docWith(`
+      <table>
+        <tr><td>October 2026</td><td><a href="#">Download</a></td><td><a href="#">Download</a></td></tr>
+        <tr><td>September 2026</td><td><a href="#">Download</a></td><td><a href="#">Download</a></td></tr>
+      </table>
+    `)
+    const reply = resolveInDocument(doc, ['css=a'], { role: 'row', containsText: 'October 2026' })
+    expect(reply.ok).toBe(true)
+    if (!reply.ok) return
+    expect(reply.matchCount).toBe(2) // the engine fails uniqueness-bound steps on this
+  })
+
+  test('the count rides an UNSCOPED match too (document-wide candidates)', () => {
+    const doc = docWith('<button>Save</button><button>Save</button>')
+    const reply = resolveInDocument(doc, ['role=button[name="Save"]'])
+    expect(reply.ok).toBe(true)
+    if (!reply.ok) return
+    expect(reply.matchCount).toBe(2)
+  })
+})

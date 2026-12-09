@@ -342,3 +342,57 @@ describe('the sync lifecycle', () => {
     expect(t.fetch.calls).toHaveLength(1)
   })
 })
+
+/* ------------------------------------------------------------------ */
+/* Withdrawals in the schedules response (task 5.2, design decision 8)  */
+/* ------------------------------------------------------------------ */
+
+describe('withdrawn workflows in the schedules response', () => {
+  test('a stale payload naming a moved schedule: the entry is disabled locally, noticed, and the next push omits it (the ack)', async () => {
+    await seedScheduledWorkflow('wf_moved', DAILY_TRIGGER)
+    await pair()
+    t.respond(() =>
+      jsonResponse(200, {
+        ok: true,
+        withdrawnWorkflows: [{ clientId: 'wf_moved', name: 'Sched wf_moved', withdrawnAtIso: '2026-11-25T08:30:00.000Z' }],
+      }),
+    )
+    await updateSettings({ schedulesDirty: true })
+
+    const outcome = await t.sync.pushNow()
+
+    expect(outcome).toEqual({ outcome: 'synced', registered: 1 })
+    // The local schedule is GONE — the next payload omits it, which is the
+    // backend's ack condition.
+    expect(await loadSchedules()).toEqual({})
+    expect(t.alarms.cleared).toContain('workflow:wf_moved')
+    expect(t.alarms.cleared).toContain('early-check:wf_moved')
+    // The side panel notice names the workflow.
+    const { loadDeviceNotices } = await import('../lib/stores')
+    expect(await loadDeviceNotices()).toMatchObject([{ kind: 'withdrawn', workflowId: 'wf_moved', workflowName: 'Sched wf_moved' }])
+    // The withdrawal re-marked dirty (generation bump): the ack push follows.
+    // (The hook is fire-and-forget by contract — flush its writes first.)
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    expect((await loadSettings()).schedulesDirty).toBe(true)
+  })
+
+  test('an empty withdrawnWorkflows list changes nothing', async () => {
+    await seedScheduledWorkflow('wf_stays', DAILY_TRIGGER)
+    await pair()
+    await updateSettings({ schedulesDirty: true })
+    const outcome = await t.sync.pushNow()
+    expect(outcome).toEqual({ outcome: 'synced', registered: 1 })
+    expect(await loadSchedules()).toEqual({ wf_stays: { version: 1 } })
+    const { loadDeviceNotices } = await import('../lib/stores')
+    expect(await loadDeviceNotices()).toEqual([])
+  })
+
+  test('a paused schedule is OMITTED from the payload (task 3.3: no armed alarm, no server-side schedule)', async () => {
+    await seedScheduledWorkflow('wf_paused', DAILY_TRIGGER)
+    const { setSchedulePaused } = await import('../lib/stores')
+    await setSchedulePaused('wf_paused', true)
+    const { loadWorkflows } = await import('../lib/stores')
+    const payload = buildSchedulesPayload(await loadWorkflows(), await loadSchedules())
+    expect(payload.schedules).toEqual([])
+  })
+})

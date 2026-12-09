@@ -9,6 +9,22 @@ import { createRunState, type RunState } from '@bwa/interpreter'
 import type { QueueEntry } from '../lib/stores'
 import { dueRef } from './ids'
 
+/**
+ * Extension-side ADDITIVE field on the persisted run state (task 3.4 of
+ * harden-run-correctness, design decision 5): set on a CONFIRMED re-run —
+ * an on-demand run whose idempotency key already succeeded and that the
+ * user chose to fetch again. The machine spreads state through
+ * transitions, so the marker rides the whole run and lands in the run
+ * history record (the panel labels it). Never a wire field
+ * (`lib/backend.ts` maps the outbox explicitly; the backend already
+ * distinguishes on-demand runs).
+ */
+declare module '@bwa/interpreter' {
+  interface RunState {
+    rerun?: boolean
+  }
+}
+
 /** Build one queue entry; arrival order is the store's array order (FIFO). */
 export function makeQueueEntry(params: {
   runId: string
@@ -18,6 +34,8 @@ export function makeQueueEntry(params: {
   trigger: 'scheduled' | 'on-demand'
   resolvedInputs: Record<string, string>
   now: Date
+  /** Task 3.4: true on a CONFIRMED on-demand re-run (the key already succeeded). */
+  rerun?: boolean
 }): QueueEntry {
   return {
     runId: params.runId,
@@ -27,6 +45,7 @@ export function makeQueueEntry(params: {
     trigger: params.trigger,
     resolvedInputs: params.resolvedInputs,
     enqueuedAt: params.now.toISOString(),
+    ...(params.rerun === true ? { rerun: true } : {}),
   }
 }
 

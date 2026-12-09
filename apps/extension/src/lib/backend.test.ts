@@ -79,8 +79,9 @@ function makeStoredRunResult(overrides: Partial<RunResultOutboxEntry> = {}): Run
 /* ------------------------------------------------------------------ */
 
 describe('registerSchedules / pushBackup / fetchBackup', () => {
-  test('registerSchedules POSTs the full-state payload with the bearer token', async () => {
-    const fake = new FakeFetch(() => jsonResponse(200, { ok: true }))
+  test('registerSchedules POSTs the full-state payload with the bearer token; the reply carries the withdrawn list', async () => {
+    const withdrawn = [{ clientId: 'wf_moved', name: 'Monthly report', withdrawnAtIso: '2026-12-09T12:00:00.000Z' }]
+    const fake = new FakeFetch(() => jsonResponse(200, { ok: true, withdrawnWorkflows: withdrawn }))
     const client = createBackendClient({ backendUrl: 'https://backend.test', token: async () => 'tok-1', fetch: fake.fetch })
     const payload = {
       schedules: [
@@ -91,11 +92,24 @@ describe('registerSchedules / pushBackup / fetchBackup', () => {
 
     const result = await client.registerSchedules(payload)
 
-    expect(result).toEqual({ ok: true })
+    expect(result).toEqual({ ok: true, withdrawnWorkflows: withdrawn })
     expect(fake.last?.url).toBe('https://backend.test/api/v1/sync/schedules')
     expect(fake.last?.init?.method).toBe('POST')
     expect((fake.last?.init?.headers as Record<string, string>).authorization).toBe('Bearer tok-1')
     expect(JSON.parse(String(fake.last?.init?.body))).toEqual(payload)
+  })
+
+  test('fetchBackup returns the restore payload with the schedule-owner sibling map', async () => {
+    const fake = new FakeFetch(() =>
+      jsonResponse(200, {
+        workflows: [{ clientId: 'wf_daily', name: 'Daily', activeVersion: 1, versions: {}, approvals: {}, testCases: [] }],
+        scheduleOwnerByWorkflow: { wf_daily: { deviceId: 'dev-1', deviceName: 'Laptop A' } },
+      }),
+    )
+    const client = createBackendClient({ backendUrl: 'https://backend.test', token: async () => 'tok-1', fetch: fake.fetch })
+    const result = await client.fetchBackup()
+    expect(result.workflows).toHaveLength(1)
+    expect(result.scheduleOwnerByWorkflow).toEqual({ wf_daily: { deviceId: 'dev-1', deviceName: 'Laptop A' } })
   })
 
   test('pushBackup POSTs the account-level payload with the bearer token', async () => {
@@ -290,11 +304,11 @@ describe('pair', () => {
 describe('heartbeat', () => {
   const payload = { nextDue: [{ workflowClientId: 'wf_daily', nextDueTime: '2026-11-26T08:00:00.000Z' }] }
 
-  test('POSTs exactly `{ nextDue: [...] }` with the bearer token to /api/v1/sync/heartbeat', async () => {
-    const fake = new FakeFetch(() => new Response(undefined, { status: 204 }))
+  test('POSTs exactly `{ nextDue: [...] }` with the bearer token; the pinned `200 { withdrawnWorkflows }` reply', async () => {
+    const fake = new FakeFetch(() => jsonResponse(200, { withdrawnWorkflows: [] }))
     const client = createBackendClient({ backendUrl: 'https://backend.test', token: async () => 'tok-1', fetch: fake.fetch })
 
-    await expect(client.heartbeat(payload)).resolves.toEqual({ ok: true })
+    await expect(client.heartbeat(payload)).resolves.toEqual({ ok: true, withdrawnWorkflows: [] })
 
     expect(fake.last?.url).toBe('https://backend.test/api/v1/sync/heartbeat')
     expect(fake.last?.init?.method).toBe('POST')
@@ -302,8 +316,29 @@ describe('heartbeat', () => {
     expect(JSON.parse(String(fake.last?.init?.body))).toEqual(payload)
   })
 
-  test('the pinned 204-empty contract: any other status is a BackendError', async () => {
-    for (const status of [200, 400, 401, 429, 500]) {
+  test('the reply carries the withdrawn-workflow list verbatim (design decision 8)', async () => {
+    const withdrawn = [{ clientId: 'wf_daily', name: 'Daily statements', withdrawnAtIso: '2026-12-09T12:00:00.000Z' }]
+    const fake = new FakeFetch(() => jsonResponse(200, { withdrawnWorkflows: withdrawn }))
+    const client = createBackendClient({ backendUrl: 'https://backend.test', token: async () => 'tok-1', fetch: fake.fetch })
+    await expect(client.heartbeat(payload)).resolves.toEqual({ ok: true, withdrawnWorkflows: withdrawn })
+  })
+
+  test('a lagging backend answering the legacy 204 reads as "nothing withdrawn"', async () => {
+    const fake = new FakeFetch(() => new Response(undefined, { status: 204 }))
+    const client = createBackendClient({ backendUrl: 'https://backend.test', token: async () => 'tok-1', fetch: fake.fetch })
+    await expect(client.heartbeat(payload)).resolves.toEqual({ ok: true, withdrawnWorkflows: [] })
+  })
+
+  test('a 200 reply without a withdrawnWorkflows list is a server error; any other status is a BackendError', async () => {
+    const noList = createBackendClient({
+      backendUrl: 'https://backend.test',
+      token: async () => 'tok-1',
+      fetch: new FakeFetch(() => jsonResponse(200, {})).fetch,
+    })
+    const listError = await noList.heartbeat(payload).catch((e: unknown) => e)
+    expect((listError as BackendError).kind).toBe('server')
+
+    for (const status of [400, 401, 429, 500]) {
       const fake = new FakeFetch(() => new Response(undefined, { status }))
       const client = createBackendClient({ backendUrl: 'https://backend.test', token: async () => 'tok-1', fetch: fake.fetch })
       const error = await client.heartbeat(payload).catch((e: unknown) => e)

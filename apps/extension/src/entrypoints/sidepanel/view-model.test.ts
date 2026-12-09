@@ -557,3 +557,40 @@ describe('isImportEnabled', () => {
     expect(isImportEnabled({ importWorkflowFile: false })).toBe(false)
   })
 })
+
+/* ------------------------------------------------------------------ */
+/* Paused schedules + device notices (tasks 3.3/5.2)                    */
+/* ------------------------------------------------------------------ */
+
+import { toDeviceNoticeRows, type DeviceNoticeRow } from './view-model'
+import type { DeviceNotice } from '../../lib/protocol'
+
+describe('toWorkflowRows paused + notice flags', () => {
+  test('schedulePaused and successNotices map onto the row (absent = false)', () => {
+    const snap = snapshot({
+      workflows: [
+        entry({ schedulePaused: true, successNotices: true }),
+        entry({ id: 'wf_b', name: 'Z-last' }),
+      ],
+    })
+    const rows = toWorkflowRows(snap, NOW)
+    expect(rows[0]?.schedulePaused).toBe(true)
+    expect(rows[0]?.successNotices).toBe(true)
+    expect(rows[1]?.schedulePaused).toBe(false)
+    expect(rows[1]?.successNotices).toBe(false)
+  })
+})
+
+describe('toDeviceNoticeRows', () => {
+  test('maps the notices oldest-first with relative times; undefined reads as empty', () => {
+    const notices: DeviceNotice[] = [
+      { id: 'withdrawn:wf_a', kind: 'withdrawn', workflowId: 'wf_a', workflowName: 'Daily report', text: '“Daily report” is now scheduled on another device — its schedule was disabled here.', at: '2026-01-01T10:00:00.000Z' },
+      { id: 'schedule-paused:wf_b', kind: 'schedule-paused', workflowId: 'wf_b', workflowName: 'Monthly statement', text: '“Monthly statement” failed and its schedule is paused — no more runs until you resume it below.', at: '2026-01-01T10:30:00.000Z' },
+    ]
+    const rows: DeviceNoticeRow[] = toDeviceNoticeRows(notices, NOW)
+    expect(rows.map((row) => row.kind)).toEqual(['withdrawn', 'schedule-paused'])
+    expect(rows[0]).toMatchObject({ workflowId: 'wf_a', workflowName: 'Daily report', whenLabel: '59 d ago' })
+    expect(rows[1]?.whenLabel).toBe('59 d ago')
+    expect(toDeviceNoticeRows(undefined, NOW)).toEqual([])
+  })
+})

@@ -18,6 +18,10 @@ export interface WorkflowListProps {
   rows: WorkflowRow[]
   onRunNow: (workflowId: string) => void
   onApprove: (workflowId: string, version: number) => void
+  /** Resume a paused schedule (task 3.3); absent = hidden. */
+  onResumeSchedule?: (workflowId: string) => void
+  /** Toggle the per-workflow success notices (task 6.1); absent = hidden. */
+  onToggleSuccessNotices?: (workflowId: string, enabled: boolean) => void
   /** Dev-flag-gated (recorderInspect) delete-with-recording action; absent = hidden. */
   onDeleteWorkflow?: (workflowId: string) => void
 }
@@ -34,7 +38,7 @@ const BADGE_LABEL: Record<WorkflowRow['versions'][number]['badges'][number], str
   approved: 'approved',
 }
 
-export function WorkflowList({ rows, onRunNow, onApprove, onDeleteWorkflow }: WorkflowListProps) {
+export function WorkflowList({ rows, onRunNow, onApprove, onResumeSchedule, onToggleSuccessNotices, onDeleteWorkflow }: WorkflowListProps) {
   // Two-click inline confirm for the delete-with-recording action.
   const [confirmingDeleteId, setConfirmingDeleteId] = useState<string | null>(null)
   if (rows.length === 0) {
@@ -67,10 +71,20 @@ export function WorkflowList({ rows, onRunNow, onApprove, onDeleteWorkflow }: Wo
                   className="btn btn--small"
                   onClick={() => onRunNow(row.workflowId)}
                   disabled={!hasActive}
-                  title={hasActive ? 'Run this workflow now' : 'Approve a version first'}
+                  title={hasActive ? 'Run this workflow now (choose the inputs first)' : 'Approve a version first'}
                 >
                   Run now
                 </button>
+                {onToggleSuccessNotices !== undefined && (
+                  <button
+                    type="button"
+                    className="btn btn--small"
+                    onClick={() => onToggleSuccessNotices(row.workflowId, !row.successNotices)}
+                    title="When off (the default), success emails stop after the first two fetches of this version. Failures always email."
+                  >
+                    {row.successNotices ? 'Success emails: on' : 'Success emails: first 2'}
+                  </button>
+                )}
                 {onDeleteWorkflow !== undefined &&
                   (confirmingDelete ? (
                     <>
@@ -121,6 +135,19 @@ export function WorkflowList({ rows, onRunNow, onApprove, onDeleteWorkflow }: Wo
             </p>
             {confirmingDelete && (
               <p className="muted">Deleting removes the workflow and the recording made for it, including the stored values.</p>
+            )}
+            {row.schedulePaused && (
+              <div className="paused-schedule" role="status">
+                <p className={`notice notice--warn`}>
+                  This workflow's schedule is paused — a run failed and no more runs are scheduled until you resume it. Runs you missed while it
+                  is paused are not fetched later.
+                </p>
+                {onResumeSchedule !== undefined && (
+                  <button type="button" className="btn btn--small btn--release" onClick={() => onResumeSchedule(row.workflowId)}>
+                    Resume schedule
+                  </button>
+                )}
+              </div>
             )}
           </li>
         )

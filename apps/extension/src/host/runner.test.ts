@@ -52,7 +52,7 @@ function makeIdempotentDoc(id: string): WorkflowDocument {
     name: `Idem ${id}`,
     kind: 'fetch',
     permissions: { domains: [portalDomain()], writes: false },
-    inputs: { month: { type: 'month', default: '2026-11' } },
+    inputs: { month: { type: 'month', default: 'previous_month' } },
     idempotencyKey: 'fetch-{{month}}',
     steps: [
       {
@@ -135,7 +135,7 @@ describe('on-demand run end-to-end', () => {
     // The single-step doc finished inside startRun: terminal, slot free.
     expect(await loadActiveRun()).toBeNull()
     expect(h.adapter.openedUrls).toEqual([`https://${portalDomain()}/statements`])
-    expect(await loadSucceededKeys()).toEqual(['fetch-2026-11'])
+    expect(await loadSucceededKeys()).toEqual(['fetch-2026-10'])
 
     const history = await loadRunHistory()
     expect(history).toHaveLength(1)
@@ -421,7 +421,7 @@ describe('idempotency', () => {
 
     const first = await h.host.runOnDemand('wf_idem')
     expect(first.ok).toBe(true)
-    expect(await loadSucceededKeys()).toEqual(['fetch-2026-11'])
+    expect(await loadSucceededKeys()).toEqual(['fetch-2026-10'])
 
     const second = await h.host.runOnDemand('wf_idem')
     expect(second.ok).toBe(true) // accepted into the queue, skipped there
@@ -504,5 +504,170 @@ describe('badge recompute points', () => {
     expect(badge.text).toBeNull()
     expect(badge.color).toBeNull()
     expect(badge.title).toBeNull()
+  })
+})
+
+/* ------------------------------------------------------------------ */
+/* Confirmed re-runs (task 3.4 — design decision 5)                     */
+/* ------------------------------------------------------------------ */
+
+describe('confirmed on-demand re-runs', () => {
+  test('a succeeded key normally skips; the confirmed rerun executes and is recorded rerun', async () => {
+    await h.activate(makeIdempotentDoc('wf_rerun'))
+    const first = await h.host.runOnDemand('wf_rerun')
+    expect(first.ok).toBe(true)
+    expect(await loadSucceededKeys()).toEqual(['fetch-2026-10'])
+
+    // The plain second run is the duplicate guard (skipped-duplicate).
+    const second = await h.host.runOnDemand('wf_rerun')
+    expect(second.ok).toBe(true)
+    expect((await loadRunHistory()).at(-1)?.state.status).toBe('skipped-duplicate')
+    expect(h.adapter.openedUrls).toHaveLength(1)
+
+    // The CONFIRMED re-run (the panel's "Fetch again") bypasses ONLY its
+    // own key: it executes and its record carries the rerun marker.
+    const rerun = await h.host.runOnDemand('wf_rerun', { rerun: true })
+    expect(rerun.ok).toBe(true)
+    expect(h.adapter.openedUrls).toHaveLength(2) // a second real execution
+    const record = (await loadRunHistory()).at(-1)
+    expect(record?.state.status).toBe('succeeded')
+    expect(record?.state.rerun).toBe(true)
+    // The other runs' records carry no marker.
+    const history = await loadRunHistory()
+    expect(history[0]?.state.rerun).toBeUndefined()
+    expect(history[1]?.state.rerun).toBeUndefined()
+    // The key stays recorded (a further plain run still skips).
+    expect(await loadSucceededKeys()).toEqual(['fetch-2026-10'])
+  })
+
+  test('a SCHEDULED entry never bypasses the key, rerun marker or not', async () => {
+    await h.activate(makeIdempotentDoc('wf_sched_key'))
+    // Prime the key with a plain on-demand success.
+    await h.host.runOnDemand('wf_sched_key')
+    expect(await loadSucceededKeys()).toEqual(['fetch-2026-10'])
+
+    // A scheduled occurrence whose inputs re-resolve the same key: even a
+    // (nonsensical) rerun marker must not bypass — only on-demand runs can.
+    await h.host.enqueue(
+      makeQueueEntry({
+        runId: 'run-sched-key',
+        workflowId: 'wf_sched_key',
+        version: 1,
+        occurrence: { id: 'wf_sched_key@2026-10-01T08:00:00.000Z', dueTimeIso: '2026-10-01T08:00:00.000Z' },
+        trigger: 'scheduled',
+        resolvedInputs: { month: '2026-10' },
+        now: h.clock.now(),
+        rerun: true,
+      }),
+    )
+
+    expect(await loadActiveRun()).toBeNull()
+    expect(await loadRunQueue()).toEqual([])
+    expect((await loadRunHistory()).at(-1)?.state.status).toBe('skipped-duplicate')
+    expect(h.adapter.openedUrls).toHaveLength(1) // only the priming run executed
+  })
+
+  test('a rerun bypasses only ITS OWN key — other succeeded keys still gate', async () => {
+    await h.activate(makeIdempotentDoc('wf_rerun_other'))
+    // A different key of the SAME doc succeeds (a different month).
+    const different = await h.host.runOnDemand('wf_rerun_other', { inputs: { month: '2026-09' } })
+    expect(different.ok).toBe(true)
+    expect(await loadSucceededKeys()).toEqual(['fetch-2026-09'])
+
+    // A confirmed rerun whose form value re-resolves a DIFFERENT (succeeded)
+    // key: the bypass removes only that run's own key... which IS the
+    // succeeded one here (the form prefilled 2026-09), so it executes.
+    const rerun = await h.host.runOnDemand('wf_rerun_other', { inputs: { month: '2026-09' }, rerun: true })
+    expect(rerun.ok).toBe(true)
+    expect(h.adapter.openedUrls).toHaveLength(2)
+    expect((await loadRunHistory()).at(-1)?.state.rerun).toBe(true)
+  })
+})
+
+/* ------------------------------------------------------------------ */
+/* Pause-on-failure (task 3.3 — the runner's host duty)                 */
+/* ------------------------------------------------------------------ */
+
+import { loadSchedules, loadDeviceNotices, saveSchedule, setSchedulePaused } from '../lib/stores'
+import { makeQueueEntry } from './queue'
+import { pauseWorkflowScheduleNow } from './scheduler'
+
+/** Doc that fails its first step (the page never shows the expected text) under pause_and_notify. */
+function makePausingDoc(id: string): WorkflowDocument {
+  return makeDoc({
+    id,
+    schema: '1.0',
+    version: 1,
+    name: `Pausing ${id}`,
+    kind: 'fetch',
+    trigger: { type: 'schedule', cron: '0 8 * * *', timezone: 'UTC', lateRunDays: 2 },
+    onFailure: { then: 'pause_and_notify', retry: 0 },
+    permissions: { domains: [portalDomain()], writes: false },
+    inputs: {},
+    steps: [
+      {
+        id: 's1',
+        type: 'navigate',
+        url: `https://${portalDomain()}/statements`,
+        expect: { textVisible: 'Statements' },
+        onFail: 'stop',
+      },
+    ],
+  })
+}
+
+describe('a pause_and_notify failure pauses the schedule (task 3.3)', () => {
+  test('the failing run finalizes failed-and-notified with pauseSchedule and the schedule pauses', async () => {
+    // An EMPTY portal page: the navigate never sees 'Statements' → stop.
+    const pages = [{ urlPrefix: `https://${portalDomain()}/`, elements: [] }]
+    const ph = await makeHarness({ pages })
+    const doc = makePausingDoc('wf_pausing')
+    await ph.activate(doc)
+    await saveSchedule('wf_pausing', { version: 1, enabledAt: ph.clock.now().toISOString() })
+
+    const result = await ph.host.runOnDemand('wf_pausing')
+    expect(result.ok).toBe(true)
+
+    // The run failed-and-notified with the engine's pauseSchedule marker...
+    const record = (await loadRunHistory()).at(-1)
+    expect(record?.state.status).toBe('failed-and-notified')
+    expect(record?.state.pauseSchedule).toBe(true)
+    // ...and the HOST paused the schedule (no more occurrences) with a notice.
+    expect((await loadSchedules())['wf_pausing']).toMatchObject({ version: 1, paused: true })
+    const notices = await loadDeviceNotices()
+    expect(notices).toHaveLength(1)
+    expect(notices[0]).toMatchObject({ kind: 'schedule-paused', workflowId: 'wf_pausing' })
+    // Both alarms are cleared (nothing may fire while paused).
+    expect(ph.alarms.cleared).toContain('workflow:wf_pausing')
+    expect(ph.alarms.cleared).toContain('early-check:wf_pausing')
+  })
+
+  test('a failure WITHOUT pause_and_notify leaves the schedule alone', async () => {
+    const pages = [{ urlPrefix: `https://${portalDomain()}/`, elements: [] }]
+    const ph = await makeHarness({ pages })
+    const doc = makeFetchDoc('wf_plain_fail', [{ id: 's2', type: 'assert', expect: { textVisible: 'Nope' } }])
+    await ph.activate(doc)
+    await saveSchedule('wf_plain_fail', { version: 1 })
+
+    await ph.host.runOnDemand('wf_plain_fail')
+    const record = (await loadRunHistory()).at(-1)
+    expect(record?.state.status).toBe('failed-and-notified')
+    expect(record?.state.pauseSchedule).toBeUndefined()
+    expect((await loadSchedules())['wf_plain_fail']).toEqual({ version: 1 })
+    expect(await loadDeviceNotices()).toHaveLength(0)
+  })
+
+  test('the pause helper no-ops for an unscheduled or already-paused workflow', async () => {
+    expect(await pauseWorkflowScheduleNow('wf_never', h.alarms, h.clock.now())).toBe(false)
+    await saveSchedule('wf_already', { version: 1, paused: true })
+    expect(await pauseWorkflowScheduleNow('wf_already', h.alarms, h.clock.now())).toBe(false)
+    expect((await loadSchedules())['wf_already']).toEqual({ version: 1, paused: true })
+    expect(await loadDeviceNotices()).toHaveLength(0)
+  })
+
+  test('resume flips the store flag and moves enabledAt (the scheduler owns the alarms)', async () => {
+    await saveSchedule('wf_resumable', { version: 2, enabledAt: '2026-11-01T00:00:00.000Z', paused: true })
+    expect(await setSchedulePaused('wf_resumable', false, { enabledAt: '2026-11-25T08:00:00.000Z' })).toBe(true)
+    expect((await loadSchedules())['wf_resumable']).toEqual({ version: 2, enabledAt: '2026-11-25T08:00:00.000Z' })
   })
 })

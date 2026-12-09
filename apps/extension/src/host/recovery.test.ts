@@ -119,7 +119,7 @@ describe('extension update (onInstalled, reason "update"): alarms wiped, storage
     const alarmsAfterUpdate = revived.alarms
     const schedulerAfterUpdate = createScheduler({ now: () => h.clock.now(), alarms: alarmsAfterUpdate, host: revived.host })
     expect(alarmsAfterUpdate.created.get('workflow:wf_rec_sched')).toBeUndefined() // wiped, as on a real update
-    expect(await loadSchedules()).toEqual({ wf_rec_sched: { version: 1 } }) // the schedule intent survived
+    expect(await loadSchedules()).toEqual({ wf_rec_sched: { version: 1, enabledAt: '2026-04-15T12:00:00.000Z' } }) // the schedule intent survived
 
     // THE onInstalled WIRING (host/recovery.ts — the exact helper the
     // listener calls): rebuild schedules, then recover runs.
@@ -128,7 +128,7 @@ describe('extension update (onInstalled, reason "update"): alarms wiped, storage
     // The schedule's alarms are recreated WITHOUT user action.
     expect(result.rebuilt).toBe(1)
     expect(alarmsAfterUpdate.created.get('workflow:wf_rec_sched')?.when).toBe(Date.parse('2026-04-30T08:00:00Z'))
-    expect(alarmsAfterUpdate.created.get('early-check:wf_rec_sched')?.when).toBe(Date.parse('2026-04-30T08:00:00Z'))
+    expect(alarmsAfterUpdate.created.get('early-check:wf_rec_sched')?.when).toBe(Date.parse('2026-04-30T06:00:00Z'))
 
     // Runs recovered: the waiting run stays waiting with its expiry re-armed;
     // the active run resumed (tab alive) and finished; the queued run started.

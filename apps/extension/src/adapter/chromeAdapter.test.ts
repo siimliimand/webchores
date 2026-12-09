@@ -823,3 +823,115 @@ describe('capturePage', () => {
     expect(await session.capturePage({ kind: 'html', filename: 'b.html' })).toMatchObject({ ok: false, reason: 'cancelled' })
   })
 })
+
+/* ------------------------------------------------------------------ */
+/* within-scope plumbing (harden-run-correctness: read forwards the     */
+/* scope; dispatch re-resolves inside the last resolved container)      */
+/* ------------------------------------------------------------------ */
+
+describe('the within scope plumbing', () => {
+  /** A frame that CAPTURES the commands it receives and answers reads/dispatches scripted. */
+  function capturingFrame(frameId: number, url: string, received: unknown[], read: { matched: boolean; matchCount?: number; scope?: { kind: 'ambiguous' | 'not-found'; count: number } }): FakeFrame {
+    return new FakeFrame(frameId, url, (message) => {
+      received.push(message)
+      if (message.type === 'read-page') {
+        if (read.matched) {
+          return {
+            type: 'read-page-result',
+            result: {
+              matched: true,
+              locatorIndex: 0,
+              matchedLocator: message.target.locators[0] ?? null,
+              text: 'OCTOBER',
+              ...(read.matchCount !== undefined ? { matchCount: read.matchCount } : {}),
+            },
+            frameUrl: url,
+          }
+        }
+        return {
+          type: 'read-page-result',
+          result: { matched: false, locatorIndex: null, matchedLocator: null, text: '', ...(read.scope !== undefined ? { scope: read.scope } : {}) },
+          frameUrl: url,
+        }
+      }
+      if (message.type === 'resolve-locator') {
+        return { type: 'resolve-locator-result', matched: true, locatorIndex: 0, matchedLocator: message.locators[0] ?? '', frameUrl: url }
+      }
+      if (message.type === 'dispatch-event') return { type: 'dispatch-event-result', ok: true }
+      return matchingFrame(frameId, url, 'OCTOBER').responder(message)
+    })
+  }
+
+  async function sessionWith(read: { matched: boolean; matchCount?: number; scope?: { kind: 'ambiguous' | 'not-found'; count: number } }) {
+    const h = makeHarness()
+    const received: unknown[] = []
+    const pending = h.adapter.openPage('https://portal.example/statements')
+    h.runtime.notify(100, 0, 'https://portal.example/statements')
+    const session = await pending
+    h.bus.addFrame(100, capturingFrame(0, 'https://portal.example/statements', received, read))
+    return { h, session, received }
+  }
+
+  test('read forwards the scope in the read-page command and returns matchCount + the result verbatim', async () => {
+    const { session, received } = await sessionWith({ matched: true, matchCount: 1 })
+
+    const result = await session.read({ locators: ['css=a'], within: { role: 'row', containsText: 'October 2026' } })
+
+    expect(result.matched).toBe(true)
+    expect(result.matchCount).toBe(1)
+    const command = received.find((candidate) => (candidate as { type: string }).type === 'read-page') as
+      | { target: { locators: string[]; within?: { role: string; containsText: string } } }
+      | undefined
+    expect(command?.target.within).toEqual({ role: 'row', containsText: 'October 2026' })
+    expect(command?.target.locators).toEqual(['css=a'])
+  })
+
+  test('a scoped read that RESOLVED arms the follow-up dispatch: the scope rides resolve-locator + dispatch-event', async () => {
+    const { h, session, received } = await sessionWith({ matched: true, matchCount: 1 })
+
+    await session.read({ locators: ['css=a'], within: { role: 'row', containsText: 'October 2026' } })
+    await session.dispatch('css=a', { kind: 'click' })
+
+    // read-page carries the scope inside `target`; resolve-locator and
+    // dispatch-event carry it top-level (the JSON-serialisable contract).
+    const withScope = received.filter((candidate) => {
+      const command = candidate as { type: string; within?: unknown; target?: { within?: unknown } }
+      return command.within !== undefined || command.target?.within !== undefined
+    }) as Array<{ type: string; within?: { role: string; containsText: string }; target?: { within?: { role: string; containsText: string } } }>
+    expect(withScope.map((entry) => entry.type).sort()).toEqual(['dispatch-event', 'read-page', 'resolve-locator'].sort())
+    for (const entry of withScope) {
+      expect(entry.within ?? entry.target?.within).toEqual({ role: 'row', containsText: 'October 2026' })
+    }
+    // The dispatch went to the frame that matched (frame 0).
+    expect(h.bus.sentOf('dispatch-event').map((entry) => entry.frameId)).toEqual([0])
+  })
+
+  test('an unscoped read clears the dispatch scope (legacy behaviour for unscoped targets)', async () => {
+    const { session, received } = await sessionWith({ matched: true, matchCount: 3 })
+
+    await session.read({ locators: ['css=a'], within: { role: 'row', containsText: 'October 2026' } })
+    await session.read({ locators: ['css=b'] })
+    await session.dispatch('css=b', { kind: 'click' })
+
+    const dispatch = received.find((candidate) => (candidate as { type: string }).type === 'dispatch-event') as
+      | { within?: { role: string } }
+      | undefined
+    expect(dispatch?.within).toBeUndefined()
+  })
+
+  test('a scope FAILURE (ambiguous/not-found) clears the dispatch scope — nothing dispatches scoped then', async () => {
+    const { session, received } = await sessionWith({ matched: false, scope: { kind: 'ambiguous', count: 2 } })
+
+    const result = await session.read({ locators: ['css=a'], within: { role: 'row', containsText: 'October 2026' } })
+    expect(result.matched).toBe(false)
+    // The scope outcome rides the ReadResult verbatim — the engine writes
+    // the failure naming the scope.
+    expect(result.scope).toEqual({ kind: 'ambiguous', count: 2 })
+
+    await session.dispatch('css=a', { kind: 'click' })
+    const dispatch = received.find((candidate) => (candidate as { type: string }).type === 'dispatch-event') as
+      | { within?: { role: string } }
+      | undefined
+    expect(dispatch?.within).toBeUndefined()
+  })
+})

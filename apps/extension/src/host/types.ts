@@ -121,6 +121,13 @@ export interface HostDeps {
    * all declared inputs are unaffected.
    */
   mappingEntries?(workflowId: string): Promise<MappingEntries>
+  /**
+   * The schedule-registration sync's mutation hook: called when a run
+   * finalization PAUSES its workflow's schedule (`pauseSchedule: true`,
+   * harden-run-correctness tasks 3.3 — the paused entry changes the
+   * backend payload). Fire-and-forget by contract. Absent → no sync.
+   */
+  onSchedulesChanged?: () => void
 }
 
 /** Why `maybeStartNext` was invoked (the reason rides along for logs). */
@@ -139,7 +146,7 @@ export interface Host {
   /** Persist a new queue entry (arrival order) and try to start it. */
   enqueue(entry: import('../lib/stores').QueueEntry): Promise<void>
   /** Enqueue an on-demand run of the workflow's active version. */
-  runOnDemand(workflowId: string): Promise<OnDemandResult>
+  runOnDemand(workflowId: string, opts?: { inputs?: Record<string, string>; rerun?: boolean }): Promise<OnDemandResult>
   /** Deliver one machine event to the active run (deadline, stop, resume, …). */
   advanceActive(event: import('@bwa/interpreter').MachineEvent): Promise<void>
   /** Resume a waiting run — only when no other run is active and no hold. */

@@ -20,8 +20,10 @@
  * - `POST /api/v1/sync/heartbeat` — the device contact call (design
  *   decision 1 of add-offline-aware-scheduling): body exactly
  *   `{ nextDue: [{ workflowClientId, nextDueTime }] }`, one entry ONLY for
- *   schedules the device holds an armed alarm for. Replies `204`, empty
- *   body; any other status is an error.
+ *   schedules the device holds an armed alarm for. Replies
+ *   `200 { withdrawnWorkflows: [...] }` (harden-run-correctness design
+ *   decision 8; the pre-ownership `204` still reads as "nothing
+ *   withdrawn"); any other status is an error.
  *
  * Everything else — network error, 5xx, non-JSON body — is a RETRYABLE
  * failure: the delivery loop keeps the entries and tries again on its next
@@ -175,8 +177,43 @@ export interface SyncBackupWirePayload {
   workflows: BackupWorkflowWire[]
 }
 
-/** The `GET /api/v1/sync/backup` restore payload (same shape as the POST body). */
-export type BackupRestorePayload = SyncBackupWirePayload
+/**
+ * One entry of the contact responses' `withdrawnWorkflows` list (pinned
+ * wire shape, harden-run-correctness design decision 8 \u2014 mirrored from the
+ * backend's `WithdrawnWorkflowRef`). The former owner disables its local
+ * schedules for these and shows a notice; the list re-delivers on every
+ * contact until its next schedules sync no longer carries the workflow
+ * (that is the ack).
+ */
+export interface WithdrawnWorkflowRef {
+  clientId: string
+  name: string
+  withdrawnAtIso: string
+}
+
+/**
+ * One entry of the backup GET's `scheduleOwnerByWorkflow` map (pinned wire
+ * shape, harden-run-correctness design decision 8 \u2014 mirrored from the
+ * backend's `ScheduleOwnerRef`): the owning device of a workflow's LIVE
+ * schedule registration, keyed by the workflow's device-local clientId.
+ * Present only while some device owns the schedule.
+ */
+export interface ScheduleOwnerRef {
+  deviceId: string
+  deviceName: string
+}
+
+/**
+ * The `GET /api/v1/sync/backup` restore payload (same shape as the POST
+ * body) plus the read-only sibling map naming each scheduled workflow's
+ * owning device (harden-run-correctness design decision 8 \u2014 the approval
+ * screen's "This workflow is scheduled on <device>; approving moves it
+ * here"). OPTIONAL (additive-field convention): payloads predating the
+ * ownership wave omit the map \u2014 readers null-coalesce.
+ */
+export interface BackupRestorePayload extends SyncBackupWirePayload {
+  scheduleOwnerByWorkflow?: Record<string, ScheduleOwnerRef>
+}
 
 /**
  * One schedule's next due instant, as the device heartbeat (design decision
@@ -356,8 +393,8 @@ export interface BackendClient {
   ingest(entries: IngestEntry[]): Promise<{ accepted: number }>
   /** `POST /api/v1/devices/pair` (no auth). */
   pair(code: string): Promise<{ deviceToken: string; deviceId: string }>
-  /** `POST /api/v1/sync/schedules` — full-state registration replace per device. Bearer deviceToken. */
-  registerSchedules(payload: SyncSchedulesWirePayload): Promise<{ ok: boolean }>
+  /** `POST /api/v1/sync/schedules` — full-state registration replace per device. Bearer deviceToken. Replies `200 { ok, withdrawnWorkflows }`. */
+  registerSchedules(payload: SyncSchedulesWirePayload): Promise<{ ok: boolean; withdrawnWorkflows: WithdrawnWorkflowRef[] }>
   /** `POST /api/v1/sync/backup` — full-state ACCOUNT-level backup replace. Bearer deviceToken. */
   pushBackup(payload: SyncBackupWirePayload): Promise<{ ok: boolean }>
   /** `GET /api/v1/sync/backup` — the restore payload. Bearer deviceToken. */
@@ -365,9 +402,12 @@ export interface BackendClient {
   /**
    * `POST /api/v1/sync/heartbeat` — the periodic device contact (design
    * decision 1 of add-offline-aware-scheduling). Bearer deviceToken.
-   * Replies `204` with an empty body; anything else throws `BackendError`.
+   * Replies `200 { withdrawnWorkflows: [...] }` (harden-run-correctness
+   * design decision 8 — was `204` empty before the ownership wave; a bare
+   * `204` still reads as "nothing withdrawn" for a lagging backend).
+   * Anything else throws `BackendError`.
    */
-  heartbeat(payload: HeartbeatWirePayload): Promise<{ ok: boolean }>
+  heartbeat(payload: HeartbeatWirePayload): Promise<{ ok: boolean; withdrawnWorkflows: WithdrawnWorkflowRef[] }>
 }
 
 function joinUrl(base: string, path: string): string {
@@ -446,7 +486,7 @@ export function createBackendClient(deps: BackendClientDeps): BackendClient {
       return { deviceToken: tokens.deviceToken, deviceId: tokens.deviceId }
     },
 
-    async registerSchedules(payload: SyncSchedulesWirePayload): Promise<{ ok: boolean }> {
+    async registerSchedules(payload: SyncSchedulesWirePayload): Promise<{ ok: boolean; withdrawnWorkflows: WithdrawnWorkflowRef[] }> {
       const token = await requireToken()
       const body = await request('/api/v1/sync/schedules', {
         method: 'POST',
@@ -457,7 +497,12 @@ export function createBackendClient(deps: BackendClientDeps): BackendClient {
       if (ok !== true) {
         throw new BackendError('server', 200, 'The schedules reply did not acknowledge with `ok: true`.')
       }
-      return { ok: true }
+      // The withdrawn list (harden-run-correctness design decision 8):
+      // non-empty exactly when this payload still named a schedule another
+      // device owns (those entries were dropped as stale). Absent → empty.
+      const withdrawn =
+        typeof body === 'object' && body !== null ? (body as { withdrawnWorkflows?: unknown }).withdrawnWorkflows : undefined
+      return { ok: true, withdrawnWorkflows: Array.isArray(withdrawn) ? (withdrawn as WithdrawnWorkflowRef[]) : [] }
     },
 
     async pushBackup(payload: SyncBackupWirePayload): Promise<{ ok: boolean }> {
@@ -484,14 +529,24 @@ export function createBackendClient(deps: BackendClientDeps): BackendClient {
       if (!Array.isArray(workflows)) {
         throw new BackendError('server', 200, 'The backup reply did not carry a `workflows` array.')
       }
-      return { workflows: workflows as BackupWorkflowWire[] }
+      // The read-only owner map (design decision 8): per scheduled workflow,
+      // the device that owns its schedule. Absent (legacy backend) → absent.
+      const owners =
+        typeof body === 'object' && body !== null ? (body as { scheduleOwnerByWorkflow?: unknown }).scheduleOwnerByWorkflow : undefined
+      return {
+        workflows: workflows as BackupWorkflowWire[],
+        ...(owners !== undefined && typeof owners === 'object' && owners !== null
+          ? { scheduleOwnerByWorkflow: owners as Record<string, ScheduleOwnerRef> }
+          : {}),
+      }
     },
 
-    async heartbeat(payload: HeartbeatWirePayload): Promise<{ ok: boolean }> {
+    async heartbeat(payload: HeartbeatWirePayload): Promise<{ ok: boolean; withdrawnWorkflows: WithdrawnWorkflowRef[] }> {
       const token = await requireToken()
-      // The generic request() helper validates a JSON body; the pinned
-      // heartbeat contract is a bare `204` with NO body, so success is the
-      // exact status — anything else is the typed error.
+      // The pinned heartbeat contract (harden-run-correctness design
+      // decision 8) is `200 { withdrawnWorkflows: [...] }`; a bare `204`
+      // (the pre-ownership reply) reads as "nothing withdrawn". Anything
+      // else is the typed error.
       let response: Response
       try {
         response = await doFetch(joinUrl(base, '/api/v1/sync/heartbeat'), {
@@ -502,8 +557,14 @@ export function createBackendClient(deps: BackendClientDeps): BackendClient {
       } catch (error) {
         throw new BackendError('network', null, `The backend could not be reached: ${error instanceof Error ? error.message : String(error)}`)
       }
-      if (response.status !== 204) throw errorForStatus(response.status, await readBody(response))
-      return { ok: true }
+      if (!response.ok) throw errorForStatus(response.status, await readBody(response))
+      if (response.status === 204) return { ok: true, withdrawnWorkflows: [] }
+      const body = await readBody(response)
+      const withdrawn = typeof body === 'object' && body !== null ? (body as { withdrawnWorkflows?: unknown }).withdrawnWorkflows : undefined
+      if (!Array.isArray(withdrawn)) {
+        throw new BackendError('server', response.status, 'The heartbeat reply did not carry a `withdrawnWorkflows` list.')
+      }
+      return { ok: true, withdrawnWorkflows: withdrawn as WithdrawnWorkflowRef[] }
     },
   }
 }

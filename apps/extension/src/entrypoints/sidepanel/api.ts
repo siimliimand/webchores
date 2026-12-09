@@ -30,6 +30,7 @@ import type {
   RestoreResultReply,
   RunAcceptedReply,
   RunLogReply,
+  ScheduleOwnerReply,
   StatusReply,
   StatusSnapshot,
 } from '../../lib/protocol'
@@ -101,9 +102,49 @@ export async function unscheduleVersion(workflowId: string, version: number): Pr
   return replyOf<OperationResult>(reply, 'operation-result')
 }
 
-export async function runOnDemand(workflowId: string): Promise<RunAcceptedReply | null> {
-  const reply = await send({ type: 'run-on-demand', workflowId })
+/**
+ * Run on demand (task 3.4, design decision 5): `inputs` carries the
+ * on-demand form's values; `rerun` is the confirmed "Fetch again" answer.
+ */
+export async function runOnDemand(workflowId: string, opts?: { inputs?: Record<string, string>; rerun?: boolean }): Promise<RunAcceptedReply | null> {
+  const reply = await send({ type: 'run-on-demand', workflowId, ...(opts?.inputs !== undefined ? { inputs: opts.inputs } : {}), ...(opts?.rerun === true ? { rerun: true } : {}) })
   return replyOf<RunAcceptedReply>(reply, 'run-accepted')
+}
+
+/**
+ * Resume a paused schedule (task 3.3): clears the pause and sets
+ * `enabledAt` on the device. `null` = no answer; `ok: false` = nothing to
+ * resume (the panel renders the error inline).
+ */
+export async function resumeSchedule(workflowId: string): Promise<OperationResult | null> {
+  const reply = await send({ type: 'resume-schedule', workflowId })
+  const result = replyOf<OperationResult>(reply, 'operation-result')
+  return result !== null && result.request === 'resume-schedule' ? result : null
+}
+
+/** Toggle the per-workflow success notices (task 6.1). */
+export async function setSuccessNotices(workflowId: string, enabled: boolean): Promise<OperationResult | null> {
+  const reply = await send({ type: 'set-success-notices', workflowId, enabled })
+  const result = replyOf<OperationResult>(reply, 'operation-result')
+  return result !== null && result.request === 'set-success-notices' ? result : null
+}
+
+/**
+ * The schedule owner for the approval screen (task 5.2, design decision
+ * 8). `null` = no answer; `ownedHere: true` covers "no live owner",
+ * "this device owns it" and "could not ask" — only a foreign owner with a
+ * name produces the move warning.
+ */
+export async function getScheduleOwner(workflowId: string): Promise<ScheduleOwnerReply | null> {
+  const reply = await send({ type: 'get-schedule-owner', workflowId })
+  return replyOf<ScheduleOwnerReply>(reply, 'schedule-owner')
+}
+
+/** The user dismissed the device notices (withdrawals / pauses). */
+export async function dismissDeviceNotices(): Promise<OperationResult | null> {
+  const reply = await send({ type: 'dismiss-device-notices' })
+  const result = replyOf<OperationResult>(reply, 'operation-result')
+  return result !== null && result.request === 'dismiss-device-notices' ? result : null
 }
 
 export async function engageKillSwitch(): Promise<OperationResult | null> {

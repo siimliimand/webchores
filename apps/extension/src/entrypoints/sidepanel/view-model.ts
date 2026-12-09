@@ -11,7 +11,7 @@
 
 import type { RunState, StepLogEntry } from '@bwa/interpreter'
 import { deriveBadge, type BadgeKind } from '../../lib/badge'
-import type { RecorderListRow, RecorderSessionStatus, SignInRequestStatus, StatusSnapshot, WorkflowStatusEntry } from '../../lib/protocol'
+import type { DeviceNotice, RecorderListRow, SignInRequestStatus, StatusSnapshot, WorkflowStatusEntry } from '../../lib/protocol'
 import type { AwaySummary, AwaySummaryItem, DevFlags, QueueEntry, RunRecord } from '../../lib/stores'
 
 /* ------------------------------------------------------------------ */
@@ -44,6 +44,14 @@ export interface WorkflowRow {
   /** Highest version without an approval record; null when all approved. */
   newestUnapprovedVersion: number | null
   lastRun: LastRunView | null
+  /**
+   * Task 3.3 (design decision 7): the schedule is paused after a
+   * `pause_and_notify` failure — the row renders the paused state and a
+   * Resume action.
+   */
+  schedulePaused: boolean
+  /** Task 6.1: true when success notices are turned ON for this workflow. */
+  successNotices: boolean
 }
 
 const STATUS_LABELS: Record<RunState['status'], string> = {
@@ -113,6 +121,8 @@ function toWorkflowRow(entry: WorkflowStatusEntry, lastRun: RunRecord | undefine
     versions,
     newestUnapprovedVersion: newestUnapproved === undefined ? null : newestUnapproved.version,
     lastRun: lastRun === undefined ? null : toLastRunView(lastRun, now),
+    schedulePaused: entry.schedulePaused === true,
+    successNotices: entry.successNotices === true,
   }
 }
 
@@ -327,6 +337,35 @@ export function toSiteByWorkflow(snapshot: StatusSnapshot): Record<string, strin
     if (site !== null) sites[entry.id] = site
   }
   return sites
+}
+
+/* ------------------------------------------------------------------ */
+/* Device notices (tasks 3.3 / 5.2)                                     */
+/* ------------------------------------------------------------------ */
+
+/**
+ * One device notice as the notices card renders it: the honest sentence the
+ * device wrote when a schedule was paused (a `pause_and_notify` failure) or
+ * withdrawn (ownership moved to another device), with a relative "when".
+ */
+export interface DeviceNoticeRow {
+  id: string
+  kind: 'withdrawn' | 'schedule-paused'
+  workflowId: string
+  workflowName: string
+  text: string
+  whenLabel: string
+}
+
+export function toDeviceNoticeRows(notices: DeviceNotice[] | undefined, now: Date): DeviceNoticeRow[] {
+  return (notices ?? []).map((notice) => ({
+    id: notice.id,
+    kind: notice.kind,
+    workflowId: notice.workflowId,
+    workflowName: notice.workflowName,
+    text: notice.text,
+    whenLabel: formatRelativeTime(notice.at, now),
+  }))
 }
 
 /* ------------------------------------------------------------------ */

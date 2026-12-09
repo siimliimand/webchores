@@ -36,7 +36,6 @@ import {
   identifierPattern,
   validateRecording,
   type CaptureMeta,
-  type InputType,
   type RecordingDocument,
   type RecordingStep,
 } from '@bwa/workflow-schema'

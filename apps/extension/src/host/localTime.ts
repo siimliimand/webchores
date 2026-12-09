@@ -1,19 +1,22 @@
 /**
- * Timezone-local wall-clock helpers for the early check (task 6.5).
+ * Timezone-local wall-clock helpers for the early check (tasks 6.5 and
+ * 4.1 of harden-run-correctness).
  *
- * The early check fires at 08:00 in the TRIGGER's timezone on the day of the
- * workflow's next occurrence. `@bwa/workflow-schema` owns occurrence math
- * (croner) but exports no "wall-clock instant builder", and the extension
- * does not depend on croner directly — so the conversion lives here on the
- * standard `Intl` API, which is DST-safe in both directions for wall times
- * that exist (08:00 always exists; spring-forward skips only small hours).
+ * The early check fires at 06:00 in the TRIGGER's timezone on a due day of
+ * the workflow (or at the first service-worker start at or after 06:00 —
+ * see scheduler.ts). `@bwa/workflow-schema` owns occurrence math (croner)
+ * but exports no "wall-clock instant builder", and the extension does not
+ * depend on croner directly — so the conversion lives here on the standard
+ * `Intl` API, which is DST-safe in both directions for wall times that
+ * exist (06:00 always exists; spring-forward skips only small hours).
  *
- * SOAK-TUNABLE: `EARLY_CHECK_HOUR_LOCAL = 8` is the hour the baseline calls
- * "the start of each day on which a scheduled run is due".
+ * SOAK-TUNABLE: `EARLY_CHECK_HOUR_LOCAL = 6` is the spec's "at or after
+ * 06:00 in the workflow timezone" floor (decision 10 of
+ * harden-run-correctness).
  */
 
 /** The local hour the morning session check fires at (soak-tunable). */
-export const EARLY_CHECK_HOUR_LOCAL = 8
+export const EARLY_CHECK_HOUR_LOCAL = 6
 
 /**
  * The calendar day of `date` in `timeZone` as 'YYYY-MM-DD'

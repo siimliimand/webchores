@@ -17,18 +17,27 @@
 
 import { useCallback, useEffect, useState } from 'react'
 import type { WorkflowDocument } from '@bwa/workflow-schema'
-import { deleteWorkflowRecord, loadWorkflowRecord, type DevFlags } from '../../lib/stores'
+import {
+  deleteWorkflowRecord,
+  loadRunHistory,
+  loadSucceededKeys,
+  loadWorkflowRecord,
+  type DevFlags,
+} from '../../lib/stores'
 import type { DeliveryStatus, OperationResult, StatusSnapshot } from '../../lib/protocol'
 import type { EffectByStep } from '../../recorder/review'
 import * as api from './api'
-import { isImportEnabled, isRecorderInspectEnabled, toWorkflowRows } from './view-model'
+import { isImportEnabled, isRecorderInspectEnabled, toDeviceNoticeRows, toWorkflowRows } from './view-model'
+import { prefillValues } from './onDemand'
 import { ApprovalScreen } from './components/ApprovalScreen'
 import { AccountSection } from './components/AccountSection'
 import { AwaySummarySection } from './components/AwaySummarySection'
 import { BadgeStrip } from './components/BadgeStrip'
+import { DeviceNoticesSection } from './components/DeviceNoticesSection'
 import { ImportControl } from './components/ImportControl'
 import { InspectView } from './components/InspectView'
 import { KillSwitchBanner } from './components/KillSwitchBanner'
+import { OnDemandRunForm } from './components/OnDemandRunForm'
 import { RecordSection } from './components/RecordSection'
 import { RecordingsSection } from './components/RecordingsSection'
 import { RecordingReview } from './components/RecordingReview'
@@ -40,7 +49,7 @@ import { WorkflowList } from './components/WorkflowList'
 type Screen =
   | { kind: 'status' }
   | { kind: 'approval'; workflowId: string; version: number; doc: WorkflowDocument; /** ADD-RECORDER (task 3.2): effect annotations when opened from the draft-created flow; absent otherwise. */ effectByStep?: EffectByStep }
-  // add-recorder screens (opened from a recordings row):
+  // add-recorder screens (opened from a recording row):
   | { kind: 'recording-review'; workflowId: string }
   | { kind: 'inspect'; workflowId: string }
   | { kind: 'replay-report'; workflowId: string; runId: string }
@@ -64,6 +73,9 @@ export function App() {
   const [recordingsReloadKey, setRecordingsReloadKey] = useState(0)
   // One shared clock for every relative label of a render pass.
   const [now, setNow] = useState(() => new Date())
+  // Task 3.4: the open on-demand input form (null = closed).
+  const [runForm, setRunForm] = useState<{ workflowId: string; doc: WorkflowDocument; prefill: Record<string, string>; succeededKeys: ReadonlySet<string>; history: Awaited<ReturnType<typeof loadRunHistory>> } | null>(null)
+  const [runFormBusy, setRunFormBusy] = useState(false)
 
   const refresh = useCallback(async (): Promise<void> => {
     const [next, flags, delivery] = await Promise.all([api.getStatus(), api.readDevFlags(), api.getDeliveryStatus()])
@@ -102,16 +114,73 @@ export function App() {
   /* Actions                                                          */
   /* ---------------------------------------------------------------- */
 
-  const handleRunNow = useCallback(
-    async (workflowId: string): Promise<void> => {
-      const reply = await api.runOnDemand(workflowId)
+  // Task 3.4 (design decision 5): "Run now" opens the on-demand input form
+  // (prefilled with the next occurrence's values) instead of running
+  // directly. The form lives above the workflow list until run/cancelled.
+  const handleRunNow = useCallback(async (workflowId: string): Promise<void> => {
+    try {
+      const record = await loadWorkflowRecord(workflowId)
+      const doc = record?.activeVersion !== undefined ? record.versions[record.activeVersion]?.doc : undefined
+      if (doc === undefined) {
+        setNotice({ kind: 'error', text: 'Approve a version first — there is nothing to run yet.' })
+        return
+      }
+      const [keys, history] = await Promise.all([loadSucceededKeys(), loadRunHistory()])
+      setRunForm({
+        workflowId,
+        doc,
+        prefill: prefillValues(doc, new Date()),
+        succeededKeys: new Set(keys),
+        history,
+      })
+      setNotice(null)
+    } catch {
+      setNotice({ kind: 'error', text: 'Could not read the workflow from storage.' })
+    }
+  }, [])
+
+  const handleRunFormSubmit = useCallback(
+    async (values: Record<string, string>, rerun: boolean): Promise<void> => {
+      if (runForm === null) return
+      const workflowId = runForm.workflowId
+      setRunFormBusy(true)
+      const reply = await api.runOnDemand(workflowId, { inputs: values, ...(rerun ? { rerun: true } : {}) })
+      setRunFormBusy(false)
+      setRunForm(null)
       if (reply === null) setNotice({ kind: 'error', text: 'The background did not answer — the run was not queued.' })
-      else if (reply.ok) setNotice({ kind: 'info', text: 'Run queued.' })
+      else if (reply.ok) setNotice({ kind: 'info', text: rerun ? 'Re-run queued (recorded as a re-run).' : 'Run queued.' })
       else setNotice({ kind: 'error', text: reply.error ?? 'The run could not be queued.' })
+      void refresh()
+    },
+    [refresh, runForm],
+  )
+
+  // Task 3.3: the paused schedule's Resume action — clears the pause and
+  // sets `enabledAt` (occurrences start at enablement again).
+  const handleResumeSchedule = useCallback(
+    async (workflowId: string): Promise<void> => {
+      const reply = await api.resumeSchedule(workflowId)
+      if (reply === null || !reply.ok) setNotice({ kind: 'error', text: reply?.error ?? 'Could not resume the schedule.' })
+      else setNotice({ kind: 'info', text: 'Schedule resumed — runs start at the next due time.' })
       void refresh()
     },
     [refresh],
   )
+
+  // Task 6.1: the per-workflow success-notice toggle.
+  const handleToggleSuccessNotices = useCallback(
+    async (workflowId: string, enabled: boolean): Promise<void> => {
+      const reply = await api.setSuccessNotices(workflowId, enabled)
+      if (reply === null || !reply.ok) setNotice({ kind: 'error', text: 'Could not change the success-notice setting.' })
+      void refresh()
+    },
+    [refresh],
+  )
+
+  const handleDismissNotices = useCallback(async (): Promise<void> => {
+    await api.dismissDeviceNotices()
+    void refresh()
+  }, [refresh])
 
   const handleEngageHold = useCallback(async (): Promise<void> => {
     const reply = await api.engageKillSwitch()
@@ -289,10 +358,30 @@ export function App() {
             onBringForward={(site) => handleBringForward(site)}
           />
 
+          {/* Device notices (tasks 3.3/5.2): schedule pauses and ownership
+              withdrawals — right after the must-act section. */}
+          <DeviceNoticesSection rows={toDeviceNoticeRows(snapshot.deviceNotices, now)} onDismiss={() => void handleDismissNotices()} />
+
           {/* The away summary (task 2.3): what the catch-up did while the
               computer was off — above the workflows, below the must-act
               section, present unpaired too. */}
           <AwaySummarySection snapshot={snapshot} now={now} onSeen={() => void refresh()} />
+
+          {/* Task 3.4: the on-demand input form, above the workflow list
+              while it is open. */}
+          {runForm !== null && (
+            <section className="section" aria-label="On-demand run">
+              <OnDemandRunForm
+                doc={runForm.doc}
+                prefill={runForm.prefill}
+                succeededKeys={runForm.succeededKeys}
+                history={runForm.history}
+                busy={runFormBusy}
+                onRun={(values, rerun) => void handleRunFormSubmit(values, rerun)}
+                onCancel={() => setRunForm(null)}
+              />
+            </section>
+          )}
 
           {/* The recorder (task 2.1): always visible, above the lists.
               Its session state comes from the status snapshot's dictated
@@ -323,6 +412,8 @@ export function App() {
               rows={toWorkflowRows(snapshot, now)}
               onRunNow={(workflowId) => void handleRunNow(workflowId)}
               onApprove={(workflowId, version) => void handleApproveFromList(workflowId, version)}
+              onResumeSchedule={(workflowId) => void handleResumeSchedule(workflowId)}
+              onToggleSuccessNotices={(workflowId, enabled) => void handleToggleSuccessNotices(workflowId, enabled)}
               onDeleteWorkflow={isRecorderInspectEnabled(devFlags) ? (workflowId) => void handleDeleteWorkflow(workflowId) : undefined}
             />
           </section>

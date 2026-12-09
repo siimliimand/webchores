@@ -411,6 +411,16 @@ export function createChromePageAdapter(deps: ChromePageAdapterDeps): ChromePage
       private readonly requestedUrl: string,
     ) {}
 
+    /**
+     * The `within` scope of the LAST read that resolved one (task 2.3,
+     * harden-run-correctness): the fake adapter keeps the resolved container
+     * id and re-resolves dispatches inside it — across the JSON messaging
+     * boundary the SCOPE SPECIFICATION is carried instead, and the page side
+     * re-resolves it (exactly-one-container policy) with every dispatch.
+     * Cleared by any unscoped or failed-scope read, exactly like the fake.
+     */
+    private lastWithin: { role: string; containsText: string } | undefined = undefined
+
     async currentUrl(): Promise<string> {
       // Lightweight probe: the content script answers with its own URL (no
       // `tabs` permission anywhere — windowManager.ts does the same dance).
@@ -426,11 +436,19 @@ export function createChromePageAdapter(deps: ChromePageAdapterDeps): ChromePage
 
     async dispatch(locator: string, event: PlainEvent): Promise<void> {
       // Route to the frame that matched: re-resolve the single locator
-      // across frames, then target the winner.
+      // across frames (inside the last resolved `within` scope, when the
+      // read was scoped — the fake adapter's dispatch model), then target
+      // the winner.
       const corr = await correlation()
       const resolveReplies = await fanOut(
         this.tabId,
-        { type: 'resolve-locator', runId: corr.runId, stepId: corr.stepId, locators: [locator] },
+        {
+          type: 'resolve-locator',
+          runId: corr.runId,
+          stepId: corr.stepId,
+          locators: [locator],
+          ...(this.lastWithin !== undefined ? { within: this.lastWithin } : {}),
+        },
         commandTimeout(),
       )
       const matched = pickReply(resolveReplies, (reply) => reply.type === 'resolve-locator-result' && reply.matched)
@@ -440,7 +458,14 @@ export function createChromePageAdapter(deps: ChromePageAdapterDeps): ChromePage
       const frameId = frameIdForUrl(this.tabId, matched.frameUrl)
       const reply = await sendCommand(
         this.tabId,
-        { type: 'dispatch-event', runId: corr.runId, stepId: corr.stepId, locator, event },
+        {
+          type: 'dispatch-event',
+          runId: corr.runId,
+          stepId: corr.stepId,
+          locator,
+          event,
+          ...(this.lastWithin !== undefined ? { within: this.lastWithin } : {}),
+        },
         { frameId, timeoutMs: commandTimeout() },
       )
       if (reply?.type === 'dispatch-event-result' && reply.ok) return
@@ -448,15 +473,36 @@ export function createChromePageAdapter(deps: ChromePageAdapterDeps): ChromePage
       throw new Error(`dispatch failed for locator "${locator}": ${message ?? 'unknown error'}`)
     }
 
-    async read(target: { locators: string[] }): Promise<ReadResult> {
+    async read(target: { locators: string[]; within?: { role: string; containsText: string } }): Promise<ReadResult> {
       const corr = await correlation()
       const replies = await fanOut(
         this.tabId,
-        { type: 'read-page', runId: corr.runId, stepId: corr.stepId, target: { locators: target.locators } },
+        {
+          type: 'read-page',
+          runId: corr.runId,
+          stepId: corr.stepId,
+          // The full schema Target reaches the page side (its `within`
+          // scope included — the page resolves it with the same
+          // exactly-one-container policy and reports the outcome).
+          target: { locators: target.locators, ...(target.within !== undefined ? { within: target.within } : {}) },
+        },
         commandTimeout(),
       )
       const best = pickReply(replies, (reply) => reply.type === 'read-page-result' && reply.result.matched)
-      if (best?.type === 'read-page-result') return best.result
+      if (best?.type === 'read-page-result') {
+        // The reply (parsed JSON) carries the counted match (`matchCount`)
+        // and any scope outcome verbatim — the engine enforces the policy.
+        // The dispatch scope: remembered only when the read RESOLVED (a
+        // scope failure or an unscoped read clears it, like the fake).
+        this.lastWithin = target.within !== undefined && best.result.scope === undefined ? target.within : undefined
+        return best.result
+      }
+      this.lastWithin = undefined
+      // Nothing matched anywhere. A `within` scope that failed in some frame
+      // (ambiguous / not-found) is still the outcome to report — the engine
+      // writes the failure NAMING the scope; a plain miss stays a miss.
+      const scopedMiss = replies.find((entry) => entry.reply.type === 'read-page-result' && entry.reply.result.scope !== undefined)
+      if (scopedMiss !== undefined && scopedMiss.reply.type === 'read-page-result') return scopedMiss.reply.result
       // Nothing matched anywhere: report the miss (the engine turns this
       // into LOCATOR_MISS with the declared locator list).
       return { matched: false, locatorIndex: null, matchedLocator: null, text: '' }

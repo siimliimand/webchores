@@ -8,13 +8,16 @@ import type { RunRecord } from '../lib/stores'
 import {
   loadActiveRun,
   loadAwaySummary,
+  loadDeviceNotices,
   loadKillSwitch,
+  loadNoticePrefs,
   loadRunHistory,
   loadRunQueue,
   loadSchedules,
   loadSignInRequests,
   loadWaitingRuns,
   loadWorkflows,
+  type ScheduleStore,
   type WorkflowRecord,
   type WorkflowStore,
 } from '../lib/stores'
@@ -28,11 +31,11 @@ import { loadRecorderSession } from '../recorder/store'
  * what will fire. The change-log `scheduled`/`unscheduled` entries still
  * flow (audit trail); they no longer decide the flag.
  */
-function isScheduled(schedules: Record<string, { version: number }>, record: WorkflowRecord, version: number): boolean {
+function isScheduled(schedules: ScheduleStore, record: WorkflowRecord, version: number): boolean {
   return schedules[record.id]?.version === version
 }
 
-function workflowEntry(record: WorkflowRecord, schedules: Record<string, { version: number }>): WorkflowStatusEntry {
+function workflowEntry(record: WorkflowRecord, schedules: ScheduleStore, noticePrefs: Record<string, { successNotices?: boolean }>): WorkflowStatusEntry {
   const versions = Object.keys(record.versions)
     .map(Number)
     .sort((a, b) => a - b)
@@ -55,6 +58,11 @@ function workflowEntry(record: WorkflowRecord, schedules: Record<string, { versi
     name: record.name,
     activeVersion: record.activeVersion ?? null,
     versions,
+    // Task 3.3: the schedule's paused state (design decision 7) — the
+    // panel renders the paused card with a Resume action.
+    ...(schedules[record.id]?.paused === true ? { schedulePaused: true } : {}),
+    // Task 6.1: the per-workflow success-notice toggle's current state.
+    ...(noticePrefs[record.id]?.successNotices === true ? { successNotices: true } : {}),
   }
 }
 
@@ -66,7 +74,7 @@ export function lastRunPerWorkflow(history: RunRecord[]): Record<string, RunReco
 }
 
 export async function buildStatusSnapshot(): Promise<StatusSnapshot> {
-  const [workflows, activeRun, waitingRuns, queuedRuns, killSwitch, history, schedules, signInRequests, awaySummary, recorderSession] =
+  const [workflows, activeRun, waitingRuns, queuedRuns, killSwitch, history, schedules, signInRequests, awaySummary, recorderSession, deviceNotices, noticePrefs] =
     await Promise.all([
       loadWorkflows() as Promise<WorkflowStore>,
       loadActiveRun(),
@@ -80,10 +88,14 @@ export async function buildStatusSnapshot(): Promise<StatusSnapshot> {
       // The live recording session (tasks 2.1/2.10 of add-recorder): null
       // when idle — additive, everything above is untouched.
       loadRecorderSession(),
+      // Device notices + per-workflow notice prefs (tasks 3.3/5.2/6.1 of
+      // harden-run-correctness) — additive reads, everything above untouched.
+      loadDeviceNotices(),
+      loadNoticePrefs(),
     ])
   const held = killSwitch !== null
   return {
-    workflows: Object.values(workflows).map((record) => workflowEntry(record, schedules)),
+    workflows: Object.values(workflows).map((record) => workflowEntry(record, schedules, noticePrefs)),
     activeRun,
     waitingRuns,
     queuedRuns,
@@ -96,6 +108,7 @@ export async function buildStatusSnapshot(): Promise<StatusSnapshot> {
     held,
     lastRunPerWorkflow: lastRunPerWorkflow(history),
     awaySummary,
+    deviceNotices,
     recorderSession:
       recorderSession === null
         ? null

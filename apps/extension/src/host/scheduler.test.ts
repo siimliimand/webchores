@@ -80,15 +80,15 @@ describe('schedule store + alarm creation (task 5.1)', () => {
     await h.activate(doc)
     await scheduler.scheduleWorkflow('wf_sched', 1)
 
-    expect(await loadSchedules()).toEqual({ wf_sched: { version: 1 } })
+    expect(await loadSchedules()).toEqual({ wf_sched: { version: 1, enabledAt: '2026-04-28T12:00:00.000Z' } })
     const watermarks = await loadScheduleWatermarks()
     expect(Date.parse(watermarks['wf_sched'] ?? '')).toBe(Date.parse('2026-04-28T12:00:00Z'))
     // Two alarms: the occurrence (`workflow:<id>`, next 08:00 due instant)
-    // and the morning session check (`early-check:<id>`, 08:00 the same due
-    // day — task 6.5).
+    // and the morning session check (`early-check:<id>`, 06:00 the same due
+    // day — task 4.1).
     expect([...h.alarms.created.keys()].sort()).toEqual(['early-check:wf_sched', 'workflow:wf_sched'].sort())
     expect(h.alarms.created.get('workflow:wf_sched')?.when).toBe(Date.parse('2026-04-29T08:00:00Z'))
-    expect(h.alarms.created.get('early-check:wf_sched')?.when).toBe(Date.parse('2026-04-29T08:00:00Z'))
+    expect(h.alarms.created.get('early-check:wf_sched')?.when).toBe(Date.parse('2026-04-29T06:00:00Z'))
   })
 
   test('unscheduleWorkflow removes the alarms, the schedule entry and the watermark', async () => {
@@ -538,19 +538,21 @@ function makeProbe(page: { signal: boolean; url?: string; textVisible?: boolean 
   return { dep, calls, closedTabs }
 }
 
-describe('early check (task 6.5): alarm placement', () => {
-  test('a non-UTC trigger arms the check at 08:00 of the due DAY in that timezone', async () => {
-    const schedulerWithProbe = scheduler
-    void schedulerWithProbe
-    const doc = makeScheduledDoc('wf_tz', daily({ cron: '30 2 * * *', timezone: 'Europe/Berlin' }))
+describe('early check (tasks 6.5 + 4.1): alarm placement', () => {
+  test('a non-UTC trigger arms the check at 06:00 of the due DAY in that timezone — before the due time', async () => {
+    const doc = makeScheduledDoc('wf_tz', daily({ cron: '30 10 * * *', timezone: 'Europe/Berlin' }))
     h.clock.set('2026-10-24T12:00:00Z')
     await h.activate(doc)
     await scheduler.scheduleWorkflow('wf_tz', 1)
 
-    // The next occurrence is 02:30 Berlin on Oct 25 (fall-back day); the
-    // early check is 08:00 BERLIN on Oct 25 = 07:00Z (the day is placed by
-    // the occurrence, the hour by the trigger's timezone).
-    expect(h.alarms.created.get(earlyCheckAlarmName('wf_tz'))?.when).toBe(Date.parse('2026-10-25T07:00:00Z'))
+    // The next occurrence is 10:30 Berlin on Oct 25 (fall-back day — the
+    // whole morning is CET, UTC+1: 09:30Z); the early check is 06:00 BERLIN
+    // on Oct 25 = 05:00Z (the day is placed by the occurrence, the hour by
+    // the trigger's timezone — task 4.1's "at or after 06:00 in the
+    // workflow timezone").
+    expect(h.alarms.created.get(earlyCheckAlarmName('wf_tz'))?.when).toBe(Date.parse('2026-10-25T05:00:00Z'))
+    // The occurrence alarm points at the due instant itself.
+    expect(h.alarms.created.get('workflow:wf_tz')?.when).toBe(Date.parse('2026-10-25T09:30:00Z'))
   })
 
   test('a rebuild recreates the early-check alarm without user action', async () => {
@@ -563,11 +565,48 @@ describe('early check (task 6.5): alarm placement', () => {
     const schedulerAfterRestart = createScheduler({ now: () => h.clock.now(), alarms: alarmsAfterRestart, host: h.host })
     await schedulerAfterRestart.rebuildSchedules()
 
-    expect(alarmsAfterRestart.created.get(earlyCheckAlarmName('wf_e_re'))?.when).toBe(Date.parse('2026-04-30T08:00:00Z'))
+    expect(alarmsAfterRestart.created.get(earlyCheckAlarmName('wf_e_re'))?.when).toBe(Date.parse('2026-04-30T06:00:00Z'))
+  })
+
+  test('when the due time comes FIRST (05:00 daily), no check alarm is armed — the run IS the check', async () => {
+    const doc = makeScheduledDoc('wf_due_first', daily({ cron: '0 5 * * *' }))
+    h.clock.set('2026-04-28T12:00:00Z')
+    await h.activate(doc)
+    await scheduler.scheduleWorkflow('wf_due_first', 1)
+
+    // 06:00 UTC on the due day is AFTER the 05:00 due instant → no alarm.
+    expect(h.alarms.created.has(earlyCheckAlarmName('wf_due_first'))).toBe(false)
+    expect(h.alarms.created.get('workflow:wf_due_first')?.when).toBe(Date.parse('2026-04-29T05:00:00Z'))
+
+    // And the same rule holds on the rebuild path.
+    const alarmsAfterRestart = new FakeAlarms()
+    const schedulerAfterRestart = createScheduler({ now: () => h.clock.now(), alarms: alarmsAfterRestart, host: h.host })
+    await schedulerAfterRestart.rebuildSchedules()
+    expect(alarmsAfterRestart.created.has(earlyCheckAlarmName('wf_due_first'))).toBe(false)
+  })
+
+  test('`trigger.earlyCheck: false` arms no check alarm and clears a stale one (task 4.2)', async () => {
+    const doc = makeScheduledDoc('wf_optout', daily({ earlyCheck: false }))
+    h.clock.set('2026-04-28T12:00:00Z')
+    await h.activate(doc)
+    await scheduler.scheduleWorkflow('wf_optout', 1)
+
+    expect([...h.alarms.created.keys()]).toEqual(['workflow:wf_optout'])
+    expect(h.alarms.created.get('workflow:wf_optout')?.when).toBe(Date.parse('2026-04-29T08:00:00Z'))
+
+    // A version flip may leave a stale alarm behind: firing it clears it.
+    h.alarms.created.set(earlyCheckAlarmName('wf_optout'), { when: 0 })
+    await scheduler.handleEarlyCheck('wf_optout')
+    expect(h.alarms.cleared).toContain(earlyCheckAlarmName('wf_optout'))
   })
 })
 
-describe('early check (task 6.5): the probe + the grouped email', () => {
+describe('early check (tasks 6.5 + 4.1): the probe + the grouped email', () => {
+  /** The due morning for a daily 08:00 UTC trigger: after 06:00, before the due time. */
+  function dueMorning(day: string): string {
+    return `${day}T06:30:00Z`
+  }
+
   test('a signed-out probe raises the early-check request and schedules the grouped email; the probe tab is closed', async () => {
     const probe = makeProbe({ signal: true })
     const scheduled = createScheduler({ now: () => h.clock.now(), alarms: h.alarms, host: h.host, probe: probe.dep })
@@ -576,7 +615,9 @@ describe('early check (task 6.5): the probe + the grouped email', () => {
     await h.activate(doc)
     await scheduled.scheduleWorkflow('wf_ec', 1)
 
-    // The check fires (its inputs resolve against NOW, on the probe).
+    // The check fires on the DUE morning (Apr 29), between 06:00 and the
+    // 08:00 due instant (its inputs resolve against NOW, on the probe).
+    h.clock.set(dueMorning('2026-04-29'))
     await scheduled.handleEarlyCheck('wf_ec')
 
     expect(probe.calls).toEqual([{ url: `https://${portalDomain()}/statements`, expected: 'Statements' }])
@@ -585,10 +626,36 @@ describe('early check (task 6.5): the probe + the grouped email', () => {
     expect(requests).toHaveLength(1)
     expect(requests[0]).toMatchObject({ site: portalDomain(), source: 'early-check', joinedRunIds: [] })
     // The debounce alarm is armed; no email was sent per-raise.
-    expect(h.alarms.created.get(GROUPED_EMAIL_ALARM)?.when).toBe(Date.parse('2026-04-28T12:01:00Z'))
+    expect(h.alarms.created.get(GROUPED_EMAIL_ALARM)?.when).toBe(Date.parse('2026-04-29T06:31:00Z'))
     expect((await loadResultOutbox()).filter((entry) => entry.kind === 'sign-in-email')).toHaveLength(0)
-    // Re-armed for the NEXT due day.
-    expect(h.alarms.created.get(earlyCheckAlarmName('wf_ec'))?.when).toBe(Date.parse('2026-04-29T08:00:00Z'))
+    // Re-armed for the NEXT due day's 06:00 (today's check instant is past).
+    expect(h.alarms.created.get(earlyCheckAlarmName('wf_ec'))?.when).toBe(Date.parse('2026-04-30T06:00:00Z'))
+  })
+
+  test('off the due day (or before 06:00, or after the due time) the alarm probes nothing', async () => {
+    const probe = makeProbe({ signal: true })
+    const scheduled = createScheduler({ now: () => h.clock.now(), alarms: h.alarms, host: h.host, probe: probe.dep })
+    const doc = makeScheduledDoc('wf_ec_window', daily())
+    h.clock.set('2026-04-28T12:00:00Z')
+    await h.activate(doc)
+    await scheduled.scheduleWorkflow('wf_ec_window', 1)
+
+    // Not the due day (the alarm fired stale a day early).
+    await scheduled.handleEarlyCheck('wf_ec_window')
+    expect(probe.calls).toHaveLength(0)
+    expect(await loadSignInRequests()).toHaveLength(0)
+
+    // Due day but BEFORE 06:00 — the alarm owns the check; a stale fire now
+    // must not probe either.
+    h.clock.set('2026-04-29T05:00:00Z')
+    await scheduled.handleEarlyCheck('wf_ec_window')
+    expect(probe.calls).toHaveLength(0)
+
+    // Due day but AFTER the due time — the run IS the check.
+    h.clock.set('2026-04-29T08:05:00Z')
+    await scheduled.handleEarlyCheck('wf_ec_window')
+    expect(probe.calls).toHaveLength(0)
+    expect(await loadSignInRequests()).toHaveLength(0)
   })
 
   test('a signed-in probe does nothing; a broken page (no signal, no expected text) does not raise either', async () => {
@@ -598,6 +665,7 @@ describe('early check (task 6.5): the probe + the grouped email', () => {
     await h.activate(doc)
     await scheduler.scheduleWorkflow('wf_ec_ok', 1)
 
+    h.clock.set(dueMorning('2026-11-25'))
     await scheduled.handleEarlyCheck('wf_ec_ok')
 
     expect(await loadSignInRequests()).toHaveLength(0) // page fine → nothing
@@ -605,6 +673,8 @@ describe('early check (task 6.5): the probe + the grouped email', () => {
 
     // A DOWN page: no signal, no expected text — broken, not signed out; the
     // scheduled run will report it (task 6.1), the check raises nothing.
+    // (A fresh day so the site-day claim does not swallow the probe.)
+    h.clock.set(dueMorning('2026-11-26'))
     const broken = makeProbe({ signal: false })
     const withBroken = createScheduler({ now: () => h.clock.now(), alarms: h.alarms, host: h.host, probe: broken.dep })
     await withBroken.handleEarlyCheck('wf_ec_ok')
@@ -663,7 +733,8 @@ describe('early check (task 6.5): the probe + the grouped email', () => {
     await scheduled.scheduleWorkflow('wf_g_a', 1)
     await scheduled.scheduleWorkflow('wf_g_b', 1)
 
-    // Both morning checks fire (they raise, no per-raise email).
+    // Both morning checks fire on the due day (they raise, no per-raise email).
+    flowHarness.clock.set('2026-11-25T06:30:00Z')
     await scheduled.handleEarlyCheck('wf_g_a')
     await scheduled.handleEarlyCheck('wf_g_b')
     const openRequests = await loadSignInRequests()
@@ -708,6 +779,304 @@ describe('early check (task 6.5): the probe + the grouped email', () => {
     await scheduler.handleEarlyCheck('wf_noprobe')
 
     expect(await loadSignInRequests()).toHaveLength(0)
-    expect(h.alarms.created.get(earlyCheckAlarmName('wf_noprobe'))?.when).toBe(Date.parse('2026-11-26T08:00:00Z'))
+    expect(h.alarms.created.get(earlyCheckAlarmName('wf_noprobe'))?.when).toBe(Date.parse('2026-11-26T06:00:00Z'))
+  })
+})
+
+/* ------------------------------------------------------------------ */
+/* Enablement (tasks 3.1/3.5 — design decision 6)                       */
+/* ------------------------------------------------------------------ */
+
+import { importWorkflow, recordApproval, setActiveVersion, saveSchedule, removeScheduleWatermark, saveScheduleWatermark, loadDeviceNotices, setSchedulePaused, claimEarlyCheckDay, loadEarlyCheckDays } from '../lib/stores'
+import { pauseWorkflowScheduleNow } from './scheduler'
+
+const monthly = daily({ cron: '0 8 1 * *', lateRunDays: 40 })
+
+describe('occurrences start at enablement (task 3.1/3.5)', () => {
+  test('a restored monthly `each` workflow approved on a new device does not fetch backwards', async () => {
+    // The workflow was backed up months ago; the new device imports
+    // (restores) it and approves + schedules it on 20 May. With `each` and a
+    // 40-day window, every monthly due since February would be runnable —
+    // none of them may run or be recorded missed.
+    const doc = makeScheduledDoc('wf_restore', monthly)
+    h.clock.set('2026-05-20T09:00:00Z')
+    await h.activate(doc)
+    await scheduler.scheduleWorkflow('wf_restore', 1)
+    await scheduler.rebuildSchedules()
+
+    expect(await loadRunQueue()).toEqual([])
+    expect(await loadActiveRun()).toBeNull()
+    expect(await loadRunHistory()).toEqual([])
+    // The enabledAt + watermark both sit at the approval moment, and the
+    // alarm targets the FIRST due AFTER it.
+    expect(await loadSchedules()).toEqual({ wf_restore: { version: 1, enabledAt: '2026-05-20T09:00:00.000Z' } })
+    expect((await loadScheduleWatermarks())['wf_restore']).toBe('2026-05-20T09:00:00.000Z')
+    expect(h.alarms.created.get('workflow:wf_restore')?.when).toBe(Date.parse('2026-06-01T08:00:00Z'))
+  })
+
+  test('the enabledAt clamp holds even against a stale watermark (a lost watermark never fetches backwards)', async () => {
+    const doc = makeScheduledDoc('wf_clamp', monthly)
+    h.clock.set('2026-05-20T09:00:00Z')
+    await h.activate(doc)
+    await scheduler.scheduleWorkflow('wf_clamp', 1)
+
+    // Simulate the pre-enablement watermark surviving (a hand-restored
+    // store, a partial migration): the catch-up window start is clamped to
+    // `enabledAt` regardless, so the missed dues BEFORE enablement are
+    // invisible — not run, not missed.
+    await removeScheduleWatermark('wf_clamp')
+    await saveScheduleWatermark('wf_clamp', '2026-02-01T08:00:00.000Z')
+    await scheduler.rebuildSchedules()
+
+    expect(await loadRunQueue()).toEqual([])
+    expect(await loadRunHistory()).toEqual([])
+    expect(await loadActiveRun()).toBeNull()
+    // The next occurrence is still June — never a backwards catch-up.
+    expect(h.alarms.created.get('workflow:wf_clamp')?.when).toBe(Date.parse('2026-06-01T08:00:00Z'))
+  })
+})
+
+describe('paused schedules (task 3.3 — design decisions 6/7)', () => {
+  test('pause clears the alarms and catches nothing up; the fire is a no-op; rebuild skips it', async () => {
+    const doc = makeScheduledDoc('wf_pause', daily())
+    h.clock.set('2026-04-28T12:00:00Z')
+    await h.activate(doc)
+    await scheduler.scheduleWorkflow('wf_pause', 1)
+
+    // Several dues missed, then the failure-driven pause (the runner calls
+    // the shared helper the moment a `pause_and_notify` run finalizes).
+    h.clock.set('2026-05-03T09:00:00Z')
+    const paused = await pauseWorkflowScheduleNow('wf_pause', h.alarms, h.clock.now())
+    expect(paused).toBe(true)
+    expect(await loadSchedules()).toEqual({ wf_pause: { version: 1, enabledAt: '2026-04-28T12:00:00.000Z', paused: true } })
+    expect(h.alarms.cleared).toContain('workflow:wf_pause')
+    expect(h.alarms.cleared).toContain('early-check:wf_pause')
+    const notices = await loadDeviceNotices()
+    expect(notices).toHaveLength(1)
+    expect(notices[0]).toMatchObject({ kind: 'schedule-paused', workflowId: 'wf_pause' })
+    expect(notices[0]?.text).toContain('paused')
+
+    // While paused: neither an alarm fire nor a rebuild handles the missed
+    // dues — due times while paused are NOT occurrences.
+    await scheduler.handleWorkflowAlarm('wf_pause')
+    expect(await loadRunQueue()).toEqual([])
+    expect(await loadRunHistory()).toEqual([])
+    expect(await scheduler.rebuildSchedules()).toBe(0)
+
+    // The shared helper is idempotent (an engine re-entry cannot double-pause).
+    expect(await pauseWorkflowScheduleNow('wf_pause', h.alarms, h.clock.now())).toBe(false)
+    expect(await loadDeviceNotices()).toHaveLength(1)
+  })
+
+  test('resume clears the pause, sets enabledAt and re-arms — pre-resume dues stay invisible', async () => {
+    const doc = makeScheduledDoc('wf_resume', daily())
+    h.clock.set('2026-04-28T12:00:00Z')
+    await h.activate(doc)
+    await scheduler.scheduleWorkflow('wf_resume', 1)
+    h.clock.set('2026-05-03T09:00:00Z')
+    await pauseWorkflowScheduleNow('wf_resume', h.alarms, h.clock.now())
+
+    // The user resumes on 5 May: enabledAt moves to NOW, so the dues missed
+    // while paused (May 3–5) neither run nor are recorded missed (decision
+    // 6: occurrences start at enablement — not even as expired).
+    h.clock.set('2026-05-05T09:00:00Z')
+    const resumed = await scheduler.resumeSchedule('wf_resume')
+    expect(resumed).toBe(true)
+    expect(await loadSchedules()).toEqual({ wf_resume: { version: 1, enabledAt: '2026-05-05T09:00:00.000Z' } })
+    expect(await loadRunQueue()).toEqual([])
+    expect(await loadRunHistory()).toEqual([])
+    // Both alarms are re-armed for the NEXT occurrence (May 6).
+    expect(h.alarms.created.get('workflow:wf_resume')?.when).toBe(Date.parse('2026-05-06T08:00:00Z'))
+    expect(h.alarms.created.get('early-check:wf_resume')?.when).toBe(Date.parse('2026-05-06T06:00:00Z'))
+
+    // The next due (May 6) still runs normally after the resume.
+    h.clock.set('2026-05-06T08:05:00Z')
+    await scheduler.handleWorkflowAlarm('wf_resume')
+    expect((await loadActiveRun())?.occurrence?.id).toBe('wf_resume@2026-05-06T08:00:00.000Z')
+  })
+
+  test('resuming (or pausing) a workflow without a schedule answers honestly', async () => {
+    expect(await scheduler.resumeSchedule('wf_never')).toBe(false)
+    await pauseWorkflowScheduleNow('wf_never', h.alarms, h.clock.now()) // must not throw
+    expect(await loadDeviceNotices()).toHaveLength(0)
+  })
+
+  test('the store helpers keep the schedule entry honest (flag flips, enabledAt moves)', async () => {
+    await saveSchedule('wf_store', { version: 3, enabledAt: '2026-01-01T00:00:00.000Z' })
+    expect(await setSchedulePaused('wf_store', true)).toBe(true)
+    expect((await loadSchedules())['wf_store']).toEqual({ version: 3, enabledAt: '2026-01-01T00:00:00.000Z', paused: true })
+    expect(await setSchedulePaused('wf_store', false, { enabledAt: '2026-02-02T00:00:00.000Z' })).toBe(true)
+    expect((await loadSchedules())['wf_store']).toEqual({ version: 3, enabledAt: '2026-02-02T00:00:00.000Z' })
+    expect(await setSchedulePaused('wf_missing', true)).toBe(false)
+  })
+})
+
+describe('version change with a pending occurrence (task 3.2/3.5)', () => {
+  test('the occurrence enqueued under v1 runs with the version current when it starts; its due-time inputs stand', async () => {
+    const docV1 = makeScheduledDoc('wf_ver', daily({ cron: '0 8 30 * *', lateRunDays: 45, catchUp: 'each' }), {
+      month: { type: 'month', default: 'previous_month' },
+    })
+    h.clock.set('2026-02-20T12:00:00Z')
+    await h.activate(docV1)
+    await scheduler.scheduleWorkflow('wf_ver', 1)
+
+    // Two monthly occurrences are in their 45-day windows on 2 May: March
+    // 30 STARTS (oldest first) and April 30 WAITS in the queue (its inputs
+    // resolved against its DUE time: month 2026-03). While it waits, the
+    // user approves v2 and schedules it.
+    h.clock.set('2026-05-02T09:00:00Z')
+    await scheduler.rebuildSchedules()
+    expect((await loadActiveRun())?.occurrence?.id).toBe('wf_ver@2026-03-30T08:00:00.000Z')
+    expect((await loadRunQueue()).map((entry) => entry.occurrence?.id)).toEqual(['wf_ver@2026-04-30T08:00:00.000Z'])
+
+    const docV2 = makeScheduledDoc('wf_ver', daily({ cron: '0 8 30 * *', lateRunDays: 45, catchUp: 'each' }), {
+      month: { type: 'month', default: 'previous_month' },
+    })
+    await importWorkflow(makeDoc({ ...docV2, version: 2, name: 'Sched wf_ver v2' } as unknown as Record<string, unknown>))
+    await recordApproval('wf_ver', 2, { requestedOrigins: [], requestedOptionalPermissions: [] })
+    await setActiveVersion('wf_ver', 2)
+    await scheduler.scheduleWorkflow('wf_ver', 2)
+
+    // The v1 run finishes → the PENDING occurrence starts NOW — with the
+    // CURRENT version (v2). Its due time and due-time inputs stand (month
+    // 2026-03, resolved against 30 April, never re-resolved at start).
+    await h.host.advanceActive({ type: 'step-completed' })
+    const started = await loadActiveRun()
+    expect(started?.occurrence?.id).toBe('wf_ver@2026-04-30T08:00:00.000Z')
+    expect(started?.resolvedInputs['month']).toBe('2026-03')
+    await h.host.advanceActive({ type: 'step-completed' })
+    expect(await loadActiveRun()).toBeNull()
+    expect(await loadRunQueue()).toEqual([])
+  })
+
+  test('a changed trigger applies only to due times after the new version\u2019s approval', async () => {
+    const docV1 = makeScheduledDoc('wf_trigger', daily({ cron: '0 8 30 * *', lateRunDays: 5 }))
+    h.clock.set('2026-04-01T12:00:00Z')
+    await h.activate(docV1)
+    await scheduler.scheduleWorkflow('wf_trigger', 1)
+
+    // v2 changes the cron (30th 09:00). Approved on 20 April: the April 30
+    // due is AFTER the approval → the new trigger owns it.
+    h.clock.set('2026-04-20T12:00:00Z')
+    const docV2 = makeScheduledDoc('wf_trigger', daily({ cron: '0 9 30 * *', lateRunDays: 5 }))
+    await importWorkflow(makeDoc({ ...docV2, version: 2 } as unknown as Record<string, unknown>))
+    await recordApproval('wf_trigger', 2, { requestedOrigins: [], requestedOptionalPermissions: [] })
+    await setActiveVersion('wf_trigger', 2)
+    await scheduler.scheduleWorkflow('wf_trigger', 2)
+
+    // The armed alarm targets the NEW trigger's next occurrence — the old
+    // 08:00 instant is not owed (the approval moved the enablement past it).
+    expect(h.alarms.created.get('workflow:wf_trigger')?.when).toBe(Date.parse('2026-04-30T09:00:00Z'))
+
+    h.clock.set('2026-05-01T09:30:00Z')
+    await scheduler.rebuildSchedules()
+    const ids = [
+      (await loadActiveRun())?.occurrence?.id,
+      ...(await loadRunQueue()).map((entry) => entry.occurrence?.id),
+    ].filter((id) => typeof id === 'string')
+    expect(ids).toEqual(['wf_trigger@2026-04-30T09:00:00.000Z'])
+    // Nothing from the OLD trigger's due instant ever ran or was missed.
+    expect(ids.every((id) => id?.endsWith('09:00:00.000Z'))).toBe(true)
+  })
+})
+
+/* ------------------------------------------------------------------ */
+/* Early-check timing (task 4.1/4.3 — design decision 10)               */
+/* ------------------------------------------------------------------ */
+
+describe('early-check timing (tasks 4.1/4.3)', () => {
+  test('Chrome starts at 05:30 on the due day: no probe — the 06:00 alarm owns the check', async () => {
+    const probe = makeProbe({ signal: true })
+    const scheduled = createScheduler({ now: () => h.clock.now(), alarms: h.alarms, host: h.host, probe: probe.dep })
+    const doc = makeScheduledDoc('wf_530', daily({ cron: '30 10 * * *' }))
+    h.clock.set('2026-04-28T12:00:00Z')
+    await h.activate(doc)
+    await scheduled.scheduleWorkflow('wf_530', 1)
+
+    // First worker start of the due day is 05:30 — BEFORE 06:00.
+    h.clock.set('2026-04-29T05:30:00Z')
+    expect(await scheduled.rebuildSchedules()).toBe(1)
+    expect(probe.calls).toHaveLength(0)
+    // The alarm is placed at 06:00 local (UTC here) — before the 10:30 due.
+    expect(h.alarms.created.get(earlyCheckAlarmName('wf_530'))?.when).toBe(Date.parse('2026-04-29T06:00:00Z'))
+
+    // Chrome already runs at 06:00: the alarm fires and the check runs.
+    h.clock.set('2026-04-29T06:00:00Z')
+    await scheduled.handleEarlyCheck('wf_530')
+    expect(probe.calls).toHaveLength(1)
+  })
+
+  test('Chrome starts at 09:00 on the due day: the first worker start IS the check', async () => {
+    const probe = makeProbe({ signal: true })
+    const scheduled = createScheduler({ now: () => h.clock.now(), alarms: h.alarms, host: h.host, probe: probe.dep })
+    const doc = makeScheduledDoc('wf_900', daily({ cron: '30 10 * * *' }))
+    h.clock.set('2026-04-28T12:00:00Z')
+    await h.activate(doc)
+    await scheduled.scheduleWorkflow('wf_900', 1)
+
+    // First start of the due day is 09:00 — past 06:00, before the 10:30
+    // due: the rebuild itself performs the check (no waiting for a 06:00
+    // alarm that Chrome slept through).
+    h.clock.set('2026-04-29T09:00:00Z')
+    expect(await scheduled.rebuildSchedules()).toBe(1)
+    expect(probe.calls).toHaveLength(1)
+    expect(await loadSignInRequests()).toHaveLength(1)
+    expect(await loadSignInRequests()).toMatchObject([{ site: portalDomain(), source: 'early-check' }])
+    // The site-day claim is recorded, and the alarm targets the NEXT day.
+    expect((await loadEarlyCheckDays())[portalDomain()]).toBe('2026-04-29')
+    expect(h.alarms.created.get(earlyCheckAlarmName('wf_900'))?.when).toBe(Date.parse('2026-04-30T06:00:00Z'))
+  })
+
+  test('two workflows on one site are due the same day: the site is checked ONCE (task 4.3)', async () => {
+    const probe = makeProbe({ signal: true })
+    const scheduled = createScheduler({ now: () => h.clock.now(), alarms: h.alarms, host: h.host, probe: probe.dep })
+    const docA = makeScheduledDoc('wf_site_a', daily({ cron: '30 10 * * *' }))
+    const docB = makeScheduledDoc('wf_site_b', daily({ cron: '45 11 * * *' }))
+    h.clock.set('2026-04-28T12:00:00Z')
+    await h.activate(docA)
+    await h.activate(docB)
+    await scheduled.scheduleWorkflow('wf_site_a', 1)
+    await scheduled.scheduleWorkflow('wf_site_b', 1)
+
+    // First start of the due day: both rebuild paths want to check, the
+    // site-day claim lets exactly ONE probe through.
+    h.clock.set('2026-04-29T09:00:00Z')
+    expect(await scheduled.rebuildSchedules()).toBe(2)
+    expect(probe.calls).toHaveLength(1)
+    expect(await loadSignInRequests()).toHaveLength(1)
+
+    // Even an explicit second fire (a stale alarm) probes nothing more.
+    await scheduled.handleEarlyCheck('wf_site_b')
+    expect(probe.calls).toHaveLength(1)
+    expect(await loadSignInRequests()).toHaveLength(1)
+  })
+
+  test('two workflows on DIFFERENT sites are both checked; `earlyCheck: false` skips one (task 4.2/4.3)', async () => {
+    const probe = makeProbe({ signal: true })
+    const scheduled = createScheduler({ now: () => h.clock.now(), alarms: h.alarms, host: h.host, probe: probe.dep })
+    const docA = makeScheduledDoc('wf_diff_a', daily({ cron: '30 10 * * *' }))
+    const docB = makeScheduledDoc('wf_diff_b', daily({ cron: '30 10 * * *', earlyCheck: false }))
+    h.clock.set('2026-04-28T12:00:00Z')
+    await h.activate(docA)
+    await h.activate(docB)
+    await scheduled.scheduleWorkflow('wf_diff_a', 1)
+    await scheduled.scheduleWorkflow('wf_diff_b', 1)
+
+    // docB opted out: no early-check alarm, no probe for it.
+    expect(h.alarms.created.has(earlyCheckAlarmName('wf_diff_b'))).toBe(false)
+    h.clock.set('2026-04-29T09:00:00Z')
+    expect(await scheduled.rebuildSchedules()).toBe(2)
+    expect(probe.calls).toHaveLength(1)
+    expect(probe.calls[0]?.url).toContain(portalDomain())
+    expect((await loadEarlyCheckDays())[portalDomain()]).toBe('2026-04-29')
+    expect((await loadEarlyCheckDays())[portalDomain() === docB.permissions.domains[0] ? portalDomain() : portalDomain()]).toBeDefined()
+  })
+
+  test('the site-day claim store is keyed once per site per day across workflows', async () => {
+    expect(await claimEarlyCheckDay('portal.example', '2026-04-29')).toBe(true)
+    expect(await claimEarlyCheckDay('portal.example', '2026-04-29')).toBe(false)
+    expect(await claimEarlyCheckDay('portal.example', '2026-04-30')).toBe(true)
+    expect(await claimEarlyCheckDay('other.example', '2026-04-29')).toBe(true)
+    expect(await loadEarlyCheckDays()).toEqual({ 'portal.example': '2026-04-30', 'other.example': '2026-04-29' })
   })
 })

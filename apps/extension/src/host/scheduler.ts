@@ -35,17 +35,39 @@
  * After handling, the watermark equals the last handled due instant and the
  * alarm is re-created for the next future occurrence.
  *
- * EARLY CHECK (task 6.5): every scheduled workflow also arms an
- * `early-check:<id>` alarm at 08:00 in the trigger's timezone on the day of
- * its next occurrence (`EARLY_CHECK_HOUR_LOCAL`, soak-tunable; the due DAY
- * comes from `nextOccurrence(...).dueTime`, the morning hour is placed on it
- * by `localTime.earlyCheckInstantFor`). The check opens the site ONCE via a
- * throwaway probe tab (never a run tab), inputs resolved against NOW (the
- * probe resolves time-relative placeholders at check time — documented), and
- * raises-or-joins the site's sign-in request when the page shows a sign-in
- * signal without the expected page. Several checks firing the same morning
- * coalesce into ONE grouped `sign-in-email` outbox entry (the debounce alarm
- * + the daily guard in the sign-in manager).
+ * EARLY CHECK (tasks 6.5 + 4.1/4.2 of harden-run-correctness): every
+ * scheduled workflow whose trigger does not opt out (`earlyCheck: false`)
+ * also arms an `early-check:<id>` alarm at 06:00 in the trigger's timezone
+ * on a due day (`EARLY_CHECK_HOUR_LOCAL`, soak-tunable), placed ONLY when
+ * that instant is still before the due time — when the due time comes
+ * first, the run itself IS the check and no alarm is armed. The check also
+ * runs at the FIRST service-worker start on a due day at or after 06:00
+ * (rebuildSchedules): Chrome opened at 09:00 checks at 09:00, not the next
+ * day. It opens the site ONCE via a throwaway probe tab (never a run tab —
+ * and not counted toward the per-site hourly run cap), inputs resolved
+ * against NOW (the probe resolves time-relative placeholders at check time
+ * — documented), and raises-or-joins the site's sign-in request when the
+ * page shows a sign-in signal without the expected page. Checks are
+ * ONCE PER SITE PER DAY across all workflows: the site is claimed in the
+ * persisted `earlyCheckDays` store BEFORE probing, so several workflows
+ * sharing a site probe it exactly once however their alarms interleave.
+ * Several checks raising the same morning coalesce into ONE grouped
+ * `sign-in-email` outbox entry (the debounce alarm + the daily guard in
+ * the sign-in manager).
+ *
+ * PAUSED SCHEDULES (tasks 3.1/3.3, design decisions 6/7): a schedule whose
+ * workflow failed with `onFailure.then: 'pause_and_notify'` is paused by
+ * the runner host (the shared `pauseWorkflowScheduleNow` helper below) —
+ * no catch-up and no alarms while paused. `resumeSchedule` (the side
+ * panel's Resume action) clears the flag and sets `enabledAt`, which is
+ * the catch-up window's floor: due times before it are not occurrences.
+ *
+ * ENABLEMENT (task 3.1, design decision 6): every schedule stores
+ * `enabledAt` at the moment it is (re-)enabled here — the approval flow's
+ * schedule-version click (new, restored or imported workflows) or a
+ * resume. Catch-up clamps its window start to it, so a restored workflow
+ * never fetches backwards and a changed trigger applies only to due times
+ * after its approval.
  *
  * EARLY-FIRE SKEW: Chrome may deliver an alarm a few seconds before its
  * `when`. The catch-up horizon is therefore `now + ALARM_EARLY_SKEW_MS`, so
@@ -85,12 +107,16 @@ import {
   saveSchedule,
   saveScheduleWatermark,
   recordScheduleChange,
+  setSchedulePaused,
+  claimEarlyCheckDay,
+  addDeviceNotice,
   type AwaySummaryItem,
   type QueueEntry,
+  type ScheduleEntry,
   type WorkflowRecord,
 } from '../lib/stores'
 import { runtimeId } from '../lib/runtime'
-import { earlyCheckInstantFor } from './localTime'
+import { earlyCheckInstantFor, localDateKeyInTz } from './localTime'
 import { newRunId } from './ids'
 import { makeQueueEntry } from './queue'
 import { recordRunOutcome } from './reporting'
@@ -148,18 +174,23 @@ export interface SchedulerDeps {
 
 export interface Scheduler {
   /**
-   * Store the schedule (`{ version }`) for an approved+active version, seed
-   * its watermark at the scheduling moment (nothing before it is owed), arm
-   * the alarm at the next occurrence when the doc declares a trigger, and
-   * append the `scheduled` change-log entry. A doc without a trigger stores
-   * the schedule intent without an alarm (nothing to fire).
+   * Store the schedule (`{ version, enabledAt }`) for an approved+active
+   * version, seed its watermark at the scheduling moment (nothing before it
+   * is owed), arm the alarm at the next occurrence when the doc declares a
+   * trigger, and append the `scheduled` change-log entry. A doc without a
+   * trigger stores the schedule intent without an alarm (nothing to fire).
+   * Re-scheduling (a new version's approval) sets `enabledAt` again, so the
+   * new version's changed trigger applies only to due times after it
+   * (decision 6). Fresh entries are never paused.
    */
   scheduleWorkflow(workflowId: string, version: number): Promise<void>
   /** Remove the alarm, the schedule entry and the watermark; append `unscheduled`. */
   unscheduleWorkflow(workflowId: string, version: number): Promise<void>
   /**
    * Rebuild alarms from the `schedules` store (every service-worker start
-   * path): catch up each workflow FIRST, then arm its next occurrence.
+   * path): catch up each workflow FIRST, then arm its next occurrence, then
+   * run the due-day early check when the first start of the day is already
+   * past 06:00 (task 4.1). Paused schedules are skipped entirely.
    * Idempotent. @returns the number of workflows rebuilt.
    */
   rebuildSchedules(): Promise<number>
@@ -167,10 +198,24 @@ export interface Scheduler {
   handleWorkflowAlarm(workflowId: string): Promise<void>
   /**
    * `chrome.alarms.onAlarm` handler for `early-check:<id>` alarms (task
-   * 6.5): probe the site once, raise-or-join the sign-in request when the
-   * session is signed out, re-arm for the next due day.
+   * 6.5, retimed by task 4.1): probe the site once (once per site per
+   * day), raise-or-join the sign-in request when the session is signed
+   * out, re-arm for the next due day with a usable check instant.
    */
   handleEarlyCheck(workflowId: string): Promise<void>
+  /**
+   * The side panel's Resume action (task 3.3): clear the paused flag, set
+   * `enabledAt` to now (decision 6: occurrences start at enablement), then
+   * catch up + re-arm. @returns false when nothing is scheduled.
+   */
+  resumeSchedule(workflowId: string): Promise<boolean>
+  /**
+   * The side panel-facing pause (the runner calls the shared
+   * `pauseWorkflowScheduleNow` helper directly): flip the flag, clear the
+   * alarms, record the notice. No-op when nothing is scheduled or already
+   * paused.
+   */
+  pauseWorkflowSchedule(workflowId: string): Promise<void>
   /**
    * `chrome.alarms.onAlarm` handler for the grouped-email alarm (task 6.5):
    * ONE `sign-in-email` outbox entry covering every open early-check request
@@ -199,16 +244,37 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
    * watermark: the moment the schedule was recorded (change log), else
    * "now". Enumerating from the epoch would mark the workflow's entire
    * history expired — never the intent.
+   *
+   * Task 3.1 (design decision 6): the result is CLAMPED to the schedule's
+   * `enabledAt` (−1ms, so a due instant exactly at enablement stays inside
+   * the half-open `(after, horizon]` window): due times before enablement
+   * are not occurrences — they neither run nor are reported missed. This is
+   * the extension-side filter: `classifyMissed` (@bwa/workflow-schema) takes
+   * only a window start, and the clamp lands exactly there.
    */
-  async function catchUpAfter(workflowId: string, record: WorkflowRecord, version: number): Promise<Date> {
+  async function catchUpAfter(workflowId: string, record: WorkflowRecord, version: number, enabledAtIso: string | undefined): Promise<Date> {
     const watermarks = await loadScheduleWatermarks()
     const stored = watermarks[workflowId]
-    if (stored !== undefined) return new Date(Date.parse(stored))
-    for (let index = record.changeLog.length - 1; index >= 0; index--) {
-      const entry = record.changeLog[index]
-      if (entry?.kind === 'scheduled' && entry.version === version) return new Date(Date.parse(entry.at))
+    let base: Date | null = null
+    if (stored !== undefined) {
+      const parsed = new Date(Date.parse(stored))
+      if (!Number.isNaN(parsed.getTime())) base = parsed
     }
-    return deps.now()
+    if (base === null) {
+      for (let index = record.changeLog.length - 1; index >= 0; index--) {
+        const entry = record.changeLog[index]
+        if (entry?.kind === 'scheduled' && entry.version === version) {
+          base = new Date(Date.parse(entry.at))
+          break
+        }
+      }
+    }
+    if (base === null) base = deps.now()
+    if (enabledAtIso !== undefined) {
+      const enabledAt = Date.parse(enabledAtIso)
+      if (!Number.isNaN(enabledAt)) base = new Date(Math.max(base.getTime(), enabledAt - 1))
+    }
+    return base
   }
 
   /**
@@ -286,7 +352,8 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
     if (loaded === null) return // no trigger (or version gone): no occurrences exist
     const { doc, trigger } = loaded
     const now = deps.now()
-    const after = await catchUpAfter(workflowId, record, version)
+    const entry = (await loadSchedules())[workflowId]
+    const after = await catchUpAfter(workflowId, record, version, entry?.enabledAt)
     const horizon = new Date(now.getTime() + ALARM_EARLY_SKEW_MS)
     const { runnable, expired } = classifyMissed(trigger, workflowId, horizon, after)
     if (runnable.length === 0 && expired.length === 0) return
@@ -404,17 +471,100 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
   }
 
   /**
-   * Arm the morning session check (task 6.5): 08:00 in the trigger's
-   * timezone on the day of the workflow's next occurrence. Idempotent —
-   * re-armed after every fire (handleEarlyCheck) and on every rebuild.
+   * Arm the morning session check (tasks 6.5 + 4.1): 06:00 in the trigger's
+   * timezone on the next due day whose check instant is still USEFUL —
+   * strictly after now (a past instant would fire immediately) and strictly
+   * before that day's due time (the due time coming first means the run IS
+   * the check — no separate probe). `trigger.earlyCheck: false` (task 4.2)
+   * arms nothing. Idempotent — re-armed after every fire (handleEarlyCheck)
+   * and on every rebuild.
    */
   async function armEarlyCheck(workflowId: string, version: number): Promise<void> {
     const loaded = await loadTrigger(workflowId, version)
     if (loaded === null) return
-    const next = nextOccurrence(loaded.trigger, workflowId, deps.now())
-    if (next === null) return
-    const at = earlyCheckInstantFor(loaded.trigger, next.dueTime)
-    deps.alarms.create(earlyCheckAlarmName(workflowId), { when: at.getTime() })
+    const { trigger } = loaded
+    if (trigger.earlyCheck === false) return // opted out: no check is ever armed
+    const now = deps.now()
+    let cursor = now
+    for (let guard = 0; guard < 400; guard++) {
+      const next = nextOccurrence(trigger, workflowId, cursor)
+      if (next === null) return
+      const at = earlyCheckInstantFor(trigger, next.dueTime)
+      if (at.getTime() > now.getTime() && at.getTime() < next.dueTime.getTime()) {
+        deps.alarms.create(earlyCheckAlarmName(workflowId), { when: at.getTime() })
+        return
+      }
+      // This due day has no usable check instant (its 06:00 already passed,
+      // or the due time comes first): the FOLLOWING due day's.
+      cursor = next.dueTime
+    }
+  }
+
+  /**
+   * Task 4.1: is the early check owed RIGHT NOW (the service-worker start
+   * path)? True when the workflow's next due day is TODAY in its timezone,
+   * the local clock is at or past 06:00 (Chrome's first start of the day
+   * after the check hour) and strictly before the due time — the run that
+   * comes first is itself the check.
+   */
+  async function earlyCheckDueNow(
+    workflowId: string,
+    trigger: ScheduleTrigger,
+  ): Promise<{ dueTime: Date; dateKey: string } | null> {
+    if (trigger.earlyCheck === false) return null // task 4.2: opted out
+    const now = deps.now()
+    const next = nextOccurrence(trigger, workflowId, now)
+    if (next === null) return null
+    const dateKey = localDateKeyInTz(next.dueTime, trigger.timezone)
+    if (dateKey !== localDateKeyInTz(now, trigger.timezone)) return null // due day is not today
+    const checkAt = earlyCheckInstantFor(trigger, next.dueTime)
+    if (now.getTime() < checkAt.getTime()) return null // before 06:00: the alarm owns the check
+    if (now.getTime() >= next.dueTime.getTime()) return null // due first/passed: the run is the check
+    return { dueTime: next.dueTime, dateKey }
+  }
+
+  /**
+   * The shared check body (task 6.5): claim the site for today (once per
+   * site per day across ALL workflows — the claim lands BEFORE the probe),
+   * then probe via a throwaway tab. Decision rule: a sign-in signal WITHOUT
+   * the expected page means signed out → raise-or-join the request (no
+   * per-raise email; the debounce alarm schedules the ONE grouped morning
+   * email). A fine page or a broken page does nothing here. The probe's
+   * inputs resolve against NOW.
+   */
+  async function performEarlyCheck(workflowId: string, doc: WorkflowDocument, trigger: ScheduleTrigger, dateKey: string): Promise<void> {
+    const probe = deps.probe
+    if (probe === undefined) return // no probe wired (early-check tests that don't probe)
+    // Once per site per day across all workflows (task 4.1): the claim is
+    // the gate — the SECOND workflow sharing this site skips its probe.
+    const claimed = await claimEarlyCheckDay(primarySiteOf(doc), dateKey)
+    if (!claimed) return
+
+    const nav = doc.steps.find((step) => step.type === 'navigate')
+    if (nav === undefined || nav.type !== 'navigate') return // nothing to probe
+    const expectedText = nav.expect?.textVisible
+    const resolved = resolveInputs(doc, {}, deps.now())
+    if (!resolved.ok) return // time-relative inputs cannot resolve now; the run reports its own later
+    let url: string
+    try {
+      url = interpolate(nav.url, resolved.values)
+    } catch {
+      return // unresolvable URL: the scheduled run reports it loudly
+    }
+
+    try {
+      const result = await probe.probe(url, expectedText)
+      const expectedPageOk = expectedText !== undefined && result.expectedTextVisible === true
+      if (result.signal.present && !expectedPageOk) {
+        // Keyed by the WORKFLOW's site (the cap's keys) even when the probe
+        // was redirected off-site — that is the SSO-redirect case itself.
+        await signIn.raiseOrJoin({ site: primarySiteOf(doc), source: 'early-check' })
+        scheduleGroupedEmailSoon(deps.alarms, deps.now())
+      }
+      await probe.close(result.tabId)
+    } catch (error) {
+      console.error(`[bwa] early-check probe failed for ${workflowId}`, error)
+    }
   }
 
   return {
@@ -428,14 +578,22 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
       // throws (croner) and the handler reports it instead of storing a
       // schedule that can never arm.
       if (doc.trigger !== undefined) nextOccurrence(doc.trigger, workflowId, deps.now())
-      await saveSchedule(workflowId, { version })
+      const now = deps.now()
+      // Task 3.1 (decision 6): the schedule starts NOW — `enabledAt` is the
+      // catch-up floor on approval (new, restored or imported workflows all
+      // schedule through this click), and a re-approval of a new version
+      // re-enables from its own approval moment. Fresh entries are never
+      // paused: an explicit schedule click re-enables a paused schedule.
+      const entry: ScheduleEntry = { version, enabledAt: now.toISOString() }
+      await saveSchedule(workflowId, entry)
       // The schedule starts NOW: nothing earlier is owed, so the first
       // catch-up window begins at the scheduling moment.
-      await saveScheduleWatermark(workflowId, deps.now().toISOString())
+      await saveScheduleWatermark(workflowId, now.toISOString())
       await armAlarm(workflowId, version)
       await recordScheduleChange(workflowId, version, true)
       // Task 9.13: the schedule state changed — the full-state registration
-      // push must follow (fire-and-forget; the sync owns its own retries).
+      // push to the backend can be (re-)scheduled (fire-and-forget; the sync
+      // owns its own retries).
       deps.onSchedulesChanged?.()
     },
 
@@ -456,11 +614,20 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
       const schedules = await loadSchedules()
       let rebuilt = 0
       for (const [workflowId, entry] of Object.entries(schedules)) {
+        if (entry.paused === true) continue // task 3.3: paused schedules hold no alarms and catch nothing up
         try {
           // Catch up FIRST (a restart mid-window must not lose the run),
           // then arm the next future occurrence.
           await catchUp(workflowId, entry.version)
           await armAlarm(workflowId, entry.version)
+          // Task 4.1: the first service-worker start of a due day at or
+          // after 06:00 IS the check moment — when Chrome opened at 09:00,
+          // the 06:00 alarm was missed and the check runs now.
+          const loaded = await loadTrigger(workflowId, entry.version)
+          const due = loaded === null ? null : await earlyCheckDueNow(workflowId, loaded.trigger)
+          if (loaded !== null && due !== null) {
+            await performEarlyCheck(workflowId, loaded.doc, loaded.trigger, due.dateKey)
+          }
           rebuilt += 1
         } catch (error) {
           // Loud per workflow; one broken schedule must not stop the others.
@@ -477,62 +644,92 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
         // fire): the one-shot alarm already fired; nothing to do.
         return
       }
+      if (entry.paused === true) return // task 3.3: paused — no occurrences until the user resumes
       await catchUp(workflowId, entry.version)
       await armAlarm(workflowId, entry.version)
     },
 
     /**
-     * Task 6.5: probe the site ONCE via a throwaway automation-window tab
-     * (never a run tab). The probe's inputs resolve against NOW (time-
-     * relative placeholders reflect check time — documented). Decision rule:
-     * a sign-in signal WITHOUT the expected page means signed out →
-     * raise-or-join the request (no per-raise email; the debounce alarm
-     * schedules the ONE grouped morning email). A fine page or a broken page
-     * does nothing here — a broken page is the scheduled run's business (it
-     * reports BROKEN_PAGE per task 6.1). The alarm re-arms for the next due
-     * day either way.
+     * Task 6.5, retimed by task 4.1: the 06:00 alarm (or a stale re-fire).
+     * Re-arm FIRST (idempotent — the next usable check instant), then probe
+     * the site once through `performEarlyCheck`, which enforces the
+     * once-per-site-per-day claim and skips when the due time came first.
      */
     async handleEarlyCheck(workflowId: string): Promise<void> {
       const entry = (await loadSchedules())[workflowId]
       if (entry === undefined) return // unscheduled: stale alarm
+      if (entry.paused === true) return // paused: no checks either
       const loaded = await loadTrigger(workflowId, entry.version)
       if (loaded === null) return // no trigger (or version gone)
-      const { doc } = loaded
-      // Re-arm FIRST (idempotent): the next morning's check is armed even if
+      const { doc, trigger } = loaded
+      if (trigger.earlyCheck === false) {
+        // Task 4.2: opted out — a version flip may leave a stale alarm
+        // behind; clear it instead of re-arming.
+        await deps.alarms.clear(earlyCheckAlarmName(workflowId))
+        return
+      }
+      // Re-arm FIRST (idempotent): the next usable morning is armed even if
       // an early-fire re-entry or a probe error interrupts this one.
       await armEarlyCheck(workflowId, entry.version)
+      const due = await earlyCheckDueNow(workflowId, trigger)
+      if (due === null) return // stale alarm (not the due day, or the due time comes first)
+      await performEarlyCheck(workflowId, doc, trigger, due.dateKey)
+    },
 
-      const nav = doc.steps.find((step) => step.type === 'navigate')
-      if (nav === undefined || nav.type !== 'navigate') return // nothing to probe
-      const expectedText = nav.expect?.textVisible
-      const resolved = resolveInputs(doc, {}, deps.now())
-      if (!resolved.ok) return // time-relative inputs cannot resolve now; the run reports its own later
-      let url: string
-      try {
-        url = interpolate(nav.url, resolved.values)
-      } catch {
-        return // unresolvable URL: the scheduled run reports it loudly
-      }
+    /**
+     * Task 3.3: the side panel's Resume action. Clears the paused flag and
+     * sets `enabledAt` to NOW (decision 6: due times while paused are not
+     * occurrences — the clamp in catchUpAfter ignores them without
+     * reporting them missed), then catches up + re-arms like a rebuild.
+     */
+    async resumeSchedule(workflowId: string): Promise<boolean> {
+      const entry = (await loadSchedules())[workflowId]
+      if (entry === undefined) return false
+      await setSchedulePaused(workflowId, false, { enabledAt: deps.now().toISOString() })
+      await catchUp(workflowId, entry.version)
+      await armAlarm(workflowId, entry.version)
+      // The backend payload changes (the schedule returns) — push must follow.
+      deps.onSchedulesChanged?.()
+      return true
+    },
 
-      const probe = deps.probe
-      if (probe === undefined) return // no probe wired (early-check tests that don't probe)
-      try {
-        const result = await probe.probe(url, expectedText)
-        const expectedPageOk = expectedText !== undefined && result.expectedTextVisible === true
-        if (result.signal.present && !expectedPageOk) {
-          // Keyed by the WORKFLOW's site (the cap's keys) even when the probe
-          // was redirected off-site — that is the SSO-redirect case itself.
-          await signIn.raiseOrJoin({ site: primarySiteOf(doc), source: 'early-check' })
-          scheduleGroupedEmailSoon(deps.alarms, deps.now())
-        }
-        await probe.close(result.tabId)
-      } catch (error) {
-        console.error(`[bwa] early-check probe failed for ${workflowId}`, error)
-      }
+    async pauseWorkflowSchedule(workflowId: string): Promise<void> {
+      const paused = await pauseWorkflowScheduleNow(workflowId, deps.alarms, deps.now())
+      if (paused) deps.onSchedulesChanged?.()
     },
 
     async sendGroupedEarlyCheckEmail(): Promise<string[]> {
       return signIn.sendGroupedEarlyCheckEmail()
     },
   }
+}
+
+/**
+ * The shared pause body (tasks 3.3 + 2.4's `pause_and_notify`, design
+ * decision 7): flip the store flag, clear BOTH alarms (no occurrences while
+ * paused), and record the side-panel notice. Exported so the RUNNER host
+ * can pause the schedule the moment a run finalizes with
+ * `pauseSchedule: true` — the scheduler instance is not involved in run
+ * finalization. Returns false when nothing was scheduled here or the
+ * schedule is already paused; the caller decides whether the schedules
+ * sync must follow.
+ */
+export async function pauseWorkflowScheduleNow(workflowId: string, alarms: AlarmsDep, now: Date): Promise<boolean> {
+  const entry = (await loadSchedules())[workflowId]
+  if (entry === undefined || entry.paused === true) return false
+  const record = await loadWorkflowRecord(workflowId)
+  const name = record?.name ?? workflowId
+  await setSchedulePaused(workflowId, true)
+  await alarms.clear(workflowAlarmName(workflowId))
+  await alarms.clear(earlyCheckAlarmName(workflowId))
+  await addDeviceNotice(
+    {
+      kind: 'schedule-paused',
+      workflowId,
+      workflowName: name,
+      text: `“${name}” failed and its schedule is paused — no more runs until you resume it below.`,
+    },
+    now,
+  )
+  return true
 }

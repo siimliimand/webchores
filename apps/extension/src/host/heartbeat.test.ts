@@ -2,7 +2,9 @@
  * The device heartbeat's unit tests (task 2.2 — design decision 1 of
  * add-offline-aware-scheduling): the pure payload builder (armed schedules
  * only, honest omissions), the unpaired no-op, the paired POST carrying
- * exactly `{ nextDue: [...] }`, the 204 success vs the typed failures, the
+ * exactly `{ nextDue: [...] }`, the `200 { withdrawnWorkflows }` success vs
+ * the typed failures (harden-run-correctness task 5.2 tests the withdrawal
+ * duty), the
  * persisted `heartbeatError` (cleared on success), the 401 revocation, and
  * the worker-start arming of the 15-minute PERIODIC alarm. Fake alarms +
  * fake fetch + the REAL stores over MemoryDriver — the schedule-sync.test
@@ -14,7 +16,7 @@ import { FakeClock } from '@bwa/interpreter'
 import { MemoryDriver, setStorageDriver } from '../lib/storage'
 import type { FetchLike } from '../lib/backend'
 import { BackendError } from '../lib/backend'
-import { loadSettings, saveSchedule, updateSettings } from '../lib/stores'
+import { loadDeviceNotices, loadSchedules, loadSettings, saveSchedule, updateSettings } from '../lib/stores'
 import { HEARTBEAT_ALARM, HEARTBEAT_INTERVAL_MINUTES, buildHeartbeatNextDue, createHeartbeat, type Heartbeat, type HeartbeatOutcome } from './heartbeat'
 import { FakeAlarms, makeDoc } from './fakes'
 import type { ScheduleTrigger, WorkflowDocument } from '@bwa/workflow-schema'
@@ -41,7 +43,7 @@ function jsonResponse(status: number, body: unknown): Response {
 }
 
 /** An approved, scheduled workflow record (as the panel's flow would leave it). */
-async function seedScheduledWorkflow(id: string, trigger: ScheduleTrigger): Promise<void> {
+async function seedScheduledWorkflow(id: string, trigger: ScheduleTrigger): Promise<WorkflowDocument> {
   const doc = makeDoc({
     id,
     schema: '1.0',
@@ -60,6 +62,7 @@ async function seedScheduledWorkflow(id: string, trigger: ScheduleTrigger): Prom
   await recordApproval(id, 1, { requestedOrigins: [], requestedOptionalPermissions: [] })
   await setActiveVersion(id, 1)
   await saveSchedule(id, { version: 1 })
+  return doc
 }
 
 const DAILY_TRIGGER: ScheduleTrigger = { type: 'schedule', cron: '0 8 * * *', timezone: 'UTC', lateRunDays: 2 }
@@ -87,7 +90,7 @@ beforeEach(() => {
   setStorageDriver(new MemoryDriver())
   const clock = new FakeClock('2026-11-25T08:00:00.000Z')
   const alarms = new FakeAlarms()
-  const fetch = new FakeFetch(() => new Response(undefined, { status: 204 }))
+  const fetch = new FakeFetch(() => jsonResponse(200, { withdrawnWorkflows: [] }))
   const heartbeat = createHeartbeat({ now: () => clock.now(), alarms, fetch: fetch.fetch })
   t = {
     clock,
@@ -155,7 +158,7 @@ describe('beatNow / handleHeartbeatAlarm / onWorkerStart', () => {
     expect((await loadSettings()).heartbeatError).toBeUndefined()
   })
 
-  test('paired: POSTs exactly `{ nextDue: [...] }` with the bearer token and clears the error on 204', async () => {
+  test('paired: POSTs exactly `{ nextDue: [...] }` with the bearer token and clears the error on success', async () => {
     await updateSettings({ heartbeatError: 'stale failure from an earlier beat' })
     await seedScheduledWorkflow('wf_daily', DAILY_TRIGGER)
     await pair()
@@ -173,7 +176,7 @@ describe('beatNow / handleHeartbeatAlarm / onWorkerStart', () => {
     expect((await loadSettings()).heartbeatError).toBeUndefined()
   })
 
-  test('a non-204 reply is a typed failure and persists the honest text', async () => {
+  test('a non-2xx reply is a typed failure and persists the honest text', async () => {
     await pair()
     t.respond(() => jsonResponse(500, { error: 'overloaded' }))
     const outcome = await t.heartbeat.beatNow()
@@ -220,15 +223,57 @@ describe('beatNow / handleHeartbeatAlarm / onWorkerStart', () => {
     expect(t.fetch.calls).toHaveLength(1)
   })
 
-  test('the backend client contract: 204 ok, non-204 BackendError (pinned wire shapes)', async () => {
+  test('the backend client contract: `200 { withdrawnWorkflows }` ok, non-2xx BackendError (pinned wire shapes)', async () => {
     const { createBackendClient } = await import('../lib/backend')
-    const ok = new FakeFetch(() => new Response(undefined, { status: 204 }))
+    const ok = new FakeFetch(() => jsonResponse(200, { withdrawnWorkflows: [] }))
     const client = createBackendClient({ backendUrl: 'https://backend.test', token: async () => 'tok', fetch: ok.fetch })
-    await expect(client.heartbeat({ nextDue: [{ workflowClientId: 'wf', nextDueTime: '2026-11-26T08:00:00.000Z' }] })).resolves.toEqual({ ok: true })
+    await expect(
+      client.heartbeat({ nextDue: [{ workflowClientId: 'wf', nextDueTime: '2026-11-26T08:00:00.000Z' }] }),
+    ).resolves.toEqual({ ok: true, withdrawnWorkflows: [] })
     expect(ok.calls[0]?.url).toBe('https://backend.test/api/v1/sync/heartbeat')
 
     const bad = new FakeFetch(() => jsonResponse(400, { error: 'bad' }))
     const strict = createBackendClient({ backendUrl: 'https://backend.test', token: async () => 'tok', fetch: bad.fetch })
     await expect(strict.heartbeat({ nextDue: [] })).rejects.toMatchObject({ name: 'BackendError', status: 400 } satisfies Partial<BackendError>)
+  })
+
+  test('a withdrawn-workflow list in the contact response disables the local schedule with a notice (task 5.2)', async () => {
+    const record = await seedScheduledWorkflow('wf_moved', DAILY_TRIGGER)
+    await pair()
+    t.respond(() =>
+      jsonResponse(200, {
+        withdrawnWorkflows: [{ clientId: 'wf_moved', name: record.name, withdrawnAtIso: '2026-11-25T09:00:00.000Z' }],
+      }),
+    )
+
+    const outcome = await t.heartbeat.beatNow()
+
+    expect(outcome).toEqual({ outcome: 'sent', schedules: 1 })
+    // The local schedule is gone (the ack: the next payload omits it)...
+    expect(await loadSchedules()).toEqual({})
+    // ...both alarms are cleared, and the side panel has the notice.
+    expect(t.alarms.cleared).toContain('workflow:wf_moved')
+    expect(t.alarms.cleared).toContain('early-check:wf_moved')
+    const notices = await loadDeviceNotices()
+    expect(notices).toHaveLength(1)
+    expect(notices[0]).toMatchObject({ kind: 'withdrawn', workflowId: 'wf_moved', workflowName: record.name })
+    expect(notices[0]?.text).toContain('another device')
+  })
+
+  test('a re-delivered withdrawal is idempotent: the second pass disables nothing and adds no second notice', async () => {
+    const record = await seedScheduledWorkflow('wf_moved', DAILY_TRIGGER)
+    const withdrawn = [{ clientId: 'wf_moved', name: record.name, withdrawnAtIso: '2026-11-25T09:00:00.000Z' }]
+    const { applyWithdrawnWorkflows } = await import('./withdrawals')
+    const now = t.clock.now()
+
+    // First contact: disables the schedule + the notice (the duty).
+    expect(await applyWithdrawnWorkflows(withdrawn, { now, alarms: t.alarms })).toEqual(['wf_moved'])
+    expect(await loadSchedules()).toEqual({})
+    expect(await loadDeviceNotices()).toHaveLength(1)
+
+    // The backend re-delivers the list (the response may be lost): nothing
+    // left to disable — no second notice, no store churn.
+    expect(await applyWithdrawnWorkflows(withdrawn, { now, alarms: t.alarms })).toEqual([])
+    expect(await loadDeviceNotices()).toHaveLength(1)
   })
 })

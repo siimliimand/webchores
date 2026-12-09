@@ -71,6 +71,7 @@ import {
   siteKeyFor,
 } from './signIn'
 import { buildStatusSnapshot } from './status'
+import { pauseWorkflowScheduleNow } from './scheduler'
 import type { Host, HostDeps, MaybeStartReason, OnDemandResult } from './types'
 import { clearStepDeadline, armStepDeadline, parseStepAlarmName } from './watchdog'
 import { createWindowManager, type AutomationWindowManager } from './windowManager'
@@ -128,6 +129,21 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
     const doc = record?.versions[version]?.doc
     if (doc !== undefined) docCache.set(cacheKey(workflowId, version), doc)
     return doc
+  }
+
+  /**
+   * The doc an entry STARTS with (task 3.2, design decision 6): a pending
+   * SCHEDULED occurrence runs with whatever version is current when it
+   * starts — its due-time inputs stand (they were resolved against its due
+   * time at enqueue). On-demand entries keep the version they were enqueued
+   * with: the user clicked that version's Run button. Replay entries build
+   * a transient document (handled by the caller).
+   */
+  async function loadDocForEntry(entry: QueueEntry): Promise<WorkflowDocument | undefined> {
+    if (entry.occurrence === null) return loadDocFor(entry.workflowId, entry.version)
+    const record = await loadWorkflowRecord(entry.workflowId)
+    const current = record?.activeVersion
+    return loadDocFor(entry.workflowId, current ?? entry.version)
   }
 
   /**
@@ -279,6 +295,14 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
    * Terminal: idempotency key, history + outbox, tab registry, slot freed.
    * The slot frees → the keep-awake releases (task 5.3). A stale sign-in
    * expiry alarm is cleared defensively; the run leaves the resume bookkeeping.
+   *
+   * HARDEN-RUN-CORRECTNESS (task 3.3, design decision 7): a run that
+   * finalized `failed-and-notified` under `onFailure.then:
+   * 'pause_and_notify'` carries `pauseSchedule: true` — the engine set it
+   * iff the failure ended the run. The host pauses that workflow's schedule
+   * (no further occurrences, alarms cleared, side-panel notice) until the
+   * user resumes it; resume re-sets `enabledAt` (the scheduler's
+   * resumeSchedule).
    */
   async function finalizeTerminal(next: RunState, doc: WorkflowDocument | undefined): Promise<void> {
     if (next.status === 'succeeded' && doc !== undefined) {
@@ -286,6 +310,10 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
       if (key.kind === 'resolved') await addSucceededKey(key.key)
     }
     await recordOutcome(clearResumedOnce(next), doc)
+    if (next.pauseSchedule === true) {
+      const paused = await pauseWorkflowScheduleNow(next.workflowId, deps.alarms, deps.now())
+      if (paused) deps.onSchedulesChanged?.()
+    }
     await clearSignInExpiry(deps.alarms, next.runId)
     waveTouched.delete(next.runId)
     await automation.forgetRun(next.runId)
@@ -424,11 +452,12 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
   async function tryStart(entry: QueueEntry): Promise<boolean> {
     // Replay entries (task 4.1 of add-recorder) rebuild the transient document
     // from the recording store (+ the mapping record for synthetic inputs);
-    // workflow entries read the approved version.
+    // workflow entries read their start-time version (task 3.2: the CURRENT
+    // version for scheduled occurrences, the pinned one for on-demand).
     const doc =
       entry.replay === true
         ? await loadReplayDoc(entry.workflowId, deps.recordings, deps.mappingEntries)
-        : await loadDocFor(entry.workflowId, entry.version)
+        : await loadDocForEntry(entry)
     if (doc === undefined) {
       await rejectEntry(entry, 'failed-and-notified', {
         code: entry.replay === true ? PRE_START_FAILURE.REPLAY_RECORDING_MISSING : PRE_START_FAILURE.WORKFLOW_VERSION_MISSING,
@@ -451,15 +480,24 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
     }
 
     // 2. Interpreter prechecks — unsupported types, read-only, idempotency.
+    //    Task 3.4 (design decision 5): a CONFIRMED on-demand re-run bypasses
+    //    ONLY its own key (the user answered "Fetch again?"); scheduled
+    //    runs never bypass, and every other succeeded key still gates.
     const key = resolveIdempotencyKey(doc, entry.resolvedInputs)
     if (key.kind === 'error') {
       await rejectEntry(entry, 'failed-and-notified', { code: PRE_START_FAILURE.IDEMPOTENCY_KEY, message: key.message }, doc)
       return false
     }
+    const isConfirmedRerun = entry.rerun === true && entry.trigger === 'on-demand'
+    const storedKeys = new Set(await loadSucceededKeys())
+    const effectiveKeys =
+      isConfirmedRerun && key.kind === 'resolved'
+        ? new Set([...storedKeys].filter((candidate) => candidate !== key.key))
+        : storedKeys
     const idempotencyKey = key.kind === 'resolved' ? key.key : undefined
     const gate = prechecks(doc, {
       supportedStepTypes: implementedStepTypes(),
-      succeededKeys: new Set(await loadSucceededKeys()),
+      succeededKeys: effectiveKeys,
       resolvedInputs: entry.resolvedInputs,
       idempotencyKey,
     })
@@ -490,10 +528,12 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
     const state = queuedRunState(entry)
     // A replay run keeps its additive marker on the state (task 4.1): the
     // doc-rebuild branch (`loadRunDoc`) and the status/log views read it.
-    const next = await startRun(doc, entry.resolvedInputs, entry.replay === true ? { ...state, replay: true } : state, {
+    // A confirmed re-run is marked the same way (task 3.4): the history
+    // record and the panel label it; it is never a wire field.
+    const next = await startRun(doc, entry.resolvedInputs, entry.replay === true ? { ...state, replay: true } : isConfirmedRerun ? { ...state, rerun: true } : state, {
       adapter: deps.adapter,
       now: deps.now,
-      succeededKeys: new Set(await loadSucceededKeys()),
+      succeededKeys: effectiveKeys,
       idempotencyKey,
     })
     const outcome = await applyStartResult(next, doc)
@@ -775,14 +815,22 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
       await maybeStartNext('enqueued')
     },
 
-    async runOnDemand(workflowId: string): Promise<OnDemandResult> {
+    /**
+     * Enqueue an on-demand run of the workflow's active version. Task 3.4
+     * (design decision 5): `inputs` carries the on-demand form's explicit
+     * values (unset inputs keep their defaults — the shared
+     * `resolveInputs` resolves them against NOW); `rerun: true` marks the
+     * CONFIRMED "Fetch again" case (the start path bypasses only that
+     * run's own succeeded key and the run is recorded `rerun: true`).
+     */
+    async runOnDemand(workflowId: string, opts?: { inputs?: Record<string, string>; rerun?: boolean }): Promise<OnDemandResult> {
       const record = await loadWorkflowRecord(workflowId)
       const version = record?.activeVersion
       const doc = version !== undefined ? record?.versions[version]?.doc : undefined
       if (doc === undefined || version === undefined) {
         return { ok: false, error: `Workflow "${workflowId}" has no active version to run.` }
       }
-      const resolved = resolveInputs(doc, {}, deps.now())
+      const resolved = resolveInputs(doc, opts?.inputs ?? {}, deps.now())
       if (!resolved.ok) return { ok: false, error: resolved.error.message }
       const runId = newRunId(deps.now())
       await enqueueRun(
@@ -794,6 +842,7 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
           trigger: 'on-demand',
           resolvedInputs: resolved.values,
           now: deps.now(),
+          ...(opts?.rerun === true ? { rerun: true } : {}),
         }),
       )
       await maybeStartNext('enqueued')

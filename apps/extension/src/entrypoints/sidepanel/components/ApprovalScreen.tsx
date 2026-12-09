@@ -65,8 +65,25 @@ function phaseMessage(flow: ApprovalFlowState): { text: string; kind: 'info' | '
 
 export function ApprovalScreen({ workflowId, version, doc, effectByStep, onDone }: ApprovalScreenProps) {
   const [flow, setFlow] = useState<ApprovalFlowState>(initialApprovalFlowState)
+  const [ownerWarning, setOwnerWarning] = useState<string | null>(null)
   const view = buildApprovalView(doc)
   const plan = planPermissionRequest(doc)
+
+  // Task 5.2 (design decision 8): name the CURRENT owning device BEFORE the
+  // approve button — approving on this device moves the schedule here, and
+  // the other device's schedule is disabled at its next contact. Silent for
+  // unpaired devices, unreachable backends and (the common case) no owner.
+  useEffect(() => {
+    let cancelled = false
+    void api.getScheduleOwner(workflowId).then((reply) => {
+      if (cancelled || reply === null) return
+      if (reply.ownedHere || reply.deviceName === undefined) return
+      setOwnerWarning(`This workflow is scheduled on ${reply.deviceName}; approving moves it here`)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [workflowId])
 
   // Happy end: approved + scheduled → back to the list (it now shows the
   // approved/scheduled chips from the next status poll).
@@ -225,6 +242,15 @@ export function ApprovalScreen({ workflowId, version, doc, effectByStep, onDone 
       {message !== null && (
         <p className={`notice notice--${message.kind}`} role="status">
           {message.text}
+        </p>
+      )}
+
+      {/* Task 5.2: the current owning device is named BEFORE the approve
+          button — the move happens on approval and the other device is
+          told at its next contact. */}
+      {ownerWarning !== null && (
+        <p className="notice notice--warn" role="alert">
+          {ownerWarning}
         </p>
       )}
 

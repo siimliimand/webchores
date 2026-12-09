@@ -193,3 +193,146 @@ describe('the save-page command in startInpage (task 7.7)', () => {
     expect(holder.reply).toEqual({ type: 'save-page-result', ok: true, kind: 'text', text: 'Statements\n\nMonth Amount', mime: 'text/plain' })
   })
 })
+
+/* ------------------------------------------------------------------ */
+/* within scopes + counts across the messaging boundary                 */
+/* (harden-run-correctness: read-page resolves the scope and reports    */
+/* counts; dispatch-event re-resolves the scope and acts inside it)     */
+/* ------------------------------------------------------------------ */
+
+describe('read-page + dispatch-event with a within scope', () => {
+  const SCOPED_HTML = `
+    <table>
+      <tr><td>September 2026</td><td><a id="sep">Download</a></td></tr>
+      <tr><td>October 2026</td><td><a id="oct">Download</a></td></tr>
+    </table>
+  `
+
+  test('read-page forwards the target\u2019s within scope and reports matchCount on the result', () => {
+    const runtime = new FakeRuntime()
+    const doc = document.implementation.createHTMLDocument('t')
+    doc.body.innerHTML = SCOPED_HTML
+    startInpage(runtime, doc)
+
+    let reply: { type: string; result: { matched: boolean; matchCount?: number; scope?: unknown; text?: string } } | undefined
+    for (const listener of runtime.listeners) {
+      listener({ type: 'read-page', runId: 'r', stepId: 's', target: { locators: ['css=a'], within: { role: 'row', containsText: 'October 2026' } } }, {}, (r?: unknown) => {
+        reply = r as typeof reply
+      })
+    }
+    expect(reply?.type).toBe('read-page-result')
+    expect(reply?.result.matched).toBe(true)
+    expect(reply?.result.matchCount).toBe(1)
+    expect(reply?.result.scope).toBeUndefined()
+  })
+
+  test('read-page reports the scope outcome when the container is ambiguous', () => {
+    const runtime = new FakeRuntime()
+    const doc = document.implementation.createHTMLDocument('t')
+    doc.body.innerHTML = `<table>
+      <tr><td>October 2026 statement</td><td><a href="#">Download</a></td></tr>
+      <tr><td>October 2026 receipt</td><td><a href="#">Download</a></td></tr>
+    </table>`
+    startInpage(runtime, doc)
+
+    let reply: { type: string; result: { matched: boolean; scope?: { kind: string; count: number } } } | undefined
+    for (const listener of runtime.listeners) {
+      listener({ type: 'read-page', runId: 'r', stepId: 's', target: { locators: ['css=a'], within: { role: 'row', containsText: 'October 2026' } } }, {}, (r?: unknown) => {
+        reply = r as typeof reply
+      })
+    }
+    expect(reply?.type).toBe('read-page-result')
+    expect(reply?.result.matched).toBe(false)
+    expect(reply?.result.scope).toEqual({ kind: 'ambiguous', count: 2 })
+  })
+
+  test('resolve-locator answers with the counted match for the dispatch routing', () => {
+    const runtime = new FakeRuntime()
+    const doc = document.implementation.createHTMLDocument('t')
+    doc.body.innerHTML = '<button>Save</button><button>Save</button>'
+    startInpage(runtime, doc)
+
+    let reply: { type: string; matched: boolean; matchCount?: number } | undefined
+    for (const listener of runtime.listeners) {
+      listener({ type: 'resolve-locator', runId: 'r', stepId: 's', locators: ['role=button[name="Save"]'] }, {}, (r?: unknown) => {
+        reply = r as typeof reply
+      })
+    }
+    expect(reply?.type).toBe('resolve-locator-result')
+    expect(reply?.matched).toBe(true)
+    expect(reply?.matchCount).toBe(2)
+  })
+
+  test('dispatch-event with the same scope re-resolves the container and acts INSIDE it (October, not September)', () => {
+    const runtime = new FakeRuntime()
+    const doc = document.implementation.createHTMLDocument('t')
+    doc.body.innerHTML = SCOPED_HTML
+    startInpage(runtime, doc)
+
+    let clicks: string[] = []
+    doc.addEventListener('click', (event) => {
+      const target = event.target as Element | null
+      clicks = [...clicks, target?.id ?? '']
+    })
+
+    let reply: { type: string; ok: boolean; error?: string } | undefined
+    for (const listener of runtime.listeners) {
+      listener(
+        { type: 'dispatch-event', runId: 'r', stepId: 's', locator: 'css=a', event: { kind: 'click' }, within: { role: 'row', containsText: 'October 2026' } },
+        {},
+        (r?: unknown) => {
+          reply = r as typeof reply
+        },
+      )
+    }
+    expect(reply?.type).toBe('dispatch-event-result')
+    expect(reply?.ok).toBe(true)
+    expect(clicks).toEqual(['oct'])
+  })
+
+  test('dispatch-event with an ambiguous scope refuses without acting (no first-match guess)', () => {
+    const runtime = new FakeRuntime()
+    const doc = document.implementation.createHTMLDocument('t')
+    doc.body.innerHTML = `<table>
+      <tr><td>October 2026 statement</td><td><a id="a1">Download</a></td></tr>
+      <tr><td>October 2026 receipt</td><td><a id="a2">Download</a></td></tr>
+    </table>`
+    startInpage(runtime, doc)
+
+    const clicked: string[] = []
+    doc.addEventListener('click', (event) => clicked.push((event.target as Element).id))
+
+    let reply: { type: string; ok: boolean; error?: string } | undefined
+    for (const listener of runtime.listeners) {
+      listener(
+        { type: 'dispatch-event', runId: 'r', stepId: 's', locator: 'css=a', event: { kind: 'click' }, within: { role: 'row', containsText: 'October 2026' } },
+        {},
+        (r?: unknown) => {
+          reply = r as typeof reply
+        },
+      )
+    }
+    expect(reply?.type).toBe('dispatch-event-result')
+    expect(reply?.ok).toBe(false)
+    expect(reply?.error).toContain('2 containers')
+    expect(clicked).toEqual([])
+  })
+
+  test('dispatch-event without a scope keeps the document-order behaviour (legacy senders)', () => {
+    const runtime = new FakeRuntime()
+    const doc = document.implementation.createHTMLDocument('t')
+    doc.body.innerHTML = '<button id="first">Save</button><button id="second">Save</button>'
+    startInpage(runtime, doc)
+
+    const clicked: string[] = []
+    doc.addEventListener('click', (event) => clicked.push((event.target as Element).id))
+    let reply: { type: string; ok: boolean } | undefined
+    for (const listener of runtime.listeners) {
+      listener({ type: 'dispatch-event', runId: 'r', stepId: 's', locator: 'role=button[name="Save"]', event: { kind: 'click' } }, {}, (r?: unknown) => {
+        reply = r as typeof reply
+      })
+    }
+    expect(reply?.ok).toBe(true)
+    expect(clicked).toEqual(['first'])
+  })
+})

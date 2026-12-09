@@ -90,10 +90,12 @@ import {
 } from '../recorder/store'
 import {
   isPairedSettings,
+  clearDeviceNotices,
   loadResultOutbox,
   loadRunHistory,
   loadSettings,
   markAwaySummarySeen,
+  saveNoticePref,
   setOutboxEnqueuedListener,
   updateSettings,
 } from '../lib/stores'
@@ -219,9 +221,11 @@ const backupSync = createBackupSync({ now: () => new Date(), alarms })
 /**
  * The device heartbeat (task 2.2, design decision 1): module-level like the
  * other sync loops — every worker revival re-arms its 15-minute periodic
- * alarm and posts one contact immediately.
+ * alarm and posts one contact immediately. Task 5.2: a contact response
+ * that withdraws schedules from this device (ownership moved) disables them
+ * locally; the hook marks the registration sync dirty, which is the ack.
  */
-const heartbeat = createHeartbeat({ now: () => new Date(), alarms })
+const heartbeat = createHeartbeat({ now: () => new Date(), alarms, onSchedulesChanged: () => schedulesSync.onSchedulesChanged() })
 
 /* ------------------------------------------------------------------ */
 /* Uninstall deregistration (task 9.12)                                 */
@@ -470,10 +474,66 @@ async function routePanelMessage(
     case 'list-workflows':
       return { type: 'workflow-list', workflows: (await buildStatusSnapshot()).workflows }
     case 'run-on-demand': {
-      const result = await host.runOnDemand(raw.workflowId)
+      // Task 3.4 (design decision 5): the on-demand form's explicit values
+      // and the confirmed "Fetch again" answer ride the request.
+      const result = await host.runOnDemand(raw.workflowId, {
+        ...(raw.inputs !== undefined ? { inputs: raw.inputs } : {}),
+        ...(raw.rerun === true ? { rerun: true } : {}),
+      })
       return result.ok
         ? { type: 'run-accepted', ok: true, runId: result.runId }
         : { type: 'run-accepted', ok: false, error: result.error }
+    }
+    case 'resume-schedule': {
+      // Task 3.3: the paused schedule's Resume action — clears the pause
+      // and sets `enabledAt` (the scheduler owns both); the badge
+      // recomputes so a paused-state mark clears immediately.
+      const resumed = await scheduler.resumeSchedule(raw.workflowId)
+      await host.recomputeBadge()
+      return {
+        type: 'operation-result',
+        request: raw.type,
+        ok: resumed,
+        ...(resumed ? {} : { error: 'No schedule exists for this workflow — approve and schedule a version first.' }),
+      }
+    }
+    case 'set-success-notices': {
+      // Task 6.1: the per-workflow toggle — on means success notices flow
+      // for every success; off restores the first-two limit.
+      await saveNoticePref(raw.workflowId, { successNotices: raw.enabled })
+      return { type: 'operation-result', request: raw.type, ok: true }
+    }
+    case 'get-schedule-owner': {
+      // Task 5.2 (design decision 8): who owns this workflow's schedule
+      // RIGHT NOW, from the backend's backup GET sibling map. Unpaired or
+      // unreachable → ownedHere (the screen stays silent); a foreign owner
+      // with a name produces the move warning.
+      const settings = await loadSettings()
+      if (!isPairedSettings(settings)) return { type: 'schedule-owner', workflowId: raw.workflowId, ownedHere: true }
+      const client = createBackendClient({
+        backendUrl: settings.backendUrl ?? DEFAULT_BACKEND_URL,
+        token: async () => settings.deviceToken ?? null,
+      })
+      try {
+        const backup = await client.fetchBackup()
+        const owner = backup.scheduleOwnerByWorkflow?.[raw.workflowId]
+        if (owner === undefined) return { type: 'schedule-owner', workflowId: raw.workflowId, ownedHere: true }
+        return {
+          type: 'schedule-owner',
+          workflowId: raw.workflowId,
+          ownedHere: owner.deviceId === settings.deviceId,
+          ...(owner.deviceName !== '' ? { deviceName: owner.deviceName } : {}),
+        }
+      } catch (error) {
+        return { type: 'schedule-owner', workflowId: raw.workflowId, ownedHere: true, error: backendErrorText(error) }
+      }
+    }
+    case 'dismiss-device-notices': {
+      // Tasks 3.3/5.2: the user dismissed the notices section — the list
+      // clears (pauses stay visible through the workflow rows).
+      await clearDeviceNotices()
+      await host.recomputeBadge()
+      return { type: 'operation-result', request: raw.type, ok: true }
     }
     case 'engage-kill-switch':
       await host.engageKillSwitch()
@@ -825,6 +885,11 @@ export default defineBackground(() => {
     // transient document (with its synthetic inputs) at start time.
     recordings: { load: (workflowId) => loadRecording(workflowId) },
     mappingEntries: (workflowId) => loadMappingEntries(workflowId),
+    // Harden-run-correctness task 3.3: a run that finalizes with
+    // `pauseSchedule: true` pauses its workflow's schedule — the backend
+    // payload changes, so the registration push must follow (the paused
+    // entry is omitted until resume).
+    onSchedulesChanged: () => schedulesSync.onSchedulesChanged(),
   })
 
   // The scheduling host (tasks 5.1–5.2): alarms + catch-up over the SAME

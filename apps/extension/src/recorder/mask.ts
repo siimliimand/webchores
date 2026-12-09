@@ -53,11 +53,6 @@ export function createPlaceholderNamer(existing: readonly string[] = []): Placeh
 /** `YYYY-MM` — the fixture portal's filter values and the month input's format. */
 const ISO_MONTH_PATTERN = /^\d{4}-(0[1-9]|1[0-2])$/
 
-const MONTH_NAMES = [
-  'january', 'february', 'march', 'april', 'may', 'june',
-  'july', 'august', 'september', 'october', 'november', 'december',
-] as const
-
 /** `March 2026`, `Mar 2026`, `march`, `2026 March` — the fixture's month labels. */
 const MONTH_NAME_PATTERNS = [
   /^(?:january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|oct|nov|dec)(?:\s+\d{4})?$/,

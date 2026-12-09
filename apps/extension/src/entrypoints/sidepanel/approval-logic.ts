@@ -59,6 +59,22 @@ export function lateWindowPhrase(doc: WorkflowDocument): string {
 /* Approval screen content (task 4.3)                                  */
 /* ------------------------------------------------------------------ */
 
+/**
+ * The single-session onboarding line (task 4.2, design decision 10 of
+ * harden-run-correctness): the morning session check opens the site at
+ * 06:00 on a due day, and on sites that keep ONE signed-in session at a
+ * time that probe can end the user's own session elsewhere — the doc
+ * declares `"earlyCheck": false` to skip it. Rendered in the Schedule
+ * section only when the check will actually run (`earlyCheck` is absent or
+ * true); when it is off, `renderWorkflow().summary` already says so, so no
+ * extra line is added.
+ */
+export function earlyCheckOnboardingLine(doc: WorkflowDocument): string | null {
+  const trigger = doc.trigger
+  if (trigger === undefined || trigger.earlyCheck === false) return null
+  return 'Each due morning at 06:00 it opens the site once to check you are still signed in. On sites that allow only one signed-in session at a time this check can end your session elsewhere — set "earlyCheck": false in the trigger to skip it.'
+}
+
 export interface ApprovalView {
   name: string
   /** From renderWorkflow: name + sites + schedule sentence. */
@@ -96,6 +112,7 @@ export function buildApprovalView(doc: WorkflowDocument): ApprovalView {
   // One pattern per scheme per domain → dedupe back to one list entry per
   // domain, in declaration order (Set keeps the first occurrence).
   const domains = [...new Set(request.origins.map(stripMatchPattern))]
+  const earlyCheckLine = earlyCheckOnboardingLine(doc)
   return {
     name: doc.name,
     summary: rendered.summary,
@@ -108,7 +125,7 @@ export function buildApprovalView(doc: WorkflowDocument): ApprovalView {
     scheduleLines:
       doc.trigger === undefined
         ? []
-        : [catchUpPhrase(doc), lateWindowPhrase(doc)],
+        : [catchUpPhrase(doc), lateWindowPhrase(doc), ...(earlyCheckLine !== null ? [earlyCheckLine] : [])],
   }
 }
 

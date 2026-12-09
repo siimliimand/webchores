@@ -49,6 +49,14 @@ export const STORAGE_KEYS = {
   settings: 'settings',
   /** "While your computer was off" (task 2.3 of add-offline-aware-scheduling) — built on the device, works unpaired. */
   awaySummary: 'awaySummary',
+  /** Device notices shown in the side panel (task 5.2/3.3 of harden-run-correctness). */
+  deviceNotices: 'deviceNotices',
+  /** Per-workflow notice preferences (task 6.1 of harden-run-correctness). */
+  noticePrefs: 'noticePrefs',
+  /** Successful-run counts per approved version (task 6.1 of harden-run-correctness). */
+  successNoticeCounts: 'successNoticeCounts',
+  /** Site key → local date key ('YYYY-MM-DD') of its last morning early check (task 4.1 of harden-run-correctness). */
+  earlyCheckDays: 'earlyCheckDays',
 } as const
 
 /* ------------------------------------------------------------------ */
@@ -108,6 +116,13 @@ export interface QueueEntry {
   trigger: 'scheduled' | 'on-demand'
   resolvedInputs: Record<string, string>
   enqueuedAt: string
+  /**
+   * Task 3.4 (design decision 5): true on a CONFIRMED on-demand re-run —
+   * the resolved idempotency key already succeeded and the user chose
+   * "Fetch again". The start path bypasses ONLY this run's key (scheduled
+   * runs never bypass), and the run is recorded with `rerun: true`.
+   */
+  rerun?: boolean
 }
 
 /**
@@ -230,9 +245,23 @@ export interface DevFlags {
  * and extension updates). `{ version }` is the approved+active version whose
  * trigger owns the alarms; written by the `schedule-version` handler,
  * removed by `unschedule-version`.
+ *
+ * HARDEN-RUN-CORRECTNESS (tasks 3.1/3.3, design decisions 6/7):
+ * - `enabledAt` records when the schedule was ENABLED on this device —
+ *   approval of a new, restored or imported workflow (the schedule-version
+ *   click that follows), or resuming a paused schedule. Catch-up ignores
+ *   due times before it (the scheduler clamps its window start).
+ * - `paused` is the schedule-paused state (workflow `onFailure.then:
+ *   'pause_and_notify'`): no occurrences are handled and no alarms are
+ *   armed while set; the side panel offers Resume, which clears the flag
+ *   and sets `enabledAt` again.
  */
 export interface ScheduleEntry {
   version: number
+  /** ISO moment the schedule was (last) enabled here; absent on legacy entries. */
+  enabledAt?: string
+  /** True while the schedule is paused after a `pause_and_notify` failure. */
+  paused?: boolean
 }
 
 /** workflowId → schedule entry. */
@@ -828,6 +857,147 @@ export async function removeScheduleWatermark(id: string): Promise<void> {
     const watermarks = await loadScheduleWatermarks()
     delete watermarks[id]
     await getStorageDriver().set(STORAGE_KEYS.scheduleWatermarks, watermarks)
+  })
+}
+
+/* ------------------------------------------------------------------ */
+/* Paused schedules + device notices (tasks 3.3 / 5.2)                  */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Flip a schedule's `paused` flag (task 3.3). Missing entry → false (nothing
+ * to pause/resume). Resume carries the NEW `enabledAt` (design decision 6:
+ * occurrences start at enablement — due times while paused are not
+ * occurrences and are not reported missed either).
+ */
+export async function setSchedulePaused(id: string, paused: boolean, opts?: { enabledAt?: string }): Promise<boolean> {
+  return withStoreLock(STORAGE_KEYS.schedules, async () => {
+    const schedules = await loadSchedules()
+    const entry = schedules[id]
+    if (entry === undefined) return false
+    const next: ScheduleEntry = { ...entry, ...(opts?.enabledAt !== undefined ? { enabledAt: opts.enabledAt } : {}) }
+    if (paused) next.paused = true
+    else delete next.paused
+    schedules[id] = next
+    await getStorageDriver().set(STORAGE_KEYS.schedules, schedules)
+    return true
+  })
+}
+
+/** One notice the side panel lists until the user dismisses the section. */
+export interface DeviceNotice {
+  id: string
+  kind: 'withdrawn' | 'schedule-paused'
+  workflowId: string
+  /** The workflow's display name (from the withdrawal ref or the store). */
+  workflowName: string
+  /** The honest, user-facing sentence. */
+  text: string
+  at: string
+}
+
+/** Oldest first. */
+export async function loadDeviceNotices(): Promise<DeviceNotice[]> {
+  return (await getStorageDriver().get<DeviceNotice[]>(STORAGE_KEYS.deviceNotices)) ?? []
+}
+
+/** Append one notice (deduped by workflowId + kind: a re-delivered withdrawal never doubles up). */
+export async function addDeviceNotice(notice: Omit<DeviceNotice, 'id' | 'at'>, now: Date): Promise<void> {
+  await withStoreLock(STORAGE_KEYS.deviceNotices, async () => {
+    const notices = await loadDeviceNotices()
+    if (notices.some((existing) => existing.workflowId === notice.workflowId && existing.kind === notice.kind)) return
+    notices.push({ ...notice, id: `${notice.kind}:${notice.workflowId}`, at: now.toISOString() })
+    await getStorageDriver().set(STORAGE_KEYS.deviceNotices, notices)
+  })
+}
+
+/** The user dismissed the notices section: the list clears. */
+export async function clearDeviceNotices(): Promise<void> {
+  await getStorageDriver().remove(STORAGE_KEYS.deviceNotices)
+}
+
+/* ------------------------------------------------------------------ */
+/* Notice preferences + success-notice counting (task 6.1)              */
+/* ------------------------------------------------------------------ */
+
+/** Per-workflow notice preferences. Absent = the defaults (success notices limited to the first two). */
+export interface NoticePrefs {
+  /** True when the user turned success notices ON for this workflow (they then flow for every success). */
+  successNotices?: boolean
+}
+
+/** workflowId → prefs. */
+export async function loadNoticePrefs(): Promise<Record<string, NoticePrefs>> {
+  return (await getStorageDriver().get<Record<string, NoticePrefs>>(STORAGE_KEYS.noticePrefs)) ?? {}
+}
+
+export async function saveNoticePref(workflowId: string, pref: NoticePrefs): Promise<void> {
+  await withStoreLock(STORAGE_KEYS.noticePrefs, async () => {
+    const prefs = await loadNoticePrefs()
+    prefs[workflowId] = pref
+    await getStorageDriver().set(STORAGE_KEYS.noticePrefs, prefs)
+  })
+}
+
+/**
+ * Successful-run counts per approved version (task 6.1, design decision 9):
+ * `version` is the approved version the count belongs to — a new approval
+ * resets the count. `successes` counts the runs that ended `succeeded`
+ * (replays excluded) under it.
+ */
+export interface SuccessNoticeCount {
+  version: number
+  successes: number
+}
+
+export async function loadSuccessNoticeCounts(): Promise<Record<string, SuccessNoticeCount>> {
+  return (await getStorageDriver().get<Record<string, SuccessNoticeCount>>(STORAGE_KEYS.successNoticeCounts)) ?? {}
+}
+
+/**
+ * Count one success under `version` (resetting when the approved version
+ * changed) and return the new count. Locked like every read-modify-write.
+ */
+export async function countSuccessForVersion(workflowId: string, version: number): Promise<SuccessNoticeCount> {
+  return withStoreLock(STORAGE_KEYS.successNoticeCounts, async () => {
+    const counts = await loadSuccessNoticeCounts()
+    const stored = counts[workflowId]
+    const next: SuccessNoticeCount =
+      stored !== undefined && stored.version === version ? { version, successes: stored.successes + 1 } : { version, successes: 1 }
+    counts[workflowId] = next
+    await getStorageDriver().set(STORAGE_KEYS.successNoticeCounts, counts)
+    return next
+  })
+}
+
+/* ------------------------------------------------------------------ */
+/* Early-check days (task 4.1: once per site per day)                   */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Site key (registrable domain, the cap's keys) → the LOCAL date key
+ * ('YYYY-MM-DD', in the checking workflow's timezone) of its last morning
+ * session check. One check per site per day across ALL workflows: the
+ * scheduler marks the site BEFORE probing, so two workflows sharing a site
+ * probe it once no matter how their alarms interleave.
+ */
+export async function loadEarlyCheckDays(): Promise<Record<string, string>> {
+  return (await getStorageDriver().get<Record<string, string>>(STORAGE_KEYS.earlyCheckDays)) ?? {}
+}
+
+/**
+ * Claim today's check for `site`: returns true when this caller is the first
+ * (the site was not checked on `dateKey` yet) and records the claim — the
+ * claim-then-probe order is what makes "once per site per day" hold under
+ * concurrent alarms.
+ */
+export async function claimEarlyCheckDay(site: string, dateKey: string): Promise<boolean> {
+  return withStoreLock(STORAGE_KEYS.earlyCheckDays, async () => {
+    const days = await loadEarlyCheckDays()
+    if (days[site] === dateKey) return false
+    days[site] = dateKey
+    await getStorageDriver().set(STORAGE_KEYS.earlyCheckDays, days)
+    return true
   })
 }
 

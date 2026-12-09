@@ -562,6 +562,61 @@ ol {
   color: var(--ok);
 }
 
+.notice--warn {
+  border: 1px solid #b45309;
+  color: #b45309;
+}
+
+/* Device notices (tasks 3.3/5.2 of harden-run-correctness) ----------- */
+
+.device-notices {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.device-notice p:last-child {
+  margin: 4px 0 0;
+}
+
+/* On-demand run form (task 3.4) -------------------------------------- */
+
+.on-demand-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+}
+
+.on-demand-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.on-demand-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.on-demand-field .field-input {
+  flex: 1;
+}
+
+/* Paused schedule (task 3.3) ----------------------------------------- */
+
+.paused-schedule {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+}
+
 /* Account / pairing (task 8.3) --------------------------------------- */
 
 .account-card {

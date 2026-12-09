@@ -30,6 +30,7 @@
 import { createBackendClient, BackendError, backendErrorText, isUnauthorizedError, type SyncSchedulesWirePayload, type ScheduleRegistrationWire } from '../lib/backend'
 import { DEFAULT_BACKEND_URL } from '../lib/config'
 import { isPairedSettings, loadSchedules, loadSettings, loadWorkflows, updateSettings, type ScheduleStore, type WorkflowStore } from '../lib/stores'
+import { applyWithdrawnWorkflows } from './withdrawals'
 import type { AlarmsDep } from './types'
 
 /* ------------------------------------------------------------------ */
@@ -59,6 +60,7 @@ export const SCHEDULES_SYNC_DEBOUNCE_MS = 30 * 1000
 export function buildSchedulesPayload(workflows: WorkflowStore, schedules: ScheduleStore): SyncSchedulesWirePayload {
   const registrations: ScheduleRegistrationWire[] = []
   for (const [workflowId, entry] of Object.entries(schedules)) {
+    if (entry.paused === true) continue // paused: no armed alarm, no server-side schedule to protect (task 3.3)
     const record = workflows[workflowId]
     const doc = record?.versions[entry.version]?.doc
     if (record === undefined || doc === undefined) continue
@@ -172,10 +174,25 @@ export function createScheduleSync(deps: ScheduleSyncDeps): ScheduleSync {
     const backendUrl = deps.backendUrl ?? settings.backendUrl ?? DEFAULT_BACKEND_URL
     const backend = createBackendClient({ backendUrl, fetch: deps.fetch, token: async () => settings.deviceToken ?? null })
     try {
-      await backend.registerSchedules(payload)
+      const result = await backend.registerSchedules(payload)
+      // Harden-run-correctness task 5.2 (design decision 8): non-empty
+      // exactly when THIS payload still named a schedule another device
+      // owns (those entries were dropped as stale) — disable them locally
+      // (+ side-panel notice). Re-marking dirty via onSchedulesChanged is
+      // the ack: the NEXT push omits the workflow and the backend stops
+      // re-delivering the withdrawal.
+      if (result.withdrawnWorkflows.length > 0) {
+        await applyWithdrawnWorkflows(result.withdrawnWorkflows, {
+          now: deps.now(),
+          alarms: deps.alarms,
+          onSchedulesChanged: () => onSchedulesChanged(),
+        })
+      }
       if (dirtyGeneration === generationAtStart) {
         // No mutation raced the attempt: the server now holds exactly the
-        // store's state — clear dirty + the honest error.
+        // store's state — clear dirty + the honest error. (A withdrawal
+        // above re-marked dirty through the generation bump, so the flag
+        // survives for the ack push.)
         await updateSettings({ schedulesDirty: false, schedulesSyncError: undefined })
       }
       return { outcome: 'synced', registered: payload.schedules.length }

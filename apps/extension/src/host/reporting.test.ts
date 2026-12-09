@@ -275,3 +275,110 @@ describe('the runner records contract-complete entries (host harness)', () => {
     assertLogCarriesNoPageContent(waitEntry?.log ?? [])
   })
 })
+
+/* ------------------------------------------------------------------ */
+/* Success-notice counting (task 6.1 — design decision 9)               */
+/* ------------------------------------------------------------------ */
+
+import { recordApproval, setActiveVersion, saveNoticePref } from '../lib/stores'
+
+/** Import + approve + activate a workflow, so it HAS an approved version to count under. */
+async function seedApproved(id: string): Promise<void> {
+  const doc = makeFetchDoc(id)
+  await importWorkflow(doc)
+  await recordApproval(id, 1, { requestedOrigins: [], requestedOptionalPermissions: [] })
+  await setActiveVersion(id, 1)
+}
+
+describe('success-notice counting (task 6.1): the first two successes notify, later ones do not', () => {
+  let clock: FakeClock
+
+  beforeEach(() => {
+    setStorageDriver(new MemoryDriver())
+    clock = new FakeClock('2026-11-25T08:05:00.000Z')
+  })
+
+  test('a daily job: successes 1 and 2 keep noticeWanted true, successes 3+ are false', async () => {
+    await seedApproved('wf_limit')
+    for (let count = 1; count <= 3; count++) {
+      const state = { ...makeState('succeeded', { occurrence: null }), workflowId: 'wf_limit', runId: `run-limit-${count}` }
+      const entry = await recordRunOutcome(state, { now: clock.now() })
+      if (count <= 2) expect(entry.noticeWanted).toBe(true)
+      else expect(entry.noticeWanted).toBe(false)
+    }
+    // The stored entries agree with the returns (the flush loop delivers them).
+    const stored = (await loadResultOutbox()).filter(isRunResultOutboxEntry).filter((entry) => entry.runId.startsWith('run-limit-'))
+    expect(stored.map((entry) => entry.noticeWanted)).toEqual([true, true, false])
+  })
+
+  test('the per-workflow toggle ON sends a success notice for every success', async () => {
+    await seedApproved('wf_toggle')
+    await saveNoticePref('wf_toggle', { successNotices: true })
+    for (let count = 1; count <= 4; count++) {
+      const state = { ...makeState('succeeded', { occurrence: null }), workflowId: 'wf_toggle', runId: `run-toggle-${count}` }
+      const entry = await recordRunOutcome(state, { now: clock.now() })
+      expect(entry.noticeWanted).toBe(true)
+    }
+  })
+
+  test('a new approved version resets the count (task 3.2: successes count per approved version)', async () => {
+    const doc = makeFetchDoc('wf_versions')
+    await importWorkflow(doc)
+    await recordApproval('wf_versions', 1, { requestedOrigins: [], requestedOptionalPermissions: [] })
+    await setActiveVersion('wf_versions', 1)
+    await recordRunOutcome({ ...makeState('succeeded', { occurrence: null }), workflowId: 'wf_versions', runId: 'run-v1-a' }, { now: clock.now() })
+    await recordRunOutcome({ ...makeState('succeeded', { occurrence: null }), workflowId: 'wf_versions', runId: 'run-v1-b' }, { now: clock.now() })
+    // Third success of v1: silenced.
+    expect((await recordRunOutcome({ ...makeState('succeeded', { occurrence: null }), workflowId: 'wf_versions', runId: 'run-v1-c' }, { now: clock.now() })).noticeWanted).toBe(false)
+
+    // A NEW version is approved: the count restarts — the next success notifies.
+    await importWorkflow({ ...doc, version: 2 })
+    await recordApproval('wf_versions', 2, { requestedOrigins: [], requestedOptionalPermissions: [] })
+    await setActiveVersion('wf_versions', 2)
+    expect((await recordRunOutcome({ ...makeState('succeeded', { occurrence: null }), workflowId: 'wf_versions', runId: 'run-v2-a' }, { now: clock.now() })).noticeWanted).toBe(true)
+    expect((await recordRunOutcome({ ...makeState('succeeded', { occurrence: null }), workflowId: 'wf_versions', runId: 'run-v2-b' }, { now: clock.now() })).noticeWanted).toBe(true)
+    expect((await recordRunOutcome({ ...makeState('succeeded', { occurrence: null }), workflowId: 'wf_versions', runId: 'run-v2-c' }, { now: clock.now() })).noticeWanted).toBe(false)
+  })
+
+  test('failures, sign-in waits and missed runs keep notifying unconditionally (task 6.2)', async () => {
+    await seedApproved('wf_unaffected')
+    // Burn the two free successes first: nothing in the failure/miss paths
+    // may depend on the counter.
+    await recordRunOutcome({ ...makeState('succeeded', { occurrence: null }), workflowId: 'wf_unaffected', runId: 'run-burn-1' }, { now: clock.now() })
+    await recordRunOutcome({ ...makeState('succeeded', { occurrence: null }), workflowId: 'wf_unaffected', runId: 'run-burn-2' }, { now: clock.now() })
+
+    const failed = await recordRunOutcome({ ...makeState('failed-and-notified', { occurrence: null }), workflowId: 'wf_unaffected' }, { now: clock.now() })
+    expect(failed.noticeWanted).toBe(true)
+    const missed = await recordRunOutcome(
+      { ...makeState('expired-missed', { occurrence: { id: 'wf_unaffected@2026-11-25T08:00:00.000Z', dueTimeIso: '2026-11-25T08:00:00.000Z' } }), workflowId: 'wf_unaffected' },
+      { now: clock.now() },
+    )
+    expect(missed.noticeWanted).toBe(true)
+    const duplicate = await recordRunOutcome({ ...makeState('skipped-duplicate', { occurrence: null }), workflowId: 'wf_unaffected' }, { now: clock.now() })
+    expect(duplicate.noticeWanted).toBe(true)
+    const waiting = await recordRunOutcome(
+      { ...makeState('sign-in-requested', { occurrence: null }), workflowId: 'wf_unaffected', waiting: { reason: 'sign-in', stepId: 's1', sinceIso: clock.now().toISOString(), message: 'sign in' } },
+      { now: clock.now() },
+    )
+    expect(waiting.noticeWanted).toBe(false) // a wait is not a notice (unchanged)
+    // None of the above touched the success counter (still 2).
+    const third = await recordRunOutcome({ ...makeState('succeeded', { occurrence: null }), workflowId: 'wf_unaffected', runId: 'run-burn-3' }, { now: clock.now() })
+    expect(third.noticeWanted).toBe(false)
+  })
+
+  test('a replay success never notifies and never counts toward the limit', async () => {
+    await seedApproved('wf_replay_count')
+    const replay = { ...makeState('succeeded', { occurrence: null }), workflowId: 'wf_replay_count', runId: 'run-replay-1', replay: true as const }
+    const entry = await recordRunOutcome(replay, { now: clock.now() })
+    expect(entry.noticeWanted).toBe(false)
+    // The counter stayed at zero: the next REAL success is the first.
+    const real = await recordRunOutcome({ ...makeState('succeeded', { occurrence: null }), workflowId: 'wf_replay_count', runId: 'run-real-1' }, { now: clock.now() })
+    expect(real.noticeWanted).toBe(true)
+  })
+
+  test('a success of a workflow with no approved version keeps the built-in flag (defensive)', async () => {
+    await importWorkflow(makeFetchDoc('wf_unapproved'))
+    const entry = await recordRunOutcome(makeState('succeeded', { occurrence: null }), { now: clock.now() })
+    expect(entry.noticeWanted).toBe(true)
+  })
+})

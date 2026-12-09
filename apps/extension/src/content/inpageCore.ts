@@ -21,12 +21,18 @@
  *   the run log); it never solves anything (task 3.10).
  */
 
-import { deepQueryAll, isElementVisible, resolveLocator } from '@bwa/interpreter'
+import { deepQueryAll, isElementVisible, resolveLocator, resolveWithin } from '@bwa/interpreter'
 import type { PlainEvent, WaitCheck } from '@bwa/interpreter'
 
 /* ------------------------------------------------------------------ */
 /* Resolution                                                          */
 /* ------------------------------------------------------------------ */
+
+/**
+ * The `within` scope as it crosses the messaging boundary (task 2.3 of
+ * harden-run-correctness): the schema's structural subset, JSON-serialisable.
+ */
+export type WithinScopeWire = { role: string; containsText: string }
 
 export interface ResolveOk {
   ok: true
@@ -40,11 +46,24 @@ export interface ResolveOk {
   value?: string
   /** This frame's own URL — the adapter maps it to a frame id. */
   frameUrl: string
+  /**
+   * How many VISIBLE elements the matched locator saw (task 2.1) — the
+   * ENGINE decides what the count means (uniqueness vs expected
+   * multiplicity); this frame only counts. OPTIONAL for hand-built
+   * replies in older tests.
+   */
+  matchCount?: number
 }
 
 export interface ResolveMiss {
   ok: false
   frameUrl: string
+  /**
+   * The `within` scope failed BEFORE any locator was tried (task 2.3):
+   * `ambiguous` for several containers, `not-found` for none — carried so
+   * the adapter's ReadResult reports it and the engine writes the failure.
+   */
+  scope?: { kind: 'ambiguous' | 'not-found'; count: number }
 }
 
 export type ResolveReply = ResolveOk | ResolveMiss
@@ -62,12 +81,25 @@ function visibleText(el: Element): string {
  * Tries the target's locators IN DECLARED ORDER against one frame's document
  * and reports the first match. `frameUrl` rides every reply so the adapter
  * can route a follow-up dispatch into exactly this frame.
+ *
+ * HARDEN-RUN-CORRECTNESS: resolution counts VISIBLE matches (task 2.1 —
+ * `resolveLocator` returns the count; zero matches fall through to the next
+ * locator as always), and a `within` scope (task 2.3) resolves to exactly
+ * ONE visible container (role + contained text, `resolveWithin`) BEFORE any
+ * locator is tried — zero or several containers end the resolution with the
+ * scope outcome; the locators then resolve INSIDE that container.
  */
-export function resolveInDocument(doc: Document, locators: readonly string[]): ResolveReply {
+export function resolveInDocument(doc: Document, locators: readonly string[], within?: WithinScopeWire): ResolveReply {
   const frameUrl = doc.defaultView?.location.href ?? ''
+  let root: ParentNode = doc
+  if (within !== undefined) {
+    const scope = resolveWithin(within, doc)
+    if (!scope.ok) return { ok: false, frameUrl, scope: { kind: scope.kind, count: scope.count } }
+    root = scope.container
+  }
   for (let index = 0; index < locators.length; index++) {
     const locator = locators[index] ?? ''
-    const match = resolveLocator(locator, doc)
+    const match = resolveLocator(locator, root)
     if (match === null) continue
     const value = isField(match.element) ? match.element.value : undefined
     return {
@@ -77,6 +109,7 @@ export function resolveInDocument(doc: Document, locators: readonly string[]): R
       text: visibleText(match.element),
       tag: match.element.tagName.toLowerCase(),
       ...(value !== undefined ? { value } : {}),
+      matchCount: match.matchCount,
       frameUrl,
     }
   }

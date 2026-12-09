@@ -38,7 +38,26 @@ export type PanelToBackground =
   | { type: 'release-kill-switch' }
   /** Bring the automation window forward for this site's sign-in (task 6.3). */
   | { type: 'bring-window-forward'; site?: string }
-  | { type: 'run-on-demand'; workflowId: string }
+  /**
+   * Run on demand (task 3.4, design decision 5): `inputs` carries the
+   * on-demand form's explicit values (unset inputs keep their defaults);
+   * `rerun: true` is the CONFIRMED "Fetch again" answer after the panel
+   * asked "Already fetched on …" — the run bypasses only its own succeeded
+   * key and is recorded `rerun`. Both fields OPTIONAL (the plain Run now
+   * sends neither).
+   */
+  | { type: 'run-on-demand'; workflowId: string; inputs?: Record<string, string>; rerun?: boolean }
+  /** Resume a paused schedule (task 3.3): clears the pause, sets `enabledAt`. */
+  | { type: 'resume-schedule'; workflowId: string }
+  /** Per-workflow success-notice toggle (task 6.1). */
+  | { type: 'set-success-notices'; workflowId: string; enabled: boolean }
+  /**
+   * The schedule owner for the approval screen (task 5.2, design decision
+   * 8): asks the backend who owns this workflow's schedule right now.
+   */
+  | { type: 'get-schedule-owner'; workflowId: string }
+  /** The user dismissed the device notices (withdrawals / pauses). */
+  | { type: 'dismiss-device-notices' }
   /** Returns everything the side panel renders (see `StatusSnapshot`). */
   | { type: 'get-status' }
   /** Exchange the web app's one-time pairing code for a device token (task 8.3). */
@@ -195,6 +214,18 @@ export interface WorkflowStatusEntry {
     scheduled: boolean
     active: boolean
   }>
+  /**
+   * Task 3.3 (design decision 7): the workflow's schedule is paused after a
+   * `pause_and_notify` failure — the panel shows the paused state and a
+   * Resume action. OPTIONAL (additive-field convention) so literals built
+   * by older tests / fixtures may omit it.
+   */
+  schedulePaused?: boolean
+  /**
+   * Task 6.1: true when the user turned success notices ON for this
+   * workflow (they then flow for every success). OPTIONAL, same convention.
+   */
+  successNotices?: boolean
 }
 
 /* ------------------------------------------------------------------ */
@@ -316,6 +347,12 @@ export interface StatusSnapshot {
    */
   awaySummary: AwaySummary | null
   /**
+   * Device notices (tasks 3.3/5.2 of harden-run-correctness): schedule
+   * pauses and ownership withdrawals, oldest first, until the user
+   * dismisses them. OPTIONAL (additive-field convention).
+   */
+  deviceNotices?: DeviceNotice[]
+  /**
    * The live recording session (tasks 2.1/2.10 of add-recorder); null when
    * idle. The panel renders the REC state and the suspension from it.
    * OPTIONAL (additive-field convention): the snapshot builder always
@@ -324,6 +361,27 @@ export interface StatusSnapshot {
    */
   recorderSession?: RecorderSessionStatus | null
   badge: BadgeState
+}
+
+/** One device notice as the panel lists it (task 3.3/5.2). */
+export type DeviceNotice = import('./stores').DeviceNotice
+
+/**
+ * The schedule-owner answer for the approval screen (task 5.2, design
+ * decision 8): `ownedHere` is true when no live schedule owner exists, the
+ * backend could not be asked, or the owner IS this device — the screen
+ * stays silent in all three. Only a foreign owner with a known name
+ * produces the "This workflow is scheduled on <device>; approving moves it
+ * here" line.
+ */
+export interface ScheduleOwnerReply {
+  type: 'schedule-owner'
+  workflowId: string
+  ownedHere: boolean
+  /** The owning device's name, when one exists and it is not this device. */
+  deviceName?: string
+  /** Honest failure text (backend unreachable); the screen stays silent. */
+  error?: string
 }
 
 /** The live recording session as the side panel renders it (task 2.1). */
@@ -366,6 +424,10 @@ export interface BackgroundToPanelMap {
   'engage-kill-switch': OperationResult
   'release-kill-switch': OperationResult
   'run-on-demand': RunAcceptedReply
+  'resume-schedule': OperationResult
+  'set-success-notices': OperationResult
+  'get-schedule-owner': ScheduleOwnerReply
+  'dismiss-device-notices': OperationResult
   'get-status': StatusReply
   'pair-device': OperationResult
   'sync-now': OperationResult
@@ -396,12 +458,19 @@ export type BackgroundToPanel = BackgroundToPanelMap[keyof BackgroundToPanelMap]
  * mirror `packages/interpreter/src/adapter.ts`: plain DOM events only, no
  * trusted-input channel anywhere (design.md decision 2). `runId` / `stepId`
  * ride along so the page side can correlate with the run log.
+ *
+ * HARDEN-RUN-CORRECTNESS (task 2.3 of the schema/interpreter wave, wired
+ * here): `within` is the ADDITIVE optional scope ({ role, containsText },
+ * JSON-serialisable) on `resolve-locator` and `dispatch-event` — the page
+ * side re-resolves the scope (exactly one visible container) and resolves
+ * the locators INSIDE it. `read-page` already carries the full schema
+ * `Target`, so its `within` rides without a protocol change.
  */
 export type BackgroundToContent =
   /** Try the target's locators in declared order; report which matched first. */
-  | { type: 'resolve-locator'; runId: string; stepId: string; locators: Locator[] }
+  | { type: 'resolve-locator'; runId: string; stepId: string; locators: Locator[]; within?: { role: string; containsText: string } }
   /** Dispatch one plain DOM event onto the matched element. */
-  | { type: 'dispatch-event'; runId: string; stepId: string; locator: import('@bwa/interpreter').Locator; event: PlainEvent }
+  | { type: 'dispatch-event'; runId: string; stepId: string; locator: import('@bwa/interpreter').Locator; event: PlainEvent; within?: { role: string; containsText: string } }
   /** Observer-based wait inside the page until every check holds or the deadline passes. */
   | { type: 'wait-for'; runId: string; stepId: string; check: WaitCheck; deadlineIso: string }
   /** Resolve + read the target (ranked-locator info, nearby text, field value). */
@@ -424,6 +493,14 @@ export interface ContentToBackgroundMap {
      * `page-ready-notify` and dispatches into THAT frame.
      */
     frameUrl?: string
+    /**
+     * Counting + scope plumbing (harden-run-correctness): how many visible
+     * elements the matched locator saw, and the `within` scope outcome when
+     * the scope itself failed. ADDITIVE — the dispatch path reads only
+     * `matched` today.
+     */
+    matchCount?: number
+    scope?: { kind: 'ambiguous' | 'not-found'; count: number }
   }
   'dispatch-event': { type: 'dispatch-event-result'; ok: boolean; error?: string }
   'wait-for': { type: 'wait-for-result'; result: WaitOutcome }
@@ -522,6 +599,10 @@ const PANEL_MESSAGE_TYPES = [
   'engage-kill-switch',
   'release-kill-switch',
   'run-on-demand',
+  'resume-schedule',
+  'set-success-notices',
+  'get-schedule-owner',
+  'dismiss-device-notices',
   'get-status',
   'pair-device',
   'sync-now',
@@ -582,6 +663,7 @@ const BACKGROUND_TO_PANEL_TYPES = [
   'delivery-status',
   'restore-result',
   'run-log',
+  'schedule-owner',
   'not-implemented',
   'recorder-start-result',
   'recorder-stop-result',

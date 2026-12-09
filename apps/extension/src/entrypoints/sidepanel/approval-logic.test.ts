@@ -113,9 +113,12 @@ describe('buildApprovalView', () => {
       trigger: { type: 'schedule', cron: '0 8 1 * *', timezone: 'UTC', lateRunDays: 2, catchUp: 'each' },
     }
     const view = buildApprovalView(scheduled)
+    // Task 4.2 of harden-run-correctness: the check runs by default, so the
+    // single-session onboarding line joins the section.
     expect(view.scheduleLines).toEqual([
       'If your computer was off, each missed run is fetched.',
       'A missed run may still start up to 2 days late.',
+      'Each due morning at 06:00 it opens the site once to check you are still signed in. On sites that allow only one signed-in session at a time this check can end your session elsewhere — set "earlyCheck": false in the trigger to skip it.',
     ])
 
     // Declared `latest` + declared hour window.
@@ -123,7 +126,7 @@ describe('buildApprovalView', () => {
       ...readDoc,
       trigger: { type: 'schedule', cron: '0 8 1 * *', timezone: 'UTC', lateRunHours: 6, catchUp: 'latest' },
     }
-    expect(buildApprovalView(latestHourly).scheduleLines).toEqual([
+    expect(buildApprovalView(latestHourly).scheduleLines.slice(0, 2)).toEqual([
       'If your computer was off, it runs once when you return.',
       'A missed run may still start up to 6 hours late.',
     ])
