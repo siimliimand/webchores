@@ -1,4 +1,4 @@
-import { boolean, index, integer, jsonb, pgTable, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core'
+import { type AnyPgColumn, boolean, index, integer, jsonb, pgTable, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core'
 import { sql } from 'drizzle-orm'
 import { user } from './auth.js'
 
@@ -416,3 +416,107 @@ export const accountSettings = pgTable('account_settings', {
    */
   offlineAlertAfterDays: integer('offline_alert_after_days').notNull().default(3),
 })
+/**
+ * Pilot instrumentation (change add-pilot-instrumentation, phase 2). Three
+ * account-scoped, operator-entered tables backing the pilot: the operator
+ * records per-pilot commercial facts and support time with CLI scripts, and
+ * a report computes the phase 2 gate numbers from them.
+ *
+ * Payments and support entries are APPEND-ONLY: no UPDATE path exists for
+ * either table. Corrections are new rows — a payment correction carries a
+ * negative amount and names the entry it retracts — so the report sums
+ * entries and the history of every number stays visible. The pilot account
+ * row itself only gets `endedAt` set when a pilot cancels: that is
+ * lifecycle, not a correction.
+ */
+
+/** Price groups the pilot reports split by (implementation plan phase 2): what the visitor saw. */
+export type PriceGroup = 15 | 39
+
+/** Support-minute buckets: 'setup' = onboarding/building/first runs, 'ongoing' = everything after approval and scheduling. */
+export type SupportBucket = 'setup' | 'ongoing'
+
+/**
+ * One row per pilot account: the commercial facts the phase 2 report needs.
+ * Written by operator CLI scripts, not the product. `priceConverted` is what
+ * the pilot actually pays per month (USD) and may differ from the group they
+ * saw; `depositPaidAt` stays null when no deposit was taken.
+ */
+export const pilotAccounts = pgTable('pilot_accounts', {
+  accountId: text('account_id')
+    .primaryKey()
+    .references(() => user.id, { onDelete: 'cascade' }),
+  priceGroupSeen: integer('price_group_seen').$type<PriceGroup>().notNull(),
+  /** USD per month the pilot actually pays; may differ from the group seen. */
+  priceConverted: integer('price_converted').notNull(),
+  /** The demand-test deposit, credited against the first month. */
+  depositDollars: integer('deposit_dollars').notNull().default(0),
+  /** Null when no deposit. */
+  depositPaidAt: timestamp('deposit_paid_at', { withTimezone: true }),
+  pilotStartAt: timestamp('pilot_start_at', { withTimezone: true }).notNull(),
+  /** Set when the pilot cancels/ends; null = active pilot. */
+  endedAt: timestamp('ended_at', { withTimezone: true }),
+  note: text('note'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+})
+
+/**
+ * Append-only manual-payment entries. There is no UPDATE path: a mistaken
+ * entry is retracted by a NEW row with a negative `amountDollars` and
+ * `correctsPaymentId` naming the entry it retracts, so the report's sums
+ * keep the history of every number visible.
+ */
+export const pilotPayments = pgTable(
+  'pilot_payments',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    accountId: text('account_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    /** Whole dollars; NEGATIVE entries are corrections. */
+    amountDollars: integer('amount_dollars').notNull(),
+    /** When the payment happened. */
+    paidAt: timestamp('paid_at', { withTimezone: true }).notNull(),
+    /**
+     * Set on correction entries: the payment being retracted. Cascade delete
+     * keeps a retracted entry from outliving its correction.
+     */
+    correctsPaymentId: uuid('corrects_payment_id').references(
+      (): AnyPgColumn => pilotPayments.id,
+      { onDelete: 'cascade' },
+    ),
+    /** Required in practice for corrections — enforced by the CLI, not the DB. */
+    note: text('note'),
+    recordedAt: timestamp('recorded_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index('pilot_payments_account_idx').on(table.accountId)],
+)
+
+/**
+ * Append-only support-minute entries (time spent supporting one pilot
+ * account). Corrections are new rows like everywhere else in this section:
+ * the report sums blocks per bucket, so the history of a number stays
+ * visible.
+ */
+export const supportLog = pgTable(
+  'support_log',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    accountId: text('account_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    bucket: text('bucket').$type<SupportBucket>().notNull(),
+    /** Half-hour blocks, rounded UP from the minutes worked: 40 min → 2. */
+    blocks: integer('blocks').notNull(),
+    /** The day the support time was spent. */
+    happenedAt: timestamp('happened_at', { withTimezone: true }).notNull(),
+    /**
+     * Optional workflow reference; 'set null' so workflow deletion must not
+     * erase support history.
+     */
+    workflowId: uuid('workflow_id').references(() => workflows.id, { onDelete: 'set null' }),
+    note: text('note'),
+    recordedAt: timestamp('recorded_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index('support_log_account_idx').on(table.accountId)],
+)

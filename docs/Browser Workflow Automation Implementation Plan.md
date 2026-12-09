@@ -44,7 +44,7 @@ R3 does not write production code in phases 0 to 2. That is deliberate: the dema
 
 - **Gates decide.** A gate is reviewed in a meeting with all roles present, against the numbers, and the result is written down. Anyone can call a stop.
 - **Instrument before starting.** Every number a gate needs has a measurement in place before the phase begins.
-- **Weekly 30-minute review**, same slot: metrics, blockers, gate forecast.
+- **Weekly 30-minute review**, same slot: metrics, blockers, gate forecast. During the pilot, the review's standing checklist includes "support log up to date" — the gate report prints the last support entry date per account (`docs/pilot/`), and a stale log means minutes are missing from the gate numbers.
 - **Decision log:** one markdown file, append-only, one line per decision with date and reason.
 - **Stop rules from the Final Plan (section 2.16) are authoritative.** This plan adds no new ones and removes none.
 

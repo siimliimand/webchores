@@ -383,3 +383,47 @@ code {
 .run-summary dd {
   margin: 0;
 }
+
+/* ------------------------------------------------------------------ */
+/* Legal documents (public /legal/* pages): checked-in markdown in a   */
+/* readable column. Tables reuse the .table styles above.              */
+/* ------------------------------------------------------------------ */
+
+.doc {
+  max-width: 72ch;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.doc h1 {
+  font-size: 20px;
+  margin: 0;
+}
+
+.doc h2 {
+  font-size: 16px;
+  margin: 8px 0 0;
+}
+
+.doc h3 {
+  font-size: 14px;
+  margin: 6px 0 0;
+}
+
+.doc p,
+.doc li {
+  margin: 0;
+}
+
+.doc ul {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.doc ul ul {
+  margin-top: 6px;
+}

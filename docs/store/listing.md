@@ -72,8 +72,8 @@ in its own window while you keep working. Nothing runs on our servers.
 - Not requested at all: `background` (we do not keep Chrome alive after you close it),
   `debugger`, `notifications`, `tabs`, `tabGroups`, `webNavigation`.
 
-`TODO(submission):` set the privacy policy URL (host `docs/store/privacy-policy.md` — see
-that file's TODO) and the store assets (see `docs/store/store-assets.md`).
+Privacy policy URL: https://bwa.pagepocket.app/legal/privacy (store assets: see
+`docs/store/store-assets.md`).
 
 ## Notes-field short version (paste into the listing's notes field)
 
