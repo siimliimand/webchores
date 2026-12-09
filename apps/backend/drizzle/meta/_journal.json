@@ -43,6 +43,13 @@
       "when": 1796839781102,
       "tag": "0005_third_puff_adder",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1796842520779,
+      "tag": "0006_pretty_paibok",
+      "breakpoints": true
     }
   ]
 }
