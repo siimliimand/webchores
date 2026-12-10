@@ -18,10 +18,11 @@ import { FakeClock } from '@bwa/interpreter'
 import { MemoryDriver, setStorageDriver } from '../lib/storage'
 import type { FetchLike } from '../lib/backend'
 import { ACCOUNT_DELETED_NOTICE, BackendError } from '../lib/backend'
-import { loadDeviceNotices, loadSchedules, loadSettings, saveSchedule, updateSettings } from '../lib/stores'
-import { HEARTBEAT_ALARM, HEARTBEAT_INTERVAL_MINUTES, buildHeartbeatNextDue, createHeartbeat, type Heartbeat, type HeartbeatOutcome } from './heartbeat'
+import { loadAutonomyEvents, loadAutonomyState, loadDeviceNotices, loadPlan, loadRunFlags, loadSchedules, loadSettings, recordPlanUpgradeNotice, saveSchedule, updateSettings, appendRunRecord, NO_ENTITLEMENTS } from '../lib/stores'
+import { HEARTBEAT_ALARM, HEARTBEAT_INTERVAL_MINUTES, PENDING_FLAG_ACK_LIMIT, buildHeartbeatNextDue, createHeartbeat, type Heartbeat, type HeartbeatOutcome } from './heartbeat'
 import { FakeAlarms, makeDoc } from './fakes'
 import type { ScheduleTrigger, WorkflowDocument } from '@bwa/workflow-schema'
+import type { RunState } from '@bwa/interpreter'
 
 /* ------------------------------------------------------------------ */
 /* Fakes + fixtures                                                     */
@@ -288,6 +289,8 @@ describe('beatNow / handleHeartbeatAlarm / onWorkerStart', () => {
     expect(settings.paired).toBe(false)
     expect(settings.deviceToken).toBeUndefined()
     expect(settings.heartbeatError).toContain('revoked')
+    // The plan cache dies with the pairing (add-billing).
+    expect(await loadPlan()).toEqual({ paired: false, plan: 'free', entitlements: NO_ENTITLEMENTS })
   })
 
   test('a 410 (account deleted) clears the token, flips paired off and flags the deletion', async () => {
@@ -301,6 +304,41 @@ describe('beatNow / handleHeartbeatAlarm / onWorkerStart', () => {
     expect(settings.accountDeleted).toBe(true)
     expect(settings.accountDeletedNoticeSeen).toBe(false)
     expect(settings.heartbeatError).toBe(ACCOUNT_DELETED_NOTICE)
+    expect(await loadPlan()).toEqual({ paired: false, plan: 'free', entitlements: NO_ENTITLEMENTS })
+  })
+
+  test('the reply caches plan + entitlements; a lagging reply leaves the cache untouched (add-billing)', async () => {
+    await pair()
+    // 1. A solo answer (enforcement off would answer the full set — that is
+    //    what flips the honest free default off after the first contact).
+    const full = { emailNotices: true, backup: true, attachments: true, watchEmails: true, hostedAi: true }
+    t.respond(() => jsonResponse(200, { withdrawnWorkflows: [], pendingFlags: [], plan: 'solo', entitlements: full }))
+    expect(await t.heartbeat.beatNow()).toEqual({ outcome: 'sent', schedules: 0 })
+    expect(await loadPlan()).toEqual({ paired: true, plan: 'solo', entitlements: full })
+    expect((await loadSettings()).planUpgradeNotice).toBeUndefined() // nothing granted nothing to clear
+
+    // 2. A lagging backend omits the fields: the previous cache STAYS (an
+    //    omission never resets the device's knowledge).
+    t.respond(() => jsonResponse(200, { withdrawnWorkflows: [] }))
+    expect(await t.heartbeat.beatNow()).toEqual({ outcome: 'sent', schedules: 0 })
+    expect(await loadPlan()).toEqual({ paired: true, plan: 'solo', entitlements: full })
+
+    // 3. A downgrade reaches the device at the next contact ("Upgrade
+    //    reaches the device" in reverse — the panel follows the cache).
+    const free = { emailNotices: false, backup: false, attachments: false, watchEmails: false, hostedAi: false }
+    t.respond(() => jsonResponse(200, { withdrawnWorkflows: [], pendingFlags: [], plan: 'free', entitlements: free }))
+    expect(await t.heartbeat.beatNow()).toEqual({ outcome: 'sent', schedules: 0 })
+    expect(await loadPlan()).toEqual({ paired: true, plan: 'free', entitlements: free })
+  })
+
+  test('a contact granting a recorded upgrade notice\u2019s entitlement clears it ("Upgrade reaches the device")', async () => {
+    await pair()
+    await recordPlanUpgradeNotice('watchEmails', '2026-11-25T07:00:00.000Z')
+    const granted = { emailNotices: true, backup: true, attachments: true, watchEmails: true, hostedAi: true }
+    t.respond(() => jsonResponse(200, { withdrawnWorkflows: [], pendingFlags: [], plan: 'solo', entitlements: granted }))
+    await t.heartbeat.beatNow()
+    expect((await loadSettings()).planUpgradeNotice).toBeUndefined()
+    expect((await loadPlan()).plan).toBe('solo')
   })
 
   test('handleHeartbeatAlarm answers only the heartbeat alarm', async () => {
@@ -327,7 +365,7 @@ describe('beatNow / handleHeartbeatAlarm / onWorkerStart', () => {
     const client = createBackendClient({ backendUrl: 'https://backend.test', token: async () => 'tok', fetch: ok.fetch })
     await expect(
       client.heartbeat({ nextDue: [{ workflowClientId: 'wf', nextDueTime: '2026-11-26T08:00:00.000Z' }], missing: [] }),
-    ).resolves.toEqual({ ok: true, withdrawnWorkflows: [] })
+    ).resolves.toEqual({ ok: true, withdrawnWorkflows: [], pendingFlags: [] })
     expect(ok.calls[0]?.url).toBe('https://backend.test/api/v1/sync/heartbeat')
 
     const bad = new FakeFetch(() => jsonResponse(400, { error: 'bad' }))
@@ -374,5 +412,170 @@ describe('beatNow / handleHeartbeatAlarm / onWorkerStart', () => {
     // left to disable — no second notice, no store churn.
     expect(await applyWithdrawnWorkflows(withdrawn, { now, alarms: t.alarms })).toEqual([])
     expect(await loadDeviceNotices()).toHaveLength(1)
+  })
+})
+
+/* ------------------------------------------------------------------ */
+/* Server flags (add-ratings-and-autonomy task 5.4, design decision 7)  */
+/* ------------------------------------------------------------------ */
+
+/** A terminal succeeded run in history, as the flag lookup finds it. */
+async function seedRunHistory(runId: string, workflowId: string): Promise<void> {
+  const state: RunState = {
+    runId,
+    workflowId,
+    occurrence: null,
+    trigger: 'scheduled',
+    status: 'succeeded',
+    stepIndex: 1,
+    vars: {},
+    resolvedInputs: {},
+    restartCount: 0,
+    startedAtDueRef: '2026-11-25T08:00:00.000Z',
+    log: [],
+  }
+  await appendRunRecord({ runId, workflowId, state, recordedAt: '2026-11-25T08:01:00.000Z' })
+}
+
+describe('server flags (task 5.4, design decision 7)', () => {
+  test('a flag for a KNOWN run demotes the workflow exactly one rung, records the server-flag event and queues the ack', async () => {
+    await seedScheduledWorkflow('wf_daily', DAILY_TRIGGER)
+    await seedRunHistory('run-77', 'wf_daily')
+    const { saveAutonomyState } = await import('../lib/stores')
+    await saveAutonomyState('wf_daily', { level: 3, cleanStreak: 2, since: '2026-11-01T00:00:00.000Z' })
+    await pair()
+    t.respond(() =>
+      jsonResponse(200, {
+        withdrawnWorkflows: [],
+        pendingFlags: [{ id: 'flag-1', workflowClientId: 'wf_daily', runId: 'run-77', reason: 'looked wrong in the web app' }],
+      }),
+    )
+
+    const outcome = await t.heartbeat.beatNow()
+    expect(outcome).toEqual({ outcome: 'sent', schedules: 0 })
+
+    // One rung down (3 → 2), never two.
+    expect((await loadAutonomyState('wf_daily')).level).toBe(2)
+    // The flag record carries the server source + the reason.
+    expect(await loadRunFlags()).toEqual({
+      'run-77': { workflowId: 'wf_daily', reason: 'looked wrong in the web app', source: 'server', at: '2026-11-25T08:00:00.000Z' },
+    })
+    // The demotion is EXPLAINED in the history (always an event, task 6.1).
+    const events = (await loadAutonomyEvents())['wf_daily'] ?? []
+    const serverFlag = events.at(-1)
+    expect(serverFlag).toMatchObject({ kind: 'server-flag', from: 3, to: 2 })
+    expect(serverFlag?.reason).toContain('run-77')
+    // Ack AFTER apply: the applied id waits for the NEXT beat's request.
+    expect((await loadSettings()).pendingFlagAcks).toEqual(['flag-1'])
+  })
+
+  test('a flag naming an UNKNOWN run is acknowledged and ignored: no level move, no flag record, no event', async () => {
+    await seedScheduledWorkflow('wf_daily', DAILY_TRIGGER)
+    await pair()
+    t.respond(() =>
+      jsonResponse(200, {
+        withdrawnWorkflows: [],
+        pendingFlags: [{ id: 'flag-u', workflowClientId: 'wf_daily', runId: 'run-NOWHERE', reason: null }],
+      }),
+    )
+
+    const outcome = await t.heartbeat.beatNow()
+    expect(outcome).toEqual({ outcome: 'sent', schedules: 0 })
+
+    expect(await loadRunFlags()).toEqual({})
+    // The flag added NO event (the only entry is the approval's own reset
+    // from seeding the workflow) and moved no level.
+    const events = (await loadAutonomyEvents())['wf_daily'] ?? []
+    expect(events.map((entry) => entry.kind)).toEqual(['reset'])
+    expect((await loadSettings()).pendingFlagAcks).toEqual(['flag-u']) // the ack stops the re-delivery
+  })
+
+  test('a flag naming an unknown WORKFLOW is acknowledged and ignored the same way', async () => {
+    await pair()
+    t.respond(() =>
+      jsonResponse(200, {
+        withdrawnWorkflows: [],
+        pendingFlags: [{ id: 'flag-w', workflowClientId: 'wf_GHOST', runId: 'run-1', reason: null }],
+      }),
+    )
+    await t.heartbeat.beatNow()
+    expect(await loadRunFlags()).toEqual({})
+    expect((await loadSettings()).pendingFlagAcks).toEqual(['flag-w'])
+  })
+
+  test('the NEXT beat carries the accumulated ack ids and a successful contact clears them', async () => {
+    await seedScheduledWorkflow('wf_daily', DAILY_TRIGGER)
+    await seedRunHistory('run-77', 'wf_daily')
+    await pair()
+    t.respond(() =>
+      jsonResponse(200, {
+        withdrawnWorkflows: [],
+        pendingFlags: [{ id: 'flag-1', workflowClientId: 'wf_daily', runId: 'run-77', reason: null }],
+      }),
+    )
+    await t.heartbeat.beatNow()
+    expect((await loadSettings()).pendingFlagAcks).toEqual(['flag-1'])
+
+    // Beat 2: the request carries the id; the plain success clears the ledger.
+    t.respond(() => jsonResponse(200, { withdrawnWorkflows: [], pendingFlags: [] }))
+    await t.heartbeat.beatNow()
+    const body = JSON.parse(String(t.fetch.calls.at(-1)?.init?.body))
+    expect(body.acknowledgedFlagIds).toEqual(['flag-1'])
+    expect(body.pendingFlags).toBeUndefined() // no second application — the ack cleared it server-side
+    expect((await loadSettings()).pendingFlagAcks).toBeUndefined()
+  })
+
+  test('no server message can RAISE a level: a flag on a level-0 workflow leaves it at 0 (still recorded)', async () => {
+    await seedScheduledWorkflow('wf_daily', DAILY_TRIGGER)
+    await seedRunHistory('run-77', 'wf_daily')
+    const { saveAutonomyState } = await import('../lib/stores')
+    await saveAutonomyState('wf_daily', { level: 0, cleanStreak: 0, since: '2026-11-01T00:00:00.000Z' })
+    await pair()
+    t.respond(() =>
+      jsonResponse(200, {
+        withdrawnWorkflows: [],
+        pendingFlags: [{ id: 'flag-0', workflowClientId: 'wf_daily', runId: 'run-77', reason: 'hostile server' }],
+      }),
+    )
+
+    await t.heartbeat.beatNow()
+
+    expect((await loadAutonomyState('wf_daily')).level).toBe(0)
+    // The flag's application is still documented in the history (a no-op
+    // demotion at level 0 is an event by the engine's flag policy).
+    const events = (await loadAutonomyEvents())['wf_daily'] ?? []
+    expect(events.at(-1)).toMatchObject({ kind: 'server-flag', from: 0, to: 0 })
+    expect((await loadSettings()).pendingFlagAcks).toEqual(['flag-0'])
+  })
+
+  test('a failed contact never touches the ledger: the acks are retried on the next beat', async () => {
+    await pair()
+    await updateSettings({ pendingFlagAcks: ['flag-pending'] })
+    t.respond(() => jsonResponse(500, { error: 'overloaded' }))
+
+    const outcome = await t.heartbeat.beatNow()
+    expect(outcome.outcome).toBe('failed')
+    expect((await loadSettings()).pendingFlagAcks).toEqual(['flag-pending'])
+
+    // The retry carries the same id.
+    t.respond(() => jsonResponse(200, { withdrawnWorkflows: [], pendingFlags: [] }))
+    await t.heartbeat.beatNow()
+    expect(JSON.parse(String(t.fetch.calls.at(-1)?.init?.body)).acknowledgedFlagIds).toEqual(['flag-pending'])
+  })
+
+  test('the request never carries more than the 100-uuid wire cap; the surplus stays queued', async () => {
+    await pair()
+    const backlog = Array.from({ length: PENDING_FLAG_ACK_LIMIT + 20 }, (_, index) => `flag-${index}`)
+    await updateSettings({ pendingFlagAcks: backlog })
+
+    t.respond(() => jsonResponse(200, { withdrawnWorkflows: [], pendingFlags: [] }))
+    await t.heartbeat.beatNow()
+
+    const body = JSON.parse(String(t.fetch.calls.at(-1)?.init?.body))
+    expect(body.acknowledgedFlagIds).toHaveLength(PENDING_FLAG_ACK_LIMIT)
+    expect(body.acknowledgedFlagIds).toEqual(backlog.slice(0, PENDING_FLAG_ACK_LIMIT))
+    // The surplus waits for a later beat (the backend re-lists those flags
+    // until acked, so nothing is lost).
+    expect((await loadSettings()).pendingFlagAcks).toEqual(backlog.slice(PENDING_FLAG_ACK_LIMIT))
   })
 })

@@ -41,6 +41,13 @@
  *   `month` — time-relative resolution already works) and gain
  *   `default: <captured value>` from the mapping entry, so the draft
  *   replays with what was recorded; the pilot edits defaults by hand.
+ * - ITEM STEP (add-readiness-check task 4.3): when the draft has a
+ *   `download` step, `cases.item` PRE-FILLS with the LAST one — the step
+ *   that picks the item to fetch. The two standing questions
+ *   (`nothingFound`/`several`) stay UNSET on purpose: the user answers
+ *   them in the side panel's readiness view, where each answer is
+ *   explained. No download step → no `cases` at all (the field is
+ *   optional in schema 1).
  *
  * The finished document runs through `validateWorkflow` — the one validator
  * the interpreter re-runs — so failures surface HERE as named errors,
@@ -236,6 +243,26 @@ function stepWithoutCapture(step: RecordingStep): WorkflowStep {
   return rest
 }
 
+/* ------------------------------------------------------------------ */
+/* Item-step pre-fill (add-readiness-check task 4.3)                    */
+/* ------------------------------------------------------------------ */
+
+/**
+ * The step id `cases.item` PRE-FILLS with, or undefined when the draft has
+ * no download step: the LAST `download` step — the one that picks the item
+ * to fetch (a recording captures actions in order, so the last download is
+ * the item itself, earlier downloads being intermediate files). Pure so
+ * vitest pins the choice; the standing questions stay unanswered here —
+ * the readiness view asks them.
+ */
+export function prefillItemStepId(steps: readonly WorkflowStep[]): string | undefined {
+  let last: string | undefined
+  for (const step of steps) {
+    if (step.type === 'download') last = step.id
+  }
+  return last
+}
+
 /** One draft step: capture stripped, value inlined where needed, effect + expect synthesized. */
 function draftStep(step: RecordingStep, mapping: DraftMappingRecord, errors: string[]): WorkflowStep {
   const capture = step.capture
@@ -347,6 +374,11 @@ export async function createDraftFromRecording(recording: RecordingDocument, map
     inputs[name] = entry === undefined ? { ...input } : { ...input, default: entry.value }
   }
 
+  // Item-step pre-fill (add-readiness-check task 4.3): `cases.item` points
+  // at the LAST download step, when there is one. `nothingFound`/`several`
+  // stay unset — the readiness view asks those two standing questions, so
+  // the answers are given with the explanation next to them.
+  const itemStepId = prefillItemStepId(steps)
   const candidate: WorkflowDocument = {
     id: recording.workflowId,
     schema: '1.0',
@@ -356,6 +388,7 @@ export async function createDraftFromRecording(recording: RecordingDocument, map
     permissions: { domains: recording.domains, writes: false },
     inputs,
     steps,
+    ...(itemStepId !== undefined ? { cases: { item: itemStepId } } : {}),
   }
   const validation = validateWorkflow(candidate)
   if (!validation.ok) {

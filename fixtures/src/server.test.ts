@@ -284,6 +284,111 @@ describe('trusted-event and captcha controls', () => {
   })
 })
 
+describe('notices page (watch fixture)', () => {
+  it('serves the default three-item board as a named table', async () => {
+    await withServer(createApp(), async (base) => {
+      const response = await fetch(`${base}/notices`)
+      expect(response.status).toBe(200)
+      const html = await response.text()
+      expect(html).toContain('<h1>Notices</h1>')
+      expect(html).toContain('<caption>Notices</caption>')
+      expect(html).toContain('<th scope="col">Notice</th>')
+      expect(html).toContain('<th scope="col">Summary</th>')
+      expect(html).toContain('<td>Notice #1</td>')
+      expect(html).toContain('<td>Notice #3</td>')
+      expect(html).not.toContain('<td>Notice #4</td>')
+      expect(html).toContain('<td>Scheduled maintenance</td>')
+      // Deterministic content: no timestamps or relative times in item text.
+      expect(html).not.toMatch(/\d{4}-\d{2}-\d{2}|\d+\s+(minute|hour|day)s?\s+ago/i)
+    })
+  })
+
+  it('grows the list on ?items=N and remembers it for plain /notices', async () => {
+    await withServer(createApp(), async (base) => {
+      const grown = await fetch(`${base}/notices?items=5`)
+      expect(grown.status).toBe(200)
+      const grownHtml = await grown.text()
+      expect(grownHtml).toContain('<td>Notice #5</td>')
+      expect(grownHtml).not.toContain('<td>Notice #6</td>')
+
+      // The growth persists: the fixed URL a Watch workflow navigates renders 5.
+      const after = await (await fetch(`${base}/notices`)).text()
+      expect(after).toContain('<td>Notice #5</td>')
+      expect(after).not.toContain('<td>Notice #6</td>')
+      expect(after).toContain('>5 notices</p>')
+    })
+  })
+
+  it('keeps existing items identical when the list grows', async () => {
+    await withServer(createApp(), async (base) => {
+      const before = await (await fetch(`${base}/notices`)).text()
+      const after = await (await fetch(`${base}/notices?items=4`)).text()
+      for (const number of [1, 2, 3]) {
+        const row = `<tr><td>Notice #${number}</td><td>`
+        expect(before).toContain(row)
+        expect(after).toContain(row)
+      }
+      expect(after).toContain('<td>Notice #4</td>')
+    })
+  })
+
+  it('serves the empty list for ?items=0 with the container still present', async () => {
+    await withServer(createApp(), async (base) => {
+      const response = await fetch(`${base}/notices?items=0`)
+      expect(response.status).toBe(200)
+      const html = await response.text()
+      expect(html).toContain('<caption>Notices</caption>')
+      expect(html).toContain('<tbody>')
+      expect(html).not.toContain('<td>Notice #')
+      expect(html).toContain('>No notices</p>')
+    })
+  })
+
+  it('answers 400 for invalid items values without touching the board', async () => {
+    await withServer(createApp(), async (base) => {
+      for (const value of ['banana', '-1', '51', '', '1.5']) {
+        const response = await fetch(`${base}/notices?items=${encodeURIComponent(value)}`)
+        expect(response.status, `items=${value}`).toBe(400)
+      }
+      const after = await (await fetch(`${base}/notices`)).text()
+      expect(after).toContain('<td>Notice #3</td>')
+      expect(after).not.toContain('<td>Notice #4</td>')
+    })
+  })
+
+  it('serves the broken variant without the table container', async () => {
+    await withServer(createApp(), async (base) => {
+      const response = await fetch(`${base}/notices?broken=1`)
+      expect(response.status).toBe(200)
+      const html = await response.text()
+      expect(html).toContain('<h1>Notices</h1>')
+      expect(html).toContain('Notices are unavailable right now.')
+      expect(html).not.toContain('<table')
+      expect(html).not.toContain('<td>Notice #1</td>')
+
+      // The broken variant does not change the board.
+      const after = await (await fetch(`${base}/notices`)).text()
+      expect(after).toContain('<td>Notice #3</td>')
+    })
+  })
+
+  it('serves the drifted variant from the same board', async () => {
+    await withServer(createApp(), async (base) => {
+      await fetch(`${base}/drift/notices?items=4`)
+      const drifted = await (await fetch(`${base}/drift/notices`)).text()
+      // Stable heading and caption; drift wraps the table in an extra div.
+      expect(drifted).toContain('<h1>Notices</h1>')
+      expect(drifted).toContain('<caption>Notices</caption>')
+      expect(drifted).toContain('<td>Notice #4</td>')
+      expect(drifted).toContain('data-drift="table-wrap"')
+
+      const normal = await (await fetch(`${base}/notices`)).text()
+      expect(normal).toContain('<td>Notice #4</td>')
+      expect(normal).not.toContain('data-drift="table-wrap"')
+    })
+  })
+})
+
 describe('drifted variants', () => {
   it('keeps the sign-in flow valid while renaming the submit button', async () => {
     await withServer(createApp(), async (base) => {

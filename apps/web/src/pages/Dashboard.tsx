@@ -1,8 +1,8 @@
 /**
  * Dashboard (thin renderer): the workflow table (GET /api/v1/workflows —
- * name, active version, last-run status chip + relative finish time, link
- * to the run history) plus a one-line devices summary. Two fetches in
- * parallel; each fails honestly on its own.
+ * name, active version, autonomy-level chip, last-run status chip + relative
+ * finish time, link to the run history) plus a one-line devices summary.
+ * Two fetches in parallel; each fails honestly on its own.
  */
 
 import { useEffect, useState } from 'react'
@@ -10,7 +10,7 @@ import { api, isAuthError, type DeviceSummary, type WorkflowSummary } from '../l
 import { href } from '../lib/router'
 import { relativeTime } from '../lib/time'
 import { Link, useNavigate } from '../nav'
-import { RunStatusChip } from '../components/StatusChip'
+import { AutonomyChip, RunStatusChip } from '../components/StatusChip'
 
 export function DashboardPage() {
   const navigate = useNavigate()
@@ -78,6 +78,7 @@ export function DashboardPage() {
             <tr>
               <th>Name</th>
               <th>Active version</th>
+              <th>Autonomy</th>
               <th>Last run</th>
               <th>Finished</th>
               <th />
@@ -88,6 +89,7 @@ export function DashboardPage() {
               <tr key={workflow.id}>
                 <td>{workflow.name}</td>
                 <td>{workflow.activeVersion === null ? '—' : `v${workflow.activeVersion}`}</td>
+                <td>{workflow.autonomy === null ? '—' : <AutonomyChip level={workflow.autonomy.level} />}</td>
                 <td>{workflow.lastRun === null ? 'Never run' : <RunStatusChip status={workflow.lastRun.status} />}</td>
                 <td>{workflow.lastRun === null ? '—' : relativeTime(workflow.lastRun.finishedAt ?? workflow.lastRun.startedAt, nowMs)}</td>
                 <td>

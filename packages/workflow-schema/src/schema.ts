@@ -84,6 +84,17 @@ export type InputType = (typeof INPUT_TYPES)[number]
 export const OUTPUT_KINDS = ['local_file', 'email_notice'] as const
 export type OutputKind = (typeof OUTPUT_KINDS)[number]
 
+/** The two v1 workflow kinds (add-watch-workflows): one-shot fetches and scheduled watches. */
+export const WORKFLOW_KINDS = ['fetch', 'watch'] as const
+export type WorkflowKind = (typeof WORKFLOW_KINDS)[number]
+
+/**
+ * What `compare` reports (add-watch-workflows design decision 1): the items
+ * that are new since the saved copy, or removals too. Absent means `new`.
+ */
+export const COMPARE_REPORT_MODES = ['new', 'new_and_removed'] as const
+export type CompareReportMode = (typeof COMPARE_REPORT_MODES)[number]
+
 /** What `save_page` serializes: the styled snapshot, or plain text (task 7.7). Defaults to `html`. */
 export const SAVE_PAGE_KINDS = ['html', 'text'] as const
 export type SavePageKind = (typeof SAVE_PAGE_KINDS)[number]
@@ -352,10 +363,31 @@ const savePageStepSchema = z.strictObject({
   onFail: onFailSchema,
 })
 
-/** Structurally valid for forward compatibility; `validateWorkflow` rejects it (STEP_TYPE_REJECTED). */
+/**
+ * The Watch comparison (add-watch-workflows tasks 1.1; design decisions 1, 4
+ * and 6). `source` names the variable an earlier `extract` step filled with a
+ * list or table; `key` names the fields that identify one item (the whole
+ * normalised item text when absent); `report` selects `new` (default) or
+ * `new_and_removed`; `allowEmpty` accepts a legitimately empty source, such
+ * as an empty inbox (absent means false).
+ *
+ * The rules a JSON Schema cannot express stay semantic in `validate.ts`
+ * (COMPARE_INVALID, so the generated artifact keeps its superset direction):
+ * which document kind may carry the step at all, that a Watch document has
+ * exactly one of it, that `source` names an EARLIER list/table extract, and
+ * that `key` is only valid for a table source.
+ */
 const compareStepSchema = z.strictObject({
   id: stepIdSchema,
   type: z.literal('compare'),
+  /** The variable an earlier extract step filled with a list or table. */
+  source: z.string().min(1),
+  /** Field names that identify one item; only valid for a table source. */
+  key: z.array(z.string().min(1)).min(1).optional(),
+  /** Absent means `new`. */
+  report: z.enum(COMPARE_REPORT_MODES).optional(),
+  /** An empty source is not a broken page. Absent means false. */
+  allowEmpty: z.boolean().optional(),
   onFail: onFailSchema,
 })
 
@@ -372,6 +404,15 @@ const outputStepSchema = z.strictObject({
    * `validate.ts` (ATTACH_INVALID), so the JSON Schema stays a superset.
    */
   attach: stepIdSchema.optional(),
+  /**
+   * True when the notice email should carry the changed lines themselves
+   * (add-watch-workflows design decision 7): a per-workflow choice, off by
+   * default. Structural only: only an `email_notice` output may declare it —
+   * INCLUDE_CHANGES_INVALID in `validate.ts`, so the JSON Schema stays a
+   * superset. The lines are capped and transient on the server; the wording
+   * that says so lives in the renderer.
+   */
+  includeChanges: z.boolean().optional(),
   subject: z.string().optional(),
   path: z.string().optional(),
   onFail: onFailSchema,
@@ -411,6 +452,11 @@ export const workflowStepSchemaMembers = [
 
 export const stepSchema = z.discriminatedUnion('type', [...workflowStepSchemaMembers])
 export type WorkflowStep = z.infer<typeof stepSchema>
+
+/** The Watch comparison step (add-watch-workflows). */
+export type CompareStep = Extract<WorkflowStep, { type: 'compare' }>
+/** The extraction step whose variable a compare's `source` names. */
+export type ExtractStep = Extract<WorkflowStep, { type: 'extract' }>
 
 // ---------------------------------------------------------------------------
 // Document
@@ -488,6 +534,35 @@ export const onFailureSchema = z.strictObject({
 })
 export type OnFailure = z.infer<typeof onFailureSchema>
 
+/**
+ * The standing answers (task 1.1 of add-readiness-check): answered once per
+ * workflow and stored IN the document, so every later run follows them instead
+ * of re-asking. `item` names THE step that picks the item to fetch; it must
+ * resolve to an existing download, extract or click step, which
+ * `casesItemIssues` in `validate.ts` checks semantically (a JSON Schema cannot
+ * express step references). `nothingFound` and `several` say what a run does
+ * when that step finds nothing or matches several elements — `stop` keeps the
+ * baseline ambiguity failure, `ask` pauses as ask-human, and `succeed_empty`
+ * (nothing-found only) ends the run succeeded with no file.
+ *
+ * Every field is optional because hand-authored documents exist and a partial
+ * declaration is still one the readiness checklist can report on field by
+ * field (`readiness.ts` requires the answers before scheduling).
+ */
+export const NOTHING_FOUND_ACTIONS = ['succeed_empty', 'stop', 'ask'] as const
+export type NothingFoundAction = (typeof NOTHING_FOUND_ACTIONS)[number]
+
+export const SEVERAL_ACTIONS = ['stop', 'ask'] as const
+export type SeveralAction = (typeof SEVERAL_ACTIONS)[number]
+
+export const casesSchema = z.strictObject({
+  /** The step that picks the item to fetch (validated in `validate.ts`). */
+  item: stepIdSchema.optional(),
+  nothingFound: z.enum(NOTHING_FOUND_ACTIONS).optional(),
+  several: z.enum(SEVERAL_ACTIONS).optional(),
+})
+export type CasesDeclaration = z.infer<typeof casesSchema>
+
 export const workflowDocumentSchema = z.strictObject({
   id: z.string().min(1),
   schema: z.literal(SCHEMA_VERSION, {
@@ -496,7 +571,7 @@ export const workflowDocumentSchema = z.strictObject({
   }),
   version: z.number().int().min(1),
   name: z.string().min(1),
-  kind: z.literal('fetch', { error: () => 'kind must be "fetch" in schema version 1' }),
+  kind: z.enum(WORKFLOW_KINDS, { error: () => 'kind must be "fetch" or "watch" in schema version 1' }),
   trigger: scheduleTriggerSchema.optional(),
   permissions: permissionsSchema,
   inputs: z.record(z.string(), inputSchema),
@@ -514,5 +589,12 @@ export const workflowDocumentSchema = z.strictObject({
     .optional(),
   steps: z.array(stepSchema).min(1),
   onFailure: onFailureSchema.optional(),
+  /**
+   * The workflow's standing answers (task 1.1 of add-readiness-check), optional
+   * because hand-authored documents exist — see `casesSchema` above and the
+   * `CASES_ITEM_INVALID` pass in `validate.ts` for the rules a JSON Schema
+   * cannot express.
+   */
+  cases: casesSchema.optional(),
 })
 export type WorkflowDocument = z.infer<typeof workflowDocumentSchema>

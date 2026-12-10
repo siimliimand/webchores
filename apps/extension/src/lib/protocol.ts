@@ -19,6 +19,18 @@ import type { StepLogEntry, WaitCheck, PlainEvent, ReadResult, RunState, WaitOut
 import type { InputType, RecordingDocument, Target, WorkflowDocument } from '@bwa/workflow-schema'
 import type { RecorderFrameToBackground } from '../recorder/messages'
 import type { AwaySummary, QueueEntry, RunRecord } from './stores'
+import type { AutonomyEvent, CaseReplayResult, RatingRecord, TestCaseRecord } from './stores'
+
+/*
+ * Drafting types (add-own-ai-drafting): TYPE-ONLY imports — protocol.ts
+ * keeps zero runtime dependencies, so the drafting module graph never lands
+ * in contexts that only need the wire shapes.
+ */
+import type { DraftingProviderId, MarkedInput, StandingAnswers } from '@bwa/drafting'
+/** The workflow's drafting session as the panel renders it (drafting/service.ts). */
+export type DraftingSessionStatus = import('../drafting/service').DraftingSessionStatus
+/** Re-exported for the panel's wrappers (api.ts) — the provider ids ride the wire shapes. */
+export type { DraftingProviderId }
 
 /* ------------------------------------------------------------------ */
 /* Panel → Background                                                  */
@@ -68,6 +80,27 @@ export type PanelToBackground =
    * sends neither).
    */
   | { type: 'run-on-demand'; workflowId: string; inputs?: Record<string, string>; rerun?: boolean }
+  /* ---------------------------------------------------------------- */
+  /* Readiness evidence (add-readiness-check tasks 3.2–3.4)            */
+  /* ---------------------------------------------------------------- */
+  /**
+   * Run the self-test of one draft version (task 3.2): an on-demand run of
+   * THAT version with the recorded input values; the terminal hook compares
+   * it with the recording and stores the report per version.
+   */
+  | { type: 'run-self-test'; workflowId: string; version: number }
+  /**
+   * Run a trial (task 3.3): an on-demand run of one version with
+   * user-chosen (other-item) input values, flagged as a trial so its
+   * outcome is stored per version until the user confirms it.
+   */
+  | { type: 'start-trial-run'; workflowId: string; version: number; inputs: Record<string, string> }
+  /** The user's answer to a trial's "Is this the right result?" (task 3.3). */
+  | { type: 'confirm-trial-run'; workflowId: string; version: number; runId: string; confirmed: boolean }
+  /** The user recorded that there are no other items (task 3.3's alternative). */
+  | { type: 'set-no-other-items'; workflowId: string; version: number }
+  /** One-tap "only shows results" confirmations for a version's steps (task 3.4). */
+  | { type: 'set-effect-confirmed'; workflowId: string; version: number; stepIds: string[] }
   /** Resume a paused schedule (task 3.3): clears the pause, sets `enabledAt`. */
   | { type: 'resume-schedule'; workflowId: string }
   /** Per-workflow success-notice toggle (task 6.1). */
@@ -120,6 +153,94 @@ export type PanelToBackground =
   | { type: 'recorder-replay'; workflowId: string }
   /** Delete a recording (+ its device-only mappings) without touching the workflow. */
   | { type: 'recorder-delete'; workflowId: string }
+  /* ---------------------------------------------------------------- */
+  /* Drafting (add-own-ai-drafting tasks 2.1–2.3 + 3.2/4.2)           */
+  /* ---------------------------------------------------------------- */
+  /** One workflow's drafting session state + key config + disclosure marker. */
+  | { type: 'drafting-get-state'; workflowId: string }
+  /**
+   * Store the provider key (chrome.storage.local only). The PANEL requests
+   * the provider's API origin permission ITSELF, in the key-form click —
+   * `browser.permissions.request` needs the live user gesture, which a
+   * background handler reached via runtime.sendMessage cannot rely on
+   * (decision 8). This message arrives after the panel's request resolved;
+   * the background only verifies the grant (already-granted passes).
+   */
+  | { type: 'drafting-configure-key'; provider: DraftingProviderId; apiKey: string; model: string }
+  /** Remove the key AND release the provider origin — one action (design decision 5). */
+  | { type: 'drafting-remove-key'; provider: DraftingProviderId }
+  /** The user acknowledged the own-AI disclosure (task 5.2 shows it once). */
+  | { type: 'drafting-ack-disclosure' }
+  /**
+   * Start a drafting session for a workflow lineage: 'manual' (route D) or
+   * a provider id (route B). `markedInputs` carries the review screen's
+   * marked inputs; the background reads the MASKED recording (placeholders
+   * intact, the mapping store NEVER read — design decision 7).
+   */
+  | {
+      type: 'drafting-start'
+      workflowId: string
+      provider: 'manual' | DraftingProviderId
+      notes: string
+      standingAnswers: StandingAnswers
+      markedInputs: MarkedInput[]
+    }
+  /** The EXACT pending user-turn text (what leaves the device; decision 7). */
+  | { type: 'drafting-copy-text'; workflowId: string }
+  /**
+   * Route-agnostic submission: a pasted model reply (route D) or the user's
+   * question answers (route B). Records an attempt (design decision 6).
+   */
+  | { type: 'drafting-submit-answer'; workflowId: string; text: string }
+  /** Drop the session (the rolling-day attempt budget stays). */
+  | { type: 'drafting-cancel'; workflowId: string }
+  /* ---------------------------------------------------------------- */
+  /* Ratings, flags and the version gate (add-ratings-and-autonomy     */
+  /* tasks 3.1/4.1/4.2/5.4)                                            */
+  /* ---------------------------------------------------------------- */
+  /**
+   * The rating sheet's answer (task 3.1): good / needs-fix / wrong with an
+   * optional note. `saveRating` feeds the level engine (needs-fix/wrong
+   * demote one rung) and — for a needs-fix/wrong verdict — captures the
+   * run as a test case. Answered by `rate-run-result`.
+   */
+  | { type: 'rate-run'; runId: string; workflowId: string; verdict: 'good' | 'needs-fix' | 'wrong'; note?: string }
+  /**
+   * The flag action on a run row (task 3.1): records the device-side flag
+   * (one demotion, never a promotion) and marks the backup dirty — the
+   * LEVEL is backed-up state. Answered by `flag-run-result`.
+   */
+  | { type: 'flag-run'; runId: string; workflowId: string; reason?: string }
+  /**
+   * Retire one active test case with its recorded reason (task 4.1):
+   * approval is possible again when the remaining cases pass, and the
+   * retirement + reason show in the history. Cases ride the backup, so the
+   * backup push follows. Answered by `retire-test-case-result`.
+   */
+  | { type: 'retire-test-case'; workflowId: string; caseId: string; reason: string }
+  /**
+   * Start the version gate (task 4.1): enqueue one read-only replay per
+   * ACTIVE test case of that version (through the queue — the one-run-at-a-
+   * time rule holds). Results stream into the per-(version, case) cache;
+   * poll `get-version-gate` to watch them land. Answered by
+   * `version-gate-started`.
+   */
+  | { type: 'run-version-gate'; workflowId: string; version: number }
+  /**
+   * Read the version gate's current status (task 4.1): one entry per active
+   * case and whether approval may proceed ("Approve" stays disabled while a
+   * case fails or is still running). Answered by `version-gate`.
+   */
+  | { type: 'get-version-gate'; workflowId: string; version: number }
+  /**
+   * The version-history view's device-side record (task 6.1): the
+   * workflow's autonomy events (promotions / demotions / resets / flags
+   * with their reasons), the ratings, the test cases INCLUDING retired
+   * ones (a retirement with its reason is part of the history) and the
+   * cached replay verdicts for those cases. Assembled from the wave-1
+   * stores; answered by `autonomy-history`.
+   */
+  | { type: 'get-autonomy-history'; workflowId: string }
 
 /* ------------------------------------------------------------------ */
 /* Background → Panel replies (typed per request)                      */
@@ -259,6 +380,13 @@ export interface WorkflowStatusEntry {
     requestedOptionalPermissions: string[]
     scheduled: boolean
     active: boolean
+    /**
+     * The version's readiness evidence (add-readiness-check, design
+     * decision 5): absent = none yet — a new version's natural state.
+     * OPTIONAL (additive-field convention) so older snapshot literals keep
+     * compiling.
+     */
+    evidence?: import('./stores').VersionEvidence
   }>
   /**
    * Task 3.3 (design decision 7): the workflow's schedule is paused after a
@@ -273,6 +401,14 @@ export interface WorkflowStatusEntry {
    */
   successNotices?: boolean
   /**
+   * add-watch-workflows (task 3.4): the workflow's device-side Watch state —
+   * baseline moment, last committed check and the latest check's new item
+   * texts. Present only when the device holds a seen-items entry for the
+   * workflow; read from chrome.storage.local (the watch store), never from
+   * the server. OPTIONAL, same additive-field convention.
+   */
+  watch?: { baselineAt?: string; lastCheckAt?: string; latestNewItems?: string[]; latestNewAt?: string }
+  /**
    * add-email-file-attachments (task 3.3, file-capture "a missing attachment
    * is explained"): present ONLY when the workflow's active version attaches
    * a file AND the device is NOT paired — the attachment needs the paired
@@ -282,6 +418,126 @@ export interface WorkflowStatusEntry {
    * convention) so older snapshot literals keep compiling.
    */
   unpairedAttachment?: { filename?: string }
+  /**
+   * add-ratings-and-autonomy: the workflow's autonomy LEVEL (raw — the UI
+   * maps it to a label; the ladder is 0 draft / 2 automatic-with-review /
+   * 3 quiet; a missing store entry reads as the task-1.1 default 2).
+   * OPTIONAL (additive-field convention).
+   */
+  level?: number
+  /**
+   * add-ratings-and-autonomy (task 3.1): the open "rate this run" prompt
+   * for the workflow's LATEST terminal run — set when the run has no rating
+   * yet and either it succeeded at level 0 (a trial run the user should
+   * judge) or a flag exists for it (the web app's flag asks for the user's
+   * verdict). Absent when there is nothing to ask. OPTIONAL (additive-field
+   * convention).
+   */
+  ratingRequest?: { runId: string; reason: 'trial-run' | 'flagged' }
+}
+
+/**
+ * The facts behind one workflow's rating request (add-ratings-and-autonomy
+ * task 3.1), as the snapshot builder assembles them from the stores.
+ * `run` is the workflow's LATEST TERMINAL run record (or undefined when it
+ * has none), `hasRating` whether that run was rated, `flagged` whether a
+ * flag (device or server) exists for it.
+ */
+export interface RatingRequestFacts {
+  level: number
+  run?: { runId: string; status: import('@bwa/interpreter').RunStatus }
+  hasRating: boolean
+  flagged: boolean
+}
+
+/**
+ * The pure rating-request decision (task 3.1, design decision 4): the
+ * latest terminal run is asked for a rating when the user has not rated it
+ * yet AND either a flag exists for that run (the web app's flag asks for
+ * the user's verdict — checked FIRST, the more specific prompt) or the run
+ * succeeded while the workflow sits at level 0 (a trial run). Every other
+ * shape (no run, rated already, unflagged success above level 0, failed
+ * run — its case is already captured) asks nothing.
+ */
+export function computeRatingRequest(facts: RatingRequestFacts): { runId: string; reason: 'trial-run' | 'flagged' } | undefined {
+  const run = facts.run
+  if (run === undefined || facts.hasRating) return undefined
+  if (facts.flagged) return { runId: run.runId, reason: 'flagged' }
+  if (run.status === 'succeeded' && facts.level === 0) return { runId: run.runId, reason: 'trial-run' }
+  return undefined
+}
+
+/* ------------------------------------------------------------------ */
+/* Version-gate replies (add-ratings-and-autonomy tasks 4.1/4.2)       */
+/* ------------------------------------------------------------------ */
+
+/** `rate-run` reply: the verdict is stored and the engine fed. */
+export interface RateRunResultReply {
+  type: 'rate-run-result'
+  ok: boolean
+  error?: string
+}
+
+/** `flag-run` reply: the flag is recorded and the (demote-only) level move applied. */
+export interface FlagRunResultReply {
+  type: 'flag-run-result'
+  ok: boolean
+  error?: string
+}
+
+/** `retire-test-case` reply: `ok: false` names a case that was not active (a stale click). */
+export interface RetireTestCaseResultReply {
+  type: 'retire-test-case-result'
+  ok: boolean
+  error?: string
+}
+
+/**
+ * `run-version-gate` reply: how many ACTIVE cases were enqueued for replay
+ * and how many were skipped (already cached for this (version, case) pair —
+ * reopening the approval screen does not replay an answered pair again).
+ */
+export interface VersionGateStartedReply {
+  type: 'version-gate-started'
+  workflowId: string
+  version: number
+  started: number
+  skipped: number
+  error?: string
+}
+
+/**
+ * `get-version-gate` reply (task 4.1): one entry per ACTIVE case and
+ * whether approval may proceed. `canApprove` is false while any case is
+ * `pending` or `fail` — the approval screen keeps "Approve" disabled on it.
+ */
+export interface VersionGateReply {
+  type: 'version-gate'
+  workflowId: string
+  version: number
+  cases: import('../host/versionGate').VersionGateCaseStatus[]
+  canApprove: boolean
+  error?: string
+}
+
+/**
+ * `get-autonomy-history` reply (task 6.1): the version-history view's
+ * "Autonomy & ratings" data in one payload, assembled from the wave-1
+ * stores. `cases` includes RETIRED records — a retirement with its reason
+ * is part of the history — and `caseResults` is filtered to exactly those
+ * cases' cached verdicts.
+ */
+export interface AutonomyHistoryReply {
+  type: 'autonomy-history'
+  workflowId: string
+  /** Promotions / demotions / resets / flags, oldest first (the store's log order). */
+  events: AutonomyEvent[]
+  /** The user's verdicts per run, oldest first. */
+  ratings: RatingRecord[]
+  /** Saved test cases, active AND retired (retirements are history). */
+  cases: TestCaseRecord[]
+  /** The cached per-(version, case) replay verdicts for `cases`. */
+  caseResults: CaseReplayResult[]
 }
 
 /* ------------------------------------------------------------------ */
@@ -356,6 +612,98 @@ export interface RecorderReplayResultReply {
   type: 'recorder-replay-result'
   ok: boolean
   runId?: string
+  error?: string
+}
+
+/* ------------------------------------------------------------------ */
+/* Drafting replies (add-own-ai-drafting tasks 2.1–2.3 + 3.2/4.2)      */
+/* ------------------------------------------------------------------ */
+
+/** One provider's key config as the panel renders it (design decision 5). */
+export interface DraftingKeyStatus {
+  provider: DraftingProviderId
+  /** The model in use — the panel shows it in the key settings. */
+  model: string
+  /** False → the panel shows the untested-model warning. */
+  tested: boolean
+}
+
+/** `drafting-get-state` reply: the workflow's drafting view in one shape. */
+export interface DraftingStateReply {
+  type: 'drafting-state'
+  workflowId: string
+  /** The persisted session, or null when none exists for the workflow. */
+  session: DraftingSessionStatus | null
+  /** Per-provider key config; null where no key is stored. */
+  keys: Record<DraftingProviderId, DraftingKeyStatus | null>
+  /** Whether the own-AI disclosure has been acknowledged on this device. */
+  disclosureSeen: boolean
+  /**
+   * Attempts left for this workflow (session + rolling day) — computed even
+   * WITHOUT a session, because the day budget (10) survives sessions and a
+   * cancelled one must not hide a spent day (design decision 6).
+   */
+  attemptsRemaining: { session: number; day: number }
+}
+
+/** `drafting-configure-key` reply. */
+export interface DraftingConfigureKeyReply {
+  type: 'drafting-key-result'
+  ok: boolean
+  /**
+   * Whether the provider-origin permission is granted. The PANEL requests it
+   * in the key-form click (the gesture lives there); the background only
+   * verifies — already-granted passes, a still-ungranted origin reports
+   * false (an MV3 service worker cannot raise the prompt itself).
+   */
+  originGranted?: boolean
+  /** False → the panel shows the untested-model warning for this model. */
+  tested?: boolean
+  error?: string
+}
+
+/**
+ * One drafting flow step's outcome (`drafting-start` /
+ * `drafting-submit-answer`): the discriminator drives the panel's next view
+ * (copy box, question form, approval hand-off, limit notice).
+ */
+export interface DraftingFlowReply {
+  type: 'drafting-start-result' | 'drafting-submit-result'
+  ok: boolean
+  workflowId: string
+  outcome:
+    | 'needs_answers'
+    | 'draft_valid'
+    | 'limit_reached'
+    | 'pending_paste'
+    | 'no_session'
+    | 'session_closed'
+    | 'session_busy'
+    | 'no_key'
+    | 'no_recording'
+    | 'bad_request'
+    | 'provider_error'
+  /** The session state after the step; null when none exists. */
+  status?: DraftingSessionStatus | null
+  /** needs_answers: the model's questions (≤3). */
+  questions?: string[]
+  questionsTruncated?: boolean
+  /** draft_valid: the stored version + doc for the approval hand-off. */
+  version?: number
+  doc?: unknown
+  /** no_key: the provider that has no key. */
+  provider?: 'manual' | DraftingProviderId
+  /** provider_error: the mapped kind (bad_key | quota | network | bad_request | provider). */
+  errorKind?: string
+  error?: string
+}
+
+/** `drafting-copy-text` reply: the EXACT pending user-turn text. */
+export interface DraftingCopyTextReply {
+  type: 'drafting-copy-text'
+  ok: boolean
+  /** Null when no pending user turn exists (no session, or route B mid-flight). */
+  text?: string | null
   error?: string
 }
 
@@ -483,6 +831,11 @@ export interface BackgroundToPanelMap {
   'release-kill-switch': OperationResult
   'stop-run': OperationResult
   'run-on-demand': RunAcceptedReply
+  'run-self-test': RunAcceptedReply
+  'start-trial-run': RunAcceptedReply
+  'confirm-trial-run': OperationResult
+  'set-no-other-items': OperationResult
+  'set-effect-confirmed': OperationResult
   'resume-schedule': OperationResult
   'set-success-notices': OperationResult
   'get-schedule-owner': ScheduleOwnerReply
@@ -504,6 +857,20 @@ export interface BackgroundToPanelMap {
   'recorder-create-draft': RecorderDraftResultReply
   'recorder-replay': RecorderReplayResultReply
   'recorder-delete': OperationResult
+  'drafting-get-state': DraftingStateReply
+  'drafting-configure-key': DraftingConfigureKeyReply
+  'drafting-remove-key': OperationResult
+  'drafting-ack-disclosure': OperationResult
+  'drafting-start': DraftingFlowReply
+  'drafting-copy-text': DraftingCopyTextReply
+  'drafting-submit-answer': DraftingFlowReply
+  'drafting-cancel': OperationResult
+  'rate-run': RateRunResultReply
+  'flag-run': FlagRunResultReply
+  'retire-test-case': RetireTestCaseResultReply
+  'run-version-gate': VersionGateStartedReply
+  'get-version-gate': VersionGateReply
+  'get-autonomy-history': AutonomyHistoryReply
 }
 
 export type BackgroundToPanel = BackgroundToPanelMap[keyof BackgroundToPanelMap] | NotImplementedReply
@@ -534,6 +901,14 @@ export type BackgroundToContent =
   | { type: 'wait-for'; runId: string; stepId: string; check: WaitCheck; deadlineIso: string }
   /** Resolve + read the target (ranked-locator info, nearby text, field value). */
   | { type: 'read-page'; runId: string; stepId: string; target: Target }
+  /**
+   * Read EVERY row of a scoped list/table target (add-watch-workflows task
+   * 2.2): the same `within` scope resolution as `read-page`, then all
+   * visible elements inside the resolved container answering the FIRST
+   * locator with any match — page order, zero rows a valid answer (an empty
+   * list). Table rows carry their cells by column-header name.
+   */
+  | { type: 'read-rows'; runId: string; stepId: string; target: Target }
   /** Captcha probe (task 3.10): true pauses the run for the user. */
   | { type: 'is-captcha-present'; runId: string; stepId: string }
   /** Page readiness probe used before/at run start and after restarts. */
@@ -564,6 +939,11 @@ export interface ContentToBackgroundMap {
   'dispatch-event': { type: 'dispatch-event-result'; ok: boolean; error?: string }
   'wait-for': { type: 'wait-for-result'; result: WaitOutcome }
   'read-page': { type: 'read-page-result'; result: ReadResult; frameUrl?: string }
+  'read-rows': {
+    type: 'read-rows-result'
+    result: import('@bwa/interpreter').RowsReadResult
+    frameUrl?: string
+  }
   'is-captcha-present': {
     type: 'captcha-present-result'
     present: boolean
@@ -680,6 +1060,11 @@ const PANEL_MESSAGE_TYPES = [
   'release-kill-switch',
   'stop-run',
   'run-on-demand',
+  'run-self-test',
+  'start-trial-run',
+  'confirm-trial-run',
+  'set-no-other-items',
+  'set-effect-confirmed',
   'resume-schedule',
   'set-success-notices',
   'get-schedule-owner',
@@ -701,6 +1086,20 @@ const PANEL_MESSAGE_TYPES = [
   'recorder-create-draft',
   'recorder-replay',
   'recorder-delete',
+  'drafting-get-state',
+  'drafting-configure-key',
+  'drafting-remove-key',
+  'drafting-ack-disclosure',
+  'drafting-start',
+  'drafting-copy-text',
+  'drafting-submit-answer',
+  'drafting-cancel',
+  'rate-run',
+  'flag-run',
+  'retire-test-case',
+  'run-version-gate',
+  'get-version-gate',
+  'get-autonomy-history',
 ] as const
 
 const BACKGROUND_TO_CONTENT_TYPES = [
@@ -708,6 +1107,7 @@ const BACKGROUND_TO_CONTENT_TYPES = [
   'dispatch-event',
   'wait-for',
   'read-page',
+  'read-rows',
   'is-captcha-present',
   'page-ready',
 ] as const
@@ -717,6 +1117,7 @@ const CONTENT_TO_BACKGROUND_TYPES = [
   'dispatch-event-result',
   'wait-for-result',
   'read-page-result',
+  'read-rows-result',
   'captcha-present-result',
   'page-ready-result',
   'content-error',
@@ -760,6 +1161,17 @@ const BACKGROUND_TO_PANEL_TYPES = [
   'recorder-detail',
   'recorder-draft-result',
   'recorder-replay-result',
+  'drafting-state',
+  'drafting-key-result',
+  'drafting-start-result',
+  'drafting-submit-result',
+  'drafting-copy-text',
+  'rate-run-result',
+  'flag-run-result',
+  'retire-test-case-result',
+  'version-gate-started',
+  'version-gate',
+  'autonomy-history',
 ] as const
 
 function hasKnownType(value: unknown, types: readonly string[]): boolean {

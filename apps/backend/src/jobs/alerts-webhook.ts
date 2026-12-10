@@ -14,7 +14,8 @@ import type { Alerts, JobAlert } from './alerts.js'
  * Payload shape (documented for webhook receivers):
  * `{ kind, message, details?, at }` — `kind` is one of the JobAlert kinds
  * ('detector-gap' | 'stuck-expected-run' | 'notice-undelivered' |
- * 'missing-schedule-alarm' | 'unexpected-schedule' | 'self-check-failed'),
+ * 'missing-schedule-alarm' | 'unexpected-schedule' | 'self-check-failed' |
+ * 'billing-reconcile-failed'),
  * `at` is the ISO instant the alert was relayed.
  *
  * Selected by env `ALERTS_WEBHOOK_URL` in src/server.ts (startWorkers wiring);

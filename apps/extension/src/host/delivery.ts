@@ -27,8 +27,9 @@
  * a run's result entry goes first, then its file. Each attachment entry is
  * one endpoint call (get bytes from the offscreen store → POST
  * /runs/attachments → delete the local copy on 2xx); the entry is the
- * upload's once-token and is removed only on a 2xx (or a permanent 413),
- * so a network failure keeps it for the next alarm.
+ * upload's once-token and is removed only on a 2xx (or a permanent 413, or
+ * a 402 plan-required — add-billing), so a network failure keeps it for the
+ * next alarm.
  *
  * ISOLATION: delivery is a pure background concern. Runs are NEVER blocked
  * by it — the only coupling to the run flow is the fire-and-forget enqueue
@@ -40,15 +41,19 @@
  * later task asks for a repeated-failure indicator.
  */
 
-import { ACCOUNT_DELETED_NOTICE, BackendError, backendErrorText, createBackendClient, isAccountDeletedError, isUnauthorizedError, toIngestEntry, type BackendClient, type IngestEntry } from '../lib/backend'
+import { ACCOUNT_DELETED_NOTICE, BackendError, backendErrorText, createBackendClient, isAccountDeletedError, isPlanRequiredError, isUnauthorizedError, retryableFailureReason, toIngestEntry, type BackendClient, type IngestEntry } from '../lib/backend'
 import { DEFAULT_BACKEND_URL } from '../lib/config'
 import { isOffscreenToBackground } from '../lib/protocol'
 import {
+  clearPlanCache,
   isPairedSettings,
   isRunResultOutboxEntry,
+  loadPlan,
   loadResultOutbox,
   loadSettings,
   markOutboxAttempts,
+  patchPlanEntitlement,
+  recordPlanUpgradeNotice,
   removeOutboxEntries,
   updateSettings,
   type AttachmentUploadOutboxEntry,
@@ -69,6 +74,30 @@ export const OUTBOX_FLUSH_INTERVAL_MS = 15 * 60 * 1000
 export const OUTBOX_FLUSH_DEBOUNCE_MS = 30 * 1000
 /** Entries per ingest call; the loop keeps going until the outbox is empty. */
 export const OUTBOX_FLUSH_BATCH_SIZE = 50
+
+/* ------------------------------------------------------------------ */
+/* Watch change lines vs the plan (add-billing task 4.2)                */
+/* ------------------------------------------------------------------ */
+
+/** True when a wire entry carries Watch change lines (only run results can). */
+function hasChangeLines(entry: IngestEntry): boolean {
+  return entry.kind !== 'sign-in-email' && entry.changeLines !== undefined
+}
+
+/**
+ * One wire entry WITHOUT its `changeLines` (add-billing): the changed-item
+ * LINES are the gated feature (entitlement `watchEmails`) — the run result
+ * itself and its counts are not, and ingest is never refused for the plan.
+ * The STORED outbox entries keep their lines: a batch stripped before a send
+ * (the cache said no) can deliver its lines after an upgrade without
+ * re-recording anything; the lines die only with the entries.
+ */
+function stripWireChangeLines(entry: IngestEntry): IngestEntry {
+  if (entry.kind === 'sign-in-email' || entry.changeLines === undefined) return entry
+  const rest: IngestEntry = { ...entry }
+  delete rest.changeLines
+  return rest
+}
 
 /* ------------------------------------------------------------------ */
 /* Outcomes                                                             */
@@ -151,6 +180,13 @@ export function createDelivery(deps: DeliveryDeps): Delivery {
       }
       const backendUrl = deps.backendUrl ?? settings.backendUrl ?? DEFAULT_BACKEND_URL
       const backend = createBackendClient({ backendUrl, fetch: deps.fetch, token: async () => settings.deviceToken ?? null })
+      // add-billing ("limits hold offline"): the cached entitlements gate the
+      // WATCH CHANGE LINES before the first send — a batch whose lines the
+      // plan does not cover is stripped LOCALLY (no refused round trip; the
+      // offline cache IS the answer, billing spec "Limits hold offline").
+      // Ingest itself is never gated, so nothing else here consults the plan.
+      const plan = await loadPlan()
+      const linesAllowed = !plan.paired || plan.entitlements.watchEmails
 
       const clearedIds: string[] = []
       let acceptedTotal = 0
@@ -199,51 +235,81 @@ export function createDelivery(deps: DeliveryDeps): Delivery {
           continue
         }
         if (wire.length === 0) break // defensive: an all-empty batch cannot advance otherwise
-        try {
-          const { accepted } = await backend.ingest(wire)
-          acceptedTotal += accepted
-          const ids = wire.map((entry) => entry.id)
-          clearedIds.push(...ids)
-          await removeOutboxEntries(ids)
-        } catch (error) {
-          if (isAccountDeletedError(error)) {
-            // The account itself was DELETED (410 account-deleted,
-            // add-account-data-rights): clear the pairing exactly like the
-            // 401 path below, plus flag the deletion for the panel's
-            // one-time notice. The unpaired no-op IS the stop-calling
-            // mechanism — the local schedules, alarms and run stores are
-            // deliberately untouched, so this computer keeps running its
-            // workflows with zero backend contact. `accountDeletedNoticeSeen:
-            // false` re-arms the panel notice for a fresh deletion.
-            await updateSettings({
-              deviceToken: undefined,
-              paired: false,
-              accountDeleted: true,
-              accountDeletedNoticeSeen: false,
-              lastSyncError: ACCOUNT_DELETED_NOTICE,
-            })
-            return { outcome: 'account-deleted' }
+        // add-billing: strip the change lines up front when the plan does
+        // not cover them (the offline gate), recording the upgrade prompt
+        // once. The batch still delivers — only the lines stay home.
+        const batchHasLines = wire.some(hasChangeLines)
+        let sendWire = linesAllowed || !batchHasLines ? wire : wire.map(stripWireChangeLines)
+        if (sendWire !== wire) await recordPlanUpgradeNotice('watchEmails', deps.now().toISOString())
+        for (;;) {
+          try {
+            const { accepted } = await backend.ingest(sendWire)
+            acceptedTotal += accepted
+            const ids = wire.map((entry) => entry.id)
+            clearedIds.push(...ids)
+            await removeOutboxEntries(ids)
+            break
+          } catch (error) {
+            // add-billing, the RUNTIME answer: the cache was stale (or
+            // absent) and the backend answered 402 plan-required/watchEmails
+            // for a batch that still carried lines. The lines learn `false`
+            // in the cache, the upgrade prompt is recorded once, and the
+            // SAME batch re-delivers WITHOUT the lines — the run results
+            // must always land (ingest is never gated; entries are
+            // idempotent per id, so the re-delivery is safe).
+            if (isPlanRequiredError(error, 'watchEmails') && sendWire.some(hasChangeLines)) {
+              await patchPlanEntitlement('watchEmails', false)
+              await recordPlanUpgradeNotice('watchEmails', deps.now().toISOString())
+              sendWire = sendWire.map(stripWireChangeLines)
+              continue
+            }
+            if (isAccountDeletedError(error)) {
+              // The account itself was DELETED (410 account-deleted,
+              // add-account-data-rights): clear the pairing exactly like the
+              // 401 path below, plus flag the deletion for the panel's
+              // one-time notice. The unpaired no-op IS the stop-calling
+              // mechanism — the local schedules, alarms and run stores are
+              // deliberately untouched, so this computer keeps running its
+              // workflows with zero backend contact.
+              // `accountDeletedNoticeSeen: false` re-arms the panel notice
+              // for a fresh deletion. The plan cache dies with the pairing
+              // (add-billing).
+              await clearPlanCache()
+              await updateSettings({
+                deviceToken: undefined,
+                paired: false,
+                accountDeleted: true,
+                accountDeletedNoticeSeen: false,
+                lastSyncError: ACCOUNT_DELETED_NOTICE,
+              })
+              return { outcome: 'account-deleted' }
+            }
+            if (isUnauthorizedError(error)) {
+              // Token revoked: clear it and reflect `paired: false` in the
+              // panel; entries stay queued for the next pairing. The plan
+              // cache dies with the pairing (add-billing). A 402
+              // plan-required NEVER lands here — it is answered above (and
+              // a 402 for another entitlement on ingest would be a backend
+              // contract bug: it falls to the honest retryable failure
+              // below and never unpairs).
+              await clearPlanCache()
+              await updateSettings({
+                deviceToken: undefined,
+                paired: false,
+                lastSyncError: 'Device access was revoked by the backend — pair this device again.',
+              })
+              return { outcome: 'unauthorized' }
+            }
+            // `kind` cannot be 'unauthorized' or 'account-deleted' here (both
+            // handled above); the mapping keeps the outcome type honest regardless.
+            // ('too-large' cannot occur on ingest — attachments POST elsewhere —
+            // but the widened BackendErrorKind union must still narrow.)
+            const reason = retryableFailureReason(error)
+            const message = backendErrorText(error)
+            await markOutboxAttempts(batch.map((entry) => entry.id))
+            await updateSettings({ lastSyncError: message })
+            return { outcome: 'failed', reason, message }
           }
-          if (isUnauthorizedError(error)) {
-            // Token revoked: clear it and reflect `paired: false` in the
-            // panel; entries stay queued for the next pairing.
-            await updateSettings({
-              deviceToken: undefined,
-              paired: false,
-              lastSyncError: 'Device access was revoked by the backend — pair this device again.',
-            })
-            return { outcome: 'unauthorized' }
-          }
-          // `kind` cannot be 'unauthorized' or 'account-deleted' here (both
-          // handled above); the mapping keeps the outcome type honest regardless.
-          // ('too-large' cannot occur on ingest — attachments POST elsewhere —
-          // but the widened BackendErrorKind union must still narrow.)
-          const reason: 'network' | 'server' | 'rate-limited' | 'bad-request' =
-            error instanceof BackendError && error.kind !== 'unauthorized' && error.kind !== 'account-deleted' && error.kind !== 'too-large' ? error.kind : 'network'
-          const message = backendErrorText(error)
-          await markOutboxAttempts(batch.map((entry) => entry.id))
-          await updateSettings({ lastSyncError: message })
-          return { outcome: 'failed', reason, message }
         }
       }
 
@@ -312,6 +378,8 @@ export function createDelivery(deps: DeliveryDeps): Delivery {
       if (isAccountDeletedError(error)) {
         // Mirror the ingest path's 410 handling (add-account-data-rights):
         // clear the pairing, flag the deletion; the entry stays queued.
+        // The plan cache dies with the pairing (add-billing).
+        await clearPlanCache()
         await updateSettings({
           deviceToken: undefined,
           paired: false,
@@ -323,7 +391,10 @@ export function createDelivery(deps: DeliveryDeps): Delivery {
       }
       if (isUnauthorizedError(error)) {
         // Token revoked: the existing unpair handling applies — the entry
-        // stays queued for the next pairing.
+        // stays queued for the next pairing. The plan cache dies with the
+        // pairing (add-billing); a 402 plan-required NEVER lands here (it
+        // is the permanent feature answer just below).
+        await clearPlanCache()
         await updateSettings({
           deviceToken: undefined,
           paired: false,
@@ -339,11 +410,25 @@ export function createDelivery(deps: DeliveryDeps): Delivery {
         void deps.sendMessage({ type: 'delete-attachment', runId: entry.runId, stepId: entry.stepId }).catch(() => {})
         return { removed: true }
       }
+      if (isPlanRequiredError(error)) {
+        // add-billing: a 402 plan-required is a PERMANENT feature answer,
+        // handled exactly like the 413 above — the entry is dropped (never
+        // retried) and the local copy deleted, because the notice itself
+        // already went out (the run result lands first) and the file can
+        // only follow once the plan does. The pairing and the local stores
+        // are untouched, and the upgrade prompt is recorded once for the
+        // panel (the choice point — the attach disclosure — may be long
+        // gone). ANY entitlement name matches here: attachments is the only
+        // gated feature the endpoint guards, and an unexpected name is
+        // still a permanent answer for this upload.
+        await patchPlanEntitlement('attachments', false)
+        await recordPlanUpgradeNotice('attachments', deps.now().toISOString())
+        await removeOutboxEntries([entry.id])
+        void deps.sendMessage({ type: 'delete-attachment', runId: entry.runId, stepId: entry.stepId }).catch(() => {})
+        return { removed: true }
+      }
       // Network/server/4xx: retryable — the entry stays, next alarm retries.
-      const reason: 'network' | 'server' | 'rate-limited' | 'bad-request' =
-        error instanceof BackendError && error.kind !== 'unauthorized' && error.kind !== 'account-deleted' && error.kind !== 'too-large'
-          ? error.kind
-          : 'network'
+      const reason = retryableFailureReason(error)
       const message = backendErrorText(error)
       await markOutboxAttempts([entry.id])
       await updateSettings({ lastSyncError: message })

@@ -27,9 +27,9 @@
  * - a (dirty-gated) attempt on every SERVICE-WORKER START.
  */
 
-import { ACCOUNT_DELETED_NOTICE, BackendError, backendErrorText, createBackendClient, isAccountDeletedError, isUnauthorizedError, type SyncSchedulesWirePayload, type ScheduleRegistrationWire } from '../lib/backend'
+import { ACCOUNT_DELETED_NOTICE, backendErrorText, createBackendClient, isAccountDeletedError, isUnauthorizedError, retryableFailureReason, type SyncSchedulesWirePayload, type ScheduleRegistrationWire } from '../lib/backend'
 import { DEFAULT_BACKEND_URL } from '../lib/config'
-import { isPairedSettings, loadSchedules, loadSettings, loadWorkflows, updateSettings, type ScheduleStore, type WorkflowStore } from '../lib/stores'
+import { clearPlanCache, isPairedSettings, loadSchedules, loadSettings, loadWorkflows, updateSettings, type ScheduleStore, type WorkflowStore } from '../lib/stores'
 import { applyWithdrawnWorkflows } from './withdrawals'
 import type { AlarmsDep } from './types'
 
@@ -202,6 +202,8 @@ export function createScheduleSync(deps: ScheduleSyncDeps): ScheduleSync {
         // The account was deleted (410, add-account-data-rights — see
         // host/delivery.ts): clear the pairing like the 401 path and flag
         // the deletion; the dirty flag stays, harmless while unpaired.
+        // The plan cache dies with the pairing (add-billing).
+        await clearPlanCache()
         await updateSettings({
           deviceToken: undefined,
           paired: false,
@@ -213,7 +215,9 @@ export function createScheduleSync(deps: ScheduleSyncDeps): ScheduleSync {
       }
       if (isUnauthorizedError(error)) {
         // Token revoked: clear it and reflect `paired: false` (the panel
-        // reflects it); the dirty flag stays for the next pairing.
+        // reflects it); the dirty flag stays for the next pairing. The plan
+        // cache dies with the pairing (add-billing).
+        await clearPlanCache()
         await updateSettings({
           deviceToken: undefined,
           paired: false,
@@ -221,8 +225,11 @@ export function createScheduleSync(deps: ScheduleSyncDeps): ScheduleSync {
         })
         return { outcome: 'unauthorized' }
       }
-      const reason: 'network' | 'server' | 'rate-limited' | 'bad-request' =
-        error instanceof BackendError && error.kind !== 'unauthorized' && error.kind !== 'account-deleted' && error.kind !== 'too-large' ? error.kind : 'network'
+      // `retryableFailureReason` keeps the outcome union honest now that
+      // 'plan-required' joined BackendErrorKind (add-billing): a 402 cannot
+      // arrive on schedule registration (never gated), and any error here
+      // retries on the cadence without ever touching the pairing.
+      const reason = retryableFailureReason(error)
       const message = backendErrorText(error)
       await updateSettings({ schedulesSyncError: message })
       return { outcome: 'failed', reason, message }

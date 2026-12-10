@@ -29,6 +29,8 @@ const STYLES = `
     .filters { display: flex; align-items: center; gap: 0.5rem; margin: 1rem 0; }
     .statements-table { border-collapse: collapse; width: 100%; }
     .statements-table th, .statements-table td { border: 1px solid #ccd6e0; padding: 0.4rem 0.6rem; text-align: left; }
+    .notices-table { border-collapse: collapse; width: 100%; }
+    .notices-table th, .notices-table td { border: 1px solid #ccd6e0; padding: 0.4rem 0.6rem; text-align: left; }
     .result { min-height: 1.5rem; font-size: 1.1rem; }
     .accepted { color: #0a7d33; font-weight: 700; }
     .ignored { color: #c62828; font-weight: 700; }

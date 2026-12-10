@@ -2,13 +2,16 @@
   "id": "wf_compare",
   "schema": "1.0",
   "version": 1,
-  "name": "Compare two runs",
+  "name": "A fetch workflow must not compare",
   "kind": "fetch",
   "permissions": { "domains": ["portal.supplier.example"], "writes": false },
   "inputs": {},
   "steps": [
     { "id": "k1", "type": "navigate", "url": "https://portal.supplier.example/history",
       "expect": { "textVisible": "History" } },
-    { "id": "k2", "type": "compare" }
+    { "id": "k2", "type": "extract", "set": "rows",
+      "target": { "locators": ["css=tbody tr"], "within": { "role": "table", "containsText": "History" } },
+      "expect": { "elementPresent": "css=tbody tr" } },
+    { "id": "k3", "type": "compare", "source": "rows" }
   ]
 }

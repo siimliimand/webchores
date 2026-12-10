@@ -19,6 +19,10 @@
  *   exactly one container first; only elements inside it answer the target's
  *   locators, and the session's `dispatch` re-resolves inside that container
  *   — the real in-page side must do the same.
+ * - user activation (add-readiness-check task 2.3): `userActivated: true`
+ *   marks the element the "user" clicked in the automation window during a
+ *   `several: "ask"` pause; `dispatch` prefers it when several elements
+ *   answer the same locator (see `PageSession.dispatch`).
  * - reactions — an element's `onEvent` fires when an event is dispatched
  *   onto it: `goto` moves the page (URL change), `reveal` makes text visible,
  *   `setField` sets the field value, `showCaptcha` arms the captcha probe.
@@ -58,6 +62,10 @@ import type {
   PageSession,
   PlainEvent,
   ReadResult,
+  RowsReadResult,
+  SeenItemCopy,
+  SeenItemsPort,
+  SeenItemsSnapshot,
   SignInSignal,
   WaitCheck,
   WaitOutcome,
@@ -148,6 +156,22 @@ export interface FakeElement {
    * inside that same container (what the real in-page side must do too).
    */
   inside?: string
+  /**
+   * add-readiness-check (task 2.3): the element the USER activated in the
+   * automation window (a real isTrusted click) while the run was paused on
+   * the item step's `several: "ask"` question. The session's dispatch
+   * prefers it over the other elements answering the same locator — the
+   * fake's model of the real in-page side's user-activation tracking (see
+   * `PageSession.dispatch`).
+   */
+  userActivated?: boolean
+  /**
+   * add-watch-workflows (task 2.1): a table row's cells by column-header
+   * name — what `readRows` reports as `RowRead.fields` for TABLE sources,
+   * so a compare's `key` can select named fields. A list row scripts no
+   * `fields`; its item is its whole text.
+   */
+  fields?: Record<string, string>
 }
 
 export type StallPoint = 'openPage' | 'waitFor' | 'dispatch' | 'read' | 'captchaProbe'
@@ -233,11 +257,15 @@ class FakePageSession implements PageSession {
   async dispatch(locator: string, event: PlainEvent): Promise<void> {
     await this.adapter.gate('dispatch', this.state.script)
     const scoped = this.state.scopedContainerId
-    const element = this.presentElements().find(
+    const candidates = this.presentElements().filter(
       (el) =>
         el.locators?.includes(locator) === true &&
         (scoped === undefined || el.inside === scoped || el.id === scoped),
     )
+    // add-readiness-check (task 2.3): when several elements answer, the one
+    // THE USER ACTIVATED wins (the fake models the real in-page side's
+    // isTrusted-click tracking); otherwise the first candidate, as before.
+    const element = candidates.find((el) => el.userActivated === true) ?? candidates[0]
     if (element === undefined) {
       throw new Error(`FakePageSession: no scripted element answers locator "${locator}"`)
     }
@@ -270,43 +298,55 @@ class FakePageSession implements PageSession {
     return el.locators?.includes(locator) === true
   }
 
+  /**
+   * The `within` scope resolution shared by `read` and `readRows` (task 2.3):
+   * exactly ONE container — a present element with the scope's role whose
+   * text contains the (engine-interpolated) containsText — or the failure
+   * outcome the engine writes. The elements inside the resolved container
+   * are the only locator candidates afterwards; the resolved container id
+   * also becomes the dispatch scope (the fake's model of the real adapter's
+   * in-page dispatch).
+   */
+  private resolveScope(
+    present: FakeElement[],
+    within: Within | undefined,
+  ): { ok: true; scopedId: string | undefined } | { ok: false; scope: { kind: 'ambiguous' | 'not-found'; count: number } } {
+    if (within === undefined) {
+      this.state.scopedContainerId = undefined
+      return { ok: true, scopedId: undefined }
+    }
+    const containers = present.filter(
+      (el) => el.role === within.role && (el.text ?? '').includes(within.containsText),
+    )
+    if (containers.length !== 1) {
+      this.state.scopedContainerId = undefined
+      return {
+        ok: false,
+        scope:
+          containers.length === 0
+            ? { kind: 'not-found', count: 0 }
+            : { kind: 'ambiguous', count: containers.length },
+      }
+    }
+    const container = containers[0]
+    if (container === undefined || container.id === undefined) {
+      // A scope container without an id cannot be referenced by `inside`;
+      // treat it as not found (a scripting gap, reported loudly).
+      this.state.scopedContainerId = undefined
+      return { ok: false, scope: { kind: 'not-found', count: 0 } }
+    }
+    this.state.scopedContainerId = container.id
+    return { ok: true, scopedId: container.id }
+  }
+
   async read(target: { locators: string[]; within?: Within }): Promise<ReadResult> {
     await this.adapter.gate('read', this.state.script)
     const present = this.presentElements()
     const miss: ReadResult = { matched: false, locatorIndex: null, matchedLocator: null, text: '' }
 
-    // `within` scope first (task 2.3): exactly ONE container — a present
-    // element with the scope's role whose text contains the (engine-
-    // interpolated) containsText — or the read reports the scope outcome
-    // and the engine writes the failure. The elements inside the resolved
-    // container are the only locator candidates afterwards.
-    if (target.within !== undefined) {
-      const scope = target.within
-      const containers = present.filter(
-        (el) => el.role === scope.role && (el.text ?? '').includes(scope.containsText),
-      )
-      if (containers.length !== 1) {
-        this.state.scopedContainerId = undefined
-        return {
-          ...miss,
-          scope:
-            containers.length === 0
-              ? { kind: 'not-found', count: 0 }
-              : { kind: 'ambiguous', count: containers.length },
-        }
-      }
-      const container = containers[0]
-      if (container === undefined || container.id === undefined) {
-        // A scope container without an id cannot be referenced by `inside`;
-        // treat it as not found (a scripting gap, reported loudly).
-        this.state.scopedContainerId = undefined
-        return { ...miss, scope: { kind: 'not-found', count: 0 } }
-      }
-      this.state.scopedContainerId = container.id
-    } else {
-      this.state.scopedContainerId = undefined
-    }
-    const scoped = this.state.scopedContainerId
+    const resolved = this.resolveScope(present, target.within)
+    if (!resolved.ok) return { ...miss, scope: resolved.scope }
+    const scoped = resolved.scopedId
 
     // Ranked resolution (task 3.4) with counting (task 2.1): the FIRST
     // locator with any answering element wins — zero answers fall through
@@ -330,6 +370,41 @@ class FakePageSession implements PageSession {
         tag: element.tag,
         fieldValue: element.fieldValue,
         matchCount: answering.length,
+      }
+    }
+    return miss
+  }
+
+  /**
+   * The scoped multiplicity read (add-watch-workflows task 2.2): the same
+   * scope resolution as `read`, then EVERY element inside the resolved
+   * container answering the first locator with any answers — page order,
+   * zero rows a valid answer (an empty list). Table rows carry their
+   * scripted `fields`.
+   */
+  async readRows(target: { locators: string[]; within?: Within }): Promise<RowsReadResult> {
+    await this.adapter.gate('read', this.state.script)
+    const present = this.presentElements()
+    const miss: RowsReadResult = { matched: false, locatorIndex: null, matchedLocator: null, rows: [] }
+
+    const resolved = this.resolveScope(present, target.within)
+    if (!resolved.ok) return { ...miss, scope: resolved.scope }
+    const scoped = resolved.scopedId
+
+    for (let index = 0; index < target.locators.length; index++) {
+      const locator = target.locators[index]
+      if (locator === undefined) continue
+      const answering = present.filter(
+        (el) => this.answers(el, index, locator) && (scoped === undefined || el.inside === scoped),
+      )
+      if (answering.length === 0) continue
+      return {
+        matched: true,
+        locatorIndex: index,
+        matchedLocator: locator,
+        rows: answering.map((el) =>
+          el.fields !== undefined ? { text: el.text ?? '', fields: el.fields } : { text: el.text ?? '' },
+        ),
       }
     }
     return miss
@@ -430,6 +505,70 @@ export interface FakePageAdapterOptions {
   clock?: FakeClock
   pages?: FakePageScript[]
   downloads?: DownloadHooks | null
+  /**
+   * add-watch-workflows (task 2.1): the seen-items store. Absent → a fresh,
+   * empty `FakeSeenItems` (the extension always has the device store); pass
+   * `null` to stage the SEEN_ITEMS_UNAVAILABLE refusal.
+   */
+  seenItems?: SeenItemsPort | null
+}
+
+/* ------------------------------------------------------------------ */
+/* Seen items (add-watch-workflows task 2.1)                            */
+/* ------------------------------------------------------------------ */
+
+/** What `FakeSeenItems.seed` puts in a workflow's store. */
+export interface FakeSeenItemsSeed {
+  /** The stored fingerprint; omit for "no baseline yet" (null). */
+  fingerprint?: string | null
+  /** The saved copy (design decision 1: item text, + fields for a table). */
+  items?: SeenItemCopy[]
+  /** The seen keys (SHA-256 hex). */
+  seen?: readonly string[]
+}
+
+/**
+ * In-memory `SeenItemsPort` for engine tests: per-workflow fingerprint,
+ * saved copy and seen keys. Strictly read-only through the PORT — `seed`
+ * (test setup) and `snapshot` (assertions) are the test-side surface. The
+ * port has no write method at all, which is the point: the compare executor
+ * CANNOT write the store (design decision 2) — the extension host commits
+ * the run state's `watchCommit` itself.
+ */
+export class FakeSeenItems implements SeenItemsPort {
+  private readonly stores = new Map<string, { fingerprint: string | null; items: SeenItemCopy[]; seen: Set<string> }>()
+  /** Every `load` call, in order (test assertions: the store is only read). */
+  readonly loadCalls: string[] = []
+  /** Every `lookup` call with the keys asked, in order (test assertions). */
+  readonly lookupCalls: Array<{ workflowId: string; keys: string[] }> = []
+
+  /** Seed (or replace) one workflow's store. */
+  seed(workflowId: string, seed: FakeSeenItemsSeed = {}): void {
+    this.stores.set(workflowId, {
+      fingerprint: seed.fingerprint ?? null,
+      items: seed.items ?? [],
+      seen: new Set(seed.seen ?? []),
+    })
+  }
+
+  /** The raw store state for assertions: what a run left untouched. */
+  snapshot(workflowId: string): { fingerprint: string | null; items: SeenItemCopy[]; seen: string[] } {
+    const store = this.stores.get(workflowId)
+    if (store === undefined) return { fingerprint: null, items: [], seen: [] }
+    return { fingerprint: store.fingerprint, items: store.items, seen: [...store.seen] }
+  }
+
+  async load(workflowId: string): Promise<SeenItemsSnapshot> {
+    this.loadCalls.push(workflowId)
+    const store = this.stores.get(workflowId)
+    return { fingerprint: store?.fingerprint ?? null, items: store?.items ?? [] }
+  }
+
+  async lookup(workflowId: string, keys: readonly string[]): Promise<ReadonlySet<string>> {
+    this.lookupCalls.push({ workflowId, keys: [...keys] })
+    const store = this.stores.get(workflowId)
+    return new Set(keys.filter((key) => store?.seen.has(key) ?? false))
+  }
 }
 
 /**
@@ -442,6 +581,8 @@ export class FakePageAdapter implements PageAdapter {
   readonly clock: FakeClock
   readonly pages: FakePageScript[]
   downloads: DownloadHooks | null
+  /** Mutable for tests (like `downloads`); the PORT type keeps it readonly. */
+  seenItems: SeenItemsPort | null
 
   readonly openedUrls: string[] = []
   automationWindowOpened = false
@@ -471,6 +612,9 @@ export class FakePageAdapter implements PageAdapter {
     this.clock = opts.clock ?? new FakeClock()
     this.pages = opts.pages ?? []
     this.downloads = opts.downloads ?? null
+    // The device store exists on every real install (watchStore.ts): the
+    // fake defaults to an empty in-memory one. `null` stages the refusal.
+    this.seenItems = opts.seenItems !== undefined ? opts.seenItems : new FakeSeenItems()
     this.capabilities = {
       trustedEventsOnly: false,
       downloadHooks: this.downloads !== null,

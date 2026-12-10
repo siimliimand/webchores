@@ -313,9 +313,17 @@ describe.skipIf(!hasTestDatabase)('offline-aware scheduling (integration)', () =
     })
     // Pinned wire contract (harden-run-correctness): HTTP 200 with the
     // contact response body — withdrawnWorkflows empty here (no ownership
-    // moves in this account).
+    // moves in this account). Additive since add-ratings-and-autonomy: the
+    // reply also carries the device's pendingFlags ([] when none). Additive
+    // since add-billing: plan + entitlements (enforcement off → reported
+    // plan, full set).
     expect(partial.statusCode).toBe(200)
-    expect(partial.json()).toEqual({ withdrawnWorkflows: [] })
+    expect(partial.json()).toEqual({
+      withdrawnWorkflows: [],
+      pendingFlags: [],
+      plan: 'free',
+      entitlements: { emailNotices: true, backup: true, attachments: true, watchEmails: true, hostedAi: true },
+    })
     const fresh = alerts().sent.slice(alertsBefore)
     expect(fresh).toHaveLength(1)
     expect(fresh[0]!.kind).toBe('missing-schedule-alarm')
@@ -335,7 +343,12 @@ describe.skipIf(!hasTestDatabase)('offline-aware scheduling (integration)', () =
       },
     })
     expect(full.statusCode).toBe(200)
-    expect(full.json()).toEqual({ withdrawnWorkflows: [] })
+    expect(full.json()).toEqual({
+      withdrawnWorkflows: [],
+      pendingFlags: [],
+      plan: 'free',
+      entitlements: { emailNotices: true, backup: true, attachments: true, watchEmails: true, hostedAi: true },
+    })
     expect(alerts().sent.length).toBe(beforeFull)
 
     // A listed clientId with no registration → unexpected-schedule.
@@ -424,6 +437,11 @@ describe.skipIf(!hasTestDatabase)('offline-aware scheduling (integration)', () =
     expect(alerts().sent.length).toBe(beforeAbsent + 1)
   })
 
+  // This file's app runs with BILLING_ENFORCED=false: the settings reply
+  // REPORTS the plan ('free' for a plain account) but keeps every feature
+  // open — the full set, same as the heartbeat reply under the same env.
+  const FULL = { emailNotices: true, backup: true, attachments: true, watchEmails: true, hostedAi: true }
+
   // -------------------------------------------------------------------------
   // Settings routes (threshold source of truth for the offline job)
   // -------------------------------------------------------------------------
@@ -433,7 +451,7 @@ describe.skipIf(!hasTestDatabase)('offline-aware scheduling (integration)', () =
 
     const initial = await app.app.inject({ method: 'GET', url: '/api/v1/settings', headers: { cookie: other.sessionCookie } })
     expect(initial.statusCode).toBe(200)
-    expect(initial.json()).toEqual({ offlineAlertAfterDays: 3 })
+    expect(initial.json()).toEqual({ offlineAlertAfterDays: 3, plan: 'free', entitlements: FULL })
 
     const saved = await app.app.inject({
       method: 'PUT',
@@ -442,10 +460,10 @@ describe.skipIf(!hasTestDatabase)('offline-aware scheduling (integration)', () =
       payload: { offlineAlertAfterDays: 14 },
     })
     expect(saved.statusCode).toBe(200)
-    expect(saved.json()).toEqual({ offlineAlertAfterDays: 14 })
+    expect(saved.json()).toEqual({ offlineAlertAfterDays: 14, plan: 'free', entitlements: FULL })
 
     const reread = await app.app.inject({ method: 'GET', url: '/api/v1/settings', headers: { cookie: other.sessionCookie } })
-    expect(reread.json()).toEqual({ offlineAlertAfterDays: 14 })
+    expect(reread.json()).toEqual({ offlineAlertAfterDays: 14, plan: 'free', entitlements: FULL })
 
     // Out of bounds / wrong shape → 400.
     for (const bad of [{ offlineAlertAfterDays: 0 }, { offlineAlertAfterDays: 15 }, { offlineAlertAfterDays: 2.5 }, { offlineAlertAfterDays: '3' }, {}]) {

@@ -66,6 +66,31 @@ function makeIdempotentDoc(id: string): WorkflowDocument {
   })
 }
 
+/** Doc whose item step finds nothing: the "Nothing to fetch this time" success (add-readiness-check task 2.2). */
+function makeEmptyFetchDoc(id: string): WorkflowDocument {
+  return makeDoc({
+    id,
+    schema: '1.0',
+    version: 1,
+    name: `Empty ${id}`,
+    kind: 'fetch',
+    permissions: { domains: [portalDomain()], writes: false },
+    inputs: { month: { type: 'month', default: 'previous_month' } },
+    idempotencyKey: 'fetch-{{month}}',
+    cases: { item: 's2', nothingFound: 'succeed_empty' },
+    steps: [
+      {
+        id: 's1',
+        type: 'navigate',
+        url: `https://${portalDomain()}/statements`,
+        expect: { textVisible: 'Statements' },
+        onFail: 'stop',
+      },
+      { id: 's2', type: 'extract', set: 'row', target: { locators: ['css=.row'] }, expect: { elementPresent: 'css=.row' } },
+    ],
+  })
+}
+
 /** Doc declared against a DIFFERENT domain (permission-gate fixture). */
 function makeOtherDomainDoc(id: string, domain: string): WorkflowDocument {
   return makeDoc({
@@ -431,6 +456,35 @@ describe('idempotency', () => {
     expect((await loadResultOutbox()).filter(isRunResultOutboxEntry).at(-1)?.summary.status).toBe('skipped-duplicate')
     expect(await loadActiveRun()).toBeNull()
   })
+
+  test('a "Nothing to fetch this time" success records NO succeeded key — the month can be fetched later (add-readiness-check task 2.2)', async () => {
+    await h.activate(makeEmptyFetchDoc('wf_empty'))
+
+    const first = await h.host.runOnDemand('wf_empty')
+    expect(first.ok).toBe(true)
+    // Step 1 (navigate) ran inside startRun; step 2 (the item step) runs on
+    // the next advance — and ends the run through succeed_empty.
+    await h.host.advanceActive({ type: 'step-completed' })
+    expect(await loadActiveRun()).toBeNull()
+
+    // The run SUCCEEDED — with the nothing-found note, not a new status.
+    const state = (await loadRunHistory()).at(-1)?.state
+    expect(state?.status).toBe('succeeded')
+    expect(state?.nothingFound).toBe(true)
+    const itemEntry = state?.log.find((entry) => entry.stepId === 's2')
+    expect(itemEntry?.outcome).toBe('nothing-found')
+    expect(itemEntry?.warnings?.some((warning) => warning.includes('Nothing to fetch this time'))).toBe(true)
+    // THE CONTRACT: no succeeded key was recorded for the empty success.
+    expect(await loadSucceededKeys()).toEqual([])
+
+    // A later run for the same month therefore EXECUTES again (it can
+    // finally fetch the item once it appears) instead of skipping.
+    const second = await h.host.runOnDemand('wf_empty')
+    expect(second.ok).toBe(true)
+    await h.host.advanceActive({ type: 'step-completed' })
+    expect(h.adapter.openedUrls).toHaveLength(2)
+    expect((await loadRunHistory()).at(-1)?.state.status).toBe('succeeded')
+  })
 })
 
 /* ------------------------------------------------------------------ */
@@ -669,5 +723,338 @@ describe('a pause_and_notify failure pauses the schedule (task 3.3)', () => {
     await saveSchedule('wf_resumable', { version: 2, enabledAt: '2026-11-01T00:00:00.000Z', paused: true })
     expect(await setSchedulePaused('wf_resumable', false, { enabledAt: '2026-11-25T08:00:00.000Z' })).toBe(true)
     expect((await loadSchedules())['wf_resumable']).toEqual({ version: 2, enabledAt: '2026-11-25T08:00:00.000Z' })
+  })
+})
+
+/* ------------------------------------------------------------------ */
+/* add-ratings-and-autonomy (tasks 3.3): TEST-CASE gate replays        */
+/* ------------------------------------------------------------------ */
+
+import { STORAGE_KEYS, addSucceededKey, importWorkflow, loadAutonomyEvents, loadAutonomyStates, loadCaseReplayResult, loadTestCasesFor, recordStoredAttachment, saveTestCase, setActiveVersion } from '../lib/stores'
+import type { QueueEntry, TestCaseRecord } from '../lib/stores'
+
+const CASE_WF = 'wf_case'
+
+/** A failed-run test case captured from version 1 of CASE_WF (task 3.2 shape). */
+function makeGateCase(overrides: Partial<TestCaseRecord> = {}): TestCaseRecord {
+  return {
+    id: 'run-old:failed-run',
+    workflowId: CASE_WF,
+    runId: 'run-old',
+    version: 1,
+    createdAt: '2026-11-01T00:00:00.000Z',
+    dueTimeIso: null,
+    origin: 'failed-run',
+    problem: 'Run run-old failed: the page changed',
+    inputs: {},
+    outcome: { status: 'failed-and-notified' },
+    expect: { mustSucceed: true },
+    active: true,
+    ...overrides,
+  }
+}
+
+/** A stored version-2 candidate: a different step id than v1's 's1', so the log proves which doc ran. */
+function makeCaseVersion2Doc(overrides: Record<string, unknown> = {}): WorkflowDocument {
+  return makeDoc({
+    id: CASE_WF,
+    schema: '1.0',
+    version: 2,
+    name: 'Case v2',
+    kind: 'fetch',
+    permissions: { domains: [portalDomain()], writes: false },
+    inputs: {},
+    steps: [
+      {
+        id: 'v2nav',
+        type: 'navigate',
+        url: `https://${portalDomain()}/statements`,
+        expect: { textVisible: 'Statements' },
+        onFail: 'stop',
+      },
+    ],
+    ...overrides,
+  })
+}
+
+/** A queue entry marked as the test-case gate replay of `doc.version`. */
+function caseReplayEntry(doc: WorkflowDocument, caseId: string, runId: string, overrides: Partial<QueueEntry> = {}): QueueEntry {
+  return {
+    ...h.entryFor(doc, runId),
+    replay: true as const,
+    caseReplay: { caseId, version: doc.version },
+    ...overrides,
+  }
+}
+
+describe('test-case gate replays (add-ratings-and-autonomy task 3.3)', () => {
+  test('the run document is the WORKFLOW STORE\'s pinned version — not a recording, not the active version', async () => {
+    // Active version stays 1; the gate replays the pinned 2. The host has NO
+    // recordings dep at all — a recording-store lookup would refuse the run.
+    await h.activate(makeFetchDoc(CASE_WF))
+    await importWorkflow(makeCaseVersion2Doc())
+    await setActiveVersion(CASE_WF, 1)
+    await saveTestCase(makeGateCase())
+
+    await h.host.enqueue(caseReplayEntry(makeCaseVersion2Doc(), 'run-old:failed-run', 'run-gate-1'))
+
+    const record = (await loadRunHistory()).at(-1)
+    expect(record?.state.status).toBe('succeeded')
+    expect(record?.state.log.map((step) => step.stepId)).toEqual(['v2nav']) // version 2's doc ran, not v1's 's1'
+    expect(record?.state.replay).toBe(true) // the diagnostic flag rode the state
+    expect(record?.state.caseReplay).toEqual({ caseId: 'run-old:failed-run', version: 2 }) // the marker rode history
+    // The verdict is cached under the RIGHT (version, case) pair — and no
+    // other version got a verdict (the cache is per version).
+    expect((await loadCaseReplayResult(2, 'run-old:failed-run'))?.status).toBe('pass')
+    expect(await loadCaseReplayResult(1, 'run-old:failed-run')).toBeUndefined()
+  })
+
+  test('a missing version doc refuses the case replay pre-start with its own code', async () => {
+    await h.activate(makeFetchDoc(CASE_WF))
+    await saveTestCase(makeGateCase({ id: 'c1' }))
+
+    const entry = caseReplayEntry(makeFetchDoc(CASE_WF), 'c1', 'run-gate-9', { version: 9, caseReplay: { caseId: 'c1', version: 9 } })
+    await h.host.enqueue(entry)
+
+    const record = (await loadRunHistory()).at(-1)
+    expect(record?.state.status).toBe('failed-and-notified')
+    expect(record?.state.failure?.code).toBe('CASE_REPLAY_VERSION_DOC_MISSING')
+    expect(record?.state.failure?.message).toContain('version 9')
+    expect(await loadRunQueue()).toHaveLength(0) // rejected entries dequeue; the next entry tries
+    // No verdict was cached: the hook only runs for STARTED runs, so the
+    // case honestly reads as pending (never as answered) in the gate.
+    expect(await loadCaseReplayResult(9, 'c1')).toBeUndefined()
+  })
+
+  test('a write-workflow version refuses the case-replay gate — read-only by design', async () => {
+    // importWorkflow trusts its caller: this is the (future, phase-5) shape
+    // the current validator refuses, stored so the gate can refuse it
+    // HONESTLY instead of running it.
+    const writeDoc = {
+      id: CASE_WF,
+      schema: '1.0',
+      version: 2,
+      name: 'Writes',
+      kind: 'fetch',
+      permissions: { domains: [portalDomain()], writes: true },
+      inputs: {},
+      steps: [
+        { id: 'v2nav', type: 'navigate', url: `https://${portalDomain()}/statements`, expect: { textVisible: 'Statements' }, onFail: 'stop' },
+      ],
+    } as unknown as WorkflowDocument
+    await h.activate(makeFetchDoc(CASE_WF))
+    await importWorkflow(writeDoc)
+    await saveTestCase(makeGateCase())
+
+    await h.host.enqueue(caseReplayEntry(writeDoc, 'run-old:failed-run', 'run-gate-w'))
+
+    const record = (await loadRunHistory()).at(-1)
+    expect(record?.state.status).toBe('failed-and-notified')
+    expect(record?.state.failure?.code).toBe('CASE_REPLAY_WRITES_DOC')
+    expect(record?.state.failure?.message).toContain('write access')
+    expect(h.adapter.openedUrls).toEqual([]) // nothing ran
+    expect(await loadCaseReplayResult(2, 'run-old:failed-run')).toBeUndefined()
+  })
+
+  test('the terminal hook caches a FAIL verdict naming the failing step — and replays never capture a case', async () => {
+    // An empty portal page: the navigate never sees 'Statements' → the
+    // gate replay fails → the case fails.
+    const fh = await makeHarness({ pages: [{ urlPrefix: `https://${portalDomain()}/`, elements: [] }] })
+    const doc = makeFetchDoc(CASE_WF)
+    await fh.activate(doc)
+    await saveTestCase(makeGateCase())
+
+    await fh.host.enqueue(caseReplayEntry(doc, 'run-old:failed-run', 'run-gate-f'))
+
+    const record = (await loadRunHistory()).at(-1)
+    expect(record?.state.status).toBe('failed-and-notified')
+    const cached = await loadCaseReplayResult(1, 'run-old:failed-run')
+    expect(cached?.status).toBe('fail')
+    expect(cached?.detail).toContain('"s1"') // the failing step is named
+    // Replays never capture (decision 6): the failed diagnostic run did not
+    // add a case — the store still holds exactly the original one.
+    expect(await loadTestCasesFor(CASE_WF)).toHaveLength(1)
+  })
+
+  test('an existing succeeded key does not skip the gate replay (diagnostics bypass the duplicate gate)', async () => {
+    const doc = makeDoc({
+      id: CASE_WF,
+      schema: '1.0',
+      version: 2,
+      name: 'Idem v2',
+      kind: 'fetch',
+      permissions: { domains: [portalDomain()], writes: false },
+      inputs: { month: { type: 'month', default: 'previous_month' } },
+      idempotencyKey: 'fetch-{{month}}',
+      steps: [
+        { id: 'v2nav', type: 'navigate', url: `https://${portalDomain()}/statements`, expect: { textVisible: 'Statements' }, onFail: 'stop' },
+      ],
+    })
+    await h.activate(makeFetchDoc(CASE_WF))
+    await importWorkflow(doc)
+    await addSucceededKey('fetch-2024-01') // an earlier REAL run of the same key succeeded
+    await saveTestCase(makeGateCase({ inputs: { month: '2024-01' } })) // the case replays the SAME month
+
+    await h.host.enqueue(caseReplayEntry(doc, 'run-old:failed-run', 'run-gate-k', { resolvedInputs: { month: '2024-01' } }))
+
+    // The replay EXECUTED (succeeded) instead of being refused
+    // skipped-duplicate — an ordinary run with this key would have been.
+    const record = (await loadRunHistory()).at(-1)
+    expect(record?.state.status).toBe('succeeded')
+    expect(record?.state.resolvedInputs).toEqual({ month: '2024-01' }) // the case's stored inputs, verbatim
+    expect((await loadCaseReplayResult(2, 'run-old:failed-run'))?.status).toBe('pass')
+  })
+
+  test('PROOF of the three nevers: no notice, no autonomy write, no idempotency write', async () => {
+    const doc = makeDoc({
+      id: CASE_WF,
+      schema: '1.0',
+      version: 2,
+      name: 'Idem v2',
+      kind: 'fetch',
+      permissions: { domains: [portalDomain()], writes: false },
+      inputs: { month: { type: 'month', default: 'previous_month' } },
+      idempotencyKey: 'fetch-{{month}}',
+      steps: [
+        { id: 'v2nav', type: 'navigate', url: `https://${portalDomain()}/statements`, expect: { textVisible: 'Statements' }, onFail: 'stop' },
+      ],
+    })
+    await h.activate(makeFetchDoc(CASE_WF))
+    await importWorkflow(doc)
+    await addSucceededKey('fetch-2024-01') // the store is NON-empty: a replay write would be visible
+    await saveTestCase(makeGateCase({ inputs: { month: '2025-03' } }))
+    // Pre-seed the autonomy store: the workflow sits at level 3 (quiet) with
+    // a five-run streak and exactly one history event.
+    await h.driver.set(STORAGE_KEYS.autonomy, {
+      states: { [CASE_WF]: { level: 3, cleanStreak: 5, since: '2026-11-01T00:00:00.000Z', reason: '5 clean runs' } },
+      events: { [CASE_WF]: [{ at: '2026-11-01T00:00:00.000Z', kind: 'promote', from: 2, to: 3, reason: '5 clean runs' }] },
+    })
+    const keysBefore = await loadSucceededKeys()
+
+    await h.host.enqueue(caseReplayEntry(doc, 'run-old:failed-run', 'run-gate-n', { resolvedInputs: { month: '2025-03' } }))
+
+    const record = (await loadRunHistory()).at(-1)
+    expect(record?.state.status).toBe('succeeded')
+    expect(record?.state.replay).toBe(true)
+    expect(record?.state.caseReplay).toEqual({ caseId: 'run-old:failed-run', version: 2 })
+    // 1. NO NOTICE: the outbox entry carries noticeWanted=false (the
+    //    existing replay-flag path — asserted here for case replays).
+    const outbox = (await loadResultOutbox()).filter(isRunResultOutboxEntry)
+    expect(outbox).toHaveLength(1)
+    expect(outbox[0]?.noticeWanted).toBe(false)
+    // 2. NO AUTONOMY WRITE: the level, streak and history are untouched —
+    //    a successful replay counted no clean run, recorded no event.
+    expect(await loadAutonomyStates()).toMatchObject({ [CASE_WF]: { level: 3, cleanStreak: 5 } })
+    expect(await loadAutonomyEvents()).toMatchObject({ [CASE_WF]: [{ kind: 'promote' }] })
+    // 3. NO IDEMPOTENCY WRITE: the succeeded-keys store still holds exactly
+    //    what it held — the replay's own key ('fetch-2025-03') was never
+    //    recorded, though the version doc declares one.
+    expect(await loadSucceededKeys()).toEqual(keysBefore)
+    // The verdict itself was cached pass.
+    expect((await loadCaseReplayResult(2, 'run-old:failed-run'))?.status).toBe('pass')
+  })
+
+  test('file facts come from the run\'s kept attachment refs: a fingerprint reproduction fails the case', async () => {
+    // Two steps so the run is still ACTIVE after start: the ref is recorded
+    // mid-run, exactly where the download hooks would put it.
+    const doc = makeCaseVersion2Doc({
+      steps: [
+        { id: 'v2nav', type: 'navigate', url: `https://${portalDomain()}/statements`, expect: { textVisible: 'Statements' }, onFail: 'stop' },
+        { id: 'v2assert', type: 'assert', expect: { textVisible: 'Statements' } },
+      ],
+    })
+    await h.activate(makeFetchDoc(CASE_WF))
+    await importWorkflow(doc)
+    await saveTestCase(
+      makeGateCase({
+        id: 'c-file',
+        origin: 'needs-fix',
+        problem: 'the wrong file',
+        expect: {
+          mustSucceed: true,
+          mustNotReproduce: [{ kind: 'file-fingerprint', stepId: 'dl', filename: 'statement.pdf', sizeBytes: 1234 }],
+        },
+      }),
+    )
+
+    await h.host.enqueue(caseReplayEntry(doc, 'c-file', 'run-gate-file'))
+    expect((await loadActiveRun())?.status).toBe('running') // step 0 executed
+    // The replay "saved" the flagged file again (same name, same size — the
+    // honest fingerprint; the kept refs carry no SHA-256).
+    await recordStoredAttachment({ runId: 'run-gate-file', stepId: 'dl', filename: 'statement.pdf', mime: 'application/pdf', sizeBytes: 1234 })
+    await h.host.advanceActive({ type: 'step-completed' })
+
+    const cached = await loadCaseReplayResult(2, 'c-file')
+    expect(cached?.status).toBe('fail') // succeeded AND reproduced → fail
+    expect(cached?.detail).toContain('statement.pdf')
+    expect(cached?.detail).toContain('1234')
+  })
+
+  test('a saved file that does NOT match the fingerprint leaves the case passing', async () => {
+    const doc = makeCaseVersion2Doc({
+      steps: [
+        { id: 'v2nav', type: 'navigate', url: `https://${portalDomain()}/statements`, expect: { textVisible: 'Statements' }, onFail: 'stop' },
+        { id: 'v2assert', type: 'assert', expect: { textVisible: 'Statements' } },
+      ],
+    })
+    await h.activate(makeFetchDoc(CASE_WF))
+    await importWorkflow(doc)
+    await saveTestCase(
+      makeGateCase({
+        id: 'c-ok',
+        origin: 'needs-fix',
+        problem: 'the wrong file',
+        expect: {
+          mustSucceed: true,
+          mustNotReproduce: [{ kind: 'file-fingerprint', stepId: 'dl', filename: 'statement.pdf', sizeBytes: 1234 }],
+        },
+      }),
+    )
+
+    await h.host.enqueue(caseReplayEntry(doc, 'c-ok', 'run-gate-ok'))
+    await recordStoredAttachment({ runId: 'run-gate-ok', stepId: 'dl', filename: 'statement.pdf', mime: 'application/pdf', sizeBytes: 999 })
+    await h.host.advanceActive({ type: 'step-completed' })
+
+    const cached = await loadCaseReplayResult(2, 'c-ok')
+    expect(cached?.status).toBe('pass') // the new version saved something DIFFERENT: not reproduced
+  })
+
+  test('a waiting case replay keeps its markers and resumes on the pinned version doc', async () => {
+    const doc = makeCaseVersion2Doc({
+      steps: [
+        {
+          id: 'v2nav',
+          type: 'navigate',
+          url: `https://${portalDomain()}/statements`,
+          expect: { textVisible: 'Statements' },
+          onFail: 'request_sign_in',
+        },
+      ],
+    })
+    // A signed-out portal: the navigate asks for sign-in instead of passing.
+    const sh = await makeHarness({ pages: [{ urlPrefix: `https://${portalDomain()}/`, elements: [], signInSignal: true }] })
+    await sh.activate(makeFetchDoc(CASE_WF))
+    await importWorkflow(doc)
+    await saveTestCase(makeGateCase())
+
+    await sh.host.enqueue(caseReplayEntry(doc, 'run-old:failed-run', 'run-gate-wait'))
+
+    const waiting = await loadWaitingRuns()
+    expect(waiting).toHaveLength(1)
+    expect(waiting[0]?.status).toBe('sign-in-requested')
+    expect(waiting[0]?.replay).toBe(true) // the diagnostic flag rode the wait
+    expect(waiting[0]?.caseReplay).toEqual({ caseId: 'run-old:failed-run', version: 2 })
+    // The user signs in: the page now shows the expected text.
+    sh.adapter.pages[0]?.elements?.push({ text: 'Statements' })
+    // Resume: the doc must come from the WORKFLOW store's version 2 — there
+    // is no recording for this workflow, so a recording-store lookup would
+    // fail the run instead of resuming it.
+    expect(await sh.host.resumeWaiting('run-gate-wait')).toBe(true)
+    const record = (await loadRunHistory()).at(-1)
+    expect(record?.state.status).toBe('succeeded')
+    // The machine's log keeps BOTH attempts honestly: the sign-in-failed
+    // first pass and the resumed pass — same pinned-version step.
+    expect(record?.state.log.map((step) => step.stepId)).toEqual(['v2nav', 'v2nav'])
+    expect((await loadCaseReplayResult(2, 'run-old:failed-run'))?.status).toBe('pass')
   })
 })

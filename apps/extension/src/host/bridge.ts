@@ -96,6 +96,9 @@ export function createBridgedDeps(send: BridgeSend): BridgedDeps {
     set: async (key, value) => {
       await callBridge(send, 'storage', 'set', [key, value])
     },
+    setMany: async (items) => {
+      await callBridge(send, 'storage', 'setMany', [items])
+    },
     remove: async (key) => {
       await callBridge(send, 'storage', 'remove', [key])
     },

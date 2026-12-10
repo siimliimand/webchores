@@ -23,6 +23,13 @@
 export interface StorageDriver {
   get<T>(key: string): Promise<T | undefined>
   set(key: string, value: unknown): Promise<void>
+  /**
+   * Write SEVERAL keys in ONE storage call (add-watch-workflows design
+   * decision 2): the seen-items commit rides the run's terminal record in
+   * the same update, so a crash cannot land one without the other.
+   * chrome.storage.local.set applies a multi-key write as a single update.
+   */
+  setMany(items: Record<string, unknown>): Promise<void>
   remove(key: string): Promise<void>
 }
 
@@ -48,6 +55,9 @@ export const chromeStorageDriver: StorageDriver = {
   async set(key: string, value: unknown): Promise<void> {
     await chrome.storage.local.set({ [key]: value })
   },
+  async setMany(items: Record<string, unknown>): Promise<void> {
+    await chrome.storage.local.set(items)
+  },
   async remove(key: string): Promise<void> {
     await chrome.storage.local.remove(key)
   },
@@ -56,6 +66,8 @@ export const chromeStorageDriver: StorageDriver = {
 /** In-memory driver for unit tests. JSON round-trips every value (see above). */
 export class MemoryDriver implements StorageDriver {
   readonly #map = new Map<string, unknown>()
+  /** Every setMany call's keys, in order (the atomic-write assertion, watch commit tests). */
+  readonly setManyCalls: string[][] = []
 
   async get<T>(key: string): Promise<T | undefined> {
     const raw = this.#map.get(key)
@@ -65,6 +77,12 @@ export class MemoryDriver implements StorageDriver {
   async set(key: string, value: unknown): Promise<void> {
     // Throws (and therefore fails the test) on non-JSON-serialisable values.
     this.#map.set(key, JSON.parse(JSON.stringify(value)) as unknown)
+  }
+
+  async setMany(items: Record<string, unknown>): Promise<void> {
+    // One call, several keys — the shape the multi-key atomic commit uses.
+    this.setManyCalls.push(Object.keys(items))
+    for (const [key, value] of Object.entries(items)) await this.set(key, value)
   }
 
   async remove(key: string): Promise<void> {

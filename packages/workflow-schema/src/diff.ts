@@ -2,11 +2,13 @@ import { effectiveCatchUp } from './catchUp'
 import {
   ACTING_STEP_TYPES,
   type CatchUpPolicy,
+  type CasesDeclaration,
   type OnFailure,
   type StepType,
   type WorkflowDocument,
   type WorkflowStep,
 } from './schema'
+import { compareFingerprint } from './watch'
 
 /**
  * The structural diff between two versions of one workflow document (task 1.2
@@ -38,6 +40,12 @@ import {
  * version number MUST produce an empty list — spec), `schema`, `id`, `name`,
  * `kind`, `idempotencyKey`, and `changeNote` (the author's note is shown
  * separately as the author's words, never as part of the computed diff).
+ *
+ * Watch documents (add-watch-workflows design decision 4): a change to what
+ * the compare watches — its source, the source extract's target or mode, its
+ * key or its report mode — surfaces as ONE `baseline-reset` record on top of
+ * the raw field records, so the approval screen can say "The next check
+ * starts a new baseline" without re-deriving the fingerprint.
  */
 
 /** One changed field, kept verbatim so a UI can expand the detail. */
@@ -60,12 +68,16 @@ export type WorkflowChange =
   | { kind: 'trigger-removed' }
   | { kind: 'trigger-changed'; fields: FieldChange[] } // cron, timezone, lateRunDays, lateRunHours, earlyCheck
   | { kind: 'catch-up-changed'; from: CatchUpPolicy; to: CatchUpPolicy }
+  | { kind: 'baseline-reset' }
   | { kind: 'input-added'; name: string }
   | { kind: 'input-removed'; name: string }
   | { kind: 'input-changed'; name: string; fields: FieldChange[] } // type, default, required
   | { kind: 'failure-added'; after: OnFailure }
   | { kind: 'failure-removed'; before: OnFailure }
-  | { kind: 'failure-changed'; fields: FieldChange[] }; // retry, then
+  | { kind: 'failure-changed'; fields: FieldChange[] } // retry, then
+  | { kind: 'cases-added'; after: CasesDeclaration }
+  | { kind: 'cases-removed'; before: CasesDeclaration }
+  | { kind: 'cases-changed'; fields: FieldChange[] }; // item, nothingFound, several
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -258,6 +270,20 @@ export function diffWorkflows(a: WorkflowDocument, b: WorkflowDocument): Workflo
   if (aCatchUp !== bCatchUp)
     changes.push({ kind: 'catch-up-changed', from: aCatchUp, to: bCatchUp })
 
+  // Watch baseline (design decision 4 of add-watch-workflows): one record
+  // whenever an approved version changes what the compare watches — its
+  // source, the source extract's target or list/table mode, its key or its
+  // report mode. The next check then starts a new baseline; the record stays
+  // independent of the step-changed records, which keep the raw field
+  // detail. Documents without a compare step on either side (a fetch
+  // document, or a first watch conversion — its first check is a baseline
+  // anyway) never reset anything.
+  const aFingerprint = compareFingerprint(a)
+  const bFingerprint = compareFingerprint(b)
+  if (aFingerprint !== null && bFingerprint !== null && aFingerprint !== bFingerprint) {
+    changes.push({ kind: 'baseline-reset' })
+  }
+
   // Inputs, compared by name over the declaration (key) order.
   for (const name of Object.keys(b.inputs)) {
     if (!(name in a.inputs)) changes.push({ kind: 'input-added', name })
@@ -285,10 +311,25 @@ export function diffWorkflows(a: WorkflowDocument, b: WorkflowDocument): Workflo
     if (fields.length > 0) changes.push({ kind: 'failure-changed', fields })
   }
 
+  // Standing answers (task 1.1 of add-readiness-check): added, removed or
+  // changed per field — an answer flipping between stop and ask is exactly the
+  // kind of change the approval screen must re-state.
+  const aCases = a.cases
+  const bCases = b.cases
+  if (aCases === undefined && bCases !== undefined) {
+    changes.push({ kind: 'cases-added', after: bCases })
+  } else if (aCases !== undefined && bCases === undefined) {
+    changes.push({ kind: 'cases-removed', before: aCases })
+  } else if (aCases !== undefined && bCases !== undefined) {
+    const fields = fieldChanges(asRecord(aCases), asRecord(bCases), ['item', 'nothingFound', 'several'])
+    if (fields.length > 0) changes.push({ kind: 'cases-changed', fields })
+  }
+
   // Risk order (design decision 3): site added → effect changed → new acting
   // step → trigger or catch-up change → everything else. `sort` is stable, so
   // each band keeps the natural generation order above (sites in declaration
-  // order, steps in document order, then trigger, catch-up, inputs, failure).
+  // order, steps in document order, then trigger, catch-up, inputs, failure,
+  // cases).
   const riskBand = (change: WorkflowChange): number => {
     if (change.kind === 'site-added') return 0
     if (change.kind === 'step-changed' && change.fields.some((field) => field.field === 'effect')) {

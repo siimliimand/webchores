@@ -149,6 +149,47 @@ export interface RunOutput {
   createdAtIso: string
 }
 
+/**
+ * One watched item (add-watch-workflows task 2.2) as the compare result and
+ * the changes variable carry it: the row's whole text, plus its cells by
+ * field name in table mode — the shape the notice's changed lines render
+ * from (`changeCount`, up to 50 lines).
+ */
+export interface CompareItem {
+  text: string
+  fields?: Record<string, string>
+}
+
+/**
+ * What the compare step contributes to the run state (design decision 2:
+ * compute, don't write). The compare executor computes this against the
+ * seen-items store and the host commits it — in ONE `chrome.storage.local`
+ * write with the `succeeded` terminal record, never on a failed/stopped run.
+ * Plain JSON: it rides the persisted state like everything else.
+ */
+export interface WatchCompareResult {
+  /** The fingerprint this result was computed under (`compareFingerprint`). */
+  fingerprint: string
+  /**
+   * True when this check started a NEW baseline: the store was empty or its
+   * fingerprint differed (design decision 4). Nothing was reported
+   * (`added`/`removed` empty); `keys`/`savedCopy` are the baseline.
+   */
+  baseline: boolean
+  /** Items on the page the store had not seen (empty on a baseline). */
+  added: CompareItem[]
+  /** Saved-copy items missing from the page; classified only for `report: new_and_removed`. */
+  removed: CompareItem[]
+  /**
+   * ALL current items' keys (SHA-256 hex): the store's intended content on
+   * success. The host applies its size cap/eviction (design decision 3)
+   * over exactly these.
+   */
+  keys: string[]
+  /** The saved copy to store with the keys (design decision 1: text, device-only). */
+  savedCopy: CompareItem[]
+}
+
 /** One check of a step's expected result, as recorded in the run log (task 8.1). */
 export interface CheckResult {
   /** Which declared check: `textVisible`, `fieldEquals` or `elementPresent`. */
@@ -168,6 +209,16 @@ export interface StepLogEntry {
    */
   type: string
   status: 'passed' | 'failed' | 'warned' | 'skipped'
+  /**
+   * add-readiness-check (task 2.2, design decision 2): set ONLY on the item
+   * step's `nothingFound: "succeed_empty"` pass — the step found nothing, the
+   * run still ends `succeeded` ("Nothing to fetch this time"), no file is
+   * saved and the idempotency key is NOT recorded. Absent on every other
+   * entry. The backend wire schema accepts the field (step-log validation,
+   * `routes/schemas.ts`); notice composers key the "Nothing to fetch this
+   * time" wording off it (the pinned note rides the entry's warnings too).
+   */
+  outcome?: 'nothing-found'
   /** The locator that matched, for ranked-locator logging (task 3.4). */
   locatorMatched?: string
   checkResults?: CheckResult[]
@@ -211,7 +262,7 @@ export interface RunState {
   /** Set only on `failed-and-notified`. */
   failure?: { code: string; stepId?: string; message: string }
   /** Set only on waiting statuses. `message` carries the question or failure context (never page content). */
-  waiting?: { reason: WaitingReason; stepId: string; sinceIso: string; message?: string }
+  waiting?: { reason: WaitingReason; stepId: string; sinceIso: string; message?: string; severalAsk?: true }
   /** Set only on `skipped-superseded`: the occurrence that superseded this one. */
   supersededBy?: OccurrenceRef
   /**
@@ -241,6 +292,27 @@ export interface RunState {
    * — never set it.
    */
   pauseSchedule?: boolean
+  /**
+   * add-readiness-check (task 2.2, design decision 2): set to `true` ONLY on
+   * a `succeeded` run that ended through the item step's `nothingFound:
+   * "succeed_empty"` answer — "Nothing to fetch this time": no file was
+   * saved, and THE HOST MUST NOT RECORD THE IDEMPOTENCY KEY, so a later
+   * on-demand run for the same item can still fetch it once it appears.
+   * Every other ending (including every other success) leaves it unset; the
+   * runner keys its key-recording guard off exactly this field. The
+   * interpreter stays pure: resolving and recording the key remain the
+   * host's business — this flag is only the signal.
+   */
+  nothingFound?: true
+  /**
+   * The compare step's result (add-watch-workflows design decision 2), set
+   * when a compare step PASSED and kept until the run ends. The host
+   * commits it to the seen-items store ONLY when the run finalizes
+   * `succeeded` — in the same storage write as the terminal record — so a
+   * failed, stopped or interrupted run leaves the store untouched and the
+   * next check reports the same items again. `startRun` clears it.
+   */
+  watchCommit?: WatchCompareResult
 }
 
 export interface CreateRunStateParams {

@@ -1,0 +1,17 @@
+{
+  "id": "wf_cases_navigate_item",
+  "schema": "1.0",
+  "version": 1,
+  "name": "Item names a navigate step",
+  "kind": "fetch",
+  "permissions": { "domains": ["portal.supplier.example"], "writes": false },
+  "inputs": {},
+  "cases": { "item": "s1", "nothingFound": "stop", "several": "ask" },
+  "steps": [
+    { "id": "s1", "type": "navigate", "url": "https://portal.supplier.example/statements",
+      "expect": { "textVisible": "Statements" } },
+    { "id": "get", "type": "download", "effect": "read",
+      "target": { "locators": ["role=link[name=Download PDF]"] },
+      "expect": { "mime": "application/pdf" } }
+  ]
+}

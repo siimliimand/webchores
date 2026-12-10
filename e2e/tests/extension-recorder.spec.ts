@@ -419,14 +419,17 @@ test.describe('extension recorder', () => {
       const draftSteps = draftRecord[workflowId]?.versions?.['1']?.doc?.steps ?? []
       expect(draftSteps[0]?.id).toBe(doc?.steps[0]?.id)
 
-      // Approve the draft through the REAL panel flow (the same approval the
-      // golden-path spec drives): the auto-grant resolves the permission
-      // request, the approval is recorded, the version activates. This is
-      // genuine scenario coverage of the production user path for a recorded
-      // draft — NOT a replay precondition: the recorder-replay handler now
-      // registers the run-time in-page adapter itself, so a replay works for
-      // a never-approved recording too (the fresh-replay test below pins
-      // that path).
+      // Open the approval screen through the REAL panel flow (the same
+      // screen the golden-path spec drives). add-readiness-check (task 4.2,
+      // design decision 6): a RECORDING draft with nothing proven yet is
+      // GATED — the readiness report renders here and the schedule-carrying
+      // approve button does not exist to click. The full unblocking path
+      // (answers → self-test → trials → ready → approve) is the readiness
+      // spec's taught-path test; THIS test declines and moves on — the
+      // replay below never needed the approval anyway (the recorder-replay
+      // handler registers the run-time in-page adapter itself, so a replay
+      // works for a never-approved recording too — the fresh-replay test
+      // below pins that path).
       // Scope to the Workflows SECTION: a recording row also carries the
       // `.workflow-row` class (RecordingsSection renders `workflow-row card
       // recording-row`).
@@ -436,13 +439,13 @@ test.describe('extension recorder', () => {
       await workflowRow.getByRole('button', { name: 'Approve v1' }).click()
       const approvalScreen = panel.locator('section.approval')
       await expect(approvalScreen).toBeVisible({ timeout: 20_000 })
-      await panel.getByRole('button', { name: 'Approve and grant access' }).click()
+      await expect(approvalScreen.locator('.readiness-gate')).toBeVisible()
+      await expect(panel.getByRole('button', { name: 'Approve and grant access' })).toHaveCount(0)
+      // Declining records the decline (change-log only — the version stays)
+      // and leaves the screen in its terminal state.
+      await approvalScreen.getByRole('button', { name: 'Decline' }).click()
+      await approvalScreen.getByRole('button', { name: 'Back to workflows' }).click()
       await expect(approvalScreen).not.toBeVisible({ timeout: 20_000 })
-      await pollFor<DraftWorkflowStoreMirror>(
-        'the recorded approval and the active version',
-        async () => (await readStorage<DraftWorkflowStoreMirror>(panel, STORAGE_KEYS.workflows)) ?? {},
-        (store) => store[workflowId]?.approvals?.['1'] !== undefined && store[workflowId]?.activeVersion === 1,
-      )
 
       // ('Replay' must be exact: after run #1 the row also gains a
       // "View replay report" link, whose name contains the substring.)

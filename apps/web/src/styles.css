@@ -385,6 +385,27 @@ code {
 }
 
 /* ------------------------------------------------------------------ */
+/* The run-history flag action (add-ratings-and-autonomy): a two-step  */
+/* confirm with an optional reason, compact because it lives in a      */
+/* table cell.                                                         */
+/* ------------------------------------------------------------------ */
+
+.flag-outcome {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.flag-form {
+  gap: 8px;
+}
+
+.flag-form input {
+  min-width: 200px;
+}
+
+/* ------------------------------------------------------------------ */
 /* Legal documents (public /legal/* pages): checked-in markdown in a   */
 /* readable column. Tables reuse the .table styles above.              */
 /* ------------------------------------------------------------------ */

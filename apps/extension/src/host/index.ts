@@ -64,6 +64,27 @@ export {
   type BuildReplayDocResult,
 } from './replay'
 export {
+  startSelfTestRun,
+  recordedBaselineFrom,
+  recordedInputValues,
+  recordedStepLabel,
+  collectSelfTestObservations,
+  evaluateSelfTest,
+  recordSelfTestOutcome,
+  type SelfTestDeps,
+  type SelfTestStartResult,
+  type SelfTestStepBaseline,
+  type SelfTestObservation,
+  type SelfTestObservations,
+  type SelfTestEvaluation,
+} from './selfTest'
+export {
+  firstExtractedValues,
+  recordTrialOutcome,
+  setTrialConfirmation,
+  TRIAL_EXTRACTED_LIMIT,
+} from './trialRuns'
+export {
   createDelivery,
   OUTBOX_FLUSH_ALARM,
   OUTBOX_FLUSH_DEBOUNCE_ALARM,

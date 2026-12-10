@@ -12,7 +12,7 @@ import type { RunState, StepLogEntry } from '@bwa/interpreter'
 import { describeChange, diffWorkflows, isWarningChange, type WorkflowChange, type WorkflowDocument } from '@bwa/workflow-schema'
 import { deriveBadge, type BadgeKind } from '../../lib/badge'
 import type { DeviceNotice, RecorderListRow, SignInRequestStatus, StatusSnapshot, WorkflowStatusEntry } from '../../lib/protocol'
-import type { AwaySummary, AwaySummaryItem, ChangeLogKind, DevFlags, QueueEntry, RunRecord, WorkflowRecord } from '../../lib/stores'
+import type { AwaySummary, AwaySummaryItem, AutonomyEvent, CaseReplayResult, ChangeLogKind, DevFlags, QueueEntry, RatingRecord, RunRecord, TestCaseRecord, WorkflowRecord } from '../../lib/stores'
 
 /* ------------------------------------------------------------------ */
 /* Workflow list rows (task 4.12)                                      */
@@ -35,6 +35,12 @@ export interface LastRunView {
   status: RunState['status']
   statusLabel: string
   whenLabel: string
+  /**
+   * add-ratings-and-autonomy (task 3.1): the run's id, so the last-run
+   * line carries its Flag action. OPTIONAL (additive-field convention) so
+   * older LastRunView literals keep compiling.
+   */
+  runId?: string
 }
 
 export interface WorkflowRow {
@@ -60,6 +66,53 @@ export interface WorkflowRow {
    * snapshot's additive `unpairedAttachment` field.
    */
   attachmentHint?: string
+  /**
+   * add-watch-workflows (task 3.4): present ONLY for a workflow whose
+   * device store holds a committed Watch check — the row's Watch block:
+   * when the baseline was saved, when the last check ran, and the most
+   * recent check's new items. Everything here is read from the DEVICE's
+   * watch store (chrome.storage.local), never from the server.
+   */
+  watch?: WatchRowView
+  /**
+   * add-ratings-and-autonomy: the workflow's autonomy LEVEL, RAW — the UI
+   * maps it to a label with `autonomyLabel` (0 draft / 2 automatic with
+   * review / 3 quiet). OPTIONAL (additive-field convention) so older row
+   * literals keep compiling.
+   */
+  level?: number
+  /**
+   * add-ratings-and-autonomy (task 3.1): the open "rate this run" prompt,
+   * passed through from the snapshot entry — the row renders the rating
+   * sheet's entry point for that run. OPTIONAL, same convention.
+   */
+  ratingRequest?: { runId: string; reason: 'trial-run' | 'flagged' }
+}
+
+/**
+ * The autonomy ladder's plain words (add-ratings-and-autonomy, tasks
+ * 5.3/6.1): 0 → 'Draft', 2 → 'Automatic', 3 → 'Quiet'. Anything the ladder
+ * does not know (undefined on an older snapshot literal, the reserved 1, an
+ * out-of-range number) falls back to the neutral 'Autonomy' — the UI never
+ * invents a level it was not given.
+ */
+export function autonomyLabel(level: number | undefined): string {
+  if (level === 0) return 'Draft'
+  if (level === 2) return 'Automatic'
+  if (level === 3) return 'Quiet'
+  return 'Autonomy'
+}
+
+/** The Watch block one workflow row renders (add-watch-workflows task 3.4). */
+export interface WatchRowView {
+  /** "Baseline saved 3 d ago" — when the current fingerprint's baseline was saved. */
+  baselineLabel: string | null
+  /** "Last checked 5 min ago" — the last committed check. */
+  lastCheckLabel: string | null
+  /** The latest check's new item texts, already capped by the store. */
+  latestNewItems: string[]
+  /** When those items were found (drives the list's caption). */
+  latestNewLabel: string | null
 }
 
 const STATUS_LABELS: Record<RunState['status'], string> = {
@@ -115,6 +168,25 @@ function toLastRunView(record: RunRecord, now: Date): LastRunView {
     status: record.state.status,
     statusLabel: statusLabel(record.state.status),
     whenLabel: formatRelativeTime(record.recordedAt, now),
+    // add-ratings-and-autonomy (task 3.1): the Flag action on the last-run
+    // line needs the run's id.
+    runId: record.runId,
+  }
+}
+
+/**
+ * The Watch block's labels for one workflow row (task 3.4): pure over the
+ * snapshot's additive `watch` field + the shared clock, so vitest pins the
+ * wording. Undefined when the device holds no committed check for the
+ * workflow (nothing watched yet, or a fetch workflow).
+ */
+function toWatchRowView(watch: WorkflowStatusEntry['watch'] | undefined, now: Date): WatchRowView | undefined {
+  if (watch === undefined) return undefined
+  return {
+    baselineLabel: watch.baselineAt !== undefined ? `Baseline saved ${formatRelativeTime(watch.baselineAt, now)}` : null,
+    lastCheckLabel: watch.lastCheckAt !== undefined ? `Last checked ${formatRelativeTime(watch.lastCheckAt, now)}` : null,
+    latestNewItems: watch.latestNewItems ?? [],
+    latestNewLabel: watch.latestNewAt !== undefined ? formatRelativeTime(watch.latestNewAt, now) : null,
   }
 }
 
@@ -123,6 +195,7 @@ function toWorkflowRow(entry: WorkflowStatusEntry, lastRun: RunRecord | undefine
   // unapproved version (the one "Approve" opens) is the first hit.
   const versions = [...entry.versions].sort((a, b) => b.version - a.version).map(toVersionRow)
   const newestUnapproved = versions.find((version) => !version.approved)
+  const watch = toWatchRowView(entry.watch, now)
   return {
     workflowId: entry.id,
     name: entry.name,
@@ -140,6 +213,13 @@ function toWorkflowRow(entry: WorkflowStatusEntry, lastRun: RunRecord | undefine
           }" by email; it is saved in your Downloads folder.`,
         }
       : {}),
+    // add-watch-workflows (task 3.4): the row's Watch block, straight from
+    // the device's watch store (via the snapshot's additive field).
+    ...(watch !== undefined ? { watch } : {}),
+    // add-ratings-and-autonomy: the raw level + the open rating request,
+    // passed through from the snapshot's additive fields.
+    ...(entry.level !== undefined ? { level: entry.level } : {}),
+    ...(entry.ratingRequest !== undefined ? { ratingRequest: entry.ratingRequest } : {}),
   }
 }
 
@@ -805,4 +885,119 @@ export function toVersionHistoryRows(record: WorkflowRecord, now: Date): Version
         })),
     }
   })
+}
+
+/* ------------------------------------------------------------------ */
+/* Rating sheet + autonomy history (add-ratings-and-autonomy tasks     */
+/* 3.1 / 6.1)                                                          */
+/* ------------------------------------------------------------------ */
+
+/**
+ * The ONE workflow row whose rating sheet shows when several ask at once
+ * (task 3.1): the row with the most recent run wins — `lastRunByWorkflow`
+ * is the snapshot's `lastRunPerWorkflow` — and ties keep the rows' order
+ * (already name-sorted, so the pick is stable). Rows without a
+ * ratingRequest never win. Pure over the snapshot's shapes so vitest pins
+ * the "most recent" rule.
+ */
+export function pickRatingRequestRow(
+  rows: WorkflowRow[],
+  lastRunByWorkflow: StatusSnapshot['lastRunPerWorkflow'],
+): WorkflowRow | undefined {
+  let best: { row: WorkflowRow; atMs: number } | undefined
+  for (const row of rows) {
+    if (row.ratingRequest === undefined) continue
+    const recordedAt = lastRunByWorkflow[row.workflowId]?.recordedAt
+    const parsed = recordedAt === undefined ? Number.NaN : Date.parse(recordedAt)
+    // A run the snapshot cannot date sorts OLDEST — an undated request
+    // never beats a dated one, and two undated ones keep the list order.
+    const atMs = Number.isNaN(parsed) ? Number.NEGATIVE_INFINITY : parsed
+    if (best === undefined || atMs > best.atMs) best = { row, atMs }
+  }
+  return best?.row
+}
+
+/** The data the version-history view's "Autonomy & ratings" section renders (task 6.1). */
+export interface AutonomyHistoryData {
+  events: AutonomyEvent[]
+  ratings: RatingRecord[]
+  /** Saved test cases, active AND retired — a retirement is part of the history. */
+  cases: TestCaseRecord[]
+  /** The cached replay verdicts for `cases` (per version). */
+  caseResults: CaseReplayResult[]
+}
+
+/** The autonomy event kinds in the panel's words (the row's leading label). */
+const AUTONOMY_EVENT_LABELS: Record<AutonomyEvent['kind'], string> = {
+  promote: 'Promoted',
+  demote: 'Demoted',
+  reset: 'Reset to draft',
+  'flag-demote': 'Flagged',
+  'approved-version': 'New version approved',
+  'site-added': 'New site — reset',
+  'server-flag': 'Flagged (from the web app)',
+}
+
+/** The rating verdicts in the panel's words. */
+const VERDICT_LABELS: Record<RatingRecord['verdict'], string> = {
+  good: 'good',
+  'needs-fix': 'needs a fix',
+  wrong: 'wrong',
+}
+
+/** One interleaved "Autonomy & ratings" row, as the history view renders it. */
+export interface AutonomyHistoryRow {
+  /** Stable list key (kind + iso instant + source index). */
+  key: string
+  /** The leading label: "Promoted", "Rated", "Case retired", "Replay passed", … */
+  kindLabel: string
+  /** The plain sentence: what happened and why (reasons verbatim). */
+  text: string
+  /** Relative time on the shared panel clock. */
+  whenLabel: string
+  /** Sort instant (ms); exposed so tests can pin the interleaving. */
+  atMs: number
+}
+
+/**
+ * The "Autonomy & ratings" rows for one workflow (task 6.1): promotions,
+ * demotions, resets and flags (each with its from → to level and reason),
+ * the ratings (verdict + note), the case retirements (recorded reason) and
+ * the per-version replay results — interleaved chronologically, NEWEST
+ * first. Pure over the `get-autonomy-history` payload; unparseable instants
+ * sort oldest so they never leap to the top.
+ */
+export function toAutonomyHistoryRows(history: AutonomyHistoryData, now: Date): AutonomyHistoryRow[] {
+  const rows: Array<AutonomyHistoryRow & { index: number }> = []
+  const push = (index: number, at: string, kindLabel: string, text: string, key: string): void => {
+    const parsed = Date.parse(at)
+    const atMs = Number.isNaN(parsed) ? Number.NEGATIVE_INFINITY : parsed
+    rows.push({ key, kindLabel, text, whenLabel: formatRelativeTime(at, now), atMs, index })
+  }
+  history.events.forEach((event, index) => {
+    const reason = event.reason !== undefined && event.reason !== '' ? ` — ${event.reason}` : ''
+    push(index, event.at, AUTONOMY_EVENT_LABELS[event.kind], `Level ${event.from} → ${event.to}${reason}`, `event-${index}`)
+  })
+  history.ratings.forEach((rating, index) => {
+    const note = rating.note !== undefined && rating.note !== '' ? ` — “${rating.note}”` : ''
+    push(history.events.length + index, rating.at, 'Rated', `You rated run ${rating.runId} “${VERDICT_LABELS[rating.verdict]}”${note}`, `rating-${index}`)
+  })
+  history.cases.forEach((record, index) => {
+    if (record.retiredAt === undefined) return
+    const reason = record.retiredReason !== undefined && record.retiredReason !== '' ? ` — ${record.retiredReason}` : ''
+    push(history.events.length + history.ratings.length + index, record.retiredAt, 'Case retired', `Test case “${record.problem}” was retired${reason}`, `retired-${index}`)
+  })
+  const caseProblem = new Map(history.cases.map((record) => [record.id, record.problem]))
+  history.caseResults.forEach((result, index) => {
+    const offset = history.events.length + history.ratings.length + history.cases.length
+    const problem = caseProblem.get(result.caseId)
+    const name = problem !== undefined ? ` for “${problem}”` : ''
+    const detail = result.status === 'fail' && result.detail !== undefined ? ` — ${result.detail}` : ''
+    const label = result.status === 'pass' ? 'Replay passed' : 'Replay failed'
+    push(offset + index, result.at, label, `Version ${result.version} replay${name} ${result.status === 'pass' ? 'passed' : 'FAILED'}${detail}`, `result-${index}`)
+  })
+  // Newest first; ties keep the source order (Array.sort is stable).
+  return rows
+    .sort((a, b) => b.atMs - a.atMs || a.index - b.index)
+    .map(({ key, kindLabel, text, whenLabel, atMs }) => ({ key, kindLabel, text, whenLabel, atMs }))
 }

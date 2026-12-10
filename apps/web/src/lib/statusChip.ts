@@ -53,3 +53,23 @@ export function deviceStatusView(status: string): StatusChipView {
       return { label: status, tone: 'neutral' }
   }
 }
+
+/**
+ * Autonomy level → chip view (the workflow list's level column, per the
+ * repair-and-autonomy ladder): 0 Draft, 2 Automatic, 3 Quiet. Levels 2 and 3
+ * are both earned trust (green); Draft is unproven (grey). An unseen level
+ * (1 is reserved for write workflows, phase 5) stays visible as its number —
+ * never silently mapped.
+ */
+export function autonomyLevelView(level: number): StatusChipView {
+  switch (level) {
+    case 0:
+      return { label: 'Draft', tone: 'neutral' }
+    case 2:
+      return { label: 'Automatic', tone: 'ok' }
+    case 3:
+      return { label: 'Quiet', tone: 'ok' }
+    default:
+      return { label: String(level), tone: 'neutral' }
+  }
+}

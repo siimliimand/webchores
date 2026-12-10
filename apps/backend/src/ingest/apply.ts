@@ -4,7 +4,7 @@ import { occurrenceIdentity } from '@bwa/workflow-schema'
 import { QUEUES } from '../boss.js'
 import type { AuthenticatedDevice } from '../pairing.js'
 import type { Db } from '../db/client.js'
-import { expectedRuns, runs, scheduleRegistrations, stepLogs, workflows, workflowVersions, type RunStatus } from '../db/schema.js'
+import { expectedRuns, runChangeLines, runs, scheduleRegistrations, stepLogs, workflows, workflowVersions, type RunStatus } from '../db/schema.js'
 import { enqueueEmailJob, runNoticeDedupeKey, type EmailJobPayload } from '../jobs/payloads.js'
 import { attachmentPollDelayMs, hasAttachOutput } from '../email/attachments.js'
 import type { IngestBody, RunResultEntry, SignInEmailEntry } from '../routes/schemas.js'
@@ -47,6 +47,15 @@ import type { IngestBody, RunResultEntry, SignInEmailEntry } from '../routes/sch
 
 /** Run states that wait for a human — the run is not over, no notice yet. */
 const WAITING_RUN_STATUSES: ReadonlySet<RunStatus> = new Set(['sign-in-requested', 'ask-human'])
+
+/**
+ * The Watch change-lines hold ceiling (add-watch-workflows design decision
+ * 7, the run-attachments pattern): `expires_at` = ingest + 72 h, swept by
+ * the change-lines cleanup job for rows whose notice never went out; rows
+ * whose notice DID go out are deleted at send time by the email worker
+ * (send-then-delete), so 72 h is a ceiling, never a target.
+ */
+const CHANGE_LINES_TTL_MS = 72 * 60 * 60 * 1000
 
 export function isTerminalRunStatus(status: RunStatus): boolean {
   return !WAITING_RUN_STATUSES.has(status)
@@ -250,6 +259,38 @@ async function applyRunResultEntry(
           error: step.error,
         })),
       )
+    }
+
+    // Watch summary (add-watch-workflows, decision 7): the transient data a
+    // Watch notice composes from — the new-item count, the baseline marker
+    // and (only when the workflow declared `includeChanges`) the changed
+    // lines. Stored in run_change_lines ONLY — never copied into runs or
+    // step_logs (privacy spec: the lines are the one piece of page content
+    // the backend holds, by the user's explicit choice, until the email is
+    // accepted). A result without any watch field is not a watch result: no
+    // row. `runId` is unique — a re-delivered entry updates the row in place
+    // (last write wins, like the runs upsert above).
+    if (entry.changeCount !== undefined || entry.baselineSavedCount !== undefined) {
+      const watchValues = {
+        accountId: device.accountId,
+        runId: run!.id,
+        changeCount: entry.changeCount ?? 0,
+        baselineSavedCount: entry.baselineSavedCount ?? null,
+        lines: entry.changeLines ?? null,
+        expiresAt: new Date(ctx.now.getTime() + CHANGE_LINES_TTL_MS),
+      }
+      await tx
+        .insert(runChangeLines)
+        .values(watchValues)
+        .onConflictDoUpdate({
+          target: runChangeLines.runId,
+          set: {
+            changeCount: watchValues.changeCount,
+            baselineSavedCount: watchValues.baselineSavedCount,
+            lines: watchValues.lines,
+            expiresAt: watchValues.expiresAt,
+          },
+        })
     }
 
     // Pinned seam 1: match the expected run by (deviceId, identity). Three

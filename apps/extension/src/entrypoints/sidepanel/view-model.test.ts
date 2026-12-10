@@ -10,10 +10,13 @@ import type { RunState } from '@bwa/interpreter'
 import type { SignInRequestStatus, StatusSnapshot, WorkflowStatusEntry } from '../../lib/protocol'
 import type { QueueEntry, RunRecord } from '../../lib/stores'
 import {
+  autonomyLabel,
   formatRelativeTime,
+  pickRatingRequestRow,
   statusLabel,
   toActiveRunView,
   toAwaySummaryView,
+  toAutonomyHistoryRows,
   toBadgeChip,
   toExportWorkflowRows,
   toPendingQuestions,
@@ -22,6 +25,8 @@ import {
   toSiteByWorkflow,
   toWaitingRunsBySite,
   toWorkflowRows,
+  type AutonomyHistoryData,
+  type WorkflowRow,
 } from './view-model'
 
 const NOW = new Date('2026-03-01T12:00:00.000Z')
@@ -177,6 +182,63 @@ describe('toWorkflowRows', () => {
 
   test('empty snapshot yields no rows', () => {
     expect(toWorkflowRows(snapshot(), NOW)).toEqual([])
+  })
+
+  test('the Watch block renders baseline date, last check and the latest new items (add-watch-workflows task 3.4)', () => {
+    const snap = snapshot({
+      workflows: [
+        entry({
+          watch: {
+            baselineAt: '2026-02-26T08:00:00.000Z',
+            lastCheckAt: '2026-03-01T11:55:00.000Z',
+            latestNewItems: ['Street fair on Saturday', 'Water outage ended'],
+            latestNewAt: '2026-03-01T11:55:00.000Z',
+          },
+        }),
+      ],
+    })
+    const row = toWorkflowRows(snap, NOW)[0]
+    expect(row?.watch?.baselineLabel).toBe('Baseline saved 3 d ago')
+    expect(row?.watch?.lastCheckLabel).toBe('Last checked 5 min ago')
+    expect(row?.watch?.latestNewItems).toEqual(['Street fair on Saturday', 'Water outage ended'])
+    expect(row?.watch?.latestNewLabel).toBe('5 min ago')
+
+    // No stored entry → no Watch block (the row renders exactly as before).
+    const plain = toWorkflowRows(snapshot({ workflows: [entry()] }), NOW)[0]
+    expect(plain?.watch).toBeUndefined()
+  })
+
+  test('the autonomy level and rating request pass through from the snapshot (add-ratings-and-autonomy)', () => {
+    const snap = snapshot({
+      workflows: [
+        entry({ level: 3, ratingRequest: { runId: 'run-9', reason: 'flagged' } }),
+        entry({ id: 'wf-trial', level: 0, ratingRequest: { runId: 'run-10', reason: 'trial-run' } }),
+        entry({ id: 'wf-plain' }), // older literal: neither field
+      ],
+    })
+    const rows = toWorkflowRows(snap, NOW)
+    const byId = new Map(rows.map((row) => [row.workflowId, row]))
+    expect(byId.get('wf-portal')?.level).toBe(3)
+    expect(byId.get('wf-portal')?.ratingRequest).toEqual({ runId: 'run-9', reason: 'flagged' })
+    expect(byId.get('wf-trial')?.level).toBe(0)
+    expect(byId.get('wf-trial')?.ratingRequest).toEqual({ runId: 'run-10', reason: 'trial-run' })
+    expect(byId.get('wf-plain')?.level).toBeUndefined()
+    expect(byId.get('wf-plain')?.ratingRequest).toBeUndefined()
+  })
+})
+
+describe('autonomyLabel (add-ratings-and-autonomy)', () => {
+  test('the read-only ladder maps to its plain words', () => {
+    expect(autonomyLabel(0)).toBe('Draft')
+    expect(autonomyLabel(2)).toBe('Automatic')
+    expect(autonomyLabel(3)).toBe('Quiet')
+  })
+
+  test('anything the ladder does not know falls back to the neutral label', () => {
+    expect(autonomyLabel(undefined)).toBe('Autonomy')
+    expect(autonomyLabel(1)).toBe('Autonomy') // reserved for write workflows
+    expect(autonomyLabel(4)).toBe('Autonomy')
+    expect(autonomyLabel(-1)).toBe('Autonomy')
   })
 })
 
@@ -853,5 +915,95 @@ describe('toVersionHistoryRows', () => {
     expect(rows[1]?.changes.map((entry) => entry.kind)).toEqual(['imported', 'approved', 'scheduled'])
     expect(rows[1]?.changes[2]).toMatchObject({ kind: 'scheduled', detail: null, whenLabel: 'just now' })
     expect(rows[0]?.changes.map((entry) => entry.kind)).toEqual(['imported'])
+  })
+})
+
+/* ------------------------------------------------------------------ */
+/* add-ratings-and-autonomy (tasks 3.1 / 6.1): the rating-sheet pick   */
+/* and the "Autonomy & ratings" history rows                           */
+/* ------------------------------------------------------------------ */
+
+describe('pickRatingRequestRow (add-ratings-and-autonomy task 3.1)', () => {
+  function row(workflowId: string, runId: string): WorkflowRow {
+    return {
+      workflowId,
+      name: workflowId,
+      versions: [],
+      newestUnapprovedVersion: null,
+      lastRun: null,
+      schedulePaused: false,
+      successNotices: false,
+      ratingRequest: { runId, reason: 'trial-run' },
+    }
+  }
+
+  test('picks the row whose last run is the MOST RECENT (one sheet at a time)', () => {
+    const a = row('wf-a', 'run-a')
+    const b = row('wf-b', 'run-b')
+    const lastRunByWorkflow = {
+      'wf-a': record({ recordedAt: '2026-03-01T11:00:00.000Z' }),
+      'wf-b': record({ recordedAt: '2026-03-01T11:58:00.000Z' }),
+    }
+    expect(pickRatingRequestRow([a, b], lastRunByWorkflow)).toBe(b)
+    expect(pickRatingRequestRow([b, a], lastRunByWorkflow)).toBe(b)
+  })
+
+  test('rows without a ratingRequest never win; undated runs sort OLDEST (order breaks ties)', () => {
+    const dated = row('wf-dated', 'run-d')
+    const plain = { ...dated, workflowId: 'wf-plain', ratingRequest: undefined }
+    const lastRunByWorkflow = { 'wf-dated': record({ recordedAt: '2026-03-01T11:00:00.000Z' }) }
+    expect(pickRatingRequestRow([plain, dated], lastRunByWorkflow)).toBe(dated)
+    // Two undated requests: neither can beat the other, list order wins.
+    const first = row('wf-first', 'run-1')
+    const second = row('wf-second', 'run-2')
+    expect(pickRatingRequestRow([first, second], {})).toBe(first)
+    expect(pickRatingRequestRow([], {})).toBeUndefined()
+  })
+})
+
+describe('toAutonomyHistoryRows (add-ratings-and-autonomy task 6.1)', () => {
+  const history: AutonomyHistoryData = {
+    events: [
+      { at: '2026-02-20T10:00:00.000Z', kind: 'promote', from: 0, to: 2, reason: 'two clean trial runs' },
+      { at: '2026-02-25T10:00:00.000Z', kind: 'flag-demote', from: 2, to: 0, reason: 'flag on run run-9' },
+    ],
+    ratings: [{ runId: 'run-9', workflowId: 'wf-portal', version: 2, verdict: 'needs-fix' as const, note: 'wrong column', at: '2026-02-25T10:05:00.000Z' }],
+    cases: [
+      {
+        id: 'run-9:needs-fix',
+        workflowId: 'wf-portal',
+        runId: 'run-9',
+        version: 2,
+        createdAt: '2026-02-25T10:05:00.000Z',
+        dueTimeIso: null,
+        origin: 'needs-fix' as const,
+        problem: 'the wrong column was read',
+        inputs: {},
+        outcome: { status: 'succeeded' },
+        expect: { mustSucceed: true },
+        active: false,
+        retiredAt: '2026-02-26T09:00:00.000Z',
+        retiredReason: 'site no longer lists 2024',
+      },
+    ],
+    caseResults: [{ caseId: 'run-9:needs-fix', version: 4, status: 'fail' as const, detail: 'the replay did not succeed', at: '2026-02-27T09:00:00.000Z' }],
+  }
+
+  test('interleaves events, ratings, retirements and case results NEWEST first', () => {
+    const rows = toAutonomyHistoryRows(history, NOW)
+    expect(rows.map((row) => row.kindLabel)).toEqual(['Replay failed', 'Case retired', 'Rated', 'Flagged', 'Promoted'])
+    // The promotion names the from → to levels and the engine's reason verbatim.
+    expect(rows.at(-1)).toMatchObject({ text: 'Level 0 → 2 — two clean trial runs', whenLabel: '9 d ago' })
+    // The rating names the verdict and the note.
+    expect(rows[2]?.text).toContain('needs a fix')
+    expect(rows[2]?.text).toContain('wrong column')
+    // The retirement carries the recorded reason.
+    expect(rows[1]?.text).toContain('site no longer lists 2024')
+    // The fail's detail renders verbatim.
+    expect(rows[0]?.text).toContain('the replay did not succeed')
+  })
+
+  test('an empty history yields no rows (the section shows its honest empty line)', () => {
+    expect(toAutonomyHistoryRows({ events: [], ratings: [], cases: [], caseResults: [] }, NOW)).toEqual([])
   })
 })

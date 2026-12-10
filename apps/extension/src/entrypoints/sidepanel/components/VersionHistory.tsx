@@ -11,6 +11,14 @@
  * until it is approved (spec). App.tsx owns the I/O both ways, through the
  * `onRestore` callback; this component never messages the background.
  *
+ * add-ratings-and-autonomy (task 6.1): the view gains the "Autonomy &
+ * ratings" section — promotions, demotions, resets, flags, ratings, case
+ * retirements and per-version replay results, interleaved newest first.
+ * The DATA arrives as a prop (App loads it via `get-autonomy-history` when
+ * the screen opens), so this module stays free of `#imports` / api.ts and
+ * Node-testable via renderToStaticMarkup; `null` renders the honest
+ * "background did not answer" line, the prop's absence hides nothing.
+ *
  * This module stays free of `#imports` / api.ts on purpose: the pure helper
  * (`restoreButtonLabel`) and the component must stay Node-testable via
  * renderToStaticMarkup (the ExportControl.tsx precedent). The rows derive
@@ -21,7 +29,7 @@
 import { useState } from 'react'
 import { describeChange, diffWorkflows } from '@bwa/workflow-schema'
 import type { WorkflowRecord } from '../../../lib/stores'
-import { planRestore, toVersionHistoryRows } from '../view-model'
+import { planRestore, toAutonomyHistoryRows, toVersionHistoryRows, type AutonomyHistoryData } from '../view-model'
 
 export interface VersionHistoryProps {
   /** The whole workflow record — versions, approvals, change log, docs. */
@@ -32,6 +40,13 @@ export interface VersionHistoryProps {
   onRestore: (version: number, plan: 'restore' | 'needs-approval') => void
   /** Back to the status view. */
   onDone: () => void
+  /**
+   * add-ratings-and-autonomy (task 6.1): the device-side autonomy history
+   * (`get-autonomy-history`), loaded by App when the screen opens. Absent
+   * (older callers / not yet loaded) renders nothing; `null` = the
+   * background did not answer — the section says so.
+   */
+  autonomyHistory?: AutonomyHistoryData | null
 }
 
 /** The per-plan restore button label (pure, tested). */
@@ -53,8 +68,11 @@ const CHANGE_LOG_LABELS: Record<WorkflowRecord['changeLog'][number]['kind'], str
   restored: 'Restored',
 }
 
-export function VersionHistory({ record, now, onRestore, onDone }: VersionHistoryProps) {
+export function VersionHistory({ record, now, onRestore, onDone, autonomyHistory }: VersionHistoryProps) {
   const rows = toVersionHistoryRows(record, now)
+  // add-ratings-and-autonomy (task 6.1): the interleaved "Autonomy &
+  // ratings" rows — computed only when the history arrived.
+  const autonomyRows = autonomyHistory === undefined || autonomyHistory === null ? [] : toAutonomyHistoryRows(autonomyHistory, now)
   // The compare defaults name the two newest versions (A = the older of the
   // two, B = the newest) — the comparison the user most likely wants.
   const newest = rows[0]?.version
@@ -128,6 +146,29 @@ export function VersionHistory({ record, now, onRestore, onDone }: VersionHistor
           )
         })}
       </ul>
+
+      {/* add-ratings-and-autonomy (task 6.1): the device-side autonomy and
+          ratings record, interleaved newest first — promotions, demotions,
+          resets, flags, ratings, case retirements and replay results. */}
+      {autonomyHistory !== undefined && (
+        <div className="autonomy-history">
+          <h2 className="section-title">Autonomy &amp; ratings</h2>
+          {autonomyHistory === null ? (
+            <p className="muted">The autonomy history could not be loaded — the background did not answer.</p>
+          ) : autonomyRows.length === 0 ? (
+            <p className="muted">No ratings, flags, case results or level changes have been recorded for this workflow yet.</p>
+          ) : (
+            <ul className="history-log autonomy-history-rows">
+              {autonomyRows.map((row) => (
+                <li key={row.key} className="muted autonomy-history-row">
+                  <span className={`chip autonomy-history-kind autonomy-history-kind--${row.kindLabel.toLowerCase().replace(/[^a-z]+/g, '-')}`}>{row.kindLabel}</span>{' '}
+                  {row.text} · {row.whenLabel}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
 
       <div className="history-compare">
         <h2 className="section-title">Compare versions</h2>

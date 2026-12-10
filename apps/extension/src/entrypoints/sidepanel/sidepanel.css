@@ -1006,3 +1006,475 @@ ol {
   gap: 2px;
   font-size: 12px;
 }
+
+/* Readiness view (add-readiness-check tasks 4.1–4.3) ----------------- */
+
+.readiness-items {
+  list-style: none;
+  margin: 8px 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.readiness-item {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  background: var(--card);
+}
+
+.readiness-item-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.readiness-item-reason {
+  margin: 0;
+  font-size: 12px;
+}
+
+.readiness-status--pass {
+  color: var(--ok);
+  border-color: var(--ok);
+}
+
+.readiness-status--fail {
+  color: var(--danger);
+  border-color: var(--danger);
+  font-weight: 600;
+}
+
+.readiness-status--missing {
+  color: var(--warn);
+  border-color: var(--warn);
+}
+
+.readiness-fix {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.readiness-fix-question {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.readiness-trials {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 11.5px;
+}
+
+.readiness-save {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.readiness-save p {
+  margin: 0;
+  font-size: 12px;
+}
+
+/* The approval screen's gate section (task 4.2): the report renders there
+   without the per-item fix slots, so the list inherits its styles. */
+.readiness-gate {
+  margin: 8px 0;
+}
+
+/* Drafting view (add-own-ai-drafting) -------------------------------- */
+
+.drafting-routes {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 8px 0;
+}
+
+.drafting-route {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 6px 8px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.drafting-route--unavailable {
+  opacity: 0.65;
+}
+
+.drafting-settings,
+.drafting-sent {
+  margin: 8px 0;
+  padding: 8px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.drafting-settings summary,
+.drafting-sent summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.drafting-keys {
+  list-style: none;
+  margin: 8px 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.drafting-key-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.drafting-inline-warn {
+  display: inline-block;
+  margin: 4px 0 0;
+}
+
+.drafting-standing {
+  margin: 8px 0;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.drafting-standing legend {
+  font-weight: 600;
+  padding: 0 4px;
+}
+
+.drafting-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 4px 0;
+}
+
+.drafting-notes,
+.drafting-answer {
+  width: 100%;
+  margin: 8px 0;
+  resize: vertical;
+}
+
+.drafting-counter {
+  font-size: 12px;
+  color: var(--muted);
+  margin: 8px 0;
+}
+
+.drafting-model-questions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-left: 20px;
+}
+
+.drafting-model-questions .field-input {
+  width: 100%;
+}
+
+.drafting-sent pre {
+  margin: 8px 0 0;
+  padding: 8px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 240px;
+  overflow: auto;
+  font-size: 11.5px;
+}
+
+.drafting-disclosure p {
+  margin: 6px 0;
+}
+
+.drafting-report {
+  margin: 8px 0;
+}
+
+.drafting-report-title {
+  font-weight: 600;
+  margin: 0 0 4px;
+}
+
+.drafting-kept {
+  margin: 8px 0;
+}
+
+/* Autonomy level chip (add-ratings-and-autonomy task 1.x display) ------- */
+
+/* Draft: the neutral muted chip (no extra rule needed — the base .chip is
+   grey). Automatic and Quiet: the earned levels read green, consistent
+   with .chip--scheduled / .chip--approved. */
+.chip--autonomy {
+  font-weight: 600;
+}
+
+.chip--autonomy-2,
+.chip--autonomy-3 {
+  color: var(--ok);
+  border-color: var(--ok);
+}
+
+/* Flag action (add-ratings-and-autonomy task 3.1) ---------------------- */
+
+.last-run-line {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.last-run-line .last-run {
+  margin: 0;
+}
+
+.flag-run-confirm {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+
+.flag-run-reason {
+  width: auto;
+  flex: 1 1 14ch;
+  padding: 2px 8px;
+  font-size: 12px;
+}
+
+.flag-run-error {
+  color: var(--danger);
+  font-size: 11.5px;
+}
+
+.flag-run-done {
+  font-size: 11.5px;
+}
+
+/* Rating sheet (add-ratings-and-autonomy task 3.1) ---------------------- */
+
+.rating-sheet {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.rating-sheet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.rating-sheet-intro {
+  margin: 0;
+}
+
+.rating-sheet-run {
+  margin: 0;
+  font-size: 11.5px;
+}
+
+.rating-sheet-log {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 6px 8px;
+  font-size: 12px;
+}
+
+.rating-sheet-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.rating-sheet-note {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+}
+
+.rating-sheet-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+/* Version gate (add-ratings-and-autonomy task 4.1 UI half) -------------- */
+
+.version-gate {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.version-gate-intro {
+  margin: 0;
+}
+
+.version-gate-cases {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.version-gate-case {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.version-gate-case-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.version-gate-case-meta {
+  margin: 0;
+  font-size: 11.5px;
+}
+
+/* Per-case status chips — the same vocabulary as the readiness chips. */
+.gate-status--pass {
+  color: var(--ok);
+  border-color: var(--ok);
+}
+
+.gate-status--fail {
+  color: var(--danger);
+  border-color: var(--danger);
+  font-weight: 600;
+}
+
+.gate-status--running {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.gate-status--pending {
+  color: var(--warn);
+  border-color: var(--warn);
+}
+
+/* The fail's detail, verbatim from the gate's verdict. */
+.version-gate-detail {
+  margin: 0;
+  font-size: 12px;
+  color: var(--danger);
+}
+
+.version-gate-retire {
+  align-self: flex-start;
+  padding: 0;
+}
+
+.version-gate-retire-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border-top: 1px solid var(--border);
+  padding-top: 6px;
+}
+
+.version-gate-retire-confirm p {
+  margin: 0;
+  font-size: 12px;
+}
+
+.version-gate-retire-confirm .field-input {
+  font-size: 12px;
+}
+
+.version-gate-retire-error {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--danger);
+}
+
+.version-gate-blocked {
+  margin: 0;
+}
+
+/* Autonomy & ratings history (add-ratings-and-autonomy task 6.1) -------- */
+
+.autonomy-history {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.autonomy-history-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.autonomy-history-row {
+  font-size: 12px;
+}
+
+.autonomy-history-kind {
+  margin-right: 4px;
+}
+
+.autonomy-history-kind--promoted {
+  color: var(--ok);
+  border-color: var(--ok);
+}
+
+.autonomy-history-kind--demoted,
+.autonomy-history-kind--reset-to-draft,
+.autonomy-history-kind--new-site---reset {
+  color: var(--warn);
+  border-color: var(--warn);
+}
+
+.autonomy-history-kind--flagged,
+.autonomy-history-kind--flagged--from-the-web-app-,
+.autonomy-history-kind--replay-failed {
+  color: var(--danger);
+  border-color: var(--danger);
+}
+
+.autonomy-history-kind--replay-passed {
+  color: var(--ok);
+  border-color: var(--ok);
+}

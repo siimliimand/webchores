@@ -18,6 +18,8 @@ export type StoreErrorCode =
   | 'version-not-found'
   | 'restore-without-approval'
   | 'outbox-entry-not-found'
+  /** add-ratings-and-autonomy: the approval gate refuses while a saved test case is not cached 'pass'. */
+  | 'version-gate-blocking'
 
 /** Store invariant violations; `code` is the machine-readable reason. */
 export class StoreError extends Error {

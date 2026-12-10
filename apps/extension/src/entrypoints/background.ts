@@ -41,6 +41,8 @@ import {
   parseStepAlarmName,
   parseWorkflowAlarmName,
   startReplayRun,
+  startSelfTestRun,
+  setTrialConfirmation,
   workflowAlarmName,
   GROUPED_EMAIL_ALARM,
   type AlarmsDep,
@@ -56,12 +58,16 @@ import { createChromeDownloadHooks, type DownloadsApiSlice } from '../adapter/do
 import { saveCapturedFile, type DownloadsSaverDeps } from '../adapter/downloadsSaver'
 import { readActiveRunSnapshot, readRunCorrelation } from '../adapter/runReaders'
 import { ensureOffscreenDocument } from '../offscreen/ensure'
-import { loadWorkflowRecord, importWorkflow, recordApproval, recordDecline, recordScheduleChange, resolveExportVersion, restoreVersion, setActiveVersion } from '../lib/stores'
+import { loadWorkflowRecord, importWorkflow, recordApproval, recordDecline, recordScheduleChange, resolveExportVersion, restoreVersion, setActiveVersion, newestVersionOf, captureTestCasesFromRun, loadAutonomyStates, loadRatingForRun, loadRatings, loadRunFlags, retireTestCase, saveAutonomyState, saveRating, saveTestCase, setRunFlag, STORAGE_KEYS, RATINGS_LIMIT, type RunRecord } from '../lib/stores'
 import { StoreError } from '../lib/errors'
+// Drafting self-test loop (task 4.1): the stored report the runner's terminal
+// hook writes, plus the queue-entry shape the replay rides (kept as a
+// separate import so the parallel edit churn above stays untouched).
+import { getSelfTestResult, type QueueEntry } from '../lib/stores'
 import { getStorageDriver } from '../lib/storage'
 import { computeApprovalRequest } from '../lib/approval'
 import { containsWithRecordedApprovals } from '../lib/e2eGrant'
-import { isExternalToBackground, isPanelToBackground, type BackgroundToExternal, type BackgroundToPanel, type DeliveryStatusReply, type OperationResult, type PanelToBackground, type RestoreResultReply } from '../lib/protocol'
+import { isExternalToBackground, isPanelToBackground, computeRatingRequest, type BackgroundToExternal, type BackgroundToPanel, type DeliveryStatusReply, type DraftingFlowReply, type OperationResult, type PanelToBackground, type RestoreResultReply, type StatusSnapshot } from '../lib/protocol'
 import type { Scheduler } from '../host/scheduler'
 import { validateWorkflow } from '@bwa/workflow-schema'
 import { createDelivery, OUTBOX_FLUSH_ALARM, OUTBOX_FLUSH_DEBOUNCE_ALARM, type Delivery, type FlushOutcome } from '../host/delivery'
@@ -72,14 +78,22 @@ import {
 } from '../host/schedule-sync'
 import { createBackupSync, BACKUP_SYNC_ALARM, BACKUP_SYNC_SOON_ALARM } from '../host/backup-sync'
 import { createHeartbeat, HEARTBEAT_ALARM, HEARTBEAT_INTERVAL_MINUTES } from '../host/heartbeat'
+import { assertVersionGatePassed, readVersionGate, startVersionGate } from '../host/versionGate'
 import { runWorkerRecovery } from '../host/recovery'
 import { ACCOUNT_DELETED_NOTICE, createBackendClient, backendErrorText, resolveScheduleOwner, type BackupRestorePayload } from '../lib/backend'
-import { planRestore, restoreSummary } from '../lib/restore'
+import { mergeRestoredRatings, planRestore, restoredAutonomyState, restoredRatingRecords, restoreSummary } from '../lib/restore'
 import { DEFAULT_BACKEND_URL } from '../lib/config'
 import { computeUninstallUrl } from '../lib/uninstall'
 import type { InputType } from '@bwa/workflow-schema'
 import { createDraftFromRecording } from '../recorder/draft'
 import { createRecorderSession, isRecorderFrameMessage, type RecorderSession } from '../recorder/session'
+import {
+  isTestedModel,
+} from '@bwa/drafting'
+import { loadDraftingKeys, removeDraftingKey, saveDraftingKey } from '../drafting/keys'
+import { attemptsRemaining } from '../drafting/attempts'
+import { releaseProviderOrigin, requestProviderOrigin, containsProviderOrigin } from '../drafting/permissions'
+import { createDraftingService, type DraftingFlowResult, type DraftingOutcome, type DraftingSelfTestRun } from '../drafting/service'
 import {
   loadMappingEntries,
   loadRecording,
@@ -104,10 +118,16 @@ import {
   loadSettings,
   markAwaySummarySeen,
   saveNoticePref,
+  setEffectConfirmations,
+  setNoOtherItems,
   setOutboxEnqueuedListener,
   setSchedulePaused,
   updateSettings,
 } from '../lib/stores'
+// Autonomy-history reads for the version-history view (task 6.1 of
+// add-ratings-and-autonomy) — kept as a separate import so the churn in
+// the blocks above stays untouched (the drafting-imports precedent).
+import { loadAutonomyEvents, loadRatingsFor, loadTestCasesFor, loadCaseReplayResults } from '../lib/stores'
 
 declare const OFFSCREEN_HOST: boolean
 declare const E2E_AUTO_GRANT: boolean
@@ -262,14 +282,111 @@ const outboxDelivery: Delivery = createDelivery({
 const schedulesSync = createScheduleSync({ now: () => new Date(), alarms })
 const backupSync = createBackupSync({ now: () => new Date(), alarms })
 
+/* ------------------------------------------------------------------ */
+/* The drafting self-test loop (task 4.1)                              */
+/* ------------------------------------------------------------------ */
+
+/**
+ * How long the background waits for the runner's terminal hook to store the
+ * self-test report (the replay is an ordinary queued run: it can open tabs
+ * and walk pages). Past the deadline the service receives an honest
+ * `{ ok: false }` refusal, which keeps the draft and surfaces a
+ * document-level failure report instead of hanging in `self_testing`.
+ */
+const SELF_TEST_WAIT_MS = 90_000
+/** The poll cadence for the stored report (the runner writes it once). */
+const SELF_TEST_POLL_MS = 1_000
+
+/**
+ * Set inside defineBackground once the runner host exists: the self-test
+ * replay rides the REAL queue through `host.enqueue` (the same entry path as
+ * the panel's run-self-test route). Module-level `draftingService` is built
+ * before the host, so the dependency is captured through this slot.
+ */
+let draftingEnqueue: ((entry: QueueEntry) => Promise<void>) | null = null
+
+/**
+ * The real `runSelfTest` dep (task 4.1): register the version's in-page
+ * script pair FIRST (the version's domains may never have been approved —
+ * the same reason the panel's run-self-test route does it), start the
+ * replay through the real queue, then poll for the runner's terminal report.
+ * A brand-new AI version has no stored report yet, so ANY report that
+ * appears for (workflowId, version) is this run's.
+ */
+async function runDraftingSelfTest(workflowId: string, version: number): Promise<DraftingSelfTestRun> {
+  if (draftingEnqueue === null) return { ok: false, error: 'The runner host is not ready — the self-test replay cannot start.' }
+  const record = await loadWorkflowRecord(workflowId)
+  const domains = record?.versions[version]?.doc.permissions.domains
+  if (domains !== undefined) {
+    try {
+      await addApprovedInpageOrigins(
+        domains.flatMap((domain) => [`http://*.${domain}/*`, `https://*.${domain}/*`]),
+        { scripting: scriptingRegistrator },
+      )
+    } catch (error) {
+      console.error('[bwa] in-page script registration failed', error)
+    }
+  }
+  const started = await startSelfTestRun(workflowId, version, {
+    recordings: { load: (workflowId) => loadRecording(workflowId) },
+    mappingEntries: (workflowId) => loadMappingEntries(workflowId),
+    enqueue: (entry) => draftingEnqueue?.(entry) ?? Promise.reject(new Error('no host')),
+    now: () => new Date(),
+  })
+  if (!started.ok) return { ok: false, error: started.error }
+  const deadline = Date.now() + SELF_TEST_WAIT_MS
+  while (Date.now() < deadline) {
+    const report = await getSelfTestResult(workflowId, version)
+    if (report !== undefined) return { ok: true, report }
+    await new Promise((resolve) => setTimeout(resolve, SELF_TEST_POLL_MS))
+  }
+  return { ok: false, error: `The self-test replay of version ${version} did not finish in ${Math.round(SELF_TEST_WAIT_MS / 1000)}s.` }
+}
+
+/**
+ * The drafting service (add-own-ai-drafting tasks 2.1–2.3 + the background
+ * halves of 3.2/4.2): one module-level service over the drafting stores
+ * (StorageDriver seam). The draft entry mirrors the recorder-create-draft
+ * path — validate (the core already did; the doc arrives untrusted over the
+ * message channel, so the one validator runs again), `importWorkflow`,
+ * then the workflow-store-changed backup push (task 9.13). The record's
+ * origin is 'ai' (decision 6 of add-readiness-check: fixed by the route
+ * that created the FIRST version — `WorkflowOrigin` already carries the
+ * member). Task 4.1: the self-test seam replays every stored draft against
+ * the recording before the session may complete.
+ */
+const draftingService = createDraftingService({
+  now: () => Date.now(),
+  onDraftValid: async (workflowId, doc) => {
+    const validation = validateWorkflow(doc)
+    if (!validation.ok) {
+      // Unreachable through the service (processAnswer validated) — a
+      // corrupted session's honest refusal, never a doomed version.
+      throw new Error(`Draft for "${workflowId}" no longer validates: ${validation.errors[0]?.message ?? 'unknown error'}`)
+    }
+    await importWorkflow(validation.doc, 'ai')
+    backupSync.onWorkflowsChanged()
+    return { version: validation.doc.version, doc: validation.doc }
+  },
+  runSelfTest: runDraftingSelfTest,
+})
+
 /**
  * The device heartbeat (task 2.2, design decision 1): module-level like the
  * other sync loops — every worker revival re-arms its 15-minute periodic
  * alarm and posts one contact immediately. Task 5.2: a contact response
  * that withdraws schedules from this device (ownership moved) disables them
  * locally; the hook marks the registration sync dirty, which is the ack.
+ * add-ratings-and-autonomy task 5.4: an APPLIED server flag demoted the
+ * workflow — the level is backed-up state (design decision 1), so the
+ * account backup push must follow.
  */
-const heartbeat = createHeartbeat({ now: () => new Date(), alarms, onSchedulesChanged: () => schedulesSync.onSchedulesChanged() })
+const heartbeat = createHeartbeat({
+  now: () => new Date(),
+  alarms,
+  onSchedulesChanged: () => schedulesSync.onSchedulesChanged(),
+  onBackupChanged: () => backupSync.onWorkflowsChanged(),
+})
 
 /* ------------------------------------------------------------------ */
 /* Uninstall deregistration (task 9.12)                                 */
@@ -367,6 +484,53 @@ async function ensureStartupInpageRegistration(): Promise<void> {
 /* Panel request handlers                                              */
 /* ------------------------------------------------------------------ */
 
+/**
+ * The autonomy fields per workflow row (add-ratings-and-autonomy, tasks
+ * 3.1/5.3/6.1 — ADDITIVE over the snapshot builder): the raw LEVEL and the
+ * open RATING REQUEST for the workflow's LATEST terminal run — set when the
+ * run has no rating yet and either a flag exists for it (`flagged`, the
+ * web app's flag asking for the user's verdict) or it succeeded at level 0
+ * (`trial-run`). The pure decision is `computeRatingRequest`
+ * (lib/protocol.ts); this is the honest, cheap store assembly: one read
+ * per store plus one rating lookup per workflow that HAS a terminal run.
+ * Both fields are optional on the type, so the enrichment can never break
+ * an older snapshot consumer.
+ */
+async function attachAutonomyStatus(snapshot: StatusSnapshot): Promise<StatusSnapshot> {
+  const [states, history, flags] = await Promise.all([loadAutonomyStates(), loadRunHistory(), loadRunFlags()])
+  // Latest TERMINAL run per workflow — history is oldest-first, so the last
+  // match per workflow wins (waits and internal states never ask for a
+  // rating).
+  const latestTerminal = new Map<string, RunRecord>()
+  for (const record of history) {
+    if (record.state.status === 'queued' || record.state.status === 'running' || record.state.status === 'sign-in-requested' || record.state.status === 'ask-human') continue
+    latestTerminal.set(record.workflowId, record)
+  }
+  const workflows = await Promise.all(
+    snapshot.workflows.map(async (entry) => {
+      // A missing store entry IS the task-1.1 default: level 2.
+      const level = states[entry.id]?.level ?? 2
+      const run = latestTerminal.get(entry.id)
+      let ratingRequest: { runId: string; reason: 'trial-run' | 'flagged' } | undefined
+      if (run !== undefined) {
+        const rating = await loadRatingForRun(entry.id, run.runId)
+        ratingRequest = computeRatingRequest({
+          level,
+          run: { runId: run.runId, status: run.state.status },
+          hasRating: rating !== undefined,
+          flagged: flags[run.runId] !== undefined,
+        })
+      }
+      return {
+        ...entry,
+        level,
+        ...(ratingRequest !== undefined ? { ratingRequest } : {}),
+      }
+    }),
+  )
+  return { ...snapshot, workflows }
+}
+
 async function approveVersion(raw: Extract<PanelToBackground, { type: 'approve-version' }>): Promise<BackgroundToPanel> {
   // The PERMISSION REQUEST ITSELF happened in the side panel's approve click
   // (browser.permissions.request needs the user gesture, decision 8) — the
@@ -377,6 +541,18 @@ async function approveVersion(raw: Extract<PanelToBackground, { type: 'approve-v
   const doc = record?.versions[raw.version]?.doc
   if (doc === undefined) {
     return { type: 'approval-result', workflowId: raw.workflowId, version: raw.version, outcome: 'approved', ok: false, error: 'version not found' }
+  }
+  // THE VERSION GATE (add-ratings-and-autonomy task 4.1, design decision 6):
+  // approval is blocked while any ACTIVE test case of this version has not
+  // passed its replay — the thrown StoreError (`version-gate-blocking`)
+  // flows to the panel as the typed error reply the approval screen renders.
+  try {
+    await assertVersionGatePassed(raw.workflowId, raw.version)
+  } catch (error) {
+    if (error instanceof StoreError && error.code === 'version-gate-blocking') {
+      return { type: 'approval-result', workflowId: raw.workflowId, version: raw.version, outcome: 'approved', ok: false, error: error.message }
+    }
+    throw error
   }
   const request = computeApprovalRequest(doc)
   await recordApproval(raw.workflowId, raw.version, {
@@ -420,6 +596,19 @@ async function restoreWorkflowVersion(
   scheduler: Scheduler,
   raw: Extract<PanelToBackground, { type: 'restore-version' }>,
 ): Promise<OperationResult> {
+  // THE VERSION GATE (add-ratings-and-autonomy tasks 4.1/4.2, design
+  // decision 6): restoring an older version goes through the SAME gate as
+  // approving — a version whose active cases have not passed cannot become
+  // current. The thrown StoreError rides the reply like
+  // `restore-without-approval` does, so the panel can route to the gate.
+  try {
+    await assertVersionGatePassed(raw.workflowId, raw.version)
+  } catch (error) {
+    if (error instanceof StoreError && error.code === 'version-gate-blocking') {
+      return { type: 'operation-result', request: raw.type, ok: false, error: error.message }
+    }
+    throw error
+  }
   try {
     await restoreVersion(raw.workflowId, raw.version)
   } catch (error) {
@@ -566,6 +755,32 @@ async function restoreFromBackup(): Promise<RestoreResultReply> {
   ]
   try {
     for (const op of plan.ops) await importWorkflow(op.doc)
+    // AUTONOMY DATA (add-ratings-and-autonomy task 5.1, design decision 1):
+    // the workflow's cases, ratings and LEVEL come back WITH it. Cases are
+    // written through `saveTestCase` (the 10-active-case cap and the id
+    // dedupe hold); ratings are MERGED — a run this device already rated
+    // keeps its local verdict, the rest append, capped at the store's
+    // newest-100 — and NEVER feed the engine here (restoring history must
+    // not re-demote the freshly restored state); the level is set EXACTLY
+    // as the backup carries it (`saveAutonomyState`, never higher — only a
+    // backup a device wrote can carry a level), the store default when the
+    // backup carries none. A failed rating merge leaves the docs restored
+    // and reports honestly (the cases/level ride on).
+    for (const extras of plan.workflows) {
+      for (const testCase of extras.testCases) await saveTestCase(testCase)
+      await saveAutonomyState(extras.clientId, restoredAutonomyState(extras.autonomy?.level ?? 2, new Date().toISOString()))
+      try {
+        const driver = getStorageDriver()
+        const existing = await loadRatings()
+        existing[extras.clientId] = mergeRestoredRatings(
+          existing[extras.clientId] ?? [],
+          restoredRatingRecords(extras.clientId, extras.ratings),
+        ).slice(-RATINGS_LIMIT)
+        await driver.set(STORAGE_KEYS.ratings, existing)
+      } catch (error) {
+        console.error('[bwa] restore: rating merge failed', error)
+      }
+    }
   } catch (error) {
     return { type: 'restore-result', ok: false, error: error instanceof Error ? error.message : String(error) }
   }
@@ -583,6 +798,43 @@ async function restoreFromBackup(): Promise<RestoreResultReply> {
  */
 const RECORDER_UNAVAILABLE_ERROR = 'The recorder is not part of this build — import a workflow file instead.'
 
+/**
+ * Maps one drafting service result onto the flow reply (`drafting-start` /
+ * `drafting-submit-answer`). `draft_valid` carries the stored version + doc
+ * so the panel opens the approval screen; `provider_error` carries the
+ * mapped kind and the honest message (never key material).
+ */
+function draftingFlowReply(
+  type: 'drafting-start-result' | 'drafting-submit-result',
+  workflowId: string,
+  result: DraftingFlowResult,
+): DraftingFlowReply {
+  const outcome: DraftingOutcome = result.outcome
+  const base = { type, workflowId, status: result.status }
+  switch (outcome.kind) {
+    case 'needs_answers':
+      return { ...base, ok: true, outcome: outcome.kind, questions: outcome.questions, questionsTruncated: outcome.questionsTruncated }
+    case 'draft_valid':
+      return { ...base, ok: true, outcome: outcome.kind, version: outcome.version, doc: outcome.doc }
+    case 'limit_reached':
+    case 'pending_paste':
+    case 'session_closed':
+      return { ...base, ok: true, outcome: outcome.kind }
+    case 'no_session':
+      return { ...base, ok: false, outcome: outcome.kind }
+    case 'session_busy':
+      return { ...base, ok: false, outcome: outcome.kind, error: 'The self-test replay is still running — the next turn cannot start yet.' }
+    case 'no_key':
+      return { ...base, ok: false, outcome: outcome.kind, provider: outcome.provider, error: `No ${outcome.provider} API key is configured — add one in the drafting settings.` }
+    case 'no_recording':
+      return { ...base, ok: false, outcome: outcome.kind, error: outcome.message }
+    case 'bad_request':
+      return { ...base, ok: false, outcome: outcome.kind, error: outcome.message }
+    case 'provider_error':
+      return { ...base, ok: false, outcome: outcome.kind, errorKind: outcome.errorKind, error: outcome.message }
+  }
+}
+
 async function routePanelMessage(
   host: Host,
   scheduler: Scheduler,
@@ -594,9 +846,11 @@ async function routePanelMessage(
     case 'ping':
       return { type: 'pong', at: new Date().toISOString() }
     case 'get-status':
-      return { type: 'status', snapshot: await buildStatusSnapshot() }
+      // The autonomy fields ride the snapshot (add-ratings-and-autonomy):
+      // per-workflow level + the open rating request (task 3.1).
+      return { type: 'status', snapshot: await attachAutonomyStatus(await buildStatusSnapshot()) }
     case 'list-workflows':
-      return { type: 'workflow-list', workflows: (await buildStatusSnapshot()).workflows }
+      return { type: 'workflow-list', workflows: (await attachAutonomyStatus(await buildStatusSnapshot())).workflows }
     case 'run-on-demand': {
       // Task 3.4 (design decision 5): the on-demand form's explicit values
       // and the confirmed "Fetch again" answer ride the request.
@@ -607,6 +861,66 @@ async function routePanelMessage(
       return result.ok
         ? { type: 'run-accepted', ok: true, runId: result.runId }
         : { type: 'run-accepted', ok: false, error: result.error }
+    }
+    case 'run-self-test': {
+      // add-readiness-check (task 3.2): the self-test replays one draft
+      // version with the recorded input values; the runner's terminal hook
+      // compares it with the recording and stores the report per version.
+      // In-page registration FIRST (the recorder-replay case's reason): the
+      // version's domains may never have been approved, and the run's tab
+      // answers page-ready only through the dynamically registered pair.
+      const record = await loadWorkflowRecord(raw.workflowId)
+      const domains = record?.versions[raw.version]?.doc.permissions.domains
+      if (domains !== undefined) {
+        try {
+          await addApprovedInpageOrigins(
+            domains.flatMap((domain) => [`http://*.${domain}/*`, `https://*.${domain}/*`]),
+            { scripting: scriptingRegistrator },
+          )
+        } catch (error) {
+          console.error('[bwa] in-page script registration failed', error)
+        }
+      }
+      const result = await startSelfTestRun(raw.workflowId, raw.version, {
+        recordings: { load: (workflowId) => loadRecording(workflowId) },
+        mappingEntries: (workflowId) => loadMappingEntries(workflowId),
+        enqueue: (entry) => host.enqueue(entry),
+        now: () => new Date(),
+      })
+      return result.ok
+        ? { type: 'run-accepted', ok: true, runId: result.runId }
+        : { type: 'run-accepted', ok: false, error: result.error }
+    }
+    case 'start-trial-run': {
+      // add-readiness-check (task 3.3): the trial is an on-demand run of ONE
+      // (pinned) version with the user's other-item values, flagged so the
+      // runner stores its outcome + prompt evidence per version.
+      const result = await host.runOnDemand(raw.workflowId, {
+        version: raw.version,
+        trial: true,
+        ...(raw.inputs !== undefined ? { inputs: raw.inputs } : {}),
+      })
+      return result.ok
+        ? { type: 'run-accepted', ok: true, runId: result.runId }
+        : { type: 'run-accepted', ok: false, error: result.error }
+    }
+    case 'confirm-trial-run': {
+      // add-readiness-check (task 3.3): the user answered "Is this the right
+      // result?" — stored on the trial record; rejected runs stay listed so
+      // the readiness report can name them.
+      const result = await setTrialConfirmation(raw.workflowId, raw.version, raw.runId, raw.confirmed)
+      return { type: 'operation-result', request: raw.type, ok: result.ok, ...(result.ok ? {} : { error: result.error }) }
+    }
+    case 'set-no-other-items': {
+      // add-readiness-check (task 3.3): the trials alternative answer.
+      await setNoOtherItems(raw.workflowId, raw.version)
+      return { type: 'operation-result', request: raw.type, ok: true }
+    }
+    case 'set-effect-confirmed': {
+      // add-readiness-check (task 3.4): one-tap "only shows results"
+      // confirmations for steps without a recorded answer (design decision 7).
+      await setEffectConfirmations(raw.workflowId, raw.version, raw.stepIds)
+      return { type: 'operation-result', request: raw.type, ok: true }
     }
     case 'resume-schedule': {
       // Task 3.3: the paused schedule's Resume action — clears the pause
@@ -831,6 +1145,9 @@ async function routePanelMessage(
       // recording into a validated draft document; importing it rides the
       // SAME store path as every other import, and the workflow store
       // changed → the account backup push must follow (task 9.13).
+      // `recording` marks the route that created the record (decision 6 of
+      // add-readiness-check: the origin is fixed by the FIRST version and
+      // never changes afterwards).
       if (STORE_THIN || recorder === null) return { type: 'recorder-draft-result', ok: false, errors: [RECORDER_UNAVAILABLE_ERROR] }
       const recording = await loadRecording(raw.workflowId)
       if (recording === undefined) {
@@ -850,7 +1167,7 @@ async function routePanelMessage(
       if (!draft.ok) {
         return { type: 'recorder-draft-result', ok: false, errors: draft.errors }
       }
-      const record = await importWorkflow(draft.doc)
+      const record = await importWorkflow(draft.doc, 'recording')
       backupSync.onWorkflowsChanged()
       return { type: 'recorder-draft-result', ok: true, workflowId: record.id, version: draft.doc.version }
     }
@@ -900,6 +1217,235 @@ async function routePanelMessage(
       if (STORE_THIN || recorder === null) return { type: 'operation-result', request: raw.type, ok: false, error: RECORDER_UNAVAILABLE_ERROR }
       const result = await recorder.deleteRecording(raw.workflowId)
       return { type: 'operation-result', request: raw.type, ok: result.ok, ...(result.ok ? {} : { error: result.error }) }
+    }
+    /* ---------------------------------------------------------------- */
+    /* Drafting (add-own-ai-drafting tasks 2.1–2.3 + 3.2/4.2)           */
+    /* Module-level `draftingService` over the drafting stores.          */
+    /* ---------------------------------------------------------------- */
+    case 'drafting-get-state': {
+      const keys = await loadDraftingKeys()
+      const session = await draftingService.state(raw.workflowId)
+      return {
+        type: 'drafting-state',
+        workflowId: raw.workflowId,
+        session,
+        keys: {
+          anthropic: keys.anthropic === undefined ? null : { provider: 'anthropic', model: keys.anthropic.model, tested: isTestedModel('anthropic', keys.anthropic.model) },
+          google: keys.google === undefined ? null : { provider: 'google', model: keys.google.model, tested: isTestedModel('google', keys.google.model) },
+        },
+        disclosureSeen: await draftingService.disclosureSeen(),
+        // The day budget survives sessions — computed from the persisted
+        // timestamps even without one (design decision 6).
+        attemptsRemaining: await attemptsRemaining(raw.workflowId, session?.attemptsUsed ?? 0),
+      }
+    }
+    case 'drafting-configure-key': {
+      // The user gesture lives in the PANEL: the key-form click calls
+      // browser.permissions.request directly (a background handler reached
+      // via runtime.sendMessage cannot rely on the gesture, decision 8).
+      // This handler only VERIFIES the grant — already-granted passes
+      // without a prompt; a refused/unavailable grant reports honestly.
+      try {
+        await saveDraftingKey(raw.provider, { apiKey: raw.apiKey, model: raw.model })
+      } catch (error) {
+        return { type: 'drafting-key-result', ok: false, error: error instanceof Error ? error.message : String(error) }
+      }
+      const alreadyGranted = await containsProviderOrigin(raw.provider)
+      const originGranted = alreadyGranted ? true : await requestProviderOrigin(raw.provider)
+      return { type: 'drafting-key-result', ok: true, originGranted, tested: isTestedModel(raw.provider, raw.model) }
+    }
+    case 'drafting-remove-key': {
+      // One action removes the key AND releases the origin (design decision 5).
+      try {
+        await removeDraftingKey(raw.provider)
+        await releaseProviderOrigin(raw.provider)
+      } catch (error) {
+        return { type: 'operation-result', request: raw.type, ok: false, error: error instanceof Error ? error.message : String(error) }
+      }
+      return { type: 'operation-result', request: raw.type, ok: true }
+    }
+    case 'drafting-ack-disclosure': {
+      await draftingService.markDisclosureSeen()
+      return { type: 'operation-result', request: raw.type, ok: true }
+    }
+    case 'drafting-start': {
+      // The masked recording text (design decision 7): the STORED recording
+      // document, serialized as-is — its placeholders stay placeholders and
+      // the device-only mapping store is NEVER read here (the recorder draft
+      // path reads mappings only to INLINE values, which drafting must not).
+      const recording = await loadRecording(raw.workflowId)
+      if (recording === undefined) {
+        return {
+          type: 'drafting-start-result',
+          ok: false,
+          workflowId: raw.workflowId,
+          outcome: 'no_recording',
+          status: null,
+          error: `No recording exists for workflow "${raw.workflowId}".`,
+        }
+      }
+      const result = await draftingService.start({
+        workflowId: raw.workflowId,
+        provider: raw.provider,
+        request: {
+          maskedRecording: JSON.stringify(recording),
+          notes: raw.notes,
+          markedInputs: raw.markedInputs,
+          standingAnswers: raw.standingAnswers,
+        },
+      })
+      return draftingFlowReply('drafting-start-result', raw.workflowId, result)
+    }
+    case 'drafting-copy-text': {
+      // The EXACT pending user-turn text — what leaves the device, with
+      // nothing added on paste (decision 7).
+      const text = await draftingService.copyText(raw.workflowId)
+      return { type: 'drafting-copy-text', ok: true, text }
+    }
+    case 'drafting-submit-answer': {
+      const result = await draftingService.submitAnswer(raw.workflowId, raw.text)
+      return draftingFlowReply('drafting-submit-result', raw.workflowId, result)
+    }
+    case 'drafting-cancel': {
+      // The session is dropped; the rolling-day attempt budget stays.
+      await draftingService.cancel(raw.workflowId)
+      return { type: 'operation-result', request: raw.type, ok: true }
+    }
+    /* ---------------------------------------------------------------- */
+    /* Ratings, flags, test cases and the version gate                   */
+    /* (add-ratings-and-autonomy tasks 3.1/4.1/5.4)                      */
+    /* ---------------------------------------------------------------- */
+    case 'rate-run': {
+      // The rating sheet's answer (task 3.1): `saveRating` feeds the level
+      // engine (needs-fix/wrong demote one rung, good converts a pending
+      // clean run at once). The version is the run's own — best-effort from
+      // the workflow store, the same rule the capture path applies
+      // (RunState does not carry it). For a needs-fix/wrong verdict the run
+      // is ALSO captured as a test case (task 3.2: the failed-run capture
+      // at the reporting choke point covers terminal failures; the RATED
+      // capture happens HERE), with mustNotSucceed when the user's wrong
+      // verdict carries a note — the simplified "it should have stopped"
+      // rule (documented deviation: any note counts, the sheet has no
+      // dedicated checkbox).
+      const record = await loadWorkflowRecord(raw.workflowId)
+      if (record === undefined) {
+        return { type: 'rate-run-result', ok: false, error: `Workflow ${raw.workflowId} is unknown on this device.` }
+      }
+      const version = record.activeVersion ?? newestVersionOf(record) ?? 0
+      await saveRating({
+        runId: raw.runId,
+        workflowId: raw.workflowId,
+        version,
+        verdict: raw.verdict,
+        ...(raw.note !== undefined ? { note: raw.note } : {}),
+        at: new Date().toISOString(),
+      })
+      if (raw.verdict !== 'good') {
+        // The run's state from history is the capture's outcome facts; a run
+        // the capped history no longer knows still gets its rating (the
+        // verdict is load-bearing) but no case — no facts to capture from.
+        const history = await loadRunHistory()
+        const run = history.filter((candidate) => candidate.runId === raw.runId && candidate.workflowId === raw.workflowId).at(-1)
+        if (run !== undefined) {
+          try {
+            await captureTestCasesFromRun(run.state, {
+              origin: raw.verdict,
+              problem:
+                raw.note !== undefined && raw.note.trim() !== ''
+                  ? raw.note
+                  : `Run ${raw.runId} rated ${raw.verdict} by the user`,
+              now: new Date(),
+              version,
+              // "It should have stopped" — kept SIMPLE: a wrong verdict with
+              // any explicit note flips the case to mustNotSucceed.
+              ...(raw.verdict === 'wrong' && raw.note !== undefined && raw.note.trim() !== '' ? { mustNotSucceed: true } : {}),
+            })
+          } catch (error) {
+            // The capture must never lose the user's rating (the rating is
+            // already stored): log and go on, the reporting path's pattern.
+            console.error('[bwa] rated-run test-case capture failed', error)
+          }
+        }
+      }
+      // Backed-up state changed (the ratings ride the backup, and a
+      // needs-fix/wrong verdict also moved the LEVEL) — the push follows.
+      backupSync.onWorkflowsChanged()
+      return { type: 'rate-run-result', ok: true }
+    }
+    case 'flag-run': {
+      // The flag action on a run row (task 3.1 / design decision 7): the
+      // DEVICE flag demotes one rung through `setRunFlag` (never promotes)
+      // and records the `flag-demote` event. Flags themselves are not
+      // backed up, but the LEVEL the demotion changed IS — the push follows.
+      const record = await loadWorkflowRecord(raw.workflowId)
+      if (record === undefined) {
+        return { type: 'flag-run-result', ok: false, error: `Workflow ${raw.workflowId} is unknown on this device.` }
+      }
+      await setRunFlag(raw.runId, {
+        workflowId: raw.workflowId,
+        ...(raw.reason !== undefined ? { reason: raw.reason } : {}),
+        source: 'device',
+      })
+      backupSync.onWorkflowsChanged()
+      return { type: 'flag-run-result', ok: true }
+    }
+    case 'retire-test-case': {
+      // The explicit retirement (task 4.1): flips the case inactive with
+      // the recorded reason; approval is possible again when the remaining
+      // cases pass. Cases ride the backup — the push follows. `ok: false`
+      // names a stale click (no such ACTIVE case), never an error surface.
+      const retired = await retireTestCase(raw.workflowId, raw.caseId, raw.reason)
+      if (retired === undefined) {
+        return { type: 'retire-test-case-result', ok: false, error: 'No such active test case — it may already be retired.' }
+      }
+      backupSync.onWorkflowsChanged()
+      return { type: 'retire-test-case-result', ok: true }
+    }
+    case 'run-version-gate': {
+      // Start the gate (task 4.1): one read-only replay per ACTIVE case,
+      // enqueued through the host's queue so the one-run-at-a-time rule
+      // holds. Results land in the per-(version, case) cache; the panel
+      // polls `get-version-gate`.
+      const result = await startVersionGate(raw.workflowId, raw.version, {
+        now: () => new Date(),
+        enqueue: (entry) => host.enqueue(entry),
+      })
+      return { type: 'version-gate-started', workflowId: raw.workflowId, version: raw.version, started: result.started, skipped: result.skipped }
+    }
+    case 'get-version-gate': {
+      // The gate's current status (task 4.1): one entry per active case and
+      // whether approval may proceed. A thrown StoreError (unknown
+      // workflow/version) rides the typed error field like everywhere else.
+      try {
+        const status = await readVersionGate(raw.workflowId, raw.version)
+        return { type: 'version-gate', workflowId: raw.workflowId, version: raw.version, cases: status.cases, canApprove: status.canApprove }
+      } catch (error) {
+        return { type: 'version-gate', workflowId: raw.workflowId, version: raw.version, cases: [], canApprove: false, error: error instanceof Error ? error.message : String(error) }
+      }
+    }
+    case 'get-autonomy-history': {
+      // The version-history view's "Autonomy & ratings" data (task 6.1),
+      // assembled from the wave-1 stores — read-only, nothing here writes.
+      // `cases` carries RETIRED records too (a retirement with its reason
+      // is part of the history); `caseResults` is filtered to exactly
+      // those cases' cached replay verdicts. The approvals' change log
+      // (import/approve/restore lines) already lives in the workflow
+      // record the history screen reads directly.
+      const [events, ratings, cases, caseResults] = await Promise.all([
+        loadAutonomyEvents(),
+        loadRatingsFor(raw.workflowId),
+        loadTestCasesFor(raw.workflowId),
+        loadCaseReplayResults(),
+      ])
+      const caseIds = new Set(cases.map((record) => record.id))
+      return {
+        type: 'autonomy-history',
+        workflowId: raw.workflowId,
+        events: events[raw.workflowId] ?? [],
+        ratings,
+        cases,
+        caseResults: Object.values(caseResults).filter((result) => caseIds.has(result.caseId)),
+      }
     }
   }
   // The switch covers every PanelToBackground member (raw is `never` here);
@@ -1071,6 +1617,11 @@ export default defineBackground(() => {
     // expiry alarm, so the adapter's alarm-driven settle never fires).
     settleRunTab: (runId) => pageAdapter.settleRunTab(runId),
   })
+
+  // The drafting self-test loop's queue seam (task 4.1): the replay rides
+  // the REAL queue through host.enqueue — captured here because the
+  // module-level drafting service is constructed before the host exists.
+  draftingEnqueue = (entry) => host.enqueue(entry)
 
   // The scheduling host (tasks 5.1–5.2): alarms + catch-up over the SAME
   // deps as the runner host, draining the queue through host.enqueue. The

@@ -16,6 +16,7 @@ import { describe, expect, test } from 'vitest'
 import { SCHEMA_VERSION, type WorkflowDocument } from '@bwa/workflow-schema'
 import type { WorkflowRecord } from '../../../lib/stores'
 import { planRestore } from '../view-model'
+import type { AutonomyHistoryData } from '../view-model'
 import { ApprovalDiff, hasApprovalDiffContent } from './ApprovalDiff'
 import { restoreButtonLabel, VersionHistory } from './VersionHistory'
 
@@ -170,5 +171,85 @@ describe('VersionHistory', () => {
     )
     expect(html).toContain('version history')
     expect(html).not.toContain('Restore v')
+  })
+})
+
+/* ------------------------------------------------------------------ */
+/* The "Autonomy & ratings" section (add-ratings-and-autonomy 6.1):    */
+/* data arrives as a PROP (App loads it via get-autonomy-history), so  */
+/* these stay Node-pure; null = the background did not answer.         */
+/* ------------------------------------------------------------------ */
+
+const autonomyHistory: AutonomyHistoryData = {
+  events: [
+    { at: '2026-02-28T10:00:00.000Z', kind: 'promote' as const, from: 0, to: 2, reason: 'two clean trial runs' },
+  ],
+  ratings: [
+    { runId: 'run-9', workflowId: 'wf-portal', version: 2, verdict: 'good' as const, at: '2026-02-28T11:00:00.000Z' },
+  ],
+  cases: [
+    {
+      id: 'run-5:failed-run',
+      workflowId: 'wf-portal',
+      runId: 'run-5',
+      version: 2,
+      createdAt: '2026-02-27T09:00:00.000Z',
+      dueTimeIso: null,
+      origin: 'failed-run' as const,
+      problem: 'the October row was missing',
+      inputs: {},
+      outcome: { status: 'failed-and-notified' },
+      expect: { mustSucceed: true },
+      active: false,
+      retiredAt: '2026-03-01T10:00:00.000Z',
+      retiredReason: 'site no longer lists 2024',
+    },
+  ],
+  caseResults: [
+    { caseId: 'run-5:failed-run', version: 3, status: 'fail' as const, detail: 'the replay did not succeed: step "s1" failed', at: '2026-03-01T11:30:00.000Z' },
+    { caseId: 'run-9:needs-fix', version: 2, status: 'pass' as const, at: '2026-02-28T12:00:00.000Z' },
+  ],
+}
+
+describe('VersionHistory autonomy section', () => {
+  test('renders the interleaved rows newest-first when the history arrives as a prop', () => {
+    const html = renderToStaticMarkup(
+      createElement(VersionHistory, { record: record(), now: NOW, onRestore: () => undefined, onDone: () => undefined, autonomyHistory }),
+    )
+    expect(html).toContain('Autonomy &amp; ratings')
+    // Newest first: the replay fail (11:30) leads, the promotion (Feb 28 10:00) is last.
+    expect(html.indexOf('Replay failed')).toBeGreaterThan(-1)
+    expect(html.indexOf('Replay failed')).toBeLessThan(html.indexOf('You rated run run-9'))
+    expect(html.indexOf('You rated run run-9')).toBeLessThan(html.indexOf('two clean trial runs'))
+    expect(html).toContain('Level 0 → 2 — two clean trial runs')
+    // The retirement carries its recorded reason; the fail's detail renders verbatim.
+    expect(html).toContain('site no longer lists 2024')
+    expect(html).toContain('the replay did not succeed: step &quot;s1&quot; failed')
+  })
+
+  test('an EMPTY history renders one honest line, not an empty list', () => {
+    const html = renderToStaticMarkup(
+      createElement(VersionHistory, {
+        record: record(),
+        now: NOW,
+        onRestore: () => undefined,
+        onDone: () => undefined,
+        autonomyHistory: { events: [], ratings: [], cases: [], caseResults: [] },
+      }),
+    )
+    expect(html).toContain('Autonomy &amp; ratings')
+    expect(html).toContain('No ratings, flags, case results or level changes have been recorded')
+    expect(html).not.toContain('autonomy-history-row')
+  })
+
+  test('a null history (background did not answer) says so; the prop being absent renders nothing', () => {
+    const answered = renderToStaticMarkup(
+      createElement(VersionHistory, { record: record(), now: NOW, onRestore: () => undefined, onDone: () => undefined, autonomyHistory: null }),
+    )
+    expect(answered).toContain('The autonomy history could not be loaded')
+    const absent = renderToStaticMarkup(
+      createElement(VersionHistory, { record: record(), now: NOW, onRestore: () => undefined, onDone: () => undefined }),
+    )
+    expect(absent).not.toContain('Autonomy &amp; ratings')
   })
 })

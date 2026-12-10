@@ -236,8 +236,10 @@ describe('allowlist parity', () => {
     }
   })
 
-  test('the allowlist table is exactly the documented surface (17 pairs)', () => {
+  test('the allowlist table is exactly the documented surface (18 pairs)', () => {
+    // add-watch-workflows: storage gained `setMany` (the seen-items commit's
+    // one multi-key write rides the bridge like every other storage call).
     const total = Object.values(BRIDGE_METHODS).reduce((sum, methods) => sum + methods.length, 0)
-    expect(total).toBe(17)
+    expect(total).toBe(18)
   })
 })

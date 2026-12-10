@@ -16,7 +16,10 @@ import { registerAttachmentRoutes } from './routes/attachments.js'
 import { registerSyncRoutes } from './routes/sync.js'
 import { registerSettingsRoutes } from './routes/settings.js'
 import { registerWorkflowRoutes } from './routes/workflows.js'
+import { registerRunRoutes } from './routes/runs.js'
 import { registerAccountRoutes } from './routes/account.js'
+import { registerBillingRoutes } from './routes/billing.js'
+import { createPaddleProvider, cancelAtProvider, type BillingProvider } from './billing/index.js'
 import { registerStaticSpa, type StaticSpaHandle } from './static-spa.js'
 import { LogAlerts, type Alerts } from './jobs/alerts.js'
 import { WebhookAlerts } from './jobs/alerts-webhook.js'
@@ -31,6 +34,8 @@ export interface BuildAppOptions {
   authRateLimit?: boolean
   /** Start pg-boss; defaults to env.JOBS_ENABLED. */
   jobs?: boolean
+  /** Override the billing provider (tests stub checkout/portal/webhook verification). */
+  billingProvider?: BillingProvider
 }
 
 export interface AppHandle {
@@ -188,7 +193,37 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<AppHandle
   registerSyncRoutes(app, { db, alerts })
   registerSettingsRoutes(app, { db, auth })
   registerWorkflowRoutes(app, { db, auth })
-  registerAccountRoutes(app, { db, auth, authSecret: env.AUTH_SECRET, boss: jobs?.boss ?? null })
+  // Run flags (add-ratings-and-autonomy, task 5.2): POST /api/v1/runs/:id/flag.
+  registerRunRoutes(app, { db, auth })
+  registerAccountRoutes(app, {
+    db,
+    auth,
+    authSecret: env.AUTH_SECRET,
+    boss: jobs?.boss ?? null,
+    // Deletion cancels at the provider BEFORE any data dies (design decision
+    // 8) — the same seam the pg-boss worker uses, so the inline dev/test path
+    // cannot skip the cancellation.
+    cancelAtProvider: (accountId) =>
+      cancelAtProvider(
+        db,
+        accountId,
+        createPaddleProvider({ apiKey: env.PADDLE_API_KEY ?? '', webhookSecret: env.PADDLE_WEBHOOK_SECRET ?? '' }),
+      ),
+  })
+  // Billing (add-billing tasks 2.3/2.4): the webhook (signature-verified) and
+  // checkout/portal. The provider defaults to Paddle from env — empty strings
+  // keep the app bootable before billing is configured (the webhook then
+  // rejects everything, checkout answers 503); tests inject a stub.
+  registerBillingRoutes(app, {
+    db,
+    auth,
+    provider: options.billingProvider ??
+      createPaddleProvider({ apiKey: env.PADDLE_API_KEY ?? '', webhookSecret: env.PADDLE_WEBHOOK_SECRET ?? '' }),
+    webOrigin: env.WEB_ORIGIN ?? env.BASE_URL,
+    soloPriceId: env.PADDLE_PRICE_ID_SOLO,
+    pilotPriceId: env.PADDLE_PRICE_ID_SOLO_PILOT,
+    depositDiscountId: env.PADDLE_DEPOSIT_DISCOUNT_ID,
+  })
 
   return {
     app,

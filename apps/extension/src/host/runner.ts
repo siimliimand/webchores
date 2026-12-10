@@ -46,6 +46,7 @@ import {
   loadRunQueue,
   loadSignInRequests,
   loadSignInResolvedSites,
+  loadStoredAttachments,
   loadSucceededKeys,
   loadWaitingRuns,
   loadWorkflows,
@@ -61,6 +62,8 @@ import { createKeepAwake, type KeepAwake } from './keepAwake'
 import { engageKillSwitchFlow, releaseKillSwitchFlow } from './killSwitch'
 import { describeMissingPermission, makeQueueEntry, originToDomain, queuedRunState, resolveIdempotencyKey, runDueInstant } from './queue'
 import { loadReplayDoc } from './replay'
+import { recordSelfTestOutcome } from './selfTest'
+import { recordTrialOutcome } from './trialRuns'
 import { recordRunOutcome } from './reporting'
 import { recoverRunsFlow } from './resume'
 import { isSiteAtCap, primarySiteOf, SITE_CAP_WINDOW_MS, SITE_RUNS_PER_HOUR } from './siteCap'
@@ -75,6 +78,7 @@ import { buildStatusSnapshot } from './status'
 import { pauseWorkflowScheduleNow } from './scheduler'
 import type { Host, HostDeps, MaybeStartReason, OnDemandResult } from './types'
 import { clearStepDeadline, armStepDeadline, parseStepAlarmName } from './watchdog'
+import { recordCaseReplayOutcome } from './versionGate'
 import { createWindowManager, type AutomationWindowManager } from './windowManager'
 
 /** Pre-start failures that dequeue the entry and let the next one try. */
@@ -84,6 +88,19 @@ const PRE_START_FAILURE = {
   IDEMPOTENCY_KEY: 'IDEMPOTENCY_KEY',
   /** A replay entry whose recording is missing/unrunnable (task 4.1 of add-recorder). */
   REPLAY_RECORDING_MISSING: 'REPLAY_RECORDING_MISSING',
+  /**
+   * A case-replay entry (add-ratings-and-autonomy task 3.3) whose gated
+   * version has no stored document in the WORKFLOW store — the gate never
+   * guesses a recording or an active version: it replays the pinned version
+   * or refuses.
+   */
+  CASE_REPLAY_VERSION_DOC_MISSING: 'CASE_REPLAY_VERSION_DOC_MISSING',
+  /**
+   * A case-replay entry whose version doc declares write access: the gate
+   * is READ-ONLY by design (design decision 6), and write-workflow levels
+   * are phase 5 — until then a write version cannot pass a case.
+   */
+  CASE_REPLAY_WRITES_DOC: 'CASE_REPLAY_WRITES_DOC',
 } as const
 
 export function createHost(deps: HostDeps): Host & { automation: AutomationWindowManager } {
@@ -150,12 +167,16 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
   /**
    * Doc for a recovered/waiting run. Replay runs (task 4.1 of add-recorder,
    * additive `replay` flag) rebuild the transient document from the recording
-   * store; workflow runs read their cached version, else the record's active
-   * (or newest) version. Accepts a bare workflow id too — the recovery slice
-   * (`RecoverHost`) still declares the legacy string signature.
+   * store; a CASE-replay run (add-ratings-and-autonomy task 3.3) reads the
+   * WORKFLOW STORE's pinned version — it gates a real version, so its
+   * document is the version doc, never a recording. Workflow runs read their
+   * cached version, else the record's active (or newest) version. Accepts a
+   * bare workflow id too — the recovery slice (`RecoverHost`) still declares
+   * the legacy string signature.
    */
-  async function loadRunDoc(run: Pick<RunState, 'workflowId' | 'replay'> | string): Promise<WorkflowDocument | undefined> {
+  async function loadRunDoc(run: Pick<RunState, 'workflowId' | 'replay' | 'caseReplay'> | string): Promise<WorkflowDocument | undefined> {
     const ref = typeof run === 'string' ? { workflowId: run } : run
+    if (ref.replay === true && ref.caseReplay !== undefined) return loadDocFor(ref.workflowId, ref.caseReplay.version)
     if (ref.replay === true) return loadReplayDoc(ref.workflowId, deps.recordings, deps.mappingEntries)
     const workflowId = ref.workflowId
     const record = await loadWorkflowRecord(workflowId)
@@ -323,10 +344,46 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
    * user resumes it; resume re-sets `enabledAt` (the scheduler's
    * resumeSchedule).
    */
+  /**
+   * The readiness-evidence hook (add-readiness-check tasks 3.2/3.3): a
+   * SELF-TEST run stores its per-step comparison report and a TRIAL run
+   * stores its outcome + prompt evidence, each under (workflow, version).
+   * Called BEFORE the outcome record — the terminal record consumes the
+   * run's stored-attachment refs, and the trial prompt shows the file — and
+   * each store is guarded: an evidence failure must never break the run's
+   * finalization.
+   */
+  async function recordReadinessEvidence(next: RunState, doc: WorkflowDocument | undefined): Promise<void> {
+    if (next.selfTest === undefined && next.trial === undefined) return
+    if (doc === undefined) return
+    const files = await loadStoredAttachments(next.runId)
+    await recordSelfTestOutcome(next, doc, { recordings: deps.recordings, mappingEntries: deps.mappingEntries, now: deps.now() }, files)
+    await recordTrialOutcome(next, doc, deps.now(), files)
+  }
+
   async function finalizeTerminal(next: RunState, doc: WorkflowDocument | undefined): Promise<void> {
-    if (next.status === 'succeeded' && doc !== undefined) {
-      const key = resolveIdempotencyKey(doc, next.resolvedInputs)
-      if (key.kind === 'resolved') await addSucceededKey(key.key)
+    await recordReadinessEvidence(next, doc)
+    // add-ratings-and-autonomy (task 3.3, design decision 6): a TEST-CASE
+    // gate replay's verdict is evaluated and cached BEFORE the outcome
+    // record — the terminal record consumes the run's stored-attachment
+    // refs, and the file facts ARE those refs. Guarded: a cache failure
+    // must never break the run's finalization.
+    await recordCaseReplayOutcome(next)
+    if (next.status === 'succeeded' && doc !== undefined && next.replay !== true) {
+      // add-readiness-check (task 2.2, design decision 2): a "Nothing to
+      // fetch this time" success (`nothingFound: true` — the interpreter set
+      // it on the item step's `nothingFound: "succeed_empty"` ending) records
+      // NO idempotency key, so a later on-demand run for the same month can
+      // still fetch the item once it appears. Every other success records.
+      // add-ratings-and-autonomy (design decision 6): a REPLAY run never
+      // records a key either — a recording replay's transient doc declares
+      // none anyway, but a CASE replay runs a real version's doc, which
+      // may; recording it would make the gate's diagnostic run suppress a
+      // later real fetch (or mark one as done that never happened).
+      if (next.nothingFound !== true) {
+        const key = resolveIdempotencyKey(doc, next.resolvedInputs)
+        if (key.kind === 'resolved') await addSucceededKey(key.key)
+      }
     }
     await recordOutcome(clearResumedOnce(next), doc)
     if (next.pauseSchedule === true) {
@@ -480,20 +537,47 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
   async function tryStart(entry: QueueEntry): Promise<boolean> {
     // Replay entries (task 4.1 of add-recorder) rebuild the transient document
     // from the recording store (+ the mapping record for synthetic inputs);
-    // workflow entries read their start-time version (task 3.2: the CURRENT
-    // version for scheduled occurrences, the pinned one for on-demand).
+    // CASE-replay entries (add-ratings-and-autonomy task 3.3, marked
+    // `caseReplay` AND `replay`) read the WORKFLOW STORE's pinned version —
+    // they gate a real version, so the version doc is the honest source and
+    // the recording store is never consulted; workflow entries read their
+    // start-time version (task 3.2: the CURRENT version for scheduled
+    // occurrences, the pinned one for on-demand).
     const doc =
-      entry.replay === true
-        ? await loadReplayDoc(entry.workflowId, deps.recordings, deps.mappingEntries)
-        : await loadDocForEntry(entry)
+      entry.caseReplay !== undefined
+        ? await loadDocForEntry(entry)
+        : entry.replay === true
+          ? await loadReplayDoc(entry.workflowId, deps.recordings, deps.mappingEntries)
+          : await loadDocForEntry(entry)
     if (doc === undefined) {
+      const caseReplay = entry.caseReplay !== undefined
       await rejectEntry(entry, 'failed-and-notified', {
-        code: entry.replay === true ? PRE_START_FAILURE.REPLAY_RECORDING_MISSING : PRE_START_FAILURE.WORKFLOW_VERSION_MISSING,
-        message:
-          entry.replay === true
+        code: caseReplay
+          ? PRE_START_FAILURE.CASE_REPLAY_VERSION_DOC_MISSING
+          : entry.replay === true
+            ? PRE_START_FAILURE.REPLAY_RECORDING_MISSING
+            : PRE_START_FAILURE.WORKFLOW_VERSION_MISSING,
+        message: caseReplay
+          ? `Workflow "${entry.workflowId}" has no version ${entry.caseReplay?.version ?? entry.version} stored; the test-case replay of that version cannot start.`
+          : entry.replay === true
             ? `Recording "${entry.workflowId}" is missing or cannot run as a workflow; the replay cannot start.`
             : `Workflow "${entry.workflowId}" has no version ${entry.version}; the queued run cannot start.`,
       })
+      return false
+    }
+
+    // 0. Case-replay gate (add-ratings-and-autonomy task 3.3): the version
+    //    gate is READ-ONLY by design (design decision 6) — a version that
+    //    declares write access cannot be gated by a replay until write-workflow
+    //    levels land (phase 5). Refused before anything runs. (`writes` is a
+    //    literal `false` in the current schema, so the honest form is "does
+    //    the doc DECLARE anything other than read-only" — that also covers a
+    //    future widening of the field.)
+    if (entry.caseReplay !== undefined && doc.permissions.writes !== false) {
+      await rejectEntry(entry, 'failed-and-notified', {
+        code: PRE_START_FAILURE.CASE_REPLAY_WRITES_DOC,
+        message: `Workflow "${entry.workflowId}" version ${entry.caseReplay.version} declares write access; the test-case gate replays read-only versions only.`,
+      }, doc)
       return false
     }
 
@@ -511,18 +595,25 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
     //    Task 3.4 (design decision 5): a CONFIRMED on-demand re-run bypasses
     //    ONLY its own key (the user answered "Fetch again?"); scheduled
     //    runs never bypass, and every other succeeded key still gates.
+    //    add-ratings-and-autonomy (design decision 6): REPLAY entries are
+    //    diagnostic — they neither dedupe against succeeded keys nor run
+    //    with one. A recording replay's transient doc never declares a key
+    //    anyway, but a CASE replay runs a real version's doc that may: an
+    //    earlier fetch of the same month would otherwise skip the gate's
+    //    replay as a duplicate and the case could never be answered.
     const key = resolveIdempotencyKey(doc, entry.resolvedInputs)
     if (key.kind === 'error') {
       await rejectEntry(entry, 'failed-and-notified', { code: PRE_START_FAILURE.IDEMPOTENCY_KEY, message: key.message }, doc)
       return false
     }
     const isConfirmedRerun = entry.rerun === true && entry.trigger === 'on-demand'
-    const storedKeys = new Set(await loadSucceededKeys())
+    const isReplayEntry = entry.replay === true
+    const storedKeys = isReplayEntry ? new Set<string>() : new Set(await loadSucceededKeys())
     const effectiveKeys =
       isConfirmedRerun && key.kind === 'resolved'
         ? new Set([...storedKeys].filter((candidate) => candidate !== key.key))
         : storedKeys
-    const idempotencyKey = key.kind === 'resolved' ? key.key : undefined
+    const idempotencyKey = !isReplayEntry && key.kind === 'resolved' ? key.key : undefined
     const gate = prechecks(doc, {
       supportedStepTypes: implementedStepTypes(),
       succeededKeys: effectiveKeys,
@@ -556,9 +647,26 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
     const state = queuedRunState(entry)
     // A replay run keeps its additive marker on the state (task 4.1): the
     // doc-rebuild branch (`loadRunDoc`) and the status/log views read it.
+    // A CASE-replay run additionally keeps its { caseId, version } marker
+    // (add-ratings-and-autonomy task 3.3): the terminal hook
+    // (`recordCaseReplayOutcome`) caches the verdict under that pair, and
+    // `loadRunDoc` rebuilds from the pinned version on resume.
     // A confirmed re-run is marked the same way (task 3.4): the history
-    // record and the panel label it; it is never a wire field.
-    const next = await startRun(doc, entry.resolvedInputs, entry.replay === true ? { ...state, replay: true } : isConfirmedRerun ? { ...state, rerun: true } : state, {
+    // record and the panel label it; it is never a wire field. A self-test
+    // or trial run keeps its { version } marker (add-readiness-check
+    // tasks 3.2/3.3): the terminal evidence hook stores the report/outcome
+    // under that (workflow, version) pair.
+    const startState =
+      entry.replay === true
+        ? { ...state, replay: true as const, ...(entry.caseReplay !== undefined ? { caseReplay: entry.caseReplay } : {}) }
+        : entry.selfTest !== undefined
+          ? { ...state, selfTest: entry.selfTest }
+          : entry.trial !== undefined
+            ? { ...state, trial: entry.trial }
+            : isConfirmedRerun
+              ? { ...state, rerun: true as const }
+              : state
+    const next = await startRun(doc, entry.resolvedInputs, startState, {
       adapter: deps.adapter,
       now: deps.now,
       succeededKeys: effectiveKeys,
@@ -568,12 +676,18 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
     return outcome === 'occupied'
   }
 
-  /** The entry's site (its workflow's primary domain — for a replay entry, the recording's); null when no doc (tryStart reports that). */
+  /**
+   * The entry's site (its workflow's primary domain — for a replay entry,
+   * the recording's, for a CASE-replay entry, the pinned version's); null
+   * when no doc (tryStart reports that).
+   */
   async function siteOfEntry(entry: QueueEntry): Promise<string | null> {
     const doc =
-      entry.replay === true
-        ? await loadReplayDoc(entry.workflowId, deps.recordings, deps.mappingEntries)
-        : await loadDocFor(entry.workflowId, entry.version)
+      entry.caseReplay !== undefined
+        ? await loadDocFor(entry.workflowId, entry.version)
+        : entry.replay === true
+          ? await loadReplayDoc(entry.workflowId, deps.recordings, deps.mappingEntries)
+          : await loadDocFor(entry.workflowId, entry.version)
     return doc === undefined ? null : primarySiteOf(doc)
   }
 
@@ -942,29 +1056,43 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
      * `resolveInputs` resolves them against NOW); `rerun: true` marks the
      * CONFIRMED "Fetch again" case (the start path bypasses only that
      * run's own succeeded key and the run is recorded `rerun: true`).
+     * add-readiness-check (task 3.3): `version` pins a specific version —
+     * the trial or self-test target, which may not be the active one —
+     * and `trial: true` marks the run as a readiness trial so its outcome
+     * is stored per version (host/trialRuns.ts).
      */
-    async runOnDemand(workflowId: string, opts?: { inputs?: Record<string, string>; rerun?: boolean }): Promise<OnDemandResult> {
+    async runOnDemand(
+      workflowId: string,
+      opts?: { inputs?: Record<string, string>; rerun?: boolean; version?: number; trial?: boolean },
+    ): Promise<OnDemandResult> {
       const record = await loadWorkflowRecord(workflowId)
-      const version = record?.activeVersion
+      const version = opts?.version ?? record?.activeVersion
       const doc = version !== undefined ? record?.versions[version]?.doc : undefined
       if (doc === undefined || version === undefined) {
-        return { ok: false, error: `Workflow "${workflowId}" has no active version to run.` }
+        // The unpinned case keeps its pinned wording (the panel and tests
+        // read it); a pinned (trial/self-test) version names itself.
+        return {
+          ok: false,
+          error:
+            opts?.version === undefined
+              ? `Workflow "${workflowId}" has no active version to run.`
+              : `Workflow "${workflowId}" has no version ${opts.version} to run.`,
+        }
       }
       const resolved = resolveInputs(doc, opts?.inputs ?? {}, deps.now())
       if (!resolved.ok) return { ok: false, error: resolved.error.message }
       const runId = newRunId(deps.now())
-      await enqueueRun(
-        makeQueueEntry({
-          runId,
-          workflowId,
-          version,
-          occurrence: null,
-          trigger: 'on-demand',
-          resolvedInputs: resolved.values,
-          now: deps.now(),
-          ...(opts?.rerun === true ? { rerun: true } : {}),
-        }),
-      )
+      const entry = makeQueueEntry({
+        runId,
+        workflowId,
+        version,
+        occurrence: null,
+        trigger: 'on-demand',
+        resolvedInputs: resolved.values,
+        now: deps.now(),
+        ...(opts?.rerun === true ? { rerun: true } : {}),
+      })
+      await enqueueRun(opts?.trial === true ? { ...entry, trial: { version } } : entry)
       await maybeStartNext('enqueued')
       return { ok: true, runId }
     },

@@ -32,6 +32,14 @@ export type Route =
   | { kind: 'devices' }
   /** `/settings` — account settings (offline-alert threshold). */
   | { kind: 'settings' }
+  /**
+   * `/billing` — plan, upgrade (provider-hosted checkout) and the provider
+   * portal. `checkoutReturned` is true for the backend's checkout success
+   * URL (`?checkout=returned`): the page then shows ONLY a processing
+   * state — a return never changes the plan; the provider's webhook is the
+   * only source of subscription state.
+   */
+  | { kind: 'billing'; checkoutReturned: boolean }
   /** `/workflows/:id` — run history of one workflow. */
   | { kind: 'workflow-runs'; workflowId: string }
   /** `/runs/:id` — one run with its step log. */
@@ -47,6 +55,7 @@ const PROTECTED_KINDS: ReadonlySet<Route['kind']> = new Set([
   'pairing',
   'devices',
   'settings',
+  'billing',
   'workflow-runs',
   'run-detail',
 ])
@@ -98,6 +107,10 @@ export function parseRoute(pathname: string, search: string): Route {
       return { kind: 'devices' }
     case '/settings':
       return { kind: 'settings' }
+    case '/billing':
+      // The backend's checkout success URL is `/billing?checkout=returned`;
+      // blank or any other value counts as absent (same rule as the tokens).
+      return { kind: 'billing', checkoutReturned: readQuery(search, 'checkout') === 'returned' }
     case '/bring-forward':
       return { kind: 'bring-forward' }
   }
@@ -122,6 +135,7 @@ export const href = {
   pairing: '/pairing',
   devices: '/devices',
   settings: '/settings',
+  billing: '/billing',
   bringForward: '/bring-forward',
   workflowRuns: (workflowId: string): string => `/workflows/${encodeURIComponent(workflowId)}`,
   runDetail: (runId: string): string => `/runs/${encodeURIComponent(runId)}`,

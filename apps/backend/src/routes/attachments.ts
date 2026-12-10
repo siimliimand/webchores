@@ -4,6 +4,7 @@ import { and, eq } from 'drizzle-orm'
 import type { Db } from '../db/client.js'
 import { runAttachments, runs, workflows } from '../db/schema.js'
 import { attachmentEmailDedupeKey, enqueueEmailJob } from '../jobs/payloads.js'
+import { loadEntitlements, planRequiredReply } from '../billing/resolve.js'
 import { httpError, parsedBody, requireDevice, validateBody } from './helpers.js'
 import { attachmentUploadSchema, type AttachmentUploadBody } from './schemas.js'
 
@@ -34,6 +35,11 @@ const ATTACHMENT_TTL_MS = 72 * 60 * 60 * 1000
  * file is emailed separately via an 'attachment-email' job. When the notice has
  * NOT gone out yet, nothing is enqueued: the run-notice job is waiting for this
  * file and picks it up from the table when it fires.
+ *
+ * add-billing (task 2.5): gated by the `attachments` entitlement — before any
+ * run lookup, a plan without it gets the 402 plan-required feature answer
+ * naming `attachments` (same shape as backup/restore; never an auth failure).
+ * Enforcement off → never gated; pilot accounts always allowed.
  */
 export function registerAttachmentRoutes(app: FastifyInstance, deps: AttachmentRoutesDeps): void {
   app.post(
@@ -49,6 +55,14 @@ export function registerAttachmentRoutes(app: FastifyInstance, deps: AttachmentR
     async (request, reply) => {
       const body = parsedBody<AttachmentUploadBody>(request)
       const device = request.device!
+
+      // Plan gate BEFORE any run resolution: a plan answer never leaks
+      // whether the named run exists (the 404 below stays the only 404).
+      const billing = await loadEntitlements(deps.db, device.accountId)
+      if (billing.enforced && !billing.entitlements.attachments) {
+        request.log.info(`[attachments] upload plan-required account=${device.accountId}`)
+        return planRequiredReply(reply, 'attachments')
+      }
 
       const bytes = Buffer.from(body.bytesBase64, 'base64')
       if (bytes.length > MAX_ATTACHMENT_BYTES) {

@@ -2,6 +2,7 @@ import { eq, inArray } from 'drizzle-orm'
 import type { Db } from '../db/client.js'
 import {
   accountSettings,
+  billingEvents,
   deletionLog,
   deviceWorkflowApprovals,
   devices,
@@ -10,9 +11,12 @@ import {
   pairingCodes,
   revokedDeviceTokens,
   runAttachments,
+  runChangeLines,
+  runFlags,
   runs,
   scheduleRegistrations,
   stepLogs,
+  subscriptions,
   user,
   verification,
   workflowVersions,
@@ -33,21 +37,31 @@ import type { AccountDeletionJob } from './payloads.js'
  *
  * 1. Idempotence: a user row that is already gone ends the run quietly (pg-boss
  *    retries must never turn into a half-run or an error loop).
- * 2. The account's device-token hashes move into `revoked_device_tokens`
+ * 2. `cancelAtProvider` (add-billing, design decision 8 + privacy-compliance
+ *    spec "Deleting an account cancels its subscription first"): the injected
+ *    dependency cancels the account's subscription at the payment provider
+ *    BEFORE any data dies. A throw propagates — no row below is touched and
+ *    pg-boss retries the whole job, so the account can never be deleted while
+ *    charges could continue (spec scenario "Provider unreachable").
+ * 3. The account's device-token hashes move into `revoked_device_tokens`
  *    (expiresAt = now + REVOKED_DEVICE_TOKEN_DAYS): a paired extension asking
  *    for work afterwards gets 410 account-deleted instead of a bare 401.
- * 3. Pending pg-boss email jobs of the account are CANCELLED before any row
+ * 4. Pending pg-boss email jobs of the account are CANCELLED before any row
  *    dies — a pending email cannot go out after deletion (design decision 1).
  *    pg-boss jobs live on their own connection, so this cannot ride the
  *    deletion transaction: the tiny race is a job picked up as 'active'
  *    between findJobs(queued) and the commit. Accepted: the send itself is
  *    best-effort and the window is milliseconds.
- * 4. ONE transaction with the EXPLICIT FK order
+ * 5. ONE transaction with the EXPLICIT FK order
  *    step_logs → runs → expected_runs → schedule_registrations →
  *    device_workflow_approvals → workflow_versions → workflows → devices →
- *    email_log → account_settings → pairing_codes, then the better-auth
+ *    email_log → account_settings → pairing_codes → billing_events →
+ *    subscriptions, then the better-auth
  *    `user` row LAST (its cascades remove session/account/twoFactor, plus
  *    any table added later with an account FK — e.g. the pilot tables).
+ *    billing_events and subscriptions (add-billing) are explicit for the
+ *    per-table COUNTS only: migration 0011 gives both an ON DELETE CASCADE
+ *    FK to `user`, so the user-row delete would remove them either way.
  *    The better-auth `verification` table has NO FK to `user` — a pending
  *    password-reset row carries the user id in its `value` column
  *    (better-auth's forgetPassword stores `value = user.id`,
@@ -55,7 +69,10 @@ import type { AccountDeletionJob } from './payloads.js'
  *    by that value alongside the app tables; the user cascade alone would
  *    leave it behind.
  *    run_attachments (add-email-file-attachments) joins the
- *    run-scoped prefix ahead of runs, whose FK it carries. Every FK in the
+ *    run-scoped prefix ahead of runs, whose FK it carries, and so does
+ *    run_change_lines (add-watch-workflows — the transient watch change
+ *    lines) and run_flags (add-ratings-and-autonomy — the web-app flags,
+ *    which die with their run). Every FK in the
  *    chain is ON DELETE CASCADE, so the order
  *    is not needed for correctness — it is needed for TESTABILITY (design
  *    decision 2): each table's count is captured via `.returning({ id })` and
@@ -78,6 +95,21 @@ export interface AccountDeletionDeps {
   db: Db
   /** Started pg-boss — email cancellation is skipped (with a log) when null. */
   boss: AccountDeletionBoss | null
+  /**
+   * Cancels the account's subscription at the payment provider BEFORE any
+   * account data is deleted (add-billing design decision 8; privacy-compliance
+   * spec "Deleting an account cancels its subscription first"). REQUIRED —
+   * jobs/register.ts injects the real implementation: load the account's
+   * `subscriptions` row and call provider.cancelNow(providerSubscriptionId).
+   * Contract this job relies on:
+   * - no `subscriptions` row → resolves WITHOUT throwing (nothing to cancel);
+   * - already-canceled or provider-unknown subscription → resolves without
+   *   throwing (the idempotent BillingProvider.cancelNow contract) — a job
+   *   retry after a successful cancel must not fail;
+   * - provider outage / API failure → THROWS: the job propagates the throw
+   *   so pg-boss retries and NO data is deleted while charges could continue.
+   */
+  cancelAtProvider(accountId: string): Promise<void>
   log: (line: string) => void
 }
 
@@ -93,6 +125,10 @@ export type AccountDeletionCounts = {
   stepLogs: number
   /** add-email-file-attachments: stored attachment bytes, deleted ahead of runs. */
   runAttachments: number
+  /** add-watch-workflows: transient watch change lines, deleted ahead of runs. */
+  runChangeLines: number
+  /** add-ratings-and-autonomy: web-app run flags, deleted ahead of runs. */
+  runFlags: number
   runs: number
   expectedRuns: number
   scheduleRegistrations: number
@@ -103,6 +139,9 @@ export type AccountDeletionCounts = {
   emailLog: number
   accountSettings: number
   pairingCodes: number
+  /** add-billing: the account's billing rows (deleted explicitly for the counts; FK-cascade too). */
+  billingEvents: number
+  subscriptions: number
   /** Pending better-auth verification rows (reset tokens carry the user id in `value`). */
   verifications: number
 }
@@ -162,6 +201,8 @@ export async function runAccountDeletion(
         users: 0,
         stepLogs: 0,
         runAttachments: 0,
+        runChangeLines: 0,
+        runFlags: 0,
         runs: 0,
         expectedRuns: 0,
         scheduleRegistrations: 0,
@@ -172,6 +213,8 @@ export async function runAccountDeletion(
         emailLog: 0,
         accountSettings: 0,
         pairingCodes: 0,
+        billingEvents: 0,
+        subscriptions: 0,
         verifications: 0,
       },
       revokedTokens: 0,
@@ -179,7 +222,16 @@ export async function runAccountDeletion(
     }
   }
 
-  // 2. Revoke the account's device tokens (BEFORE the rows die — the hashes
+  // 2. Cancel at the payment provider FIRST (add-billing design decision 8;
+  //    privacy-compliance spec "Deleting an account cancels its subscription
+  //    first"): a throw propagates BEFORE revocation, email cancellation or
+  //    the transaction below, so every row stays untouched and pg-boss
+  //    retries — the spec's "Provider unreachable" scenario (no account data
+  //    is deleted and the job retries) rather than delete-while-charges-run.
+  //    Idempotence is the injected impl's contract (see AccountDeletionDeps).
+  await deps.cancelAtProvider(payload.accountId)
+
+  // 3. Revoke the account's device tokens (BEFORE the rows die — the hashes
   //    must outlive the devices they name).
   const deviceTokens = await deps.db
     .select({ tokenHash: devices.tokenHash })
@@ -202,7 +254,7 @@ export async function runAccountDeletion(
     revokedTokens = inserted.length
   }
 
-  // 3. A pending email cannot go out after deletion — cancel before the
+  // 4. A pending email cannot go out after deletion — cancel before the
   //    transaction (see module doc for why this cannot ride the same tx).
   let cancelledEmailJobs = 0
   if (deps.boss) {
@@ -219,11 +271,13 @@ export async function runAccountDeletion(
     deps.log('[jobs:account-deletion] no pg-boss handle — skipping pending-email cancellation (dev/test mode)')
   }
 
-  // 4. The deletion transaction: explicit FK order, per-table counts.
+  // 5. The deletion transaction: explicit FK order, per-table counts.
   const emptyCounts: AccountDeletionCounts = {
     users: 0,
     stepLogs: 0,
     runAttachments: 0,
+    runChangeLines: 0,
+    runFlags: 0,
     runs: 0,
     expectedRuns: 0,
     scheduleRegistrations: 0,
@@ -234,6 +288,8 @@ export async function runAccountDeletion(
     emailLog: 0,
     accountSettings: 0,
     pairingCodes: 0,
+    billingEvents: 0,
+    subscriptions: 0,
     verifications: 0,
   }
 
@@ -255,6 +311,19 @@ export async function runAccountDeletion(
     // carries (same explicit-order discipline as step_logs above).
     counts.runAttachments = (
       await tx.delete(runAttachments).where(inArray(runAttachments.runId, runIds)).returning({ id: runAttachments.id })
+    ).length
+    // add-watch-workflows: the account's transient watch change lines are
+    // run-scoped page content — deleted here ahead of runs, whose FK each
+    // row carries (same explicit-order discipline as run_attachments above).
+    counts.runChangeLines = (
+      await tx.delete(runChangeLines).where(inArray(runChangeLines.runId, runIds)).returning({ id: runChangeLines.id })
+    ).length
+    // add-ratings-and-autonomy: the account's web-app run flags are
+    // run-scoped (each names one run) — deleted here ahead of runs, whose FK
+    // each row carries (same explicit-order discipline as run_attachments
+    // above).
+    counts.runFlags = (
+      await tx.delete(runFlags).where(inArray(runFlags.runId, runIds)).returning({ id: runFlags.id })
     ).length
     counts.runs = (await tx.delete(runs).where(inArray(runs.deviceId, deviceIds)).returning({ id: runs.id })).length
     counts.expectedRuns = (
@@ -300,6 +369,23 @@ export async function runAccountDeletion(
         .returning({ id: pairingCodes.id })
     ).length
 
+    // add-billing (design decision 8): the billing tables join the explicit
+    // order. Both are leaves whose only FK is the user row — migration 0011
+    // cascades them on user deletion — so these explicit deletes exist for
+    // the per-table counts (the deletion_log receipt), not FK correctness.
+    counts.billingEvents = (
+      await tx
+        .delete(billingEvents)
+        .where(eq(billingEvents.accountId, payload.accountId))
+        .returning({ id: billingEvents.id })
+    ).length
+    counts.subscriptions = (
+      await tx
+        .delete(subscriptions)
+        .where(eq(subscriptions.accountId, payload.accountId))
+        .returning({ id: subscriptions.id })
+    ).length
+
     // The better-auth verification rows: a pending password-reset token is a
     // row whose `value` IS the user id (identifier `reset-password:<token>`)
     // and the table carries no FK to `user` — the user cascade would leave
@@ -315,7 +401,7 @@ export async function runAccountDeletion(
     // account-scoped table, which is why those need no explicit delete here.
     counts.users = (await tx.delete(user).where(eq(user.id, payload.accountId)).returning({ id: user.id })).length
 
-    // 5. The durable receipt — same transaction, no identifiers by design.
+    // 6. The durable receipt — same transaction, no identifiers by design.
     await tx.insert(deletionLog).values({
       kind: 'account',
       counts,

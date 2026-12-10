@@ -17,6 +17,7 @@ import {
   workflows,
 } from '../src/db/schema.js'
 import { runAccountDeletion, DEFAULT_REVOKED_TOKEN_DAYS } from '../src/jobs/account-deletion.js'
+import { createPaddleProvider, cancelAtProvider } from '../src/billing/index.js'
 import { PgBoss } from 'pg-boss'
 
 /**
@@ -186,7 +187,24 @@ async function main(): Promise<void> {
 
     try {
       const result = await runAccountDeletion(
-        { db, boss, log: (line) => console.log(`  ${line}`) },
+        {
+          db,
+          boss,
+          log: (line) => console.log(`  ${line}`),
+          // The operator path cancels at the provider too (add-billing design
+          // decision 8 — every deletion path goes through the same seam). A
+          // provider outage throws here, which fails the script BEFORE any
+          // data is deleted; rerun it once the provider answers.
+          cancelAtProvider: (accountId) =>
+            cancelAtProvider(
+              db,
+              accountId,
+              createPaddleProvider({
+                apiKey: process.env.PADDLE_API_KEY ?? '',
+                webhookSecret: process.env.PADDLE_WEBHOOK_SECRET ?? '',
+              }),
+            ),
+        },
         { accountId: userRow.id, requestedVia: 'operator' },
         { revokedTokenDays },
       )

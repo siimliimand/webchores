@@ -22,6 +22,10 @@ export function createNullAdapter(): PageAdapter {
   return {
     capabilities: { trustedEventsOnly: false, downloadHooks: false, observerWaits: true },
     downloads: null,
+    // add-watch-workflows: the null adapter exposes NO seen-items store —
+    // a watch workflow fails with SEEN_ITEMS_UNAVAILABLE (the same named
+    // refusal shape as DOWNLOADS_UNAVAILABLE) instead of comparing nothing.
+    seenItems: null,
     async openPage() {
       refuse('openPage')
     },

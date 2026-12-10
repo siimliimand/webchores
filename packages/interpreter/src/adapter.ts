@@ -68,6 +68,37 @@ export interface SignInSignal {
   detail?: string
 }
 
+/**
+ * One row of a scoped list/table read (`readRows`, add-watch-workflows task
+ * 2.2). `text` is the row's whole visible text — the item of a LIST source
+ * and the key material when no `key` is declared. `fields` (table mode: the
+ * container is a `table`/`grid`) carries the row's cells keyed by their
+ * column-header name — the named fields a compare's `key` can select.
+ */
+export interface RowRead {
+  text: string
+  fields?: Record<string, string>
+}
+
+/**
+ * What a scoped multiplicity read (`readRows`) learned: the same scope
+ * outcome shape as `ReadResult` (`scope` set means the container did not
+ * resolve to exactly one element), plus ALL the rows inside it — a scoped
+ * list/table extract is the one target whose multiplicity is expected, so
+ * ZERO rows is a valid answer (an empty list), not a miss.
+ */
+export interface RowsReadResult {
+  matched: boolean
+  /** 0-based index into `target.locators` that matched; null when nothing matched. */
+  locatorIndex: number | null
+  /** The locator string that matched; null when nothing matched. */
+  matchedLocator: string | null
+  /** Set when the `within` scope failed (same shape as `ReadResult.scope`). */
+  scope?: { kind: 'ambiguous' | 'not-found'; count: number }
+  /** The rows, in page order. Empty when no locator matched (an empty list). */
+  rows: RowRead[]
+}
+
 /** What `read` learned about a target, for ranked-locator logging (task 3.4). */
 export interface ReadResult {
   matched: boolean
@@ -108,6 +139,15 @@ export interface PageSession {
    * Dispatch a plain DOM event onto the element the locator matches. The
    * contract states no trusted-input channels: a site that ignores the event
    * simply fails its step's expected result later.
+   *
+   * add-readiness-check (task 2.3, design decision 3): when SEVERAL visible
+   * elements answer the locator, the adapter acts on the element THE USER
+   * ACTIVATED — a real (isTrusted) click they made in the automation window
+   * while the run was paused on the item step's `several: "ask"` question —
+   * when there is one among the answers; the first match otherwise. That
+   * user activation is how a user interaction is reported back to the run:
+   * the engine never re-queries after the ask, it dispatches and lets the
+   * in-page side resolve the user's element.
    */
   dispatch(locator: Locator, event: PlainEvent): Promise<void>
   /**
@@ -125,6 +165,32 @@ export interface PageSession {
    * promptly when the deadline is already past.
    */
   waitFor(check: WaitCheck, deadline: Date): Promise<WaitOutcome>
+  /**
+   * Read EVERY row of a scoped list/table target (add-watch-workflows task
+   * 2.2): the same `within` scope resolution as `read` (exactly one visible
+   * container, or `scope` names the failure), then all visible elements
+   * inside it that answer the FIRST locator with any visible match — the
+   * rows keep page order and ZERO rows is a valid answer (an empty list,
+   * which the compare executor judges against `allowEmpty`). Table rows
+   * carry their cells by column-header name (`RowRead.fields`). The compare
+   * executor calls this at its own point in the run with the source
+   * extract's target — the real in-page side re-resolves the scope the same
+   * way `read` does.
+   */
+  readRows(target: Target): Promise<RowsReadResult>
+  /**
+   * Read EVERY row of a scoped list/table target (add-watch-workflows task
+   * 2.2): the same `within` scope resolution as `read` (exactly one visible
+   * container, or `scope` names the failure), then all visible elements
+   * inside it that answer the FIRST locator with any visible match — the
+   * rows keep page order and ZERO rows is a valid answer (an empty list,
+   * which the compare executor judges against `allowEmpty`). Table rows
+   * carry their cells by column-header name (`RowRead.fields`). The compare
+   * executor calls this at its own point in the run with the source
+   * extract's target — the real in-page side re-resolves the scope the same
+   * way `read` does.
+   */
+  readRows(target: Target): Promise<RowsReadResult>
   /** Captcha probe (task 3.10): true means the run must pause for the user. */
   isCaptchaPresent(): Promise<boolean>
   /**
@@ -294,6 +360,58 @@ export interface OpenPageOptions {
   reuseExisting?: boolean
 }
 
+/* ------------------------------------------------------------------ */
+/* Seen items (add-watch-workflows tasks 2.1–2.2, design decisions      */
+/* 1, 2 and 4)                                                          */
+/* ------------------------------------------------------------------ */
+
+/**
+ * One item of the saved copy (design decision 1: item TEXT, on the device
+ * only — the seen KEYS are hashes, so the copy is what gives a removed item
+ * its text back). `text` is the item's whole text; `fields` carries a table
+ * row's cells by field name, so the interpreter can recompute the item's key
+ * the same way it keys the page's rows.
+ */
+export interface SeenItemCopy {
+  text: string
+  fields?: Record<string, string>
+}
+
+/**
+ * What the device's seen-items store holds for one workflow: the stored
+ * fingerprint (`compareFingerprint` of the approved document — design
+ * decision 4; null when no baseline exists yet) and the saved copy of the
+ * last committed check's items.
+ */
+export interface SeenItemsSnapshot {
+  fingerprint: string | null
+  items: SeenItemCopy[]
+}
+
+/**
+ * The seen-items store port (task 2.1). The interpreter is a pure core: it
+ * NEVER touches `chrome.storage.local` — the extension supplies this port,
+ * and it is strictly READ-ONLY here. Design decision 2: the compare executor
+ * computes against the store but never writes it; the host commits the run
+ * state's watch commit payload (keys, saved copy, fingerprint) in the same
+ * storage write as the `succeeded` terminal record. All methods take the
+ * workflow id — the store is per-workflow (design decision 3's cap).
+ */
+export interface SeenItemsPort {
+  /**
+   * The workflow's stored snapshot: fingerprint and saved copy. An empty
+   * store answers `{ fingerprint: null, items: [] }` — a first check, hence
+   * a baseline.
+   */
+  load(workflowId: string): Promise<SeenItemsSnapshot>
+  /**
+   * Which of `keys` (SHA-256 hex, as the compare executor computes them) are
+   * already seen for this workflow. Answers the SUBSET seen; a key the store
+   * does not hold is simply absent from the result (an added item).
+   */
+  lookup(workflowId: string, keys: readonly string[]): Promise<ReadonlySet<string>>
+}
+
 /**
  * The port the engine talks to. The adapter is stateful on purpose: acting
  * steps (task 3.5) reach the run's current page through `currentSession()`,
@@ -322,4 +440,11 @@ export interface PageAdapter {
   windowStateFallback(): Promise<void>
   /** Download hooks, or null when the optional `downloads` permission is absent. */
   readonly downloads: DownloadHooks | null
+  /**
+   * The device's seen-items store (task 2.1), or null when the host supplies
+   * none — a watch workflow cannot compare without it and fails with
+   * SEEN_ITEMS_UNAVAILABLE, the same named-refusal shape as
+   * DOWNLOADS_UNAVAILABLE. The port is read-only (design decision 2).
+   */
+  readonly seenItems: SeenItemsPort | null
 }

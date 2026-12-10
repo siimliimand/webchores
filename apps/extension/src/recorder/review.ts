@@ -11,12 +11,14 @@
  */
 
 import {
+  ACTING_STEP_TYPES,
   INPUT_TYPES,
   hostnamePattern,
   identifierPattern,
   type CaptureMeta,
   type RecordingDocument,
   type RecordingStep,
+  type WorkflowStep,
 } from '@bwa/workflow-schema'
 
 /* ------------------------------------------------------------------ */
@@ -206,6 +208,37 @@ export function effectByStepFromRecording(recording: Pick<RecordingDocument, 'st
     map[step.id] = info
   }
   return map
+}
+
+/* ------------------------------------------------------------------ */
+/* Unsettled effect steps (add-readiness-check task 3.4, decision 7)    */
+/* ------------------------------------------------------------------ */
+
+/**
+ * The acting steps that still lack an effect answer (task 3.4, design
+ * decision 7): for a recording-origin workflow the recorder's per-step
+ * effect answers ARE the confirmation, and a recorded step that never sent
+ * data never needed one — both are settled. A step the recording does not
+ * cover (added later by hand or by an AI edit) needs the one-tap "only
+ * shows results" confirmation; so does a recorded data-sent step whose
+ * question was never answered. Pure over the document's steps, the
+ * recording's answers and the stored confirmations — the readiness view
+ * renders the result, the store persists the taps.
+ */
+export function unsettledEffectSteps(steps: readonly WorkflowStep[], recorded: EffectByStep, confirmedStepIds: ReadonlySet<string>): string[] {
+  const unsettled: string[] = []
+  for (const step of steps) {
+    if (!(ACTING_STEP_TYPES as readonly string[]).includes(step.type)) continue
+    if (confirmedStepIds.has(step.id)) continue
+    const info = recorded[step.id]
+    if (info === undefined) {
+      unsettled.push(step.id) // not part of the recording: no recorded answer exists
+      continue
+    }
+    const answered = info.answer !== undefined || info.moneyLocked === true || info.dataSent !== true
+    if (!answered) unsettled.push(step.id)
+  }
+  return unsettled
 }
 
 /**

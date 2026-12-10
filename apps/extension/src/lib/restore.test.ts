@@ -11,10 +11,25 @@
 import { beforeEach, describe, expect, test } from 'vitest'
 import { validateWorkflow } from '@bwa/workflow-schema'
 import type { WorkflowDocument } from '@bwa/workflow-schema'
-import { MemoryDriver, setStorageDriver } from '../lib/storage'
-import { importWorkflow, loadWorkflows, recordApproval, type WorkflowRecord } from '../lib/stores'
+import { MemoryDriver, setStorageDriver, getStorageDriver } from './storage'
+import {
+  importWorkflow,
+  loadAutonomyStates,
+  loadRatings,
+  loadRatingsFor,
+  loadTestCasesFor,
+  loadWorkflows,
+  recordApproval,
+  saveAutonomyState,
+  saveTestCase,
+  STORAGE_KEYS,
+  RATINGS_LIMIT,
+  type RatingRecord,
+  type TestCaseRecord,
+  type WorkflowRecord,
+} from './stores'
 import type { BackupRestorePayload } from './backend'
-import { planRestore, restoreSummary } from './restore'
+import { mergeRestoredRatings, planRestore, restoredAutonomyState, restoredRatingRecords, restoreSummary } from './restore'
 import { makeDoc } from '../host/fakes'
 
 function fetchDoc(id: string, version: number, name?: string): WorkflowDocument {
@@ -183,6 +198,170 @@ describe('planRestore', () => {
     })
     // Numeric ordering, not lexicographic ("10" before "2" lexicographically).
     expect(plan.ops.map((op) => op.version)).toEqual([2, 10])
+  })
+})
+
+/* ------------------------------------------------------------------ */
+/* Autonomy data (add-ratings-and-autonomy task 5.1)                    */
+/* ------------------------------------------------------------------ */
+
+describe('planRestore autonomy data', () => {
+  test('a workflow with three active cases at level 3 plans all of them with its ratings and level', () => {
+    const cases: unknown[] = [1, 2, 3].map((n) => ({
+      id: `run-${n}:failed-run`,
+      workflowId: 'wf_cases',
+      runId: `run-${n}`,
+      version: 3,
+      createdAt: '2026-01-0' + n + 'T00:00:00.000Z',
+      dueTimeIso: null,
+      origin: 'failed-run',
+      problem: `Run failed (${n})`,
+      inputs: { account: 'AC-1' },
+      outcome: { status: 'failed-and-notified', failureCode: 'text-visible' },
+      expect: { mustSucceed: true },
+      active: true,
+    }))
+    const plan = planRestore({
+      workflows: [
+        wireWorkflow({
+          clientId: 'wf_cases',
+          versions: { '3': fetchDoc('wf_cases', 3) },
+          testCases: cases,
+          ratings: [
+            { runId: 'run-1', version: 3, verdict: 'good', at: '2026-01-05T00:00:00.000Z' },
+            { runId: 'run-2', version: 3, verdict: 'needs-fix', note: 'wrong column', at: '2026-01-06T00:00:00.000Z' },
+          ],
+          autonomy: { level: 3 },
+        }),
+      ],
+    })
+    expect(plan.workflowIds).toEqual(['wf_cases'])
+    expect(plan.workflows).toHaveLength(1)
+    expect(plan.workflows[0]?.testCases).toHaveLength(3)
+    expect(plan.workflows[0]?.ratings).toHaveLength(2)
+    expect(plan.workflows[0]?.autonomy).toEqual({ level: 3 })
+    // The case records keep their ids verbatim (the replay-result cache's key half).
+    expect(plan.workflows[0]?.testCases.map((testCase) => testCase.id)).toEqual(['run-1:failed-run', 'run-2:failed-run', 'run-3:failed-run'])
+  })
+
+  test('a case restored WITH its retired state stays retired; garbage records are skipped honestly', () => {
+    const plan = planRestore({
+      workflows: [
+        wireWorkflow({
+          clientId: 'wf_mixed',
+          versions: { '1': fetchDoc('wf_mixed', 1) },
+          testCases: [
+            {
+              id: 'run-ok:failed-run',
+              workflowId: 'wf_OTHER_DEVICE_ID',
+              runId: 'run-ok',
+              version: 1,
+              createdAt: '2026-01-01T00:00:00.000Z',
+              dueTimeIso: null,
+              origin: 'needs-fix',
+              problem: 'user said: needs a fix',
+              inputs: {},
+              outcome: { status: 'succeeded' },
+              expect: { mustSucceed: true },
+              active: false,
+              retiredAt: '2026-02-01T00:00:00.000Z',
+              retiredReason: 'site no longer lists 2024',
+            },
+            { not: 'a case record' },
+            null,
+          ],
+        }),
+      ],
+    })
+    const restored = plan.workflows[0]?.testCases ?? []
+    expect(restored).toHaveLength(1)
+    expect(restored[0]?.active).toBe(false) // retired state rides along
+    expect(restored[0]?.retiredReason).toBe('site no longer lists 2024')
+    expect(restored[0]?.workflowId).toBe('wf_mixed') // re-pointed at THIS clientId
+  })
+
+  test('an unknown autonomy level (or none) plans no autonomy — the store default applies on restore', () => {
+    const legacy = planRestore({ workflows: [wireWorkflow({ clientId: 'wf_legacy', versions: { '1': fetchDoc('wf_legacy', 1) } })] })
+    expect(legacy.workflows[0]?.autonomy).toBeUndefined()
+
+    const lying = planRestore({
+      workflows: [wireWorkflow({ clientId: 'wf_lying', versions: { '1': fetchDoc('wf_lying', 1) }, autonomy: { level: 1 as 0 | 2 | 3 } })],
+    })
+    // 1 has no meaning on the read-only ladder — not a level a device could have stored.
+    expect(lying.workflows[0]?.autonomy).toBeUndefined()
+  })
+
+  test('restoredRatingRecords re-attaches the workflow id; mergeRestoredRatings keeps local verdicts and appends new runs', () => {
+    const wireRatings = [
+      { runId: 'run-a', version: 1, verdict: 'wrong' as const, note: 'it should have stopped', at: '2026-01-01T00:00:00.000Z' },
+      { runId: 'run-b', version: 1, verdict: 'good' as const, at: '2026-01-02T00:00:00.000Z' },
+    ]
+    const restored = restoredRatingRecords('wf_x', wireRatings)
+    expect(restored).toHaveLength(2)
+    expect(restored.every((rating) => rating.workflowId === 'wf_x')).toBe(true)
+
+    const local: RatingRecord[] = [
+      { runId: 'run-a', workflowId: 'wf_x', version: 1, verdict: 'good', at: '2026-01-03T00:00:00.000Z' },
+    ]
+    const merged = mergeRestoredRatings(local, restored)
+    // run-a keeps the LOCAL record; run-b is appended.
+    expect(merged.map((rating) => rating.runId)).toEqual(['run-a', 'run-b'])
+    expect(merged[0]?.verdict).toBe('good')
+  })
+
+  test('restoredAutonomyState sets exactly the backed-up level (never higher) and explains itself', () => {
+    const state = restoredAutonomyState(3, '2026-01-01T00:00:00.000Z')
+    expect(state).toEqual({ level: 3, cleanStreak: 0, since: '2026-01-01T00:00:00.000Z', reason: 'restored from backup' })
+    expect(restoredAutonomyState(0, '2026-01-01T00:00:00.000Z').level).toBe(0)
+  })
+})
+
+describe('the restored autonomy data lands in the stores (the executor round trip)', () => {
+  test('cases, ratings and the level come back with the workflow; the level is exactly the backed-up one', async () => {
+    const caseRecord: TestCaseRecord = {
+      id: 'run-r:failed-run',
+      workflowId: 'wf_back',
+      runId: 'run-r',
+      version: 3,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      dueTimeIso: null,
+      origin: 'failed-run',
+      problem: 'Run failed',
+      inputs: { account: 'AC-9' },
+      outcome: { status: 'failed-and-notified' },
+      expect: { mustSucceed: true },
+      active: true,
+    }
+    const plan = planRestore({
+      workflows: [
+        wireWorkflow({
+          clientId: 'wf_back',
+          versions: { '3': fetchDoc('wf_back', 3) },
+          testCases: [caseRecord],
+          ratings: [{ runId: 'run-r', version: 3, verdict: 'needs-fix', at: '2026-01-02T00:00:00.000Z' }],
+          autonomy: { level: 3 },
+        }),
+      ],
+    })
+    // The background executor's shape: import, then saveTestCase per record,
+    // merge ratings (capped at the store's newest-100 rule), and the direct
+    // autonomy-state save with the restored level.
+    for (const op of plan.ops) await importWorkflow(op.doc)
+    const extras = plan.workflows[0]
+    for (const record of extras?.testCases ?? []) await saveTestCase(record)
+    await saveAutonomyState('wf_back', restoredAutonomyState(extras?.autonomy?.level ?? 2, '2026-01-01T00:00:00.000Z'))
+    const existing = await loadRatings()
+    existing['wf_back'] = mergeRestoredRatings(existing['wf_back'] ?? [], restoredRatingRecords('wf_back', extras?.ratings ?? [])).slice(-RATINGS_LIMIT)
+    await getStorageDriver().set(STORAGE_KEYS.ratings, existing)
+
+    const cases = await loadTestCasesFor('wf_back')
+    expect(cases).toHaveLength(1)
+    expect(cases[0]?.id).toBe('run-r:failed-run')
+    const ratings = await loadRatingsFor('wf_back')
+    expect(ratings).toHaveLength(1)
+    expect(ratings[0]?.workflowId).toBe('wf_back')
+    const states = await loadAutonomyStates()
+    expect(states['wf_back']?.level).toBe(3)
   })
 })
 

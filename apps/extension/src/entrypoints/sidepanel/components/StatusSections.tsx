@@ -11,11 +11,17 @@
  * decision 4, sent as `stop-run` through App (which owns the api call +
  * refresh). The current-run card is deliberately NOT stoppable here — the
  * kill switch banner owns the running run.
+ *
+ * add-ratings-and-autonomy (task 3.1): the current-run card gains a small
+ * Flag action (`flag-run`) when `onFlagRun` is provided — a run you are
+ * watching fetch the wrong thing can be marked wrong while it runs. The
+ * FlagRunButton carries its own two-step confirm.
  */
 
 import { useState, type JSX } from 'react'
 import type { StatusSnapshot } from '../../../lib/protocol'
 import { toActiveRunView, toPendingQuestions, toQueuedRuns, toSiteByWorkflow } from '../view-model'
+import { FlagRunButton } from './FlagRunButton'
 
 export interface StatusSectionsProps {
   snapshot: StatusSnapshot
@@ -23,10 +29,18 @@ export interface StatusSectionsProps {
   onEngageHold: () => void
   /** Sends `stop-run` for one waiting/queued run (App → api.ts → refresh). */
   onStopRun: (runId: string) => void
+  /**
+   * add-ratings-and-autonomy (task 3.1): flags the current run
+   * (`flag-run`); absent = hidden. Resolves the inline error text, or null
+   * when the flag was recorded.
+   */
+  onFlagRun?: (workflowId: string, runId: string, reason?: string) => Promise<string | null>
 }
 
-export function StatusSections({ snapshot, now, onEngageHold, onStopRun }: StatusSectionsProps) {
+export function StatusSections({ snapshot, now, onEngageHold, onStopRun, onFlagRun }: StatusSectionsProps) {
   const activeRun = toActiveRunView(snapshot)
+  // The raw active run (workflowId + runId) for the card's Flag action.
+  const activeRunRaw = snapshot.activeRun
   // workflowId → primary site, so sign-in waits can say which site they are
   // joined to (task 6.2). Derived from the same snapshot, no extra I/O.
   const questions = toPendingQuestions(snapshot, toSiteByWorkflow(snapshot))
@@ -79,6 +93,14 @@ export function StatusSections({ snapshot, now, onEngageHold, onStopRun }: Statu
               {activeRun.stepTotal !== null ? ` of ${activeRun.stepTotal}` : ''}
             </span>
             <span className="chip chip--running">{activeRun.status}</span>
+            {/* add-ratings-and-autonomy (task 3.1): subtle flag action on
+                the running run (a watched run can be marked wrong live). */}
+            {onFlagRun !== undefined && activeRunRaw !== null && (
+              <FlagRunButton
+                label="Flag"
+                onFlag={(reason) => onFlagRun(activeRunRaw.workflowId, activeRunRaw.runId, reason)}
+              />
+            )}
           </div>
         )}
       </section>

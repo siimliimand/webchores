@@ -20,10 +20,15 @@
  * - `POST /api/v1/sync/heartbeat` — the device contact call (design
  *   decision 1 of add-offline-aware-scheduling): body exactly
  *   `{ nextDue: [{ workflowClientId, nextDueTime }] }`, one entry ONLY for
- *   schedules the device holds an armed alarm for. Replies
- *   `200 { withdrawnWorkflows: [...] }` (harden-run-correctness design
- *   decision 8; the pre-ownership `204` still reads as "nothing
- *   withdrawn"); any other status is an error.
+ *   schedules the device holds an armed alarm for (plus additive
+ *   `missing` and `acknowledgedFlagIds`). Replies
+ *   `200 { withdrawnWorkflows: [...], pendingFlags: [...] }` (harden-run-
+ *   correctness design decision 8; the pre-ownership `204` still reads as
+ *   "nothing withdrawn"; a lagging backend's missing `pendingFlags` reads
+ *   as []; `plan` + `entitlements` are ADDITIVE, add-billing — the device
+ *   caches them for the side panel and the offline limits); any other
+ *   status is an error. Heartbeats and ingest are NEVER refused for the
+ *   plan (no 402 on this endpoint).
  *
  * Everything else — network error, 5xx, non-JSON body — is a RETRYABLE
  * failure: the delivery loop keeps the entries and tries again on its next
@@ -115,6 +120,18 @@ export interface RunResultWireEntry {
    * so the backend can name the run that actually happened.
    */
   supersededBy?: { id: string; dueTimeIso: string }
+  /**
+   * Watch-result fields (add-watch-workflows, additive): the new-item count
+   * (a baseline check sends 0), the baseline marker (present ONLY on a
+   * baseline check — "Baseline saved: N items") and the changed lines (ONLY
+   * when the workflow declares includeChanges; device-capped at 50 lines /
+   * 10 KB UTF-8 — the backend 400s on overflow). The backend stores the
+   * fields transiently (run_change_lines, deleted after send, 72 h expiry)
+   * and never copies the lines into runs or step_logs.
+   */
+  changeCount?: number
+  baselineSavedCount?: number
+  changeLines?: string[]
 }
 
 /** One "these sites need you to sign in" email request (the sign-in flow's entry). */
@@ -130,6 +147,9 @@ export interface SignInEmailWireEntry {
 }
 
 export type IngestEntry = RunResultWireEntry | SignInEmailWireEntry
+
+/** The entitlement field names, as one runtime list (the strict shape check). */
+const PLAN_ENTITLEMENT_KEYS: readonly (keyof PlanEntitlements)[] = ['emailNotices', 'backup', 'attachments', 'watchEmails', 'hostedAi']
 
 /* ------------------------------------------------------------------ */
 /* Wire types — sync + backup (task 9.13; the pinned contract rows 6–8)  */
@@ -162,6 +182,13 @@ export interface SyncSchedulesWirePayload {
  * keys). `approvals` are METADATA only: GET aggregates them across the
  * account's devices, and a restoring device must NOT apply them — restored
  * versions arrive unapproved by spec.
+ *
+ * add-ratings-and-autonomy (task 5.1, additive): `autonomy` carries the
+ * workflow's backed-up autonomy LEVEL (device state riding the backup,
+ * design decision 1 — absent when the device never stored a level, so a
+ * legacy restore falls back to the store default) and `ratings` the user's
+ * per-run verdicts ([] for legacy payloads). `testCases` now carries the
+ * workflow's ACTIVE case records verbatim (JSON-safe), not the v1 `[]`.
  */
 export interface BackupWorkflowWire {
   clientId: string
@@ -171,6 +198,30 @@ export interface BackupWorkflowWire {
   activeVersion: number | null
   approvals: Record<string, { approvedAt: string }>
   testCases: unknown[]
+  /** The backed-up autonomy level; absent when never stored (legacy-safe). */
+  autonomy?: BackupAutonomyWire
+  /** The workflow's ratings, oldest first; [] for legacy payloads. */
+  ratings?: BackupRatingWire[]
+}
+
+/** The backed-up autonomy level (`add-ratings-and-autonomy`, design decision 1). */
+export interface BackupAutonomyWire {
+  level: 0 | 2 | 3
+}
+
+/**
+ * One rating as the backup carries it (task 5.1). The workflow id is NOT on
+ * the wire — the backup nests ratings inside their workflow — and the
+ * restoring side re-attaches it from `clientId`.
+ */
+export interface BackupRatingWire {
+  runId: string
+  /** The workflow version the run executed (the history view groups by it). */
+  version: number
+  verdict: 'good' | 'needs-fix' | 'wrong'
+  note?: string
+  /** When the rating was given (ISO). */
+  at: string
 }
 
 export interface SyncBackupWirePayload {
@@ -249,6 +300,21 @@ export interface HeartbeatNextDueEntry {
   nextDueTime: string
 }
 
+/**
+ * One unacknowledged run flag in the heartbeat reply (add-ratings-and-autonomy
+ * task 5.4, design decision 7 — mirrored from the backend's pending-flags
+ * rows). `runId` is the DEVICE's client run id (matches run history);
+ * `id` is a uuid ack handle the device echoes in the NEXT beat's
+ * `acknowledgedFlagIds`. Oldest first; the backend re-lists a flag until it
+ * is acknowledged.
+ */
+export interface PendingRunFlagWire {
+  id: string
+  workflowClientId: string
+  runId: string
+  reason: string | null
+}
+
 /** The `POST /api/v1/sync/heartbeat` body — `{ nextDue: [...], missing: [...] }`. */
 export interface HeartbeatWirePayload {
   nextDue: HeartbeatNextDueEntry[]
@@ -261,6 +327,14 @@ export interface HeartbeatWirePayload {
    * contact, so `missing` is observed first, then healed.
    */
   missing: string[]
+  /**
+   * ADDITIVE (add-ratings-and-autonomy task 5.4, design decision 7): uuids
+   * of `pendingFlags` the device APPLIED on an earlier beat — the ack.
+   * Device-scoped; unknown ids are silently ignored server-side. Capped at
+   * 100 per request; absent/empty when there is nothing to acknowledge
+   * (legacy-safe omission).
+   */
+  acknowledgedFlagIds?: string[]
 }
 
 /* ------------------------------------------------------------------ */
@@ -338,6 +412,12 @@ export function toRunResultWireEntry(entry: RunResultOutboxEntry): RunResultWire
     ...(status === 'skipped-superseded' && entry.supersededBy !== undefined
       ? { supersededBy: { id: entry.supersededBy.id, dueTimeIso: entry.supersededBy.dueTimeIso } }
       : {}),
+    // Watch-result fields (add-watch-workflows task 3.2): verbatim when the
+    // stored entry carries them — absent on every Fetch result and on a
+    // Watch run whose compare never passed (e.g. a broken page).
+    ...(entry.changeCount !== undefined ? { changeCount: entry.changeCount } : {}),
+    ...(entry.baselineSavedCount !== undefined ? { baselineSavedCount: entry.baselineSavedCount } : {}),
+    ...(entry.changeLines !== undefined ? { changeLines: entry.changeLines } : {}),
   }
 }
 
@@ -364,6 +444,16 @@ export type BackendErrorKind =
   | 'unauthorized'
   /** 410: the account this device token belonged to was DELETED (add-account-data-rights) — pairing is over for good. */
   | 'account-deleted'
+  /**
+   * 402: the account's plan does not include this SERVER feature
+   * (add-billing, design decision 4 — "402 is a feature answer, not an auth
+   * failure"). Carries the missing entitlement's name. NEVER an unpair
+   * trigger: the pairing, the local stores and the local runs are all
+   * untouched; the device answers with the upgrade link at the choice point
+   * (and — for Watch change lines — re-delivers the run result WITHOUT the
+   * lines, because ingest itself is never gated).
+   */
+  | 'plan-required'
   /** 429: rate limited — retry with patience. */
   | 'rate-limited'
   /** 5xx — retry later. */
@@ -372,6 +462,26 @@ export type BackendErrorKind =
   | 'too-large'
   /** Other 4xx — our request was malformed; retrying unchanged is futile, but entries stay queued. */
   | 'bad-request'
+
+/** The plan names the contact replies carry (add-billing; `pilot` = full features). */
+export type PlanName = 'free' | 'solo' | 'pilot'
+
+/**
+ * The server-feature flags a contact reply carries (add-billing). All
+ * booleans ON PURPOSE: an unknown/absent flag must never silently read as
+ * "allowed" on a gated call — the device renders prompts from EXACTLY these
+ * five fields (a lagging backend's omission stays undefined, never true).
+ */
+export interface PlanEntitlements {
+  emailNotices: boolean
+  backup: boolean
+  attachments: boolean
+  watchEmails: boolean
+  hostedAi: boolean
+}
+
+/** The entitlement names a `402 plan-required` answer can carry. */
+export type PlanEntitlementName = keyof PlanEntitlements
 
 /**
  * The pinned one-time panel notice for `410 account-deleted`
@@ -385,12 +495,20 @@ export const ACCOUNT_DELETED_NOTICE = 'Your account was deleted. This computer k
 export class BackendError extends Error {
   readonly kind: BackendErrorKind
   readonly status: number | null
+  /**
+   * ONLY on the `plan-required` kind (add-billing): the missing
+   * entitlement's name exactly as the 402 body carried it (`'backup'`,
+   * `'attachments'`, `'watchEmails'`); undefined when the body omitted it —
+   * callers must treat undefined as "unknown feature", never as a match.
+   */
+  readonly entitlement?: string
 
-  constructor(kind: BackendErrorKind, status: number | null, message: string) {
+  constructor(kind: BackendErrorKind, status: number | null, message: string, entitlement?: string) {
     super(message)
     this.name = 'BackendError'
     this.kind = kind
     this.status = status
+    this.entitlement = entitlement
   }
 }
 
@@ -401,6 +519,33 @@ export function isUnauthorizedError(error: unknown): error is BackendError {
 /** The device token belonged to a deleted account (`410 account-deleted`): the pairing is over for good. */
 export function isAccountDeletedError(error: unknown): error is BackendError {
   return error instanceof BackendError && error.kind === 'account-deleted'
+}
+
+/**
+ * A `402 plan-required` answer (add-billing, design decision 4): a FEATURE
+ * answer, never an auth failure — isPlanRequiredError is deliberately NOT
+ * consulted by any unpair path (those check isUnauthorizedError /
+ * isAccountDeletedError, i.e. 401/410 only). With `entitlement` given, it
+ * matches only THAT feature's answer; without, any plan-required answer.
+ */
+export function isPlanRequiredError(error: unknown, entitlement?: string): error is BackendError {
+  if (!(error instanceof BackendError) || error.kind !== 'plan-required') return false
+  return entitlement === undefined || error.entitlement === entitlement
+}
+
+/**
+ * The retryable-failure classification shared by the sync loops' outcome
+ * unions (network/server/rate-limited/bad-request retry; everything else is
+ * handled upstream). A `plan-required` kind reads as `network` HERE ONLY in
+ * the sense of "keep the entries, retry on the cadence" — the loops that can
+ * actually receive a 402 (backup push, attachment upload, ingest's
+ * change-line re-delivery) intercept isPlanRequiredError BEFORE this helper.
+ */
+export function retryableFailureReason(error: unknown): 'network' | 'server' | 'rate-limited' | 'bad-request' {
+  return error instanceof BackendError &&
+    (error.kind === 'network' || error.kind === 'server' || error.kind === 'rate-limited' || error.kind === 'bad-request')
+    ? error.kind
+    : 'network'
 }
 
 export function isRateLimitedError(error: unknown): error is BackendError {
@@ -415,6 +560,8 @@ export function backendErrorText(error: unknown): string {
         return 'The backend rejected the request (401): for a pairing code that means it is invalid, expired, or already used; for a device token it means access was revoked.'
       case 'account-deleted':
         return ACCOUNT_DELETED_NOTICE
+      case 'plan-required':
+        return 'This feature is not part of the current plan. The pairing and everything stored on this computer are untouched.'
       case 'rate-limited':
         return 'Too many requests — the backend is rate-limiting (429). Wait a minute and try again.'
       case 'server':
@@ -459,12 +606,30 @@ export interface BackendClient {
   /**
    * `POST /api/v1/sync/heartbeat` — the periodic device contact (design
    * decision 1 of add-offline-aware-scheduling). Bearer deviceToken.
-   * Replies `200 { withdrawnWorkflows: [...] }` (harden-run-correctness
-   * design decision 8 — was `204` empty before the ownership wave; a bare
-   * `204` still reads as "nothing withdrawn" for a lagging backend).
-   * Anything else throws `BackendError`.
+   * Replies `200 { withdrawnWorkflows: [...], pendingFlags: [...] }`
+   * (harden-run-correctness design decision 8 — was `204` empty before the
+   * ownership wave; a bare `204` still reads as "nothing withdrawn" for a
+   * lagging backend; `pendingFlags` is ADDITIVE (add-ratings-and-autonomy
+   * task 5.4) and reads as [] when a lagging backend omits it; `plan` +
+   * `entitlements` are ADDITIVE (add-billing — the device learns its plan at
+   * each contact) and read as undefined when omitted). Anything else throws
+   * `BackendError` — and a heartbeat is NEVER refused for the plan (no 402
+   * can arrive here).
    */
-  heartbeat(payload: HeartbeatWirePayload): Promise<{ ok: boolean; withdrawnWorkflows: WithdrawnWorkflowRef[] }>
+  heartbeat(payload: HeartbeatWirePayload): Promise<{
+    ok: boolean
+    withdrawnWorkflows: WithdrawnWorkflowRef[]
+    pendingFlags: PendingRunFlagWire[]
+    /**
+     * ADDITIVE (add-billing): the account's plan and server-feature flags —
+     * present when this reply carried them, undefined when a lagging backend
+     * omitted them (the device then KEEPS its cached values; it never
+     * invents defaults from an omission). Heartbeats are never refused for
+     * the plan, so no 402 handling here.
+     */
+    plan?: PlanName
+    entitlements?: PlanEntitlements
+  }>
   /**
    * `POST /api/v1/runs/attachments` (add-email-file-attachments task 3.2) —
    * one run's captured file for the notice email. Bearer deviceToken; body
@@ -497,18 +662,33 @@ function errorForStatus(status: number, body: unknown): BackendError {
       ? 'unauthorized'
       : status === 410
         ? 'account-deleted'
-        : status === 413
-          ? 'too-large'
-          : status === 429
-            ? 'rate-limited'
-            : status >= 500
-              ? 'server'
-              : 'bad-request'
+        : status === 402
+          ? 'plan-required'
+          : status === 413
+            ? 'too-large'
+            : status === 429
+              ? 'rate-limited'
+              : status >= 500
+                ? 'server'
+                : 'bad-request'
+  // The plan-required body names the missing entitlement (`{ error:
+  // 'plan-required', entitlement: 'backup' }`, add-billing) — carried on the
+  // error ONLY when it is a non-empty string; a wrong-shaped body stays an
+  // honest "unknown feature" (entitlement undefined), never a guessed name.
+  const entitlement =
+    kind === 'plan-required' &&
+    body !== undefined &&
+    typeof body === 'object' &&
+    body !== null &&
+    typeof (body as { entitlement?: unknown }).entitlement === 'string' &&
+    (body as { entitlement: string }).entitlement !== ''
+      ? (body as { entitlement: string }).entitlement
+      : undefined
   const detail =
     body !== undefined && typeof body === 'object' && body !== null && typeof (body as { error?: unknown }).error === 'string'
       ? `: ${(body as { error: string }).error}`
       : ''
-  return new BackendError(kind, status, `Backend responded ${status}${detail}`)
+  return new BackendError(kind, status, `Backend responded ${status}${detail}`, entitlement)
 }
 
 export function createBackendClient(deps: BackendClientDeps): BackendClient {
@@ -620,12 +800,20 @@ export function createBackendClient(deps: BackendClientDeps): BackendClient {
       }
     },
 
-    async heartbeat(payload: HeartbeatWirePayload): Promise<{ ok: boolean; withdrawnWorkflows: WithdrawnWorkflowRef[] }> {
+    async heartbeat(payload: HeartbeatWirePayload): Promise<{
+      ok: boolean
+      withdrawnWorkflows: WithdrawnWorkflowRef[]
+      pendingFlags: PendingRunFlagWire[]
+      plan?: PlanName
+      entitlements?: PlanEntitlements
+    }> {
       const token = await requireToken()
       // The pinned heartbeat contract (harden-run-correctness design
       // decision 8) is `200 { withdrawnWorkflows: [...] }`; a bare `204`
       // (the pre-ownership reply) reads as "nothing withdrawn". Anything
-      // else is the typed error.
+      // else is the typed error. `pendingFlags` (add-ratings-and-autonomy
+      // task 5.4) and `plan` + `entitlements` (add-billing) are additive:
+      // a lagging backend's omission reads as [] / undefined.
       let response: Response
       try {
         response = await doFetch(joinUrl(base, '/api/v1/sync/heartbeat'), {
@@ -637,13 +825,34 @@ export function createBackendClient(deps: BackendClientDeps): BackendClient {
         throw new BackendError('network', null, `The backend could not be reached: ${error instanceof Error ? error.message : String(error)}`)
       }
       if (!response.ok) throw errorForStatus(response.status, await readBody(response))
-      if (response.status === 204) return { ok: true, withdrawnWorkflows: [] }
+      if (response.status === 204) return { ok: true, withdrawnWorkflows: [], pendingFlags: [] }
       const body = await readBody(response)
       const withdrawn = typeof body === 'object' && body !== null ? (body as { withdrawnWorkflows?: unknown }).withdrawnWorkflows : undefined
       if (!Array.isArray(withdrawn)) {
         throw new BackendError('server', response.status, 'The heartbeat reply did not carry a `withdrawnWorkflows` list.')
       }
-      return { ok: true, withdrawnWorkflows: withdrawn as WithdrawnWorkflowRef[] }
+      const pendingFlags = typeof body === 'object' && body !== null ? (body as { pendingFlags?: unknown }).pendingFlags : undefined
+      // The plan fields (add-billing): accepted ONLY in their exact shape —
+      // a plan name in the union, an entitlements object whose five fields
+      // are ALL booleans. Anything else (a lagging/aliased backend) stays
+      // undefined so the device keeps its previous cache instead of
+      // guessing.
+      const record = typeof body === 'object' && body !== null ? (body as { plan?: unknown; entitlements?: unknown }) : undefined
+      const plan = record?.plan === 'free' || record?.plan === 'solo' || record?.plan === 'pilot' ? record.plan : undefined
+      const rawEntitlements = record?.entitlements
+      const entitlements =
+        typeof rawEntitlements === 'object' &&
+        rawEntitlements !== null &&
+        PLAN_ENTITLEMENT_KEYS.every((key) => typeof (rawEntitlements as Record<string, unknown>)[key] === 'boolean')
+          ? (rawEntitlements as PlanEntitlements)
+          : undefined
+      return {
+        ok: true,
+        withdrawnWorkflows: withdrawn as WithdrawnWorkflowRef[],
+        pendingFlags: Array.isArray(pendingFlags) ? (pendingFlags as PendingRunFlagWire[]) : [],
+        ...(plan !== undefined ? { plan } : {}),
+        ...(entitlements !== undefined ? { entitlements } : {}),
+      }
     },
 
     async uploadAttachment(params: { runId: string; stepId: string; filename: string; mime: string; bytesBase64: string }): Promise<{ accepted: boolean }> {

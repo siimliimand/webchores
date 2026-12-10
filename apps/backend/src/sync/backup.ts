@@ -24,6 +24,17 @@ import type { SyncBackupBody } from '../routes/schemas.js'
  *   the source of truth for workflow documents, so the backend does not
  *   re-validate their shape (contract drift belongs to the device, same
  *   reasoning as the verbatim `trigger` on schedule registrations).
+ * - ADDITIVE (add-ratings-and-autonomy, server side of task 5.1): the
+ *   workflow's run ratings and its autonomy level ride the SAME frozen
+ *   envelope as testCases — `ratings` (shape-validated by
+ *   backupRatingEntrySchema, ≤ 200 per workflow) and `autonomy` (level
+ *   restricted to 0/2/3) are copied onto every version envelope of the
+ *   workflow exactly like testCases, and GET returns the ACTIVE version's
+ *   copy (the fallback for legacy rows: `ratings: []`, `autonomy` absent).
+ *   No new columns, no new tables — older payloads (without the fields) and
+ *   older rows (without them in the envelope) both keep working, and the
+ *   whole workflow-level state still round-trips inside the one jsonb the
+ *   schema already had.
  * - Approvals stay DEVICE-scoped: a second device's approvals are never
  *   touched. GET aggregates them across the account's devices per version
  *   (latest `approvedAt` wins) and returns them as METADATA ONLY — the
@@ -47,6 +58,10 @@ import type { SyncBackupBody } from '../routes/schemas.js'
 interface VersionEnvelope {
   doc: unknown
   testCases: unknown[]
+  /** add-ratings-and-autonomy: the workflow's run ratings (≤ 200, schema-validated on POST). */
+  ratings: unknown[]
+  /** add-ratings-and-autonomy: the earned autonomy level; absent on legacy rows. */
+  autonomy?: { level: number }
   active?: true
 }
 
@@ -82,6 +97,10 @@ export interface BackupWorkflowItem {
   versions: Record<string, unknown>
   approvals: Record<string, { approvedAt: string }>
   testCases: unknown[]
+  /** add-ratings-and-autonomy: defaults to [] for legacy rows/payloads. */
+  ratings: unknown[]
+  /** add-ratings-and-autonomy: absent when the workflow never reported a level. */
+  autonomy?: { level: number }
 }
 
 export interface ReplaceBackupOptions {
@@ -160,7 +179,12 @@ export async function replaceAccountBackup(db: Db, opts: ReplaceBackupOptions): 
         )
       for (const [key, doc] of Object.entries(item.versions)) {
         const version = Number.parseInt(key, 10)
-        const envelope: VersionEnvelope = { doc, testCases: item.testCases }
+        const envelope: VersionEnvelope = {
+          doc,
+          testCases: item.testCases,
+          ratings: item.ratings,
+          ...(item.autonomy !== undefined ? { autonomy: item.autonomy } : {}),
+        }
         if (item.activeVersion !== null && item.activeVersion === version) {
           envelope.active = true
         }
@@ -294,12 +318,20 @@ export async function getAccountBackup(db: Db, opts: GetBackupOptions): Promise<
   for (const row of versionRows) {
     const map = versionsByWorkflow.get(row.workflowId) ?? new Map<number, VersionEnvelope>()
     // Defensive unwrap: a row that is not the envelope shape is treated as a
-    // bare doc with no test cases (keeps GET honest if storage ever changes).
+    // bare doc with no test cases and no ratings (keeps GET honest if storage
+    // ever changes). Legacy rows (pre-ratings/autonomy) unwrap with the
+    // ratings default [] and autonomy absent.
     const value = row.doc as VersionEnvelope | null
     const envelope: VersionEnvelope =
       value !== null && typeof value === 'object' && 'doc' in value
-        ? { doc: value.doc, testCases: Array.isArray(value.testCases) ? value.testCases : [], ...(value.active === true ? { active: true } : {}) }
-        : { doc: value, testCases: [] }
+        ? {
+            doc: value.doc,
+            testCases: Array.isArray(value.testCases) ? value.testCases : [],
+            ratings: Array.isArray(value.ratings) ? value.ratings : [],
+            ...(value.autonomy !== undefined && value.autonomy !== null ? { autonomy: value.autonomy } : {}),
+            ...(value.active === true ? { active: true } : {}),
+          }
+        : { doc: value, testCases: [], ratings: [] }
     map.set(row.version, envelope)
     versionsByWorkflow.set(row.workflowId, map)
   }
@@ -349,6 +381,8 @@ export async function getAccountBackup(db: Db, opts: GetBackupOptions): Promise<
         ),
         approvals: approvalsByWorkflow.get(row.id) ?? {},
         testCases: activeEnvelope?.testCases ?? [],
+        ratings: activeEnvelope?.ratings ?? [],
+        ...(activeEnvelope?.autonomy !== undefined ? { autonomy: activeEnvelope.autonomy } : {}),
       }
     }),
     scheduleOwnerByWorkflow,

@@ -171,6 +171,18 @@ describe.skipIf(!hasTestDatabase)('pinned API contract', () => {
       expect(res.statusCode).toBe(200)
       expect(res.json()).toEqual({ accepted: 1 })
     }
+
+    // add-readiness-check (task 2.2): the item step's `succeed_empty` ending
+    // logs `outcome: 'nothing-found'` on its step-log entry — doc-derived,
+    // never page content, so the wire accepts it like `warnings`.
+    const nothingFound = await app.app.inject({
+      method: 'POST',
+      url: '/api/v1/ingest',
+      headers: withBearer(deviceToken),
+      payload: { entries: [{ ...runResultEntry, log: [{ ...runResultEntry.log[0]!, outcome: 'nothing-found' }] }] },
+    })
+    expect(nothingFound.statusCode).toBe(200)
+    expect(nothingFound.json()).toEqual({ accepted: 1 })
   })
 
   it('ingest rejects malformed entries (contract drift surfaces as 400)', async () => {

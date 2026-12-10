@@ -7,7 +7,7 @@
 
 import { describe, expect, test } from 'vitest'
 import type { CaptureMeta, RecordingDocument, RecordingStep } from '@bwa/workflow-schema'
-import { createDraftFromRecording, draftBlockers, synthesizeExpect, type DraftMappingRecord } from './draft'
+import { createDraftFromRecording, draftBlockers, prefillItemStepId, synthesizeExpect, type DraftMappingRecord } from './draft'
 
 /* ------------------------------------------------------------------ */
 /* Fixtures — a realistic statements-portal recording                  */
@@ -422,5 +422,58 @@ describe('createDraftFromRecording — empty recording', () => {
     expect(result.ok).toBe(false)
     if (result.ok) return
     expect(result.errors[0]).toContain('captured no steps')
+  })
+})
+
+/* ------------------------------------------------------------------ */
+/* Item-step pre-fill (add-readiness-check task 4.3)                    */
+/* ------------------------------------------------------------------ */
+
+describe('prefillItemStepId — cases.item pre-fill', () => {
+  test('the LAST download step wins (the item itself, after intermediate files)', () => {
+    const steps = [
+      { id: 'open', type: 'navigate', url: PAGE_URL },
+      { id: 'list-pdf', type: 'download', target: { locators: ['css=#list'] }, saveAs: 'list.pdf' },
+      { id: 'get-statement', type: 'download', target: { locators: ['css=#statement'] }, saveAs: 'statement.pdf' },
+      { id: 'done', type: 'click', target: { locators: ['css=#ok'] } },
+    ] as unknown as import('@bwa/workflow-schema').WorkflowStep[]
+    expect(prefillItemStepId(steps)).toBe('get-statement')
+  })
+
+  test('no download step → undefined (cases stays unset)', () => {
+    const steps = [
+      { id: 'open', type: 'navigate', url: PAGE_URL },
+      { id: 'read', type: 'extract', target: { locators: ['css=#row'] }, set: 'row' },
+    ] as unknown as import('@bwa/workflow-schema').WorkflowStep[]
+    expect(prefillItemStepId(steps)).toBeUndefined()
+  })
+
+  test('a recording with a download step creates the draft with cases.item pre-filled', async () => {
+    const recording = statementsRecording()
+    recording.steps.push(
+      step({
+        id: 'get-statement',
+        type: 'download',
+        target: { locators: ['text=Download statement', 'css=#statement-link'] },
+        saveAs: 'statement.pdf',
+        capture: capture({
+          locators: [
+            { locator: 'text=Download statement', matches: 2 },
+            { locator: 'css=#statement-link', matches: 1 },
+          ],
+        }),
+      }),
+    )
+    const result = await createDraftFromRecording(recording, mapping(DEFAULT_MAPPING))
+    if (!result.ok) throw new Error(`expected ok, got errors: ${result.errors.join(' | ')}`)
+    // cases.item pre-fills; the two standing questions stay UNSET — the
+    // readiness view asks them (nothingFound/several answered there).
+    expect(result.doc.cases).toEqual({ item: 'get-statement' })
+  })
+
+  test('a recording with NO download step creates the draft without cases', async () => {
+    const result = await createDraftFromRecording(statementsRecording(), mapping(DEFAULT_MAPPING))
+    if (!result.ok) throw new Error(`expected ok, got errors: ${result.errors.join(' | ')}`)
+    expect(result.doc.cases).toBeUndefined()
   })
 })

@@ -64,6 +64,27 @@
       "when": 1796843885403,
       "tag": "0008_simple_radioactive_man",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1796897162273,
+      "tag": "0009_powerful_may_parker",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1796897393470,
+      "tag": "0010_gentle_run_flags",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1796900169591,
+      "tag": "0011_clever_scorpion",
+      "breakpoints": true
     }
   ]
 }

@@ -43,7 +43,7 @@ describe.skipIf(!hasTestDatabase)('revoked device tokens', () => {
     expect(beforeSurvivor.statusCode).toBe(200)
 
     const result = await runAccountDeletion(
-      { db: db.db, boss: null, log: () => {} },
+      { db: db.db, boss: null, log: () => {}, cancelAtProvider: async () => {} },
       { accountId: doomed.userId, requestedVia: 'self' },
     )
     expect(result.userFound).toBe(true)

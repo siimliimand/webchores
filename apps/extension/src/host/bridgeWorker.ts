@@ -32,7 +32,7 @@ import type { TabsMessagingDep } from '../adapter/chromeAdapter'
  * proxies cannot drift from the executor.
  */
 export const BRIDGE_METHODS = {
-  storage: ['get', 'set', 'remove'],
+  storage: ['get', 'set', 'setMany', 'remove'],
   alarms: ['create', 'clear', 'get'],
   permissions: ['contains'],
   windows: ['create', 'get', 'update'],
@@ -99,6 +99,10 @@ export async function executeBridgeCall(deps: BridgeWorkerDeps, namespace: strin
       return deps.storage.get(str(first, 'storage.get key'))
     case 'storage.set':
       return deps.storage.set(str(first, 'storage.set key'), second)
+    case 'storage.setMany':
+      // The multi-key write (add-watch-workflows design decision 2): the
+      // seen-items commit rides the terminal record in ONE update.
+      return deps.storage.setMany(obj(first, 'storage.setMany items'))
     case 'storage.remove':
       return deps.storage.remove(str(first, 'storage.remove key'))
     // alarms (the offscreen host's watchdog arms the REAL alarm — the SW's onAlarm stays the single delivery point for it)

@@ -59,7 +59,7 @@ describe('workflow-schema parity from the backend environment', () => {
     expect(report.violations).toEqual([])
   })
 
-  it('invalid-compare stays a semanticOnly reject (STEP_TYPE_REJECTED) inside the schema superset', () => {
+  it('invalid-compare stays a semanticOnly reject (COMPARE_INVALID) inside the schema superset', () => {
     const index = entries.findIndex((entry) => entry.file === 'invalid-compare.json')
     expect(index).toBeGreaterThanOrEqual(0)
     const entry = entries[index] as CorpusEntry
@@ -67,8 +67,11 @@ describe('workflow-schema parity from the backend environment', () => {
     expect(entry.expect).toBe('reject')
     expect(entry.semanticOnly).toBe(true)
     expect(result?.validatorAccepted).toBe(false)
-    expect(result?.validatorCodes).toContain('STEP_TYPE_REJECTED')
-    // The JSON Schema cannot see the rejected-type rule; the superset
+    // add-watch-workflows made `compare` structurally valid; "a fetch
+    // document must not carry it" is now the semantic rule COMPARE_INVALID
+    // (the JSON Schema stays a superset and cannot see it).
+    expect(result?.validatorCodes).toContain('COMPARE_INVALID')
+    // The JSON Schema cannot see the rejected-kind rule; the superset
     // direction REQUIRES it to still accept the document.
     expect(result?.jsonSchemaAccepted).toBe(true)
     expect(report.jsonSchemaOnlyAccepted.some((candidate) => candidate.index === index)).toBe(true)

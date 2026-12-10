@@ -1,0 +1,20 @@
+{
+  "id": "wf_watch_two_compares",
+  "schema": "1.0",
+  "version": 1,
+  "name": "Watch with two comparisons",
+  "kind": "watch",
+  "trigger": { "type": "schedule", "cron": "0 8 * * *", "timezone": "Europe/Berlin" },
+  "permissions": { "domains": ["portal.supplier.example"], "writes": false },
+  "inputs": {},
+  "steps": [
+    { "id": "w1", "type": "navigate", "url": "https://portal.supplier.example/inbox",
+      "expect": { "textVisible": "Inbox" } },
+    { "id": "w2", "type": "extract", "set": "rows",
+      "target": { "locators": ["css=tbody tr"], "within": { "role": "table", "containsText": "Inbox" } },
+      "expect": { "elementPresent": "css=tbody tr" } },
+    { "id": "w3", "type": "compare", "source": "rows" },
+    { "id": "w4", "type": "compare", "source": "rows", "report": "new_and_removed" },
+    { "id": "w5", "type": "output", "kind": "email_notice", "to": "owner" }
+  ]
+}

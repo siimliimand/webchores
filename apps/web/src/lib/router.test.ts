@@ -18,7 +18,16 @@ describe('parseRoute', () => {
     expect(parseRoute('/pairing', '')).toEqual({ kind: 'pairing' })
     expect(parseRoute('/devices', '')).toEqual({ kind: 'devices' })
     expect(parseRoute('/settings', '')).toEqual({ kind: 'settings' })
+    expect(parseRoute('/billing', '?checkout=returned')).toEqual({ kind: 'billing', checkoutReturned: true })
     expect(parseRoute('/bring-forward', '?ext=abc&site=x')).toEqual({ kind: 'bring-forward' })
+  })
+
+  test('billing carries the checkout-return flag from the query; blank/other counts as absent', () => {
+    expect(parseRoute('/billing', '')).toEqual({ kind: 'billing', checkoutReturned: false })
+    expect(parseRoute('/billing', '?checkout=returned')).toEqual({ kind: 'billing', checkoutReturned: true })
+    expect(parseRoute('/billing', '?checkout=')).toEqual({ kind: 'billing', checkoutReturned: false })
+    expect(parseRoute('/billing', '?checkout=other&x=1')).toEqual({ kind: 'billing', checkoutReturned: false })
+    expect(parseRoute('/billing/', '')).toEqual({ kind: 'billing', checkoutReturned: false })
   })
 
   test('token routes read the token from the query; blank counts as absent', () => {
@@ -61,6 +70,7 @@ describe('isProtectedRoute', () => {
     expect(isProtectedRoute({ kind: 'pairing' })).toBe(true)
     expect(isProtectedRoute({ kind: 'devices' })).toBe(true)
     expect(isProtectedRoute({ kind: 'settings' })).toBe(true)
+    expect(isProtectedRoute({ kind: 'billing', checkoutReturned: false })).toBe(true)
     expect(isProtectedRoute({ kind: 'workflow-runs', workflowId: 'w' })).toBe(true)
     expect(isProtectedRoute({ kind: 'run-detail', runId: 'r' })).toBe(true)
     expect(isProtectedRoute({ kind: 'signin' })).toBe(false)
@@ -89,6 +99,8 @@ describe('href', () => {
     expect(parseRoute(href.legalSubprocessors, '')).toEqual({ kind: 'legal-subprocessors' })
     expect(href.settings).toBe('/settings')
     expect(parseRoute(href.settings, '')).toEqual({ kind: 'settings' })
+    expect(href.billing).toBe('/billing')
+    expect(parseRoute(href.billing, '?checkout=returned')).toEqual({ kind: 'billing', checkoutReturned: true })
     expect(href.bringForward).toBe('/bring-forward')
   })
 })

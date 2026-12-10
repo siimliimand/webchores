@@ -151,9 +151,51 @@ describe('semantic-only rules are absent from the structural schema', () => {
     expect(result.success).toBe(true)
   })
 
-  test('a compare step passes structurally', () => {
-    const result = workflowDocumentSchema.safeParse(makeDocWithStep({ id: 'k', type: 'compare' }))
+  test('a compare step passes structurally (add-watch-workflows task 1.1)', () => {
+    const result = workflowDocumentSchema.safeParse(
+      makeDocWithStep({ id: 'k', type: 'compare', source: 'rows', key: ['orderNumber'], report: 'new', allowEmpty: true }),
+    )
     expect(result.success).toBe(true)
+  })
+
+  test('a compare step without source is structurally invalid', () => {
+    expect(workflowDocumentSchema.safeParse(makeDocWithStep({ id: 'k', type: 'compare' })).success).toBe(false)
+  })
+
+  test('a compare step rejects a bogus report mode and a non-array key', () => {
+    expect(
+      workflowDocumentSchema.safeParse(makeDocWithStep({ id: 'k', type: 'compare', source: 'rows', report: 'everything' }))
+        .success,
+    ).toBe(false)
+    expect(
+      workflowDocumentSchema.safeParse(makeDocWithStep({ id: 'k', type: 'compare', source: 'rows', key: 'orderNumber' }))
+        .success,
+    ).toBe(false)
+    expect(
+      workflowDocumentSchema.safeParse(makeDocWithStep({ id: 'k', type: 'compare', source: 'rows', key: [''] })).success,
+    ).toBe(false)
+  })
+
+  test('a compare step stays strict about unknown properties', () => {
+    expect(
+      workflowDocumentSchema.safeParse(makeDocWithStep({ id: 'k', type: 'compare', source: 'rows', against: 'old' }))
+        .success,
+    ).toBe(false)
+  })
+
+  test('kind accepts fetch and watch and nothing else (add-watch-workflows task 1.1)', () => {
+    const withKind = (kind: unknown): Record<string, unknown> => {
+      const doc = structuredClone(finalPlanDoc) as Record<string, unknown>
+      doc.kind = kind
+      return doc
+    }
+    expect(workflowDocumentSchema.safeParse(withKind('fetch')).success).toBe(true)
+    expect(workflowDocumentSchema.safeParse(withKind('watch')).success).toBe(true)
+    const result = workflowDocumentSchema.safeParse(withKind('monitor'))
+    expect(result.success).toBe(false)
+    if (result.success) return
+    expect(result.error.issues[0]?.message).toContain('fetch')
+    expect(result.error.issues[0]?.message).toContain('watch')
   })
 
   test('an output step with a bogus attach passes structurally (validated semantically)', () => {

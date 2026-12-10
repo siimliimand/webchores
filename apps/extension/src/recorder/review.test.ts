@@ -6,7 +6,7 @@
  */
 
 import { describe, expect, test } from 'vitest'
-import type { CaptureMeta, RecordingStep } from '@bwa/workflow-schema'
+import type { CaptureMeta, RecordingStep, WorkflowStep } from '@bwa/workflow-schema'
 import {
   EFFECT_QUESTION,
   MONEY_LOCK_NOTICE,
@@ -19,6 +19,7 @@ import {
   needsScreenshot,
   normalizeRecordHost,
   recordOriginPair,
+  unsettledEffectSteps,
   validateMarkInput,
   validateRecordForm,
 } from './review'
@@ -272,5 +273,52 @@ describe('effectByStepFromRecording / effectAnnotationFor (task 3.2)', () => {
     const map = effectByStepFromRecording(recording([step]))
     expect(map.s_quiet).toEqual({ answer: 'show-only' })
     expect(effectAnnotationFor('s_quiet', map)).toBeNull()
+  })
+})
+
+/* ------------------------------------------------------------------ */
+/* Unsettled effect steps (add-readiness-check task 3.4, decision 7)    */
+/* ------------------------------------------------------------------ */
+
+describe('unsettledEffectSteps', () => {
+  /** A doc-step fixture (no capture metadata — the draft's shape). */
+  function docStep(id: string, type: string, effect?: string): WorkflowStep {
+    const target = { locators: ['css=#x'] }
+    switch (type) {
+      case 'navigate':
+        return { id, type: 'navigate', url: 'https://portal.supplier.example/', expect: {}, onFail: 'stop' }
+      case 'extract':
+        return { id, type: 'extract', target, expect: {}, onFail: 'stop' }
+      default:
+        return { id, type, effect, target, expect: {}, onFail: 'stop' } as WorkflowStep
+    }
+  }
+
+  test('a step the recording covers with an answer is settled; a hand-added step is not', () => {
+    const steps = [docStep('recorded-answered', 'click', 'read'), docStep('hand-added', 'click', 'read')]
+    const recorded = { 'recorded-answered': { answer: 'show-only' as const, dataSent: true } }
+    expect(unsettledEffectSteps(steps, recorded, new Set())).toEqual(['hand-added'])
+  })
+
+  test('a recorded step that never sent data needs no answer (nothing was asked)', () => {
+    const steps = [docStep('quiet', 'click', 'read')]
+    expect(unsettledEffectSteps(steps, { quiet: { dataSent: false } }, new Set())).toEqual([])
+  })
+
+  test('a recorded data-sent step whose question went unanswered stays unsettled', () => {
+    const steps = [docStep('unanswered', 'click', 'read')]
+    expect(unsettledEffectSteps(steps, { unanswered: { dataSent: true } }, new Set())).toEqual(['unanswered'])
+  })
+
+  test('a one-tap confirmation settles a hand-added step (and money-locked counts as answered)', () => {
+    const steps = [docStep('hand-added', 'download', 'read'), docStep('locked', 'click', 'write')]
+    const recorded = { locked: { moneyLocked: true, dataSent: true } }
+    expect(unsettledEffectSteps(steps, recorded, new Set())).toEqual(['hand-added'])
+    expect(unsettledEffectSteps(steps, recorded, new Set(['hand-added']))).toEqual([])
+  })
+
+  test('non-acting steps are never listed', () => {
+    const steps = [docStep('nav', 'navigate'), docStep('grab', 'extract')]
+    expect(unsettledEffectSteps(steps, {}, new Set())).toEqual([])
   })
 })

@@ -182,8 +182,19 @@ export default defineConfig({
     optional_permissions: ['downloads'],
     optional_host_permissions: ['http://*/*', 'https://*/*'],
     // E2E build only: the fixture domain as an install-time grant so the
-    // dynamically registered in-page script actually injects (see above).
-    ...(E2E_AUTO_GRANT ? { host_permissions: [`*://*.${E2E_PORTAL_HOSTNAME}/*`] } : {}),
+    // dynamically registered in-page script actually injects (see above), plus
+    // the Anthropic drafting provider origin (add-own-ai-drafting task 5.3):
+    // headless cannot answer the key form's `permissions.request` prompt, and
+    // with the origin granted at load the whole key-settings flow (request →
+    // contains → the provider fetch itself) takes its real granted path with
+    // no prompt and no CORS — the e2e drafting spec serves the fake provider
+    // on that origin through the harness's host-resolver mapping. The pattern
+    // is exactly the `downloads` grant above: a manifest KEY on the e2e
+    // variant only; the production manifest keeps it OPTIONAL ONLY (pinned by
+    // src/manifest.test.ts, which never runs against this variant).
+    ...(E2E_AUTO_GRANT
+      ? { host_permissions: [`*://*.${E2E_PORTAL_HOSTNAME}/*`, 'https://api.anthropic.com/*'] }
+      : {}),
     externally_connectable: {
       // Dev origins always + the production web origin on the default build
       // (see WEB_APP_ORIGINS above). Variant-pinned by src/manifest.test.ts.

@@ -26,6 +26,12 @@ export const QUEUES = {
   accountDeletion: 'account-deletion',
   /** Expired run-attachment cleanup (add-email-file-attachments, task 2.6). */
   attachmentCleanup: 'attachment-cleanup',
+  /** Expired Watch change-lines cleanup (add-watch-workflows, task 4.2). */
+  changeLinesCleanup: 'change-lines-cleanup',
+  /** Daily billing reconciliation (add-billing, task 2.3): pulls provider state for accounts whose newest billing event is older than 24 hours. */
+  billingReconcile: 'billing-reconcile',
+  /** Daily lapsed-backup sweep (add-billing, task 2.6): stamps lapses, warns 7 days before deletion, deletes stored backups at 90 days. */
+  backupLapse: 'backup-lapse',
 } as const
 
 export interface JobsHandle {

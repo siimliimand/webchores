@@ -45,6 +45,8 @@ import type {
   PageSession,
   PlainEvent,
   ReadResult,
+  RowsReadResult,
+  SeenItemsPort,
   SignInSignal,
   WaitCheck,
   WaitOutcome,
@@ -52,6 +54,7 @@ import type {
 import type { AlarmsDep } from '../host/types'
 import { parseSignInExpireAlarmName } from '../host/signIn'
 import { parseStepAlarmName } from '../host/watchdog'
+import { storageSeenItems } from '../host/watchStore'
 import type { BackgroundToContent, ContentToBackground } from '../lib/protocol'
 import type { SignInProbeCommand, SignInProbeReply } from '../content/inpageCore'
 import type { DownloadCommand, DownloadReply } from '../content/inpageCore'
@@ -142,6 +145,14 @@ export interface ChromePageAdapterDeps {
   pageReadyTimeoutMs?: number
   /** Injected sleep for the page-ready retry loop (tests drive the clock). */
   delay?(ms: number): Promise<void>
+  /**
+   * The device's seen-items store port (add-watch-workflows task 2.1) — the
+   * compare executor's read-only view of the watch store. Default: the
+   * storage-backed port (`storageSeenItems()`); `null` stages the
+   * SEEN_ITEMS_UNAVAILABLE refusal (the same staging the interpreter's fake
+   * adapter offers); tests may inject an in-memory port.
+   */
+  seenItems?: SeenItemsPort | null
 }
 
 /* ------------------------------------------------------------------ */
@@ -519,6 +530,35 @@ export function createChromePageAdapter(deps: ChromePageAdapterDeps): ChromePage
       return { matched: false, locatorIndex: null, matchedLocator: null, text: '' }
     }
 
+    /**
+     * The scoped multiplicity read (add-watch-workflows task 2.2): the same
+     * scope resolution and frame fan-out as `read`, but the reply carries
+     * EVERY row inside the resolved container — zero rows a valid answer
+     * (an empty list, judged against the compare's `allowEmpty`). The scope
+     * outcome (`ambiguous`/`not-found`) rides the reply verbatim; the
+     * engine turns a not-found scope into the broken-page failure.
+     */
+    async readRows(target: { locators: string[]; within?: { role: string; containsText: string } }): Promise<RowsReadResult> {
+      const corr = await correlation()
+      const replies = await fanOut(
+        this.tabId,
+        {
+          type: 'read-rows',
+          runId: corr.runId,
+          stepId: corr.stepId,
+          target: { locators: target.locators, ...(target.within !== undefined ? { within: target.within } : {}) },
+        },
+        commandTimeout(),
+      )
+      const best = pickReply(replies, (reply) => reply.type === 'read-rows-result' && reply.result.matched)
+      if (best?.type === 'read-rows-result') return best.result
+      // No frame matched: a `within` scope failure anywhere is the outcome
+      // to report (same discipline as `read`); otherwise a plain miss.
+      const scopedMiss = replies.find((entry) => entry.reply.type === 'read-rows-result' && entry.reply.result.scope !== undefined)
+      if (scopedMiss !== undefined && scopedMiss.reply.type === 'read-rows-result') return scopedMiss.reply.result
+      return { matched: false, locatorIndex: null, matchedLocator: null, rows: [] }
+    }
+
     async waitFor(check: WaitCheck, deadline: Date): Promise<WaitOutcome> {
       const corr = await correlation()
       const remaining = deadline.getTime() - deps.now().getTime()
@@ -659,6 +699,12 @@ export function createChromePageAdapter(deps: ChromePageAdapterDeps): ChromePage
   const captureSaverRef: { value: PageCaptureSaver | null } = { value: null }
 
   /**
+   * The seen-items port slot (add-watch-workflows): defaults to the
+   * storage-backed device store; the deps override (or null) wins.
+   */
+  const seenItemsRef: { value: SeenItemsPort | null } = { value: deps.seenItems !== undefined ? deps.seenItems : storageSeenItems() }
+
+  /**
    * Sends one download command into the run's current tab, fanning out
    * across the registered frames and preferring the frame whose reply
    * matches — the same routing discipline as resolve/dispatch. The runId /
@@ -710,6 +756,12 @@ export function createChromePageAdapter(deps: ChromePageAdapterDeps): ChromePage
     // adapter itself stays chrome-agnostic about the hooks' deps.
     get downloads() {
       return downloadHooksRef.value
+    },
+    // The device's seen-items store (add-watch-workflows task 3.1): the
+    // compare executor's read-only view of the watch store — defaulting to
+    // the storage-backed port, overridable (or nullable) per deps.
+    get seenItems(): SeenItemsPort | null {
+      return seenItemsRef.value
     },
 
     async openPage(url: string, opts?: OpenPageOptions): Promise<PageSession> {

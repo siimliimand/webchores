@@ -9,8 +9,13 @@ import { describe, expect, test } from 'vitest'
 import { renderWorkflow, validateWorkflow, type WorkflowDocument } from '@bwa/workflow-schema'
 import {
   DECLINE_NOTICE,
+  GATE_APPROVAL_BLOCKED_LINE,
+  GATE_PENDING_LINE,
+  RETIRE_STALE_LINE,
   buildApprovalView,
   catchUpPhrase,
+  gateStillRunning,
+  gateStatusLabel,
   initialApprovalFlowState,
   interpretPermissionResult,
   lateWindowPhrase,
@@ -20,10 +25,12 @@ import {
   onScheduleReply,
   ownerWarningLine,
   planPermissionRequest,
+  retireReasonError,
   startApproval,
   startDecline,
   type ApprovalFlowState,
 } from './approval-logic'
+import { buildApprovalDiff } from './view-model'
 import type { ScheduleOwnerReply } from '../../lib/protocol'
 
 /* ------------------------------------------------------------------ */
@@ -379,5 +386,96 @@ describe('ownerWarningLine', () => {
   test('an unreachable backend (ownedHere + error) and a lost reply keep it silent', () => {
     expect(ownerWarningLine(ownerReply({ ownedHere: true, deviceName: undefined, error: 'fetch failed' }))).toBeNull()
     expect(ownerWarningLine(null)).toBeNull()
+  })
+})
+
+/* ------------------------------------------------------------------ */
+/* Watch sentences (add-watch-workflows task 3.3)                      */
+/* ------------------------------------------------------------------ */
+
+describe('buildApprovalView: the Watch disclosure (add-watch-workflows task 3.3)', () => {
+  const watchSteps: WorkflowDocument['steps'] = [
+    { id: 'go', type: 'navigate', url: 'https://portal.supplier.example/notices', expect: { textVisible: 'Notices' } },
+    {
+      id: 'rows',
+      type: 'extract',
+      set: 'rows_var',
+      target: { locators: ['css=ul.notices li'], within: { role: 'list', containsText: 'Notices' } },
+      expect: { elementPresent: 'css=ul.notices li' },
+    },
+    { id: 'check_updates', type: 'compare', source: 'rows_var' },
+  ]
+  const watchDoc: WorkflowDocument = {
+    id: 'wf-watch',
+    schema: '1.0',
+    version: 1,
+    name: 'Watch the notices',
+    kind: 'watch',
+    permissions: { domains: ['portal.supplier.example'], writes: false },
+    inputs: {},
+    steps: watchSteps,
+  }
+  const withLines: WorkflowDocument = {
+    ...watchDoc,
+    steps: [...watchSteps, { id: 'notify', type: 'output', kind: 'email_notice', subject: 'Notices', includeChanges: true }],
+  }
+
+  test('the includeChanges disclosure appears IFF the email output declares includeChanges', () => {
+    const view = buildApprovalView(withLines)
+    expect(view.changeLinesLine).toBe('The changed items this workflow finds pass through our server on their way to your email address.')
+    // The per-step renderer sentence rides the steps automatically.
+    expect(view.steps.some((sentence) => sentence.includes('changed lines pass through our server'))).toBe(true)
+
+    // Off by default: the count-only workflow keeps item text on the device.
+    const quiet = buildApprovalView(watchDoc)
+    expect(quiet.changeLinesLine).toBeNull()
+    // And a fetch workflow has nothing to disclose either.
+    expect(buildApprovalView(readDoc).changeLinesLine).toBeNull()
+  })
+
+  test('the baseline-reset diff sentence renders through the pinned describeChange wording', () => {
+    // A version that changes the report mode produces the `baseline-reset`
+    // diff record; the diff view maps it to the pinned sentence.
+    const v2: WorkflowDocument = {
+      ...watchDoc,
+      version: 2,
+      steps: watchSteps.map((step) => (step.id === 'check_updates' ? { ...step, report: 'new_and_removed' as const } : step)),
+    }
+    expect(validateWorkflow(v2)).toMatchObject({ ok: true })
+    const diff = buildApprovalDiff(v2, { version: 1, doc: watchDoc })
+    const reset = diff.changes.find((row) => row.change.kind === 'baseline-reset')
+    expect(reset?.sentence).toBe('The next check starts a new baseline.')
+  })
+})
+
+/* ------------------------------------------------------------------ */
+/* The version gate (add-ratings-and-autonomy task 4.1, UI half)       */
+/* ------------------------------------------------------------------ */
+
+describe('the version gate helpers', () => {
+  test('gateStatusLabel names every per-case status in plain words', () => {
+    expect(gateStatusLabel('pending')).toBe('waiting to run')
+    expect(gateStatusLabel('running')).toBe('running')
+    expect(gateStatusLabel('pass')).toBe('passed')
+    expect(gateStatusLabel('fail')).toBe('failed')
+  })
+
+  test('gateStillRunning: pending and running keep the poll going; pass/fail/empty stop it', () => {
+    expect(gateStillRunning([{ caseId: 'a', status: 'pending' }])).toBe(true)
+    expect(gateStillRunning([{ caseId: 'a', status: 'running' }, { caseId: 'b', status: 'pass' }])).toBe(true)
+    expect(gateStillRunning([{ caseId: 'a', status: 'pass' }, { caseId: 'b', status: 'fail', detail: 'x' }])).toBe(false)
+    expect(gateStillRunning([])).toBe(false)
+  })
+
+  test('retireReasonError: the reason is required and non-empty (it is recorded)', () => {
+    expect(retireReasonError('')).toBe('Give a reason — it is recorded with the retirement.')
+    expect(retireReasonError('   ')).not.toBeNull()
+    expect(retireReasonError('site no longer lists 2024')).toBeNull()
+  })
+
+  test('the pinned screen lines stay honest (the copy the section renders)', () => {
+    expect(GATE_APPROVAL_BLOCKED_LINE).toBe('Approval unlocks when every saved case passes.')
+    expect(GATE_PENDING_LINE).toContain('Checking the saved test cases')
+    expect(RETIRE_STALE_LINE).toBe('This case was already retired.')
   })
 })

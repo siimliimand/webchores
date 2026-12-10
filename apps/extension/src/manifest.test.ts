@@ -108,6 +108,31 @@ describe(`built ${STORE_THIN ? "chrome-mv3-store" : "chrome-mv3"} manifest`, () 
     ]);
   });
 
+  /**
+   * Own-AI drafting permission check (add-own-ai-drafting task 2.3): the
+   * provider API origins (drafting/keys.ts PROVIDER_ORIGINS) must stay
+   * grantable AT ADD TIME — i.e. both wildcard schemes remain in
+   * `optional_host_permissions` (requested via permissions.request when a
+   * key is added, released on remove; design.md decision 5 / migration
+   * plan). OPTIONAL host permissions add no install-time warning, and
+   * `host_permissions` stays EMPTY in the default build — no install-time
+   * warning change, exactly the migration plan's claim. wxt.config.ts
+   * already declares both: this test pins it against regression.
+   */
+  test("provider origins stay request-at-add-time (optional host permissions; no install-time grant)", () => {
+    const optionalHost = optionalPermissionList(manifest.optional_host_permissions);
+    expect(optionalHost).toContain("https://*/*");
+    expect(optionalHost).toContain("http://*/*");
+    // The provider origin patterns themselves must NOT be baked in — they
+    // are per-provider add-time requests, not manifest entries.
+    expect(optionalHost).not.toContain("https://api.anthropic.com/*");
+    expect(optionalHost).not.toContain("https://generativelanguage.googleapis.com/*");
+    // Default + store builds keep ZERO install-time host permissions (the
+    // e2e build's fixture-domain grant is a separate variant this test
+    // never runs against).
+    expect(optionalPermissionList(manifest.host_permissions)).toEqual([]);
+  });
+
   test("no forbidden permission anywhere in the manifest", () => {
     const all = [
       ...permissionList(manifest.permissions, "permissions"),

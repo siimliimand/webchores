@@ -4,9 +4,11 @@ import { getAccountBackup, replaceAccountBackup } from '../sync/backup.js'
 import { listPendingWithdrawals, replaceDeviceRegistrations } from '../sync/registrations.js'
 import { extendExpectedRunHorizon } from '../sync/horizon.js'
 import { checkSchedulerHealth } from '../sync/heartbeat.js'
+import { acknowledgeFlags, listPendingFlags } from '../sync/flags.js'
 import type { Alerts } from '../jobs/alerts.js'
 import { LogAlerts } from '../jobs/alerts.js'
 import { requireDevice, validateBody } from './helpers.js'
+import { loadEntitlements, planRequiredReply } from '../billing/resolve.js'
 import {
   heartbeatBodySchema,
   syncBackupBodySchema,
@@ -43,6 +45,23 @@ export interface SyncRoutesDeps {
  *   The former owner disables its local schedules for these and shows a
  *   notice; the list re-delivers on every contact until its next schedules
  *   sync no longer carries the workflow.
+ *   Additive since add-ratings-and-autonomy (task 5.2, design decision 7):
+ *   the reply also carries `pendingFlags: [{ id, workflowClientId, runId,
+ *   reason }]` — THIS device's unacknowledged web-app run flags, oldest
+ *   first, `[]` when none (shape on `pendingFlagSchema`; `runId` is the
+ *   DEVICE's client run id). The device applies each flag (demote one rung,
+ *   open a rating prompt — never promote) and echoes the ids back in the
+ *   request's `acknowledgedFlagIds`, which stamps `acknowledged_at` here
+ *   (this device's rows only; unknown ids silently ignored). The ack runs
+ *   BEFORE the pending list is read, so a flag acknowledged in this contact
+ *   is not re-delivered in the same reply.
+ *   Additive since add-billing (device-sync spec "The device learns its plan
+ *   at each contact"): the reply also carries `plan` and `entitlements`
+ *   (loadEntitlements — the SAME decision every enforcement point makes).
+ *   ALWAYS present: with BILLING_ENFORCED off the plan is only REPORTED and
+ *   the entitlements are the full set, so the device keeps today's behaviour
+ *   and caches the values for use while offline. A plan answer never
+ *   unpairs; heartbeats are never gated.
  * - POST /api/v1/sync/schedules — full-state replace of THE DEVICE's
  *   registrations (`replaceDeviceRegistrations`), then the horizon extension
  *   materializes this device's new expected runs
@@ -53,6 +72,12 @@ export interface SyncRoutesDeps {
  * - POST /api/v1/sync/backup  — full-state replace of the ACCOUNT's workflow
  *   backup: workflows + all versions (jsonb envelope with testCases + active
  *   marker), calling device's approvals device-scoped.
+ *   Add-billing: gated by the `backup` entitlement — a plan without it gets
+ *   the feature answer `402 { error: 'plan-required', entitlement: 'backup',
+ *   message }` (device-sync spec "Plan answers never unpair a device": the
+ *   device stays paired, shows the upgrade path and keeps delivering run
+ *   results). Enforcement off → never gated; pilot accounts always allowed
+ *   (the pure entitlements() handles both).
  * - GET  /api/v1/sync/backup  — the restore payload, shape-mirrored with the
  *   POST body; approvals returned as METADATA only (the restoring device
  *   decides approval — restored versions arrive unapproved). The response
@@ -62,6 +87,7 @@ export interface SyncRoutesDeps {
  *   clientId — the approval screen's "This workflow is scheduled on
  *   <device>; approving moves it here". Unscheduled workflows are absent
  *   from the map. POST-back stays `{ workflows: response.workflows }`.
+ *   Same `backup` entitlement gate as the POST (same 402 shape).
  */
 export function registerSyncRoutes(app: FastifyInstance, deps: SyncRoutesDeps): void {
   app.post(
@@ -79,7 +105,28 @@ export function registerSyncRoutes(app: FastifyInstance, deps: SyncRoutesDeps): 
         missing: body.missing,
       })
       const withdrawnWorkflows = await listPendingWithdrawals(deps.db, { deviceId: device.id })
-      return reply.code(200).send({ withdrawnWorkflows })
+      // Run-flag round trip (add-ratings-and-autonomy, design decision 7):
+      // acknowledge first, then read what is still pending, so this reply
+      // never re-delivers a flag the device just acked.
+      const acknowledged = await acknowledgeFlags(deps.db, {
+        deviceId: device.id,
+        flagIds: body.acknowledgedFlagIds,
+      })
+      if (acknowledged > 0) {
+        request.log.info(`[sync] heartbeat device=${device.id} flags acknowledged=${acknowledged}`)
+      }
+      const pendingFlags = await listPendingFlags(deps.db, { deviceId: device.id })
+      // The plan rides every contact (add-billing, device-sync spec "The
+      // device learns its plan at each contact"): the SAME loadEntitlements
+      // every enforcement point uses. Never gated, never un-pairing; the
+      // device caches both fields for use while offline.
+      const billing = await loadEntitlements(deps.db, device.accountId)
+      return reply.code(200).send({
+        withdrawnWorkflows,
+        pendingFlags,
+        plan: billing.plan,
+        entitlements: billing.entitlements,
+      })
     },
   )
 
@@ -117,6 +164,15 @@ export function registerSyncRoutes(app: FastifyInstance, deps: SyncRoutesDeps): 
     async (request, reply) => {
       const body = request.body as SyncBackupBody
       const device = request.device!
+      // Plan gate (add-billing): backup needs the `backup` entitlement while
+      // enforcement is on. Pilots and enforcement-off keep today's behaviour
+      // (entitlements() handles both); a refusal is the 402 feature answer —
+      // the device stays paired and keeps delivering run results.
+      const billing = await loadEntitlements(deps.db, device.accountId)
+      if (billing.enforced && !billing.entitlements.backup) {
+        request.log.info(`[sync] backup plan-required account=${device.accountId}`)
+        return planRequiredReply(reply, 'backup')
+      }
       const result = await replaceAccountBackup(deps.db, {
         accountId: device.accountId,
         deviceId: device.id,
@@ -130,7 +186,14 @@ export function registerSyncRoutes(app: FastifyInstance, deps: SyncRoutesDeps): 
   )
 
   app.get('/api/v1/sync/backup', { preValidation: [requireDevice({ db: deps.db })] }, async (request, reply) => {
-    const backup = await getAccountBackup(deps.db, { accountId: request.device!.accountId })
+    const device = request.device!
+    // Same `backup` gate as the POST — restore is the other half of the feature.
+    const billing = await loadEntitlements(deps.db, device.accountId)
+    if (billing.enforced && !billing.entitlements.backup) {
+      request.log.info(`[sync] restore plan-required account=${device.accountId}`)
+      return planRequiredReply(reply, 'backup')
+    }
+    const backup = await getAccountBackup(deps.db, { accountId: device.accountId })
     return reply.code(200).send(backup)
   })
 }

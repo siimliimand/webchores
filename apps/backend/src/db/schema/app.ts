@@ -74,7 +74,14 @@ export interface SupersededByRef {
   dueTimeIso: string
 }
 
-export type EmailLogStatus = 'sent' | 'failed'
+/**
+ * Delivery outcomes. 'plan-gated' (change add-billing, task 2.5): the send was
+ * REFUSED because the account's plan lacks the kind's entitlement while
+ * BILLING_ENFORCED is on — recorded honestly instead of sent (the job
+ * completes without error; `failure_reason` names the missing entitlement).
+ * Plain text column — adding this value needs no migration.
+ */
+export type EmailLogStatus = 'sent' | 'failed' | 'plan-gated'
 
 /**
  * Why a schedule registration was withdrawn. Null while the row is live.
@@ -320,6 +327,93 @@ export const runAttachments = pgTable(
     // The cleanup sweep scans by expiry.
     index('run_attachments_expires_at_idx').on(table.expiresAt),
   ],
+)
+
+/**
+ * Watch-run change summaries (add-watch-workflows): the transient data a Watch
+ * notice is composed from — the count of NEW items, the baseline marker, and
+ * (only when the workflow's email output declares `includeChanges`) the changed
+ * lines themselves. One row per run; a run without a row is simply not a
+ * watch result (or its notice already went out and the row was deleted).
+ *
+ * TRANSIENT BY DESIGN — the run-attachments pattern again (decision 7 of
+ * add-watch-workflows): the email worker deletes the run's row right after the
+ * provider accepts the notice (send-then-delete), and a cleanup sweep deletes
+ * anything never sent once `expiresAt` (ingest + 72 h) passes. The changed
+ * lines are the ONLY page content the backend ever holds, only by the user's
+ * explicit `includeChanges` choice — they are NEVER copied into `runs` or
+ * `step_logs` (privacy spec). `runId` is unique: re-delivered watch results
+ * update the row in place (last write wins, like the runs upsert).
+ */
+export const runChangeLines = pgTable(
+  'run_change_lines',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    accountId: text('account_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    runId: uuid('run_id')
+      .notNull()
+      .references(() => runs.id, { onDelete: 'cascade' }),
+    /** New items the compare found (0 on a baseline check or a no-change run). */
+    changeCount: integer('change_count').notNull(),
+    /**
+     * Set ONLY on baseline checks: the number of items the baseline saved
+     * (the "Baseline saved: N items." notice's N). Null = not a baseline.
+     */
+    baselineSavedCount: integer('baseline_saved_count'),
+    /**
+     * The changed lines (≤ 50, ≤ 10 KB — the device truncates, the ingest
+     * schema rejects overflow). Null when the workflow did not declare
+     * `includeChanges` — a count-only notice.
+     */
+    lines: jsonb('lines').$type<string[]>(),
+    /** Ingest + 72 h — the cleanup sweep's cutoff (decision 7: a 72 h ceiling). */
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    // One summary per run (the idempotency key for re-delivery).
+    unique('run_change_lines_run_unique').on(table.runId),
+    // The cleanup sweep scans by expiry.
+    index('run_change_lines_expires_at_idx').on(table.expiresAt),
+  ],
+)
+
+/**
+ * Run flags (change add-ratings-and-autonomy, task 5.2): a web-app user's
+ * "this run was wrong" mark on one of the account's runs. Created by
+ * POST /api/v1/runs/:id/flag (session auth, own runs only); delivered to the
+ * run's OWNING device as a heartbeat `pendingFlags` entry (unacknowledged
+ * rows, oldest first — design decision 7: a flag can only demote, so a
+ * compromised server gains nothing by sending them) and acknowledged by the
+ * device through the heartbeat's `acknowledgedFlagIds`. `device_id` is the
+ * run's device (the heartbeat query is device-scoped) and `workflow_id` is
+ * denormalized from the run at insert time, so the delivery join stays one
+ * indexed probe. Rows die with their run (cascade); an acknowledged flag
+ * KEEPS its row — it is history, and re-flagging the same run after the
+ * device acknowledged the first flag is a new row.
+ */
+export const runFlags = pgTable(
+  'run_flags',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    deviceId: uuid('device_id')
+      .notNull()
+      .references(() => devices.id, { onDelete: 'cascade' }),
+    runId: uuid('run_id')
+      .notNull()
+      .references(() => runs.id, { onDelete: 'cascade' }),
+    workflowId: uuid('workflow_id')
+      .notNull()
+      .references(() => workflows.id, { onDelete: 'cascade' }),
+    /** The user's free-text reason; null when none. ≤500 chars enforced by the route schema. */
+    reason: text('reason'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    /** Set when the owning device confirmed delivery (heartbeat ack). */
+    acknowledgedAt: timestamp('acknowledged_at', { withTimezone: true }),
+  },
+  (table) => [index('run_flags_device_acknowledged_idx').on(table.deviceId, table.acknowledgedAt)],
 )
 
 /**
@@ -627,3 +721,108 @@ export const revokedDeviceTokens = pgTable('revoked_device_tokens', {
   /** Past this instant the row is purgeable and no longer answers 410. */
   expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
 })
+
+// ---------------------------------------------------------------------------
+// Billing (change add-billing). `subscriptions` is the live subscription
+// state per account; `billing_events` is the append-only webhook feed that
+// is its ONLY source (design decision 5 — return URLs from checkout never
+// write subscription state). Both store provider IDENTIFIERS only: card
+// data and invoices stay with the merchant of record (design decision 1).
+// ---------------------------------------------------------------------------
+
+/**
+ * Provider subscription statuses stored in `subscriptions.status`. Plain
+ * text (no pg enum) so a new provider status never needs a migration; the
+ * entitlement function (src/billing/entitlements.ts) branches on exactly
+ * these five:
+ *
+ * - 'active'   — paid and current.
+ * - 'trialing' — in a trial of the paid plan.
+ * - 'past_due' — a renewal payment failed; `pastSince` stamps when the row
+ *                entered this state (the ≤ 7-day grace keeps Solo running
+ *                while the provider retries the charge).
+ * - 'canceled' — cancelled. `canceledAt` records when; with
+ *                `currentPeriodEnd` still in the future this is
+ *                cancel-at-period-end (access until the period ends).
+ * - 'paused'   — provider-side pause; carries no entitlements.
+ */
+export type SubscriptionStatus =
+  | 'active'
+  | 'trialing'
+  | 'past_due'
+  | 'canceled'
+  | 'paused'
+
+/**
+ * One row per account's subscription (`account_id` is UNIQUE — upserted by
+ * the webhook route, never duplicated). The "account" is the Better Auth
+ * `user` row, the same id every other account-scoped table here carries.
+ */
+export const subscriptions = pgTable('subscriptions', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  accountId: text('account_id')
+    .notNull()
+    .unique()
+    .references(() => user.id, { onDelete: 'cascade' }),
+  /** Billing provider (design decision 1 keeps the choice swappable). */
+  provider: text('provider').notNull().default('paddle'),
+  /** Provider customer id, e.g. Paddle `ctm_…`. */
+  providerCustomerId: text('provider_customer_id'),
+  /** Provider subscription id, e.g. Paddle `sub_…`. */
+  providerSubscriptionId: text('provider_subscription_id'),
+  /** Provider status — see SubscriptionStatus above for the vocabulary. */
+  status: text('status').$type<SubscriptionStatus>().notNull(),
+  /** When the current paid/trial period ends; null until the provider reports a period. */
+  currentPeriodEnd: timestamp('current_period_end', { withTimezone: true }),
+  /** When the row entered 'past_due' — starts the ≤ 7-day grace window. */
+  pastSince: timestamp('past_since', { withTimezone: true }),
+  /** When the subscription was cancelled (set on 'canceled' rows). */
+  canceledAt: timestamp('canceled_at', { withTimezone: true }),
+  /** Price group subscribed at — see BillingPriceGroup (src/billing/types.ts). */
+  priceGroup: text('price_group'),
+  /**
+   * When the paid period ended WITHOUT renewal (design decision 7): stored
+   * backups are kept 90 days from this instant and then deleted by the
+   * retention sweep, with an email at lapse and 7 days before deletion.
+   * Null while the plan is current.
+   */
+  backupLapsedAt: timestamp('backup_lapsed_at', { withTimezone: true }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true })
+    .notNull()
+    .defaultNow()
+    .$onUpdate(() => new Date()),
+})
+
+/**
+ * Append-only webhook feed. Rows are stored BEFORE the state they carry is
+ * applied: `appliedAt` null = seen but not yet applied, and the webhook
+ * route applies them in `occurredAt` order (provider timestamp), ignoring
+ * stale ones. `eventId` is UNIQUE — the idempotency key that makes a
+ * twice-delivered event apply once (spec: "Event delivered twice").
+ */
+export const billingEvents = pgTable(
+  'billing_events',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    /** Provider event id, e.g. Paddle `ntf_…`. UNIQUE = the idempotency key. */
+    eventId: text('event_id').notNull().unique(),
+    /** Provider event type, e.g. 'subscription.updated', 'transaction.paid'. */
+    type: text('type').notNull(),
+    provider: text('provider').notNull().default('paddle'),
+    /**
+     * Account the event belongs to (resolved from the checkout's
+     * custom_data / the subscription row). Nullable: an event may name an
+     * account this system does not know — the raw row still stays for audit.
+     */
+    accountId: text('account_id').references(() => user.id, { onDelete: 'cascade' }),
+    /** Provider timestamp — the ordering key for applying events. */
+    occurredAt: timestamp('occurred_at', { withTimezone: true }).notNull(),
+    /** The raw provider payload, kept verbatim for audit and replay. */
+    payload: jsonb('payload').$type<Record<string, unknown>>().notNull(),
+    /** Set once the event's state change has been applied; null = pending. */
+    appliedAt: timestamp('applied_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index('billing_events_occurred_at_idx').on(table.occurredAt)],
+)

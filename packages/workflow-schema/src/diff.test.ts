@@ -326,3 +326,81 @@ describe('diffWorkflows', () => {
     ])
   })
 })
+
+describe('diffWorkflows: watch baseline reset (add-watch-workflows design decision 4)', () => {
+  const tableExtract = (locators: string[] = ['css=tbody tr'], withinRole: string = 'table'): WorkflowStep => ({
+    id: 's2',
+    type: 'extract',
+    set: 'rows',
+    target: { locators, within: { role: withinRole as 'table' | 'list', containsText: 'Inbox' } },
+    expect: {},
+  })
+  const compare = (overrides: Partial<Extract<WorkflowStep, { type: 'compare' }>> = {}): WorkflowStep => ({
+    id: 's3',
+    type: 'compare',
+    source: 'rows',
+    ...overrides,
+  })
+  /** `overrides` carry document fields; `steps` is explicit so a step change can never hide. */
+  const watchDoc = (overrides: Partial<WorkflowDocument> = {}, steps: WorkflowStep[] = [S1(), tableExtract(), compare()]): WorkflowDocument => ({
+    ...baseDoc(overrides),
+    kind: 'watch',
+    steps,
+  })
+
+  test('a changed compare source resets the baseline (and keeps the raw field record)', () => {
+    const a = watchDoc()
+    const b = watchDoc({}, [S1(), tableExtract(), compare({ source: 'rows2' })])
+    const changes = diffWorkflows(a, b)
+    expect(changes).toContainEqual({ kind: 'baseline-reset' })
+    expect(changes).toContainEqual({
+      kind: 'step-changed',
+      id: 's3',
+      fields: [{ field: 'source', before: 'rows', after: 'rows2' }],
+    })
+  })
+
+  test('a changed key or report mode resets the baseline', () => {
+    const keyed = watchDoc({}, [S1(), tableExtract(), compare({ key: ['orderNumber'] })])
+    expect(diffWorkflows(keyed, watchDoc())).toContainEqual({ kind: 'baseline-reset' })
+
+    const removals = watchDoc({}, [S1(), tableExtract(), compare({ report: 'new_and_removed' })])
+    expect(diffWorkflows(removals, watchDoc())).toContainEqual({ kind: 'baseline-reset' })
+  })
+
+  test('a changed source extract target or mode resets the baseline', () => {
+    const moved = watchDoc({}, [S1(), tableExtract(['css=tbody tr.data-row']), compare()])
+    expect(diffWorkflows(moved, watchDoc())).toContainEqual({ kind: 'baseline-reset' })
+
+    const relisted = watchDoc({}, [S1(), tableExtract(['css=li'], 'list'), compare()])
+    expect(diffWorkflows(relisted, watchDoc())).toContainEqual({ kind: 'baseline-reset' })
+  })
+
+  test('an unrelated compare field change (allowEmpty, onFail) does NOT reset the baseline', () => {
+    const emptier = watchDoc({}, [S1(), tableExtract(), compare({ allowEmpty: true })])
+    const emptierChanges = diffWorkflows(watchDoc(), emptier)
+    expect(emptierChanges).not.toContainEqual({ kind: 'baseline-reset' })
+    expect(emptierChanges).toContainEqual({
+      kind: 'step-changed',
+      id: 's3',
+      fields: [{ field: 'allowEmpty', before: undefined, after: true }],
+    })
+
+    const failing = watchDoc({}, [S1(), tableExtract(), { ...compare(), onFail: 'ask_human' }])
+    expect(diffWorkflows(failing, watchDoc())).not.toContainEqual({ kind: 'baseline-reset' })
+  })
+
+  test('converting between fetch and watch never resets a baseline (the first check is one anyway)', () => {
+    const fetchDoc = baseDoc({ steps: [S1(), S3()] })
+    const watch = watchDoc()
+    expect(diffWorkflows(fetchDoc, watch).filter((change) => change.kind === 'baseline-reset')).toEqual([])
+    expect(diffWorkflows(watch, fetchDoc).filter((change) => change.kind === 'baseline-reset')).toEqual([])
+  })
+
+  test('a version-only change to a watch document still produces an empty list', () => {
+    const steps = [S1(), tableExtract(), compare({ key: ['orderNumber'] })]
+    const a = watchDoc({}, steps)
+    const b = watchDoc({ version: 7 }, steps)
+    expect(diffWorkflows(a, b)).toEqual([])
+  })
+})

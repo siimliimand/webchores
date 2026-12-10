@@ -13,10 +13,16 @@
  * per-row History action opens the version history view (versions, notes,
  * approvals, compare, restore) — restore-older-version now lives THERE, so
  * this list itself still offers no restore control.
+ *
+ * add-ratings-and-autonomy (tasks 1.x display + 3.1): each row shows its
+ * autonomy LEVEL as a chip (`autonomyLabel`), and the last-run line gains
+ * a small Flag action (`flag-run`) when the row knows the run's id.
  */
 
 import { useState } from 'react'
-import type { WorkflowRow } from '../view-model'
+import { autonomyLabel, type WorkflowRow } from '../view-model'
+import { planPrompt, UPGRADE_LINK_LABEL, type PlanPanelState } from '../plan-logic'
+import { FlagRunButton } from './FlagRunButton'
 
 export interface WorkflowListProps {
   rows: WorkflowRow[]
@@ -28,8 +34,35 @@ export interface WorkflowListProps {
   onToggleSuccessNotices?: (workflowId: string, enabled: boolean) => void
   /** Open the version history view (add-version-history-and-diff task 2.3); absent = hidden. */
   onHistory?: (workflowId: string) => void
+  /** Open the readiness view (add-readiness-check tasks 4.1–4.2); absent = hidden. */
+  onReadiness?: (workflowId: string) => void
   /** Dev-flag-gated (recorderInspect) delete-with-recording action; absent = hidden. */
   onDeleteWorkflow?: (workflowId: string) => void
+  /**
+   * add-ratings-and-autonomy (task 3.1): flags the workflow's last run
+   * (`flag-run`, two-step confirm inside FlagRunButton); absent = hidden.
+   * Resolves the inline error text, or null when the flag was recorded.
+   */
+  onFlagLastRun?: (workflowId: string, runId: string, reason?: string) => Promise<string | null>
+  /**
+   * add-billing (task 4.2): the cached plan + entitlements + Billing link
+   * (null before the first read). While the cached entitlements say the
+   * plan lacks email notices, every row whose success-notices toggle is ON
+   * shows the upgrade prompt under it — the prompt appears at the moment
+   * the toggle is turned on (the click persists the preference, the refresh
+   * flips `successNotices`, the line appears) and stays until the toggle is
+   * turned off or the plan changes. Nothing is blocked: the toggle works,
+   * the workflow keeps running, and the notices simply cannot send until
+   * the plan covers them.
+   */
+  planState?: PlanPanelState | null
+}
+
+/** The autonomy chip's title per level (honest, plain — the ladder's meaning). */
+const AUTONOMY_TITLES: Record<number, string> = {
+  0: 'Draft — the workflow is proving itself; success notices are sent and trial runs ask you to rate them',
+  2: 'Automatic — runs run on schedule with success notices; a failure or flag drops it one level',
+  3: 'Quiet — earned by five clean runs; only failure, sign-in and missed-run notices are sent',
 }
 
 const BADGE_CLASS: Record<WorkflowRow['versions'][number]['badges'][number], string> = {
@@ -44,9 +77,13 @@ const BADGE_LABEL: Record<WorkflowRow['versions'][number]['badges'][number], str
   approved: 'approved',
 }
 
-export function WorkflowList({ rows, onRunNow, onApprove, onResumeSchedule, onToggleSuccessNotices, onHistory, onDeleteWorkflow }: WorkflowListProps) {
+export function WorkflowList({ rows, onRunNow, onApprove, onResumeSchedule, onToggleSuccessNotices, onHistory, onReadiness, onDeleteWorkflow, onFlagLastRun, planState = null }: WorkflowListProps) {
   // Two-click inline confirm for the delete-with-recording action.
   const [confirmingDeleteId, setConfirmingDeleteId] = useState<string | null>(null)
+  // add-billing: the email-notices prompt, resolved once per render — it is
+  // null unless the device is PAIRED and the cached entitlements say the
+  // plan lacks email notices (local-only mode never prompts).
+  const noticesPrompt = planPrompt(planState, 'emailNotices')
   if (rows.length === 0) {
     return (
       <p className="empty">No workflows imported yet.</p>
@@ -62,6 +99,17 @@ export function WorkflowList({ rows, onRunNow, onApprove, onResumeSchedule, onTo
           <li key={row.workflowId} className="workflow-row card">
             <div className="workflow-head">
               <strong>{row.name}</strong>
+              {/* add-ratings-and-autonomy (task 1.x display): the autonomy
+                  level chip — grey for Draft, green for Automatic / Quiet
+                  (the muted chip vocabulary). Absent level → nothing. */}
+              {row.level !== undefined && (
+                <span
+                  className={`chip chip--autonomy chip--autonomy-${row.level}`}
+                  title={AUTONOMY_TITLES[row.level] ?? "The workflow's autonomy level"}
+                >
+                  {autonomyLabel(row.level)}
+                </span>
+              )}
               <span className="row-actions">
                 {newest !== null && (
                   <button
@@ -89,6 +137,16 @@ export function WorkflowList({ rows, onRunNow, onApprove, onResumeSchedule, onTo
                     title="Every stored version — notes, approvals, compare and restore"
                   >
                     History
+                  </button>
+                )}
+                {onReadiness !== undefined && (
+                  <button
+                    type="button"
+                    className="btn btn--small"
+                    onClick={() => onReadiness(row.workflowId)}
+                    title="The readiness checklist — what must pass before scheduling, and the fix for each open item"
+                  >
+                    Readiness
                   </button>
                 )}
                 {onToggleSuccessNotices !== undefined && (
@@ -144,13 +202,60 @@ export function WorkflowList({ rows, onRunNow, onApprove, onResumeSchedule, onTo
               ))}
             </ul>
 
-            <p className="last-run muted">
-              {row.lastRun === null
-                ? 'Never run.'
-                : `Last run: ${row.lastRun.statusLabel} · ${row.lastRun.whenLabel}.`}
-            </p>
+            {/* add-ratings-and-autonomy (task 3.1): the last-run line's
+                subtle Flag action — same two-step confirm as every flag,
+                hidden when the caller did not pass the send or the row has
+                no run id (older snapshot literals). */}
+            <div className="last-run-line">
+              <p className="last-run muted">
+                {row.lastRun === null
+                  ? 'Never run.'
+                  : `Last run: ${row.lastRun.statusLabel} · ${row.lastRun.whenLabel}.`}
+              </p>
+              {onFlagLastRun !== undefined && row.lastRun?.runId !== undefined && (
+                <FlagRunButton onFlag={(reason) => onFlagLastRun(row.workflowId, row.lastRun?.runId ?? '', reason)} />
+              )}
+            </div>
+            {/* add-watch-workflows (task 3.4): the Watch block — baseline
+                date, last check and the latest new items, all read from the
+                device's watch store (never the server). Present only when a
+                check has committed. */}
+            {row.watch !== undefined && (
+              <div className="watch-status" role="status">
+                {row.watch.baselineLabel !== null && <p className="muted">{row.watch.baselineLabel}.</p>}
+                {row.watch.lastCheckLabel !== null && <p className="muted">{row.watch.lastCheckLabel}.</p>}
+                {row.watch.latestNewItems.length > 0 && (
+                  <div>
+                    <p className="muted">Latest new items{row.watch.latestNewLabel !== null ? ` (${row.watch.latestNewLabel})` : ''}:</p>
+                    <ul className="watch-new-items">
+                      {row.watch.latestNewItems.slice(0, 5).map((item, index) => (
+                        <li key={index}>{item}</li>
+                      ))}
+                    </ul>
+                    {row.watch.latestNewItems.length > 5 && <p className="muted">and {row.watch.latestNewItems.length - 5} more.</p>}
+                  </div>
+                )}
+              </div>
+            )}
             {confirmingDelete && (
               <p className="muted">Deleting removes the workflow and the recording made for it, including the stored values.</p>
+            )}
+            {/* add-billing (task 4.2, email notices at the choice point): the
+                prompt under every row whose success-notices toggle is ON
+                while the plan lacks the entitlement — visible the moment the
+                toggle is turned on, gone when it is turned off or upgraded. */}
+            {noticesPrompt !== null && row.successNotices && (
+              <p className="notice notice--warn" role="note" data-plan-prompt="emailNotices">
+                {noticesPrompt.text}
+                {noticesPrompt.url !== null && (
+                  <>
+                    {' '}
+                    <a href={noticesPrompt.url} target="_blank" rel="noreferrer">
+                      {UPGRADE_LINK_LABEL}
+                    </a>
+                  </>
+                )}
+              </p>
             )}
             {row.schedulePaused && (
               <div className="paused-schedule" role="status">

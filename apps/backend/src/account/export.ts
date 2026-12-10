@@ -8,10 +8,13 @@ import {
   expectedRuns,
   pilotAccounts,
   pilotPayments,
+  runChangeLines,
+  runFlags,
   runs,
   scheduleRegistrations,
   session,
   stepLogs,
+  subscriptions,
   supportLog,
   user,
   workflowVersions,
@@ -51,9 +54,21 @@ import { DEFAULT_OFFLINE_ALERT_DAYS } from '../settings.js'
  * - `sessions`: every Better Auth session row WITHOUT its token (auth
  *   material, like device token hashes) — sign-in times, IP addresses and
  *   user agents are personal data the access request must be able to see.
+ * - `subscription` (add-billing): the account's subscriptions row as plain
+ *   row data — provider, status, period end, price group and the provider
+ *   ids. The `billing_events` webhook feed is deliberately NOT exported:
+ *   its rows are the provider's raw payloads (audit material), not data
+ *   the user authored or chose to send.
  * - `pilot`: the operator-entered pilot records — the pilot account row
  *   (price group, deposit, free-text note), the append-only payment entries
  *   and the support-minute log (free-text notes).
+ * - `watchChanges` (add-watch-workflows): the transient Watch change
+ *   summaries — new-item counts, baseline markers, and the changed lines a
+ *   workflow with `includeChanges` chose to send. Held only until each
+ *   notice email is accepted (at most 72 h), so usually empty.
+ * - `runFlags` (add-ratings-and-autonomy): the web-app "this run was wrong"
+ *   marks — which run, when, the user's free-text reason and whether the
+ *   device has acknowledged the flag yet.
  * - `runs`: every run of the account's devices with its step logs nested.
  *
  * Every query is scoped by the accountId (directly, or via the account's
@@ -144,6 +159,29 @@ export async function* streamAccountExport(deps: ExportDeps, accountId: string, 
     .where(eq(emailLog.accountId, accountId))
     .orderBy(emailLog.createdAt)
 
+  // Watch change lines (add-watch-workflows): account-scoped like the email
+  // log, so a direct read. The rows are TRANSIENT — deleted once each notice
+  // email is accepted and swept at their 72-hour expiry — so an export
+  // usually finds this section empty; the lines are personal data the user
+  // chose to send, so whatever the backend still holds appears here.
+  const changeLineRows = await db
+    .select()
+    .from(runChangeLines)
+    .where(eq(runChangeLines.accountId, accountId))
+    .orderBy(runChangeLines.createdAt)
+
+  // Run flags (add-ratings-and-autonomy): the web-app "this run was wrong"
+  // marks, scoped via the account's devices (a flag rides its run's device —
+  // the same edge the runs section below uses).
+  const runFlagRows =
+    deviceIds.length > 0
+      ? await db
+          .select()
+          .from(runFlags)
+          .where(inArray(runFlags.deviceId, deviceIds))
+          .orderBy(runFlags.createdAt)
+      : []
+
   const registrationRows =
     deviceIds.length > 0
       ? await db
@@ -182,6 +220,31 @@ export async function* streamAccountExport(deps: ExportDeps, accountId: string, 
     .from(session)
     .where(eq(session.userId, accountId))
     .orderBy(session.createdAt)
+
+  // The subscription row (add-billing): plain row data — it is the user's
+  // own record of what they bought and when their period ends. The provider
+  // ids and price group ride along; card data and invoices live with the
+  // merchant of record (design decision 1) and never existed here. The
+  // billing_events feed (raw provider payloads) is audit material, not the
+  // user's data — deliberately not exported.
+  const [subscriptionRow] = await db
+    .select({
+      id: subscriptions.id,
+      provider: subscriptions.provider,
+      providerCustomerId: subscriptions.providerCustomerId,
+      providerSubscriptionId: subscriptions.providerSubscriptionId,
+      status: subscriptions.status,
+      currentPeriodEnd: subscriptions.currentPeriodEnd,
+      pastSince: subscriptions.pastSince,
+      canceledAt: subscriptions.canceledAt,
+      priceGroup: subscriptions.priceGroup,
+      backupLapsedAt: subscriptions.backupLapsedAt,
+      createdAt: subscriptions.createdAt,
+      updatedAt: subscriptions.updatedAt,
+    })
+    .from(subscriptions)
+    .where(eq(subscriptions.accountId, accountId))
+    .limit(1)
 
   const [pilotAccountRow] = await db
     .select()
@@ -243,9 +306,15 @@ export async function* streamAccountExport(deps: ExportDeps, accountId: string, 
       schedules:
         'The schedule state your devices registered: each registration (the trigger JSON, its workflow version, a withdrawal marker when it no longer owns the schedule), the expected runs computed from them, and the per-device workflow approvals.',
       sessions: 'Every browser session on your account: when it was created, when it expires, and the IP address and user agent it came from. Session tokens are intentionally omitted.',
+      subscription:
+        'Your subscription as we hold it: provider, status, when the current period ends, the price group and the ids the provider knows you by. The raw payment-provider records (cards, invoices) stay with the provider.',
       pilot:
         'The pilot-program records about you, entered by us: the pilot row (price group, converted price, deposit, start/end, note), every payment entry (append-only; corrections are negative entries), and the support-time log with its notes.',
       runs: 'Every run result of your devices, oldest first, each with its per-step logs (checks results and metadata only — never page content).',
+      runFlags:
+        'The runs you flagged as wrong from the web app: which run, when, your optional free-text reason, and whether your computer has acknowledged the flag yet.',
+      watchChanges:
+        'The change summaries your Watch workflows sent with their notices: the count of new items, the baseline marker, and — only when a workflow had changed lines turned on — the lines themselves. These are held only until each notice email is sent (at most 72 hours), so this section is normally empty.',
     },
   }
   yield `{"about":${JSON.stringify(about)},`
@@ -305,12 +374,32 @@ export async function* streamAccountExport(deps: ExportDeps, accountId: string, 
 
   yield `"sessions":${JSON.stringify(sessionRows)},`
 
+  // Subscription (add-billing): one plain row, or null when the account
+  // never subscribed.
+  yield `"subscription":${JSON.stringify(subscriptionRow ?? null)},`
+
   const pilot = {
     account: pilotAccountRow ?? null,
     payments: pilotPaymentRows,
     support: supportRows,
   }
   yield `"pilot":${JSON.stringify(pilot)},`
+
+  // Watch change lines (add-watch-workflows): chunked per row — the lines
+  // are free text and an account with `includeChanges` on could carry many.
+  yield `"watchChanges":[`
+  for (const [index, row] of changeLineRows.entries()) {
+    yield `${index > 0 ? ',' : ''}${JSON.stringify(row)}`
+  }
+  yield `],`
+
+  // Run flags (add-ratings-and-autonomy): chunked per row like the runs they
+  // name — one free-text reason per flag, oldest first.
+  yield `"runFlags":[`
+  for (const [index, row] of runFlagRows.entries()) {
+    yield `${index > 0 ? ',' : ''}${JSON.stringify(row)}`
+  }
+  yield `],`
 
   // Runs: chunked per row so a long history never materialises as one string.
   yield `"runs":[`

@@ -17,6 +17,8 @@ import {
 } from './stores'
 import {
   RUN_HISTORY_LIMIT,
+  SAMPLE_WORKFLOW_ID,
+  STORAGE_KEYS,
   addSucceededKey,
   addWaitingRun,
   appendChangeLog,
@@ -24,6 +26,8 @@ import {
   clearAwaySummary,
   clearDownloadMethod,
   clearKillSwitch,
+  clearPlanCache,
+  clearPlanUpgradeNotice,
   dequeueRun,
   engageKillSwitch,
   enqueueOutboxEntry,
@@ -36,6 +40,7 @@ import {
   loadDevFlags,
   loadDownloadMethods,
   loadKillSwitch,
+  loadPlan,
   loadResultOutbox,
   loadRunHistory,
   loadRunQueue,
@@ -47,23 +52,61 @@ import {
   markOutboxAttempts,
   markAwaySummarySeen,
   mergeAwaySummaries,
+  NO_ENTITLEMENTS,
+  patchPlanEntitlement,
   peekRunQueue,
   recordApproval,
   recordAwaySummaryItems,
   recordDownloadMethod,
   recordOutboxAttempt,
+  recordPlanUpgradeNotice,
   recordScheduleChange,
   removeOutboxEntries,
   removeOutboxEntry,
   removeWaitingRun,
   restoreVersion,
+  resolvePlan,
+  savePlanCache,
   setActiveRun,
   setActiveVersion,
   setOutboxEnqueuedListener,
   updateDevFlags,
   updateSettings,
+  workflowOrigin,
 } from './stores'
 import type { AwaySummary, AwaySummaryItem } from './stores'
+import {
+  ACTIVE_TEST_CASE_CAP,
+  AUTO_RETIRE_REASON,
+  AUTONOMY_EVENT_LIMIT,
+  applyAutonomy,
+  captureTestCasesFromRun,
+  caseResultKey,
+  clearCaseReplayResultsForVersion,
+  deleteWorkflowRecord,
+  loadActiveTestCasesFor,
+  loadAutonomyEvents,
+  loadAutonomyState,
+  loadAutonomyStates,
+  loadCaseReplayResult,
+  loadCaseReplayResults,
+  loadCaseReplayResultsForCase,
+  loadRatingForRun,
+  loadRatings,
+  loadRatingsFor,
+  loadRunFlag,
+  loadRunFlags,
+  loadTestCasesFor,
+  recordStoredAttachment,
+  retireTestCase,
+  saveAutonomyState,
+  saveCaseReplayResult,
+  saveRating,
+  saveTestCase,
+  setRunFlag,
+} from './stores'
+import type { AutonomyEvent, RatingRecord, TestCaseRecord } from './stores'
+import { applyCleanRun } from '../host/autonomy'
 
 /* ------------------------------------------------------------------ */
 /* Fixtures                                                            */
@@ -319,6 +362,71 @@ describe('workflow store', () => {
     await importWorkflow(makeDoc(1, 'wf_b'))
     const all = await loadWorkflows()
     expect(Object.keys(all).sort()).toEqual(['wf_a', 'wf_b'])
+  })
+})
+
+/* ------------------------------------------------------------------ */
+/* Workflow origin (add-readiness-check task 3.1, design decision 6)   */
+/* ------------------------------------------------------------------ */
+
+describe('workflow origin', () => {
+  test('a fresh record takes the route of its first version: import by default, recording via the draft handler, sample for the bundled id', async () => {
+    const imported = await importWorkflow(makeDoc(1, 'wf_a'))
+    expect(imported.origin).toBe('import')
+    expect(workflowOrigin(imported)).toBe('import')
+
+    // The recorder's create-draft handler passes 'recording' explicitly.
+    const recorded = await importWorkflow(makeDoc(1, 'wf_rec'), 'recording')
+    expect(recorded.origin).toBe('recording')
+
+    // The bundled sample file arrives through the ordinary import path —
+    // its well-known id is what marks it 'sample' ('ai' stays reserved for
+    // the drafting change; nothing sets it yet).
+    const sample = await importWorkflow(makeDoc(1, SAMPLE_WORKFLOW_ID))
+    expect(sample.origin).toBe('sample')
+  })
+
+  test('origin never changes on later version upserts (decision 6)', async () => {
+    await importWorkflow(makeDoc(1, 'wf_rec'), 'recording')
+    // A later file import / backup restore of the same workflow passes no
+    // origin; even an explicit different route must not flip the field.
+    await importWorkflow(makeDoc(2, 'wf_rec'))
+    await importWorkflow(makeDoc(3, 'wf_rec'), 'import')
+
+    const record = await loadWorkflowRecord('wf_rec')
+    expect(record?.origin).toBe('recording')
+  })
+
+  test('a legacy record stored without origin migrates on load: import, sample for the bundled sample', async () => {
+    const driver = new MemoryDriver()
+    setStorageDriver(driver)
+    const doc = makeDoc(1, 'wf_old')
+    const sampleDoc = makeDoc(1, SAMPLE_WORKFLOW_ID)
+    // Seed the raw pre-field shape exactly as old JSON storage holds it
+    // (numeric version keys serialised to strings, no `origin`).
+    await driver.set(STORAGE_KEYS.workflows, {
+      wf_old: {
+        id: 'wf_old',
+        name: doc.name,
+        versions: { '1': { doc, importedAt: '2026-01-01T00:00:00.000Z' } },
+        approvals: {},
+        changeLog: [],
+      },
+      [SAMPLE_WORKFLOW_ID]: {
+        id: SAMPLE_WORKFLOW_ID,
+        name: sampleDoc.name,
+        versions: { '1': { doc: sampleDoc, importedAt: '2026-01-01T00:00:00.000Z' } },
+        approvals: {},
+        changeLog: [],
+      },
+    })
+
+    expect((await loadWorkflowRecord('wf_old'))?.origin).toBe('import')
+    expect((await loadWorkflowRecord(SAMPLE_WORKFLOW_ID))?.origin).toBe('sample')
+
+    // The total accessor fills the legacy value in for hand-built records too.
+    expect(workflowOrigin({ id: 'wf_old', name: '', versions: {}, approvals: {}, changeLog: [] })).toBe('import')
+    expect(workflowOrigin({ id: SAMPLE_WORKFLOW_ID, name: '', versions: {}, approvals: {}, changeLog: [] })).toBe('sample')
   })
 })
 
@@ -637,6 +745,97 @@ describe('device settings (task 8.3)', () => {
   })
 })
 
+describe('the plan cache (add-billing tasks 4.1/4.2)', () => {
+  const ENTITLEMENTS = { emailNotices: true, backup: true, attachments: true, watchEmails: true, hostedAi: true }
+  const PAIRED = { deviceToken: 'tok-1', deviceId: 'dev-1', paired: true }
+
+  test('unpaired: paired false and the defaults never show — local-only mode has no plan', async () => {
+    // No pairing, no cache, and even a leftover cache from a previous
+    // pairing: the resolution is inert (no prompts, no plan line).
+    expect(await loadPlan()).toEqual({ paired: false, plan: 'free', entitlements: NO_ENTITLEMENTS })
+    await savePlanCache('dev-1', 'solo', ENTITLEMENTS, '2026-11-25T08:00:00.000Z')
+    expect(await loadPlan()).toEqual({ paired: false, plan: 'free', entitlements: NO_ENTITLEMENTS })
+  })
+
+  test('paired but never heartbeated: the honest free/all-off default (local runs are never gated)', async () => {
+    await updateSettings(PAIRED)
+    expect(await loadPlan()).toEqual({ paired: true, plan: 'free', entitlements: NO_ENTITLEMENTS })
+  })
+
+  test('a contact answer persists and resolves; a foreign deviceId cache is ignored (re-pair hygiene)', async () => {
+    await updateSettings(PAIRED)
+    await savePlanCache('dev-1', 'solo', ENTITLEMENTS, '2026-11-25T08:00:00.000Z')
+    expect(await loadPlan()).toEqual({ paired: true, plan: 'solo', entitlements: ENTITLEMENTS })
+
+    // The limits hold offline — nothing but the cache is consulted.
+    await updateSettings({ lastSyncAt: undefined })
+    expect((await loadPlan()).entitlements).toEqual(ENTITLEMENTS)
+
+    // A re-pair on another device: the stale cache never shows for the new
+    // pairing (honest defaults until the first contact refreshes it).
+    await updateSettings({ deviceId: 'dev-2' })
+    expect(await loadPlan()).toEqual({ paired: true, plan: 'free', entitlements: NO_ENTITLEMENTS })
+    // resolvePlan is the pure half of that decision.
+    expect(resolvePlan({ ...PAIRED, deviceId: 'dev-2' }, { deviceId: 'dev-1', plan: 'solo', entitlements: ENTITLEMENTS, at: 'x' })).toEqual({
+      paired: true,
+      plan: 'free',
+      entitlements: NO_ENTITLEMENTS,
+    })
+    expect(resolvePlan({ ...PAIRED }, undefined)).toEqual({ paired: true, plan: 'free', entitlements: NO_ENTITLEMENTS })
+    expect(resolvePlan({}, { deviceId: 'dev-1', plan: 'solo', entitlements: ENTITLEMENTS, at: 'x' }).paired).toBe(false)
+  })
+
+  test('clearPlanCache removes the record (the loops call it on a pairing teardown)', async () => {
+    await updateSettings(PAIRED)
+    await savePlanCache('dev-1', 'pilot', ENTITLEMENTS, '2026-11-25T08:00:00.000Z')
+    await clearPlanCache()
+    expect(await loadPlan()).toEqual({ paired: true, plan: 'free', entitlements: NO_ENTITLEMENTS })
+  })
+
+  test('patchPlanEntitlement flips ONE flag of a matching cache; it never invents one', async () => {
+    await updateSettings(PAIRED)
+    // No cache yet: a runtime 402 cannot conjure entitlements from one answer.
+    await patchPlanEntitlement('watchEmails', false)
+    expect(await loadPlan()).toEqual({ paired: true, plan: 'free', entitlements: NO_ENTITLEMENTS })
+
+    await savePlanCache('dev-1', 'solo', ENTITLEMENTS, '2026-11-25T08:00:00.000Z')
+    await patchPlanEntitlement('watchEmails', false)
+    expect(await loadPlan()).toEqual({ paired: true, plan: 'solo', entitlements: { ...ENTITLEMENTS, watchEmails: false } })
+    // Idempotent; siblings untouched.
+    await patchPlanEntitlement('watchEmails', false)
+    expect((await loadPlan()).entitlements.backup).toBe(true)
+    // A mismatching pairing is left alone.
+    await updateSettings({ deviceId: 'dev-9' })
+    await patchPlanEntitlement('backup', false)
+    expect(await loadPlan()).toEqual({ paired: true, plan: 'free', entitlements: NO_ENTITLEMENTS })
+  })
+
+  test('the upgrade notice records once per entitlement and clears when a contact grants it', async () => {
+    await recordPlanUpgradeNotice('watchEmails', '2026-11-25T08:00:00.000Z')
+    await recordPlanUpgradeNotice('watchEmails', '2026-11-25T09:00:00.000Z') // re-surface once: same entitlement → no rewrite
+    expect((await loadSettings()).planUpgradeNotice).toEqual({ entitlement: 'watchEmails', at: '2026-11-25T08:00:00.000Z' })
+    await recordPlanUpgradeNotice('attachments', '2026-11-25T10:00:00.000Z') // a different answer replaces
+    expect((await loadSettings()).planUpgradeNotice).toEqual({ entitlement: 'attachments', at: '2026-11-25T10:00:00.000Z' })
+
+    // A later contact granting the entitlement clears the notice ("Upgrade
+    // reaches the device" — the prompt disappears at the same contact).
+    await updateSettings(PAIRED)
+    await savePlanCache('dev-1', 'solo', { ...ENTITLEMENTS, attachments: true }, '2026-11-25T11:00:00.000Z')
+    expect((await loadSettings()).planUpgradeNotice).toBeUndefined()
+
+    // A notice for an entitlement the contact did NOT grant stays.
+    await recordPlanUpgradeNotice('watchEmails', '2026-11-25T12:00:00.000Z')
+    await savePlanCache('dev-1', 'solo', ENTITLEMENTS, '2026-11-25T13:00:00.000Z')
+    expect((await loadSettings()).planUpgradeNotice).toBeUndefined() // ENTITLEMENTS grants watchEmails too
+
+    await recordPlanUpgradeNotice('watchEmails', '2026-11-25T14:00:00.000Z')
+    await savePlanCache('dev-1', 'free', { ...ENTITLEMENTS, watchEmails: false, emailNotices: false, backup: false, attachments: false, hostedAi: false }, '2026-11-25T15:00:00.000Z')
+    expect((await loadSettings()).planUpgradeNotice).toEqual({ entitlement: 'watchEmails', at: '2026-11-25T14:00:00.000Z' }) // still false → stays
+    await clearPlanUpgradeNotice()
+    expect((await loadSettings()).planUpgradeNotice).toBeUndefined()
+  })
+})
+
 describe('bulk outbox ops + the enqueue hook (task 8.3)', () => {
   test('removeOutboxEntries clears a whole accepted batch in one locked pass', async () => {
     await enqueueOutboxEntry(runResultOutboxEntry('b1'))
@@ -721,5 +920,425 @@ describe('away summary store (task 2.3)', () => {
 
     await clearAwaySummary()
     expect(await loadAwaySummary()).toBeNull()
+  })
+})
+
+/* ------------------------------------------------------------------ */
+/* Autonomy store (add-ratings-and-autonomy tasks 1.1–1.3)             */
+/* ------------------------------------------------------------------ */
+
+describe('autonomy store (task 1.1: existing workflows start at level 2, streak 0)', () => {
+  test('a missing entry IS the default — level 2, clean streak 0, not materialised', async () => {
+    const state = await loadAutonomyState('wf_absent')
+    expect(state.level).toBe(2)
+    expect(state.cleanStreak).toBe(0)
+    expect(state.pending).toBeUndefined()
+    // The default was not written behind the reader's back.
+    expect(await loadAutonomyStates()).toEqual({})
+  })
+
+  test('saveAutonomyState persists; the version-history view reads the event log', async () => {
+    await importWorkflow(makeDoc(1))
+    const now = new Date().toISOString()
+    const applied = await applyAutonomy('wf_test', (current) => {
+      // A missing entry applies on the task-1.1 default.
+      expect(current.level).toBe(2)
+      expect(current.cleanStreak).toBe(0)
+      return {
+        state: { ...current, level: 0, cleanStreak: 0, since: now, reason: 'first approval' },
+        event: { at: now, kind: 'reset', from: current.level, to: 0, reason: 'first approval' } satisfies AutonomyEvent,
+      }
+    }, now)
+    expect(applied.level).toBe(0)
+    expect((await loadAutonomyEvents())['wf_test']).toEqual([{ at: now, kind: 'reset', from: 2, to: 0, reason: 'first approval' }])
+    // No event → no log entry.
+    await applyAutonomy('wf_test', (current) => ({ state: { ...current, cleanStreak: 4 } }), now)
+    expect((await loadAutonomyEvents())['wf_test']).toHaveLength(1)
+  })
+
+  test('the history log caps at the oldest-dropped 50 events', async () => {
+    await importWorkflow(makeDoc(1))
+    const now = '2026-11-25T08:00:00.000Z'
+    for (let index = 0; index < AUTONOMY_EVENT_LIMIT + 5; index++) {
+      await applyAutonomy('wf_test', (current) => ({
+        state: { ...current, cleanStreak: index },
+        event: { at: now, kind: 'promote', from: 0, to: 2, reason: `event ${index}` },
+      }), now)
+    }
+    const log = (await loadAutonomyEvents())['wf_test'] ?? []
+    expect(log).toHaveLength(AUTONOMY_EVENT_LIMIT)
+    expect(log[0]?.reason).toBe('event 5') // the five oldest dropped
+    expect(log.at(-1)?.reason).toBe(`event ${AUTONOMY_EVENT_LIMIT + 4}`)
+  })
+})
+
+describe('approval autonomy rules through recordApproval (design decisions 1–2)', () => {
+  test('a FIRST approval starts the workflow at level 0 with a reset event', async () => {
+    await importWorkflow(makeDoc(1))
+    await recordApproval('wf_test', 1, { requestedOrigins: [], requestedOptionalPermissions: [] })
+    expect(await loadAutonomyState('wf_test')).toMatchObject({ level: 0, cleanStreak: 0, reason: 'first approval' })
+    expect((await loadAutonomyEvents())['wf_test']).toEqual([
+      expect.objectContaining({ kind: 'reset', from: 2, to: 0, reason: 'first approval' }),
+    ])
+  })
+
+  test('approving a DIFFERENT version than the active one drops one rung; the same version changes nothing', async () => {
+    await importWorkflow(makeDoc(1))
+    await importWorkflow(makeDoc(2))
+    await recordApproval('wf_test', 1, { requestedOrigins: [], requestedOptionalPermissions: [] })
+    await setActiveVersion('wf_test', 1)
+    // Park the workflow at level 3 (as if it had earned quiet).
+    await saveAutonomyState('wf_test', { level: 3, cleanStreak: 5, since: '2026-11-25T08:00:00.000Z' })
+    await recordApproval('wf_test', 2, { requestedOrigins: [], requestedOptionalPermissions: [] })
+    expect(await loadAutonomyState('wf_test')).toMatchObject({ level: 2, cleanStreak: 0, reason: 'version 2 approved' })
+    await setActiveVersion('wf_test', 2) // the background's approve flow activates right after recording
+
+    // Re-approving the ACTIVE version (2 again) changes nothing.
+    const before = await loadAutonomyState('wf_test')
+    await recordApproval('wf_test', 2, { requestedOrigins: [], requestedOptionalPermissions: [] })
+    expect(await loadAutonomyState('wf_test')).toEqual(before)
+  })
+
+  test('a version that ADDS a site returns the workflow to level 0 (spec: new-site scenario)', async () => {
+    await importWorkflow(makeDoc(1))
+    await recordApproval('wf_test', 1, { requestedOrigins: [], requestedOptionalPermissions: [] })
+    await setActiveVersion('wf_test', 1)
+    await saveAutonomyState('wf_test', { level: 3, cleanStreak: 5, since: '2026-11-25T08:00:00.000Z' })
+    // Version 2 declares an extra site.
+    const raw = makeRawDoc(2)
+    const permissions = raw.permissions as { domains: string[]; writes: boolean }
+    permissions.domains = [...permissions.domains, 'reports.supplier.example']
+    const result = validateWorkflow(raw)
+    expect(result.ok).toBe(true)
+    await importWorkflow(workflowDocumentSchema.parse(raw))
+    await recordApproval('wf_test', 2, { requestedOrigins: [], requestedOptionalPermissions: [] })
+    expect(await loadAutonomyState('wf_test')).toMatchObject({
+      level: 0,
+      cleanStreak: 0,
+      reason: 'version 2 added site(s): reports.supplier.example',
+    })
+    expect((await loadAutonomyEvents())['wf_test']?.at(-1)).toMatchObject({ kind: 'site-added', from: 3, to: 0 })
+  })
+})
+
+/* ------------------------------------------------------------------ */
+/* Ratings + run flags (tasks 3.1 / design decision 7)                 */
+/* ------------------------------------------------------------------ */
+
+describe('ratings store (task 3.1) and its engine feed', () => {
+  const rating = (runId: string, verdict: RatingRecord['verdict'], at = '2026-11-25T08:00:00.000Z'): RatingRecord => ({
+    runId,
+    workflowId: 'wf_rate',
+    version: 1,
+    verdict,
+    at,
+  })
+
+  test('saveRating appends per workflow, capped at the 100 newest; the run lookups read it back', async () => {
+    await importWorkflow(makeDoc(1, 'wf_rate'))
+    for (let index = 0; index < 105; index++) {
+      await saveRating(rating(`run-${index}`, 'good', new Date(Date.parse('2026-11-25T00:00:00.000Z') + index * 1000).toISOString()))
+    }
+    const list = await loadRatingsFor('wf_rate')
+    expect(list).toHaveLength(100)
+    expect(list[0]?.runId).toBe('run-5') // the five oldest dropped
+    expect(list.at(-1)?.runId).toBe('run-104')
+    expect((await loadRatings())['wf_other']).toBeUndefined()
+    expect((await loadRatingForRun('wf_rate', 'run-104'))?.runId).toBe('run-104')
+    expect(await loadRatingForRun('wf_rate', 'run-missing')).toBeUndefined()
+  })
+
+  test('a needs-fix rating demotes one rung + resets the streak + records a demote event naming the run', async () => {
+    await importWorkflow(makeDoc(1, 'wf_rate'))
+    await saveAutonomyState('wf_rate', { level: 3, cleanStreak: 4, since: '2026-11-25T00:00:00.000Z' })
+    await saveRating(rating('run-bad', 'needs-fix'))
+    expect(await loadAutonomyState('wf_rate')).toMatchObject({ level: 2, cleanStreak: 0, reason: 'run run-bad rated needs-fix' })
+    expect((await loadAutonomyEvents())['wf_rate']?.at(-1)).toMatchObject({ kind: 'demote', from: 3, to: 2 })
+  })
+
+  test('a wrong rating at level 2 lands at 0; a good rating converts the pending candidate at once', async () => {
+    await importWorkflow(makeDoc(1, 'wf_rate'))
+    await saveAutonomyState('wf_rate', { level: 2, cleanStreak: 0, since: '2026-11-25T00:00:00.000Z' })
+    await saveRating(rating('run-wrong', 'wrong'))
+    expect((await loadAutonomyState('wf_rate')).level).toBe(0)
+
+    // Park a clean candidate, then rate it good: the streak counts immediately
+    // (design decision 4 — silence needs the 24-hour grace, a verdict does not).
+    const now = new Date().toISOString()
+    await applyAutonomy('wf_rate', (current) => applyCleanRun(current, { runId: 'run-good', endedAt: now }, now), now)
+    await saveRating(rating('run-good', 'good'))
+    const converted = await loadAutonomyState('wf_rate')
+    expect(converted.level).toBe(0)
+    expect(converted.cleanStreak).toBe(1)
+    expect(converted.pending).toBeUndefined()
+  })
+})
+
+describe('run flag store (design decision 7: a flag can only demote)', () => {
+  test('setRunFlag records the flag and demotes one rung; a server flag records a server-flag event', async () => {
+    await importWorkflow(makeDoc(1, 'wf_flag'))
+    await saveAutonomyState('wf_flag', { level: 3, cleanStreak: 2, since: '2026-11-25T00:00:00.000Z' })
+
+    const stored = await setRunFlag('run-flag-1', { workflowId: 'wf_flag', source: 'device', reason: 'wrong month' })
+    expect(stored.at).toBeTruthy()
+    expect(await loadRunFlag('run-flag-1')).toMatchObject({ workflowId: 'wf_flag', source: 'device', reason: 'wrong month' })
+    expect(await loadAutonomyState('wf_flag')).toMatchObject({ level: 2, cleanStreak: 0, reason: 'run run-flag-1 flagged (device): wrong month' })
+    expect((await loadAutonomyEvents())['wf_flag']?.at(-1)).toMatchObject({ kind: 'flag-demote', from: 3, to: 2 })
+
+    await setRunFlag('run-flag-2', { workflowId: 'wf_flag', source: 'server' })
+    expect((await loadAutonomyState('wf_flag')).level).toBe(0) // one MORE rung down
+    expect((await loadAutonomyEvents())['wf_flag']?.at(-1)).toMatchObject({ kind: 'server-flag', from: 2, to: 0 })
+    expect(Object.keys(await loadRunFlags()).sort()).toEqual(['run-flag-1', 'run-flag-2'])
+  })
+
+  test('a flag at level 0 stays at 0 (never promotes, never goes below draft) and is still recorded', async () => {
+    await importWorkflow(makeDoc(1, 'wf_flag0'))
+    await setRunFlag('run-flag-3', { workflowId: 'wf_flag0', source: 'server' })
+    expect(await loadAutonomyState('wf_flag0')).toMatchObject({ level: 0, cleanStreak: 0 })
+    expect((await loadAutonomyEvents())['wf_flag0']?.at(-1)).toMatchObject({ kind: 'server-flag', from: 2, to: 0 }) // from the DEFAULT level 2
+  })
+})
+
+/* ------------------------------------------------------------------ */
+/* Test cases (task 3.2, design decision 5) + the replay-result cache  */
+/* ------------------------------------------------------------------ */
+
+/** A failed RunState with facts worth capturing (inputs, due time, failure, extracted values). */
+function failedRunState(runId: string, opts?: { occurrence?: { id: string; dueTimeIso: string } | null }): RunState {
+  return {
+    ...createRunState({
+      runId,
+      workflowId: 'wf_case',
+      trigger: opts?.occurrence ? 'scheduled' : 'on-demand',
+      startedAtDueRef: `wf_case@${opts?.occurrence?.dueTimeIso ?? 'on-demand'}`,
+      occurrence: opts?.occurrence ?? null,
+      resolvedInputs: { month: '2026-10' },
+      vars: { row: 'October 2026' },
+    }),
+    status: 'failed-and-notified',
+    failure: { code: 'check-failed', stepId: 's2', message: 'the October row is missing' },
+  }
+}
+
+/** One kept-attachment ref (as the download hooks record it). */
+function attachmentRef(runId: string): import('./stores').StoredAttachmentRef {
+  return { runId, stepId: 's2', filename: 'statement.pdf', mime: 'application/pdf', sizeBytes: 1234 }
+}
+
+/** A minimal active test-case record for the cap fixtures. */
+function caseRecord(id: string, runId: string, createdAt: string): TestCaseRecord {
+  return {
+    id,
+    workflowId: 'wf_case',
+    runId,
+    version: 1,
+    createdAt,
+    dueTimeIso: null,
+    origin: 'failed-run',
+    problem: `problem ${runId}`,
+    inputs: {},
+    outcome: { status: 'failed-and-notified' },
+    expect: { mustSucceed: true },
+    active: true,
+  }
+}
+
+describe('test-case capture (task 3.2, design decision 5)', () => {
+  const NOW = new Date('2026-11-25T08:05:00.000Z')
+  const occurrence = { id: 'wf_case@2026-11-01T08:00:00.000Z', dueTimeIso: '2026-11-01T08:00:00.000Z' }
+
+  test('a FAILED run captures a case expecting the new version to SUCCEED on the same inputs and due time', async () => {
+    await importWorkflow(makeDoc(1, 'wf_case'))
+    const record = await captureTestCasesFromRun(failedRunState('run-f1', { occurrence }), {
+      origin: 'failed-run',
+      problem: 'the October row is missing',
+      now: NOW,
+    })
+    expect(record).toMatchObject({
+      id: 'run-f1:failed-run',
+      workflowId: 'wf_case',
+      runId: 'run-f1',
+      version: 1,
+      dueTimeIso: occurrence.dueTimeIso,
+      origin: 'failed-run',
+      problem: 'the October row is missing',
+      inputs: { month: '2026-10' },
+      outcome: {
+        status: 'failed-and-notified',
+        failingStepId: 's2',
+        failureCode: 'check-failed',
+        failureMessage: 'the October row is missing',
+        extractedValues: { row: 'October 2026' },
+      },
+      expect: { mustSucceed: true },
+      active: true,
+    })
+    expect(record.expect.mustNotReproduce).toBeUndefined() // nothing flagged on an automatic failed-run capture
+    expect((await loadActiveTestCasesFor('wf_case')).map((entry) => entry.id)).toEqual(['run-f1:failed-run'])
+  })
+
+  test('a needs-fix capture bans the flagged file and values; sha256 only when the caller had the bytes', async () => {
+    await importWorkflow(makeDoc(1, 'wf_case'))
+    await recordStoredAttachment(attachmentRef('run-f2'))
+    const record = await captureTestCasesFromRun(failedRunState('run-f2'), {
+      origin: 'needs-fix',
+      problem: 'the file is the wrong month',
+      now: NOW,
+      flaggedValueKeys: ['row'],
+      // NO fileSha256ByStepId: the bytes were not available on-device, so the
+      // honest fingerprint (filename + size) is recorded — never an invented hash.
+    })
+    expect(record.expect.mustNotReproduce).toEqual([
+      { kind: 'file-fingerprint', stepId: 's2', filename: 'statement.pdf', sizeBytes: 1234 },
+      { kind: 'extracted-value', key: 'row', value: 'October 2026' },
+    ])
+    expect(record.outcome.files?.[0]?.sha256).toBeUndefined()
+    expect(record.expect.mustSucceed).toBe(true) // the replay must still work
+
+    // With the bytes available (the caller hashed them), the sha256 is recorded AND banned.
+    await recordStoredAttachment(attachmentRef('run-f3'))
+    const hashed = await captureTestCasesFromRun(failedRunState('run-f3'), {
+      origin: 'wrong',
+      problem: 'wrong file entirely',
+      now: NOW,
+      fileSha256ByStepId: { s2: 'abc123' },
+    })
+    expect(hashed.outcome.files?.[0]).toMatchObject({ stepId: 's2', filename: 'statement.pdf', mime: 'application/pdf', sizeBytes: 1234, sha256: 'abc123' })
+    expect(hashed.expect.mustNotReproduce).toEqual([{ kind: 'file-sha256', stepId: 's2', sha256: 'abc123' }])
+  })
+
+  test('"it should have stopped" flips the case to mustNotSucceed and drops mustSucceed', async () => {
+    await importWorkflow(makeDoc(1, 'wf_case'))
+    const record = await captureTestCasesFromRun(failedRunState('run-f4'), {
+      origin: 'wrong',
+      problem: 'this run should never have gone through',
+      now: NOW,
+      mustNotSucceed: true,
+    })
+    expect(record.expect.mustSucceed).toBe(false)
+    expect(record.expect.mustNotSucceed).toBe(true)
+  })
+
+  test('re-capturing the same run with the same origin is a no-op (recovery re-records terminal states)', async () => {
+    await importWorkflow(makeDoc(1, 'wf_case'))
+    await captureTestCasesFromRun(failedRunState('run-f5'), { origin: 'failed-run', problem: 'p', now: NOW })
+    await captureTestCasesFromRun(failedRunState('run-f5'), { origin: 'failed-run', problem: 'p again', now: NOW })
+    expect(await loadTestCasesFor('wf_case')).toHaveLength(1)
+    // A DIFFERENT origin is a different case (different expectations).
+    await captureTestCasesFromRun(failedRunState('run-f5'), { origin: 'wrong', problem: 'rated', now: NOW })
+    expect((await loadTestCasesFor('wf_case')).map((entry) => entry.id)).toEqual(['run-f5:failed-run', 'run-f5:wrong'])
+  })
+
+  test('the 10-active-case cap auto-retires the OLDEST ACTIVE case KNOWN TO PASS, recorded (design decision 5)', async () => {
+    await importWorkflow(makeDoc(1, 'wf_case'))
+    for (let index = 0; index < ACTIVE_TEST_CASE_CAP; index++) {
+      await saveTestCase(caseRecord(`run-cap-${index}:failed-run`, `run-cap-${index}`, new Date(Date.parse('2026-11-01T00:00:00.000Z') + index * 1000).toISOString()))
+    }
+    // The OLDEST case (run-cap-0) is the only one with a passing replay verdict.
+    await saveCaseReplayResult({ caseId: 'run-cap-0:failed-run', version: 1, status: 'pass', at: '2026-11-02T00:00:00.000Z' })
+    // A FAILING verdict on another case must not make it the retirement target.
+    await saveCaseReplayResult({ caseId: 'run-cap-1:failed-run', version: 1, status: 'fail', at: '2026-11-02T00:00:00.000Z' })
+
+    // The 11th case arrives → run-cap-0 (oldest, KNOWN to pass) is auto-retired.
+    await saveTestCase(caseRecord('run-cap-10:failed-run', 'run-cap-10', '2026-11-25T08:00:00.000Z'))
+
+    const cases = await loadTestCasesFor('wf_case')
+    expect(cases).toHaveLength(ACTIVE_TEST_CASE_CAP + 1)
+    const retired = cases.find((entry) => entry.id === 'run-cap-0:failed-run')
+    expect(retired).toMatchObject({ active: false, retiredReason: AUTO_RETIRE_REASON, retiredAt: '2026-11-25T08:00:00.000Z' })
+    expect(cases.find((entry) => entry.id === 'run-cap-1:failed-run')?.active).toBe(true) // failing: never auto-retired
+    expect((await loadActiveTestCasesFor('wf_case')).map((entry) => entry.id)).not.toContain('run-cap-0:failed-run')
+    expect(await loadActiveTestCasesFor('wf_case')).toHaveLength(ACTIVE_TEST_CASE_CAP)
+  })
+
+  test('with NO case known to pass, the cap is exceeded honestly rather than dropping a failing blocker', async () => {
+    await importWorkflow(makeDoc(1, 'wf_case'))
+    for (let index = 0; index < ACTIVE_TEST_CASE_CAP; index++) {
+      await saveTestCase(caseRecord(`run-nocap-${index}:failed-run`, `run-nocap-${index}`, new Date(Date.parse('2026-11-01T00:00:00.000Z') + index * 1000).toISOString()))
+    }
+    await saveTestCase(caseRecord('run-nocap-10:failed-run', 'run-nocap-10', '2026-11-25T08:00:00.000Z'))
+    // 11 active: nothing was silently retired (a failing case blocks on purpose).
+    expect(await loadActiveTestCasesFor('wf_case')).toHaveLength(ACTIVE_TEST_CASE_CAP + 1)
+    expect((await loadTestCasesFor('wf_case')).every((entry) => entry.retiredReason === undefined)).toBe(true)
+  })
+
+  test('retireTestCase records the user retirement and its reason; unknown ids are undefined', async () => {
+    await importWorkflow(makeDoc(1, 'wf_case'))
+    await saveTestCase(caseRecord('run-ret:failed-run', 'run-ret', '2026-11-01T00:00:00.000Z'))
+    const retired = await retireTestCase('wf_case', 'run-ret:failed-run', 'site no longer lists 2024', '2026-12-01T00:00:00.000Z')
+    expect(retired).toMatchObject({ active: false, retiredAt: '2026-12-01T00:00:00.000Z', retiredReason: 'site no longer lists 2024' })
+    expect(await loadActiveTestCasesFor('wf_case')).toEqual([])
+    expect(await retireTestCase('wf_case', 'run-ret:failed-run', 'again')).toBeUndefined() // already retired
+    expect(await retireTestCase('wf_case', 'run-unknown:failed-run', 'x')).toBeUndefined()
+  })
+})
+
+describe('case replay result cache (task 3.3)', () => {
+  test('save/load round-trips per (version, caseId); per-case lookups gather versions; clear-for-version clears only that version', async () => {
+    expect(caseResultKey(2, 'c1')).toBe('2:c1')
+    await saveCaseReplayResult({ caseId: 'c1', version: 1, status: 'pass', at: '2026-11-02T00:00:00.000Z' })
+    await saveCaseReplayResult({ caseId: 'c1', version: 2, status: 'fail', detail: 'the October row reproduced', at: '2026-11-03T00:00:00.000Z' })
+    await saveCaseReplayResult({ caseId: 'c2', version: 2, status: 'pass', at: '2026-11-03T00:00:00.000Z' })
+
+    expect(await loadCaseReplayResult(1, 'c1')).toMatchObject({ status: 'pass' })
+    expect(await loadCaseReplayResult(2, 'c1')).toMatchObject({ status: 'fail', detail: 'the October row reproduced' })
+    expect(await loadCaseReplayResult(3, 'c1')).toBeUndefined()
+
+    const forCase = await loadCaseReplayResultsForCase('c1')
+    expect(forCase.map((result) => result.version).sort()).toEqual([1, 2])
+
+    await clearCaseReplayResultsForVersion(2)
+    expect(await loadCaseReplayResult(2, 'c1')).toBeUndefined()
+    expect(await loadCaseReplayResult(2, 'c2')).toBeUndefined()
+    expect(await loadCaseReplayResult(1, 'c1')).toMatchObject({ status: 'pass' }) // other versions untouched
+    expect(Object.keys(await loadCaseReplayResults())).toHaveLength(1)
+  })
+
+  test('deleting a workflow purges its cases AND their cached results (a delete is a delete)', async () => {
+    await importWorkflow(makeDoc(1, 'wf_case'))
+    await importWorkflow(makeDoc(1, 'wf_keep'))
+    await saveTestCase({
+      id: 'run-del:failed-run',
+      workflowId: 'wf_case',
+      runId: 'run-del',
+      version: 1,
+      createdAt: '2026-11-01T00:00:00.000Z',
+      dueTimeIso: null,
+      origin: 'failed-run',
+      problem: 'p',
+      inputs: {},
+      outcome: { status: 'failed-and-notified' },
+      expect: { mustSucceed: true },
+      active: true,
+    })
+    await saveTestCase({
+      id: 'run-keep:failed-run',
+      workflowId: 'wf_keep',
+      runId: 'run-keep',
+      version: 1,
+      createdAt: '2026-11-01T00:00:00.000Z',
+      dueTimeIso: null,
+      origin: 'failed-run',
+      problem: 'p',
+      inputs: {},
+      outcome: { status: 'failed-and-notified' },
+      expect: { mustSucceed: true },
+      active: true,
+    })
+    await saveCaseReplayResult({ caseId: 'run-del:failed-run', version: 1, status: 'fail', at: '2026-11-02T00:00:00.000Z' })
+    await saveCaseReplayResult({ caseId: 'run-keep:failed-run', version: 1, status: 'pass', at: '2026-11-02T00:00:00.000Z' })
+    await setRunFlag('run-del', { workflowId: 'wf_case', source: 'device' })
+    await setRunFlag('run-keep', { workflowId: 'wf_keep', source: 'device' })
+
+    await deleteWorkflowRecord('wf_case')
+
+    expect(await loadTestCasesFor('wf_case')).toEqual([])
+    expect((await loadTestCasesFor('wf_keep')).map((entry) => entry.id)).toEqual(['run-keep:failed-run'])
+    expect(await loadCaseReplayResultsForCase('run-del:failed-run')).toEqual([])
+    expect(await loadCaseReplayResultsForCase('run-keep:failed-run')).toHaveLength(1)
+    expect(await loadRunFlag('run-del')).toBeUndefined()
+    expect(await loadRunFlag('run-keep')).toBeDefined()
+    expect((await loadAutonomyStates())['wf_case']).toBeUndefined() // its flag demotion never happened → no entry materialised
+    expect((await loadAutonomyStates())['wf_keep']).toBeDefined()
   })
 })

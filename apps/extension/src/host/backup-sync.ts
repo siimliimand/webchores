@@ -8,24 +8,43 @@
  * NOT mention are soft-deleted. So the payload is built from the ENTIRE
  * workflow store: every record, every version's doc verbatim, the device-
  * reported activeVersion, the per-version approval records keyed by version
- * (metadata; the backend aggregates across devices on GET) and testCases
- * (the v1 store holds none → `[]`). Full-state replace makes retries
- * idempotent.
+ * (metadata; the backend aggregates across devices on GET) and the
+ * workflow-level autonomy data — ACTIVE test cases verbatim, ratings and
+ * the backed-up level (add-ratings-and-autonomy task 5.1). Full-state
+ * replace makes retries idempotent.
  *
  * TRIGGERS: workflow mutations that change backed-up state — import and
- * version approval (approval state changed) — mark a PERSISTED dirty flag
- * and arm the 30 s debounce (arm-if-absent, mirroring outbox-flush-soon);
- * pairing pushes the initial full state; failures retry on the 15-minute
- * cadence and persist `backupSyncError` for the panel's delivery-status
- * reply. Success clears dirty + error. Unpaired → skip (like delivery).
+ * version approval (approval state changed) and, since
+ * add-ratings-and-autonomy, rating / flag / test-case-retirement handlers
+ * (ratings, active cases and the LEVEL ride the backup) — mark a PERSISTED
+ * dirty flag and arm the 30 s debounce (arm-if-absent, mirroring
+ * outbox-flush-soon); pairing pushes the initial full state; failures retry
+ * on the 15-minute cadence and persist `backupSyncError` for the panel's
+ * delivery-status reply. Success clears dirty + error. Unpaired → skip
+ * (like delivery).
  *
  * ALARMS: `backup-sync` every 15 MINUTES (re-armed after every attempt) and
  * `backup-sync-soon` 30 SECONDS after a mutation — the delivery.ts shape.
  */
 
-import { ACCOUNT_DELETED_NOTICE, BackendError, backendErrorText, createBackendClient, isAccountDeletedError, isUnauthorizedError, type SyncBackupWirePayload, type BackupWorkflowWire } from '../lib/backend'
+import { ACCOUNT_DELETED_NOTICE, backendErrorText, createBackendClient, isAccountDeletedError, isPlanRequiredError, isUnauthorizedError, retryableFailureReason, type SyncBackupWirePayload, type BackupRatingWire, type BackupWorkflowWire } from '../lib/backend'
 import { DEFAULT_BACKEND_URL } from '../lib/config'
-import { isPairedSettings, loadSettings, loadWorkflows, updateSettings, type WorkflowStore } from '../lib/stores'
+import {
+  clearPlanCache,
+  isPairedSettings,
+  loadAutonomyStates,
+  loadPlan,
+  loadRatings,
+  loadSettings,
+  loadTestCases,
+  loadWorkflows,
+  patchPlanEntitlement,
+  updateSettings,
+  type AutonomyState,
+  type RatingRecord,
+  type TestCaseRecord,
+  type WorkflowStore,
+} from '../lib/stores'
 import type { AlarmsDep } from './types'
 
 /* ------------------------------------------------------------------ */
@@ -48,11 +67,28 @@ export const BACKUP_SYNC_DEBOUNCE_MS = 30 * 1000
  * The full account backup payload from a workflow-store snapshot: EVERY
  * record with ALL its versions (decimal-string keys, docs verbatim), the
  * active version (null while nothing is approved/active), per-version
- * approval metadata keyed by the version string, and the workflow-level
- * test cases (v1 stores none → `[]`). Unapproved drafts are INCLUDED — the
- * account-level replace would otherwise soft-delete them server-side.
+ * approval metadata keyed by the version string, and — add-ratings-and-
+ * autonomy task 5.1 (design decisions 1/5) — the workflow-level AUTONOMY
+ * data: its ACTIVE test cases verbatim (JSON-safe `TestCaseRecord`s; a
+ * retired case stays local history and does not ride the backup), its
+ * ratings (the wire shape without the workflow id — the backup nests them
+ * per workflow) and its backed-up autonomy LEVEL (absent when the device
+ * never stored a level — the store default is NOT invented here). The
+ * ratings/test-case/autonomy stores are passed in as plain maps so the
+ * builder stays a PURE function of its inputs (unit-testable without a
+ * driver). Unapproved drafts are INCLUDED — the account-level replace would
+ * otherwise soft-delete them server-side.
  */
-export function buildBackupPayload(workflows: WorkflowStore): SyncBackupWirePayload {
+export interface BackupAutonomyData {
+  /** workflowId → rating records (oldest first), as `loadRatings()` returns them. */
+  ratings: Record<string, RatingRecord[]>
+  /** workflowId → test-case records (active + retired), as `loadTestCases()` returns them. */
+  testCases: Record<string, TestCaseRecord[]>
+  /** workflowId → the STORED autonomy state; a missing entry stays absent on the wire. */
+  autonomyStates: Record<string, AutonomyState>
+}
+
+export function buildBackupPayload(workflows: WorkflowStore, data: BackupAutonomyData): SyncBackupWirePayload {
   const out: BackupWorkflowWire[] = []
   for (const record of Object.values(workflows)) {
     const versions: Record<string, unknown> = {}
@@ -63,13 +99,30 @@ export function buildBackupPayload(workflows: WorkflowStore): SyncBackupWirePayl
     for (const [versionKey, approval] of Object.entries(record.approvals)) {
       approvals[versionKey] = { approvedAt: approval.approvedAt }
     }
+    // The ACTIVE cases ride the backup (design decision 5: the gate replays
+    // active cases; retired ones are recorded history, kept device-local).
+    const activeTestCases = (data.testCases[record.id] ?? []).filter((testCase) => testCase.active)
+    // Ratings minus the workflowId (re-attached on restore from `clientId`).
+    const ratings: BackupRatingWire[] = (data.ratings[record.id] ?? []).map((rating) => ({
+      runId: rating.runId,
+      version: rating.version,
+      verdict: rating.verdict,
+      ...(rating.note !== undefined ? { note: rating.note } : {}),
+      at: rating.at,
+    }))
+    const storedAutonomy = data.autonomyStates[record.id]
     out.push({
       clientId: record.id,
       name: record.name,
       versions,
       activeVersion: record.activeVersion ?? null,
       approvals,
-      testCases: [],
+      testCases: activeTestCases,
+      // Always present ([] for a workflow with no ratings — the contract's
+      // legacy-safe read), so a restore never has to null-coalesce.
+      ratings,
+      // Absent when never stored — the store default must not be invented.
+      ...(storedAutonomy !== undefined ? { autonomy: { level: storedAutonomy.level } } : {}),
     })
   }
   return { workflows: out }
@@ -85,6 +138,12 @@ export type BackupSyncOutcome =
   | { outcome: 'synced'; pushed: number }
   | { outcome: 'unauthorized' }
   | { outcome: 'account-deleted' }
+  /**
+   * add-billing: the cached entitlements say the account's plan does not
+   * include backup — the POST is SKIPPED LOCALLY (no round trip; the dirty
+   * flag stays, so an upgrade flows on a later cycle). Never an unpair.
+   */
+  | { outcome: 'plan-required'; entitlement: 'backup' }
   | { outcome: 'failed'; reason: 'network' | 'server' | 'rate-limited' | 'bad-request'; message: string }
 
 /* ------------------------------------------------------------------ */
@@ -150,8 +209,26 @@ export function createBackupSync(deps: BackupSyncDeps): BackupSync {
       // pair-then-sync path (force) delivers the full state.
       return { outcome: 'unpaired' }
     }
+    // add-billing: a paired device whose cached entitlements say NO backup
+    // skips the push LOCALLY — the round trip is never even attempted (the
+    // backend would answer 402 plan-required; the device already knows the
+    // answer from its last contact, including while offline). The dirty
+    // flag stays, so the push happens on the first cycle after an upgrade.
+    // The offline limits are exactly the cache: nothing contacts the
+    // backend to ask.
+    const plan = await loadPlan()
+    if (!plan.entitlements.backup) return { outcome: 'plan-required', entitlement: 'backup' }
     const generationAtStart = dirtyGeneration
-    const payload = buildBackupPayload(await loadWorkflows())
+    // The autonomy data rides the payload (add-ratings-and-autonomy task
+    // 5.1): ratings, test cases and the stored levels are backed-up state,
+    // loaded alongside the workflow store (one read per store).
+    const [workflows, ratings, testCases, autonomyStates] = await Promise.all([
+      loadWorkflows(),
+      loadRatings(),
+      loadTestCases(),
+      loadAutonomyStates(),
+    ])
+    const payload = buildBackupPayload(workflows, { ratings, testCases, autonomyStates })
     const backendUrl = deps.backendUrl ?? settings.backendUrl ?? DEFAULT_BACKEND_URL
     const backend = createBackendClient({ backendUrl, fetch: deps.fetch, token: async () => settings.deviceToken ?? null })
     try {
@@ -165,6 +242,8 @@ export function createBackupSync(deps: BackupSyncDeps): BackupSync {
         // The account was deleted (410, add-account-data-rights — see
         // host/delivery.ts): clear the pairing like the 401 path and flag
         // the deletion; the dirty flag stays, harmless while unpaired.
+        // The plan cache dies with the pairing (add-billing).
+        await clearPlanCache()
         await updateSettings({
           deviceToken: undefined,
           paired: false,
@@ -175,6 +254,11 @@ export function createBackupSync(deps: BackupSyncDeps): BackupSync {
         return { outcome: 'account-deleted' }
       }
       if (isUnauthorizedError(error)) {
+        // Token revoked (the plan cache dies with the pairing, add-billing;
+        // a 402 plan-required NEVER lands here — the gate above answers it
+        // before the call, and a 402 that slipped through is a graceful
+        // backoff below).
+        await clearPlanCache()
         await updateSettings({
           deviceToken: undefined,
           paired: false,
@@ -182,8 +266,17 @@ export function createBackupSync(deps: BackupSyncDeps): BackupSync {
         })
         return { outcome: 'unauthorized' }
       }
-      const reason: 'network' | 'server' | 'rate-limited' | 'bad-request' =
-        error instanceof BackendError && error.kind !== 'unauthorized' && error.kind !== 'account-deleted' && error.kind !== 'too-large' ? error.kind : 'network'
+      if (isPlanRequiredError(error)) {
+        // add-billing: a 402 plan-required is a FEATURE answer — the
+        // pairing and the local stores stay untouched; this cycle backs off
+        // gracefully (the honest text persists) and the next cycle retries.
+        // The cache said the entitlement was on (that is why the call went
+        // out): patch it so the gate skips the call until the plan changes.
+        await patchPlanEntitlement('backup', false)
+        await updateSettings({ backupSyncError: 'Account backup is not part of the current plan — it will sync after an upgrade.' })
+        return { outcome: 'plan-required', entitlement: 'backup' }
+      }
+      const reason = retryableFailureReason(error)
       const message = backendErrorText(error)
       await updateSettings({ backupSyncError: message })
       return { outcome: 'failed', reason, message }

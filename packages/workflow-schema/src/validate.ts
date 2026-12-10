@@ -1,5 +1,5 @@
 import type { $ZodIssue } from 'zod/v4/core'
-import { isTimeRelativeDefault } from './catchUp'
+import { effectiveCatchUp, isTimeRelativeDefault } from './catchUp'
 import { extractPlaceholderNames } from './interpolate'
 import { recordingDocumentSchema, type RecordingDocument } from './recording'
 import {
@@ -7,9 +7,11 @@ import {
   PAGE_STEP_TYPES,
   parseLocator,
   workflowDocumentSchema,
+  type CompareStep,
   type WorkflowDocument,
   type WorkflowStep,
 } from './schema'
+import { isTableSource, resolveCompareSource } from './watch'
 
 /**
  * The one validator, shared by extension and backend (design.md decision 3).
@@ -20,8 +22,10 @@ import {
  *    ones keep a `ZOD_` code.
  * 2. semantic — the rules a JSON Schema cannot express, in contractual order:
  *    unique step ids → expect on page steps → effect rules → locator order →
- *    loop cap → step references → attachments → site boundary → placeholders →
- *    idempotency key → late window → input names/defaults.
+ *    loop cap → step references → compare shape (add-watch-workflows) →
+ *    attachments → includeChanges → cases.item → site boundary →
+ *    placeholders → idempotency key → watch key/catch-up → late window →
+ *    input names/defaults.
  *
  * Recordings (add-recorder tasks 1.1, design decision 1) validate through the
  * SAME two phases: `validateRecording` reuses the structural mapping and the
@@ -50,7 +54,10 @@ export const VALIDATION_CODES = {
   SCHEMA_VERSION_UNSUPPORTED: 'SCHEMA_VERSION_UNSUPPORTED',
   WRITES_FORBIDDEN: 'WRITES_FORBIDDEN',
   STEP_TYPE_UNKNOWN: 'STEP_TYPE_UNKNOWN',
-  STEP_TYPE_REJECTED: 'STEP_TYPE_REJECTED',
+  COMPARE_INVALID: 'COMPARE_INVALID',
+  INCLUDE_CHANGES_INVALID: 'INCLUDE_CHANGES_INVALID',
+  IDEMPOTENCY_KEY_FORBIDDEN: 'IDEMPOTENCY_KEY_FORBIDDEN',
+  CATCH_UP_FORBIDDEN: 'CATCH_UP_FORBIDDEN',
   LATE_WINDOW_CONFLICT: 'LATE_WINDOW_CONFLICT',
   ATTACH_INVALID: 'ATTACH_INVALID',
   DUPLICATE_STEP_ID: 'DUPLICATE_STEP_ID',
@@ -62,6 +69,7 @@ export const VALIDATION_CODES = {
   LOCATOR_ORDER: 'LOCATOR_ORDER',
   LOOP_CAP_MISSING: 'LOOP_CAP_MISSING',
   STEP_REF_UNKNOWN: 'STEP_REF_UNKNOWN',
+  CASES_ITEM_INVALID: 'CASES_ITEM_INVALID',
   DOMAIN_MISMATCH: 'DOMAIN_MISMATCH',
   PLACEHOLDER_UNKNOWN: 'PLACEHOLDER_UNKNOWN',
   IDEMPOTENCY_KEY_NOT_TIME_RELATIVE: 'IDEMPOTENCY_KEY_NOT_TIME_RELATIVE',
@@ -334,6 +342,45 @@ function attachIssues(doc: WorkflowDocument): ValidationIssue[] {
   return issues
 }
 
+/** The step types `cases.item` may name: the steps that can pick an item off the page (task 1.1 of add-readiness-check). */
+const ITEM_STEP_TYPES = ['download', 'extract', 'click'] as const
+
+function isItemStep(step: WorkflowStep): boolean {
+  return (ITEM_STEP_TYPES as readonly string[]).includes(step.type)
+}
+
+/**
+ * CASES_ITEM_INVALID (task 1.1 of add-readiness-check): `cases.item` names THE
+ * step that picks the item to fetch, so it must point at one EXISTING
+ * download, extract or click step. A navigate step only opens a page — it
+ * cannot find nothing or find several — and a missing id answers nothing at
+ * all. Like ATTACH_INVALID, this is a step-reference rule, so it stays out of
+ * the generated JSON Schema (superset direction).
+ */
+function casesItemIssues(doc: WorkflowDocument): ValidationIssue[] {
+  const issues: ValidationIssue[] = []
+  const item = doc.cases?.item
+  if (item === undefined) return issues
+  const index = doc.steps.findIndex((step) => step.id === item)
+  if (index === -1) {
+    issues.push({
+      code: 'CASES_ITEM_INVALID',
+      path: 'cases.item',
+      message: `cases.item names "${item}", but no step with that id exists; the item must name one download, extract or click step of this workflow.`,
+    })
+    return issues
+  }
+  const referenced = doc.steps[index]
+  if (referenced === undefined || !isItemStep(referenced)) {
+    issues.push({
+      code: 'CASES_ITEM_INVALID',
+      path: 'cases.item',
+      message: `cases.item names "${item}", which is not a download, extract or click step; the item must name the step that picks the item to fetch.`,
+    })
+  }
+  return issues
+}
+
 /** Strips `{{...}}` tokens, then checks the URL's host against the declared domains. */
 function domainIssues(doc: WorkflowDocument): ValidationIssue[] {
   const issues: ValidationIssue[] = []
@@ -444,6 +491,10 @@ function placeholderIssues(doc: WorkflowDocument): ValidationIssue[] {
  */
 function idempotencyKeyIssues(doc: WorkflowDocument): ValidationIssue[] {
   const issues: ValidationIssue[] = []
+  // The time-relative key rule is a FETCH rule (add-watch-workflows: it must
+  // not apply to Watch). A Watch document may not declare a key at all —
+  // IDEMPOTENCY_KEY_FORBIDDEN covers that, so this pass stays out of the way.
+  if (doc.kind === 'watch') return issues
   const key = doc.idempotencyKey
   if (key === undefined) return issues
   const changesWithTime = extractPlaceholderNames(key).some((name) => {
@@ -496,18 +547,156 @@ function inputIssues(doc: ValidationFragment): ValidationIssue[] {
   return issues
 }
 
-function rejectedTypeIssues(doc: WorkflowDocument): ValidationIssue[] {
+/**
+ * COMPARE_INVALID (add-watch-workflows tasks 1.2; design decisions 1, 4 and
+ * 6). A `fetch` document must not contain a `compare` step; a `watch`
+ * document must contain exactly one, whose `source` names a variable an
+ * EARLIER `extract` step filled with a list or table — a scoped extract,
+ * whose `target.within` container is the list/table marker the interpreter
+ * reads rows from. A `key` naming item fields is only valid for a TABLE
+ * source (a `table`/`grid` container, whose rows carry named fields); a list
+ * source identifies items by their whole text. Whether each named key field
+ * exists in the read table is a property of the page (its column headers),
+ * not of the document, so the compare executor checks it at run time (task
+ * 2.2); everything the document itself can know is checked here, naming the
+ * compare step.
+ */
+function compareIssues(doc: WorkflowDocument): ValidationIssue[] {
   const issues: ValidationIssue[] = []
-  doc.steps.forEach((step: WorkflowStep, index) => {
-    if (step.type === 'compare') {
+  const compares = doc.steps
+    .map((step, index) => ({ step, index }))
+    .filter((entry): entry is { step: CompareStep; index: number } => entry.step.type === 'compare')
+
+  if (doc.kind === 'fetch') {
+    compares.forEach(({ step, index }) => {
       issues.push({
-        code: 'STEP_TYPE_REJECTED',
+        code: 'COMPARE_INVALID',
         path: `steps[${index}]`,
         stepId: step.id,
-        message: `Step "${step.id}" uses type "compare", which is not supported by this build.`,
+        message: `Step "${step.id}" is a compare step, but only a watch workflow compares what it reads with a saved copy; a fetch workflow must not contain one.`,
+      })
+    })
+    return issues
+  }
+
+  if (compares.length === 0) {
+    issues.push({
+      code: 'COMPARE_INVALID',
+      path: 'steps',
+      message: 'A watch workflow must contain exactly one compare step; this document has none.',
+    })
+    return issues
+  }
+  compares.slice(1).forEach(({ step, index }) => {
+    issues.push({
+      code: 'COMPARE_INVALID',
+      path: `steps[${index}]`,
+      stepId: step.id,
+      message: `Step "${step.id}" is a second compare step; a watch workflow must contain exactly one.`,
+    })
+  })
+
+  compares.forEach(({ step, index }) => {
+    const fill = resolveCompareSource(doc, step)
+    if (fill === null) {
+      issues.push({
+        code: 'COMPARE_INVALID',
+        path: `steps[${index}].source`,
+        stepId: step.id,
+        message: `Compare step "${step.id}" reads source "${step.source}", which no earlier extract step fills; a compare must watch a list or table that an earlier extract step reads.`,
+      })
+      return
+    }
+    if (fill.step.target.within === undefined) {
+      issues.push({
+        code: 'COMPARE_INVALID',
+        path: `steps[${index}].source`,
+        stepId: step.id,
+        message: `Compare step "${step.id}" reads source "${step.source}" from extract step "${fill.step.id}", which reads a single value; a compare must watch a list or table, so give that extract step a container scope (target.within).`,
+      })
+      return
+    }
+    if (step.key !== undefined && !isTableSource(fill.step.target.within)) {
+      issues.push({
+        code: 'COMPARE_INVALID',
+        path: `steps[${index}].key`,
+        stepId: step.id,
+        message: `Compare step "${step.id}" declares key fields, but its source "${step.source}" is a list (a ${fill.step.target.within.role} container) whose items are plain text; a key naming fields is only valid for a table source (a table or grid container, whose rows carry named fields).`,
       })
     }
   })
+  return issues
+}
+
+/**
+ * INCLUDE_CHANGES_INVALID (design decision 7 of add-watch-workflows): only an
+ * `email_notice` output may declare `includeChanges` — the changed lines
+ * travel inside the notice email; a local file never carries them.
+ */
+function includeChangesIssues(doc: WorkflowDocument): ValidationIssue[] {
+  const issues: ValidationIssue[] = []
+  doc.steps.forEach((step, index) => {
+    if (step.type !== 'output' || step.includeChanges === undefined) return
+    if (step.kind !== 'email_notice') {
+      issues.push({
+        code: 'INCLUDE_CHANGES_INVALID',
+        path: `steps[${index}].includeChanges`,
+        stepId: step.id,
+        message: `Output step "${step.id}" declares includeChanges but its kind is "${step.kind}"; only an email_notice output may include the changed lines in the notice email.`,
+      })
+    }
+  })
+  return issues
+}
+
+/**
+ * IDEMPOTENCY_KEY_FORBIDDEN (design decision 6 of add-watch-workflows): a
+ * Watch workflow must not declare an idempotencyKey — the seen-items store
+ * replaces it. Every new item is reported exactly once without one, and a
+ * baseline or no-change check is not duplicate work to suppress.
+ */
+function watchKeyIssues(doc: WorkflowDocument): ValidationIssue[] {
+  if (doc.kind !== 'watch' || doc.idempotencyKey === undefined) return []
+  return [
+    {
+      code: 'IDEMPOTENCY_KEY_FORBIDDEN',
+      path: 'idempotencyKey',
+      message: `A watch workflow must not declare an idempotencyKey ("${doc.idempotencyKey}"); the seen-items store replaces it — each new item is reported exactly once without one.`,
+    },
+  ]
+}
+
+/**
+ * CATCH_UP_FORBIDDEN (design decision 6 of add-watch-workflows): a Watch
+ * workflow's catch-up policy is always `latest` — a check of a past due time
+ * reads today's page anyway, so re-running every missed occurrence is
+ * meaningless. Both ways to end up with `each` are rejected: an explicit
+ * `trigger.catchUp: "each"` (the issue names the trigger) and the derived
+ * `each` a time-relative input default would produce.
+ */
+function watchCatchUpIssues(doc: WorkflowDocument): ValidationIssue[] {
+  if (doc.kind !== 'watch') return []
+  const issues: ValidationIssue[] = []
+  if (doc.trigger?.catchUp === 'each') {
+    issues.push({
+      code: 'CATCH_UP_FORBIDDEN',
+      path: 'trigger.catchUp',
+      message:
+        'The trigger declares catchUp "each"; a watch workflow always catches up latest — a check of a past due time reads today\'s page anyway, so missed occurrences must not each run. Remove the declaration.',
+    })
+    return issues
+  }
+  if (effectiveCatchUp(doc) === 'each') {
+    const name = Object.keys(doc.inputs).find((candidate) => {
+      const input = doc.inputs[candidate]
+      return input !== undefined && isTimeRelativeDefault(input)
+    })
+    issues.push({
+      code: 'CATCH_UP_FORBIDDEN',
+      path: `inputs.${name ?? ''}`,
+      message: `Input "${name}" defaults to a time-relative value, which derives the catch-up policy "each"; a watch workflow always catches up latest — a check of a past due time reads today's page anyway. Give the input a fixed default or none.`,
+    })
+  }
   return issues
 }
 
@@ -531,7 +720,7 @@ function duplicateIdIssues(doc: ValidationFragment): ValidationIssue[] {
 
 function semanticIssues(doc: WorkflowDocument): ValidationIssue[] {
   return [
-    ...rejectedTypeIssues(doc),
+    ...compareIssues(doc),
     ...duplicateIdIssues(doc),
     ...pageStepIssues(doc),
     ...effectIssues(doc),
@@ -539,9 +728,13 @@ function semanticIssues(doc: WorkflowDocument): ValidationIssue[] {
     ...loopCapIssues(doc),
     ...stepRefIssues(doc),
     ...attachIssues(doc),
+    ...includeChangesIssues(doc),
+    ...casesItemIssues(doc),
     ...domainIssues(doc),
     ...placeholderIssues(doc),
     ...idempotencyKeyIssues(doc),
+    ...watchKeyIssues(doc),
+    ...watchCatchUpIssues(doc),
     ...lateWindowIssues(doc),
     ...inputIssues(doc),
   ]
@@ -629,10 +822,9 @@ function moneyWriteLockedIssues(doc: RecordingDocument): ValidationIssue[] {
  *   device-only mapping store (design decision 6), which is invisible to the
  *   stored document.
  * - LOOP_CAP_MISSING / STEP_REF_UNKNOWN: recordings capture linear user
- *   actions, so branch, loop and transform steps never occur. The corpus's
- *   forward-compat `compare` step type stays structurally allowed, but the
- *   STEP_TYPE_REJECTED pass is left OUT of this validator all the same —
- *   recordings never contain compare.
+ *   actions, so branch, loop and transform steps never occur. Recordings
+ *   never contain a compare step either, so the compare passes
+ *   (COMPARE_INVALID, add-watch-workflows) stay workflow-only here.
  */
 function recordingSemanticIssues(doc: RecordingDocument): ValidationIssue[] {
   return [

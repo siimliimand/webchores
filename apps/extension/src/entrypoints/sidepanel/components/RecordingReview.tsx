@@ -49,6 +49,11 @@ export interface RecordingReviewProps {
    * for the draft with the effect annotations in place.
    */
   onDraftCreated?: (workflowId: string, version: number, effectByStep: EffectByStep) => void
+  /**
+   * add-own-ai-drafting (panel half): opens the drafting view for this
+   * recording — the entry point for drafting with the user's own AI.
+   */
+  onDraftWithAi?: (workflowId: string) => void
 }
 
 interface StepFeedback {
@@ -56,7 +61,7 @@ interface StepFeedback {
   text: string
 }
 
-export function RecordingReview({ workflowId, onDone, onChanged, onDraftCreated }: RecordingReviewProps) {
+export function RecordingReview({ workflowId, onDone, onChanged, onDraftCreated, onDraftWithAi }: RecordingReviewProps) {
   const [recording, setRecording] = useState<RecordingDocument | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -223,6 +228,11 @@ export function RecordingReview({ workflowId, onDone, onChanged, onDraftCreated 
           <button type="button" className="btn btn--primary" onClick={() => void createDraft()} disabled={busy}>
             Create draft
           </button>
+          {onDraftWithAi !== undefined && (
+            <button type="button" className="btn" onClick={() => onDraftWithAi(workflowId)} disabled={busy}>
+              Draft with AI…
+            </button>
+          )}
           <button type="button" className="btn" onClick={onDone}>
             Back
           </button>

@@ -410,9 +410,11 @@ describe.skipIf(!hasTestDatabase)('one device per schedule', () => {
     })
     expect(bBody.scheduleOwnerByWorkflow['wf-plain']).toBeUndefined()
     // The workflows items keep the exact POSTable shape — the owner rides
-    // only in the sibling map, keyed by the same clientIds.
+    // only in the sibling map, keyed by the same clientIds. (ratings is the
+    // add-ratings-and-autonomy additive field, [] for legacy rows; autonomy
+    // is ABSENT when the workflow never reported a level.)
     const item = bBody.workflows.find((w) => w.clientId === 'wf-owner')!
-    expect(Object.keys(item).sort()).toEqual(['activeVersion', 'approvals', 'clientId', 'name', 'testCases', 'versions'])
+    expect(Object.keys(item).sort()).toEqual(['activeVersion', 'approvals', 'clientId', 'name', 'ratings', 'testCases', 'versions'])
 
     // B approves on its device: the ownership move updates the map for BOTH
     // devices' GETs.

@@ -18,6 +18,13 @@
  * whose restore routing lands here: approved versions restore through
  * `restore-version`, unapproved ones open their approval screen.
  *
+ * ADD-READINESS-CHECK (tasks 4.1–4.3): the workflow rows gain a Readiness
+ * action opening the readiness view (the seven-item checklist with its fix
+ * actions), and every path that opens the approval screen computes the
+ * readiness gate first (design decision 6) — a recording/ai origin that is
+ * not ready gets the approval screen WITHOUT its schedule click, plus the
+ * report and the way into the readiness view.
+ *
  * I/O lives in api.ts, pure view mapping in view-model.ts and the approval
  * state machine in approval-logic.ts; this file only holds state and wires
  * callbacks. Everything the user must read renders inline; no alert().
@@ -36,18 +43,23 @@ import {
 import type { DeliveryStatus, OperationResult, StatusSnapshot } from '../../lib/protocol'
 import type { EffectByStep } from '../../recorder/review'
 import * as api from './api'
-import { approvalBaselineFor, isRecorderInspectEnabled, toDeviceNoticeRows, toExportWorkflowRows, toWorkflowRows } from './view-model'
+import { approvalBaselineFor, isRecorderInspectEnabled, pickRatingRequestRow, toDeviceNoticeRows, toExportWorkflowRows, toWorkflowRows, type AutonomyHistoryData } from './view-model'
+import type { PlanPanelState } from './plan-logic'
+import { approvalGateFor, type ApprovalGate } from './readiness-logic'
 import { prefillValues } from './onDemand'
 import { ApprovalScreen } from './components/ApprovalScreen'
 import { AccountSection } from './components/AccountSection'
 import { AwaySummarySection } from './components/AwaySummarySection'
 import { BadgeStrip } from './components/BadgeStrip'
 import { DeviceNoticesSection } from './components/DeviceNoticesSection'
+import { DraftingView } from './components/DraftingView'
 import { ExportControl } from './components/ExportControl'
 import { ImportControl } from './components/ImportControl'
 import { InspectView } from './components/InspectView'
 import { KillSwitchBanner } from './components/KillSwitchBanner'
 import { OnDemandRunForm } from './components/OnDemandRunForm'
+import { RatingSheet, type RatingVerdict } from './components/RatingSheet'
+import { ReadinessView } from './components/ReadinessView'
 import { RecordSection } from './components/RecordSection'
 import { RecordingsSection } from './components/RecordingsSection'
 import { RecordingReview } from './components/RecordingReview'
@@ -87,13 +99,31 @@ type Screen =
        * then shows the full view without a diff section.
        */
       baseline?: { version: number; doc: WorkflowDocument }
+      /**
+       * add-readiness-check (task 4.2): present ONLY when the schedule
+       * click must be withheld (a recording/ai origin whose readiness is
+       * not ready — design decision 6). Absent = the screen behaves exactly
+       * as before (import/sample origins, or a gated origin that IS ready).
+       */
+      gate?: ApprovalGate
     }
   // add-version-history-and-diff (task 2.3): opened from a workflow row's
   // History action; the record travels with the screen (it was read from
   // storage when the screen opened — the snapshot carries no docs).
-  | { kind: 'history'; workflowId: string; record: WorkflowRecord }
+  // add-ratings-and-autonomy (task 6.1): the autonomy/ratings record rides
+  // along (loaded when the screen opened); `null` = the background did not
+  // answer, absent = not loaded.
+  | { kind: 'history'; workflowId: string; record: WorkflowRecord; autonomyHistory?: AutonomyHistoryData | null }
+  // add-readiness-check (task 4.1): opened from a workflow row's Readiness
+  // action (and from the approval screen's gate); the view loads the record
+  // itself and re-reads it on a short poll so stored evidence appears.
+  | { kind: 'readiness'; workflowId: string }
   // add-recorder screens (opened from a recording row):
   | { kind: 'recording-review'; workflowId: string }
+  // add-own-ai-drafting (panel half): opened from the recording review's
+  // "Draft with AI" action; the view hands a valid draft back through
+  // onDraftValid → the approval screen, like the recorder draft flow.
+  | { kind: 'drafting'; workflowId: string }
   | { kind: 'inspect'; workflowId: string }
   | { kind: 'replay-report'; workflowId: string; runId: string }
 
@@ -119,12 +149,23 @@ export function App() {
   // Task 3.4: the open on-demand input form (null = closed).
   const [runForm, setRunForm] = useState<{ workflowId: string; doc: WorkflowDocument; prefill: Record<string, string>; succeededKeys: ReadonlySet<string>; history: Awaited<ReturnType<typeof loadRunHistory>> } | null>(null)
   const [runFormBusy, setRunFormBusy] = useState(false)
+  // add-ratings-and-autonomy (task 3.1): run ids the user dismissed ("Not
+  // now") this panel session — the snapshot would otherwise re-ask every
+  // poll. Rated runs clear from the snapshot itself; dismissed ones only
+  // clear when the panel reopens.
+  const [dismissedRatingRuns, setDismissedRatingRuns] = useState<ReadonlySet<string>>(() => new Set())
+  // add-billing (task 4.1): the cached plan + entitlements + Billing link,
+  // re-read on every poll (the heartbeat refreshes the cache in the
+  // service worker). Null until the first read — every plan surface then
+  // renders nothing (never a wrong plan).
+  const [planState, setPlanState] = useState<PlanPanelState | null>(null)
 
   const refresh = useCallback(async (): Promise<void> => {
-    const [next, flags, delivery] = await Promise.all([api.getStatus(), api.readDevFlags(), api.getDeliveryStatus()])
+    const [next, flags, delivery, plan] = await Promise.all([api.getStatus(), api.readDevFlags(), api.getDeliveryStatus(), api.readPlan()])
     setSnapshot(next)
     setDevFlags(flags)
     setDeliveryStatus(delivery)
+    setPlanState(plan)
     setRecordingsReloadKey((key) => key + 1)
     setNow(new Date())
   }, [])
@@ -135,12 +176,13 @@ export function App() {
   useEffect(() => {
     let cancelled = false
     const tick = async (): Promise<void> => {
-      const [alive, next, flags, delivery] = await Promise.all([api.ping(), api.getStatus(), api.readDevFlags(), api.getDeliveryStatus()])
+      const [alive, next, flags, delivery, plan] = await Promise.all([api.ping(), api.getStatus(), api.readDevFlags(), api.getDeliveryStatus(), api.readPlan()])
       if (cancelled) return
       setConnected(alive)
       setSnapshot(next)
       setDevFlags(flags)
       setDeliveryStatus(delivery)
+      setPlanState(plan)
       setNow(new Date())
     }
     void tick()
@@ -210,7 +252,17 @@ export function App() {
     [refresh],
   )
 
-  // Task 6.1: the per-workflow success-notice toggle.
+  // Task 6.1: the per-workflow success-notice toggle. add-billing (task
+  // 4.2, the ALLOW decision): the toggle is NEVER refused on a free plan —
+  // the preference persists exactly as before, and the plan prompt renders
+  // in the row (WorkflowList) the moment the toggle is on. That is the less
+  // surprising behaviour: the workflow keeps running, the run results keep
+  // flowing to the account, and after an upgrade the notices start sending
+  // with no further action. (Blocking the toggle would hide the whole
+  // feature behind a paywall click and would also have to refuse
+  // attach-output workflows, whose notices the user never toggled.) The
+  // server enforces the same truth at send time — with the entitlement
+  // missing, no notice is sent.
   const handleToggleSuccessNotices = useCallback(
     async (workflowId: string, enabled: boolean): Promise<void> => {
       const reply = await api.setSuccessNotices(workflowId, enabled)
@@ -264,11 +316,43 @@ export function App() {
     [refresh],
   )
 
+  // add-ratings-and-autonomy (task 3.1): the rating sheet's send — the
+  // verdict is stored (needs-fix/wrong also capture a test case and demote
+  // one rung, background side), then the snapshot refresh clears the row's
+  // ratingRequest. Resolves the inline error text for the sheet, or null
+  // when stored.
+  const handleRateRun = useCallback(
+    async (workflowId: string, runId: string, verdict: RatingVerdict, note?: string): Promise<string | null> => {
+      const reply = await api.rateRun(runId, workflowId, verdict, note)
+      void refresh()
+      if (reply === null) return 'The background did not answer — the rating was not saved.'
+      if (!reply.ok) return reply.error ?? 'The rating could not be saved.'
+      return null
+    },
+    [refresh],
+  )
+
+  // add-ratings-and-autonomy (task 3.1): the Flag action's send (last-run
+  // line, current-run card and rating sheet). A flag demotes one rung and
+  // (for the latest run) opens the rating request — the refresh shows it.
+  const handleFlagRun = useCallback(
+    async (workflowId: string, runId: string, reason?: string): Promise<string | null> => {
+      const reply = await api.flagRun(runId, workflowId, reason)
+      void refresh()
+      if (reply === null) return 'The background did not answer — the flag was not saved.'
+      if (!reply.ok) return reply.error ?? 'The flag could not be saved.'
+      return null
+    },
+    [refresh],
+  )
+
   // From a version's Approve button: load the stored document (the status
   // snapshot does not carry docs) and open the approval screen. Task 2.2
   // (design decision 5): the diff baseline is the last version approved on
   // this device — computed only when it exists and differs from the version
   // being approved; absent = the full view without a diff section.
+  // add-readiness-check (task 4.2): the readiness gate travels with the
+  // screen — present only for a gated origin whose report is not ready.
   const handleApproveFromList = useCallback(async (workflowId: string, version: number): Promise<void> => {
     try {
       const record = await loadWorkflowRecord(workflowId)
@@ -278,8 +362,16 @@ export function App() {
         return
       }
       const baseline = approvalBaselineFor(record, version)
+      const gate = approvalGateFor(record, version)
       setNotice(null)
-      setScreen({ kind: 'approval', workflowId, version, doc, ...(baseline !== undefined ? { baseline } : {}) })
+      setScreen({
+        kind: 'approval',
+        workflowId,
+        version,
+        doc,
+        ...(baseline !== undefined ? { baseline } : {}),
+        ...(gate !== undefined ? { gate } : {}),
+      })
     } catch {
       setNotice({ kind: 'error', text: 'Could not read the workflow from storage.' })
     }
@@ -291,14 +383,18 @@ export function App() {
   // approved lineage then still leads with what changed).
   const handleImported = useCallback(async (workflowId: string, version: number, doc: WorkflowDocument): Promise<void> => {
     let baseline: { version: number; doc: WorkflowDocument } | undefined
+    let gate: ApprovalGate | undefined
     try {
       const record = await loadWorkflowRecord(workflowId)
-      baseline = record === undefined ? undefined : approvalBaselineFor(record, version)
+      if (record !== undefined) {
+        baseline = approvalBaselineFor(record, version)
+        gate = approvalGateFor(record, version) // import origin → never blocks
+      }
     } catch {
       baseline = undefined // no baseline beats blocking the approval screen
     }
     setNotice({ kind: 'info', text: `Imported “${doc.name}” version ${version} — review and approve it below.` })
-    setScreen({ kind: 'approval', workflowId, version, doc, ...(baseline !== undefined ? { baseline } : {}) })
+    setScreen({ kind: 'approval', workflowId, version, doc, ...(baseline !== undefined ? { baseline } : {}), ...(gate !== undefined ? { gate } : {}) })
   }, [])
 
   // ADD-RECORDER (task 3.2) — straight from the review screen's successful
@@ -316,6 +412,7 @@ export function App() {
           return
         }
         const baseline = approvalBaselineFor(record, version)
+        const gate = approvalGateFor(record, version)
         setNotice(null)
         setScreen({
           kind: 'approval',
@@ -324,6 +421,7 @@ export function App() {
           doc,
           effectByStep,
           ...(baseline !== undefined ? { baseline } : {}),
+          ...(gate !== undefined ? { gate } : {}),
         })
       } catch {
         setNotice({ kind: 'error', text: 'Could not read the workflow from storage.' })
@@ -332,17 +430,48 @@ export function App() {
     [],
   )
 
-  // Task 2.3: a row's History action — read the whole record (versions,
-  // approvals, change log, docs) from storage and open the history screen.
-  const handleHistory = useCallback(async (workflowId: string): Promise<void> => {
+  // add-own-ai-drafting (panel half): the drafting view's draft_valid /
+  // kept-draft hand-off — the same approval-screen routing as
+  // handleDraftCreated above, minus the effect map (an AI draft is approved
+  // from its document alone, like an import).
+  const handleDraftingDraftValid = useCallback(async (workflowId: string, version: number): Promise<void> => {
     try {
       const record = await loadWorkflowRecord(workflowId)
+      const doc = record?.versions[version]?.doc
+      if (record === undefined || doc === undefined) {
+        setNotice({ kind: 'error', text: `Could not load workflow ${workflowId} version ${version} from storage.` })
+        return
+      }
+      const baseline = approvalBaselineFor(record, version)
+      // add-readiness-check (task 4.2): an AI-drafted workflow has origin
+      // 'ai' — the gate applies to it exactly like a recording draft.
+      const gate = approvalGateFor(record, version)
+      setNotice(null)
+      setScreen({ kind: 'approval', workflowId, version, doc, ...(baseline !== undefined ? { baseline } : {}), ...(gate !== undefined ? { gate } : {}) })
+    } catch {
+      setNotice({ kind: 'error', text: 'Could not read the workflow from storage.' })
+    }
+  }, [])
+
+  // Task 2.3: a row's History action — read the whole record (versions,
+  // approvals, change log, docs) from storage and open the history screen.
+  // add-ratings-and-autonomy (task 6.1): the autonomy/ratings record
+  // loads alongside — one device-local message; `null` when the background
+  // did not answer (the section says so honestly, the rest of the view
+  // works without it).
+  const handleHistory = useCallback(async (workflowId: string): Promise<void> => {
+    try {
+      const [record, historyReply] = await Promise.all([loadWorkflowRecord(workflowId), api.getAutonomyHistory(workflowId)])
       if (record === undefined) {
         setNotice({ kind: 'error', text: `Could not load workflow ${workflowId} from storage.` })
         return
       }
+      const autonomyHistory: AutonomyHistoryData | null =
+        historyReply === null
+          ? null
+          : { events: historyReply.events, ratings: historyReply.ratings, cases: historyReply.cases, caseResults: historyReply.caseResults }
       setNotice(null)
-      setScreen({ kind: 'history', workflowId, record })
+      setScreen({ kind: 'history', workflowId, record, autonomyHistory })
     } catch {
       setNotice({ kind: 'error', text: 'Could not read the workflow from storage.' })
     }
@@ -374,8 +503,16 @@ export function App() {
           return
         }
         const baseline = approvalBaselineFor(record, version)
+        const gate = approvalGateFor(record, version)
         setNotice(null)
-        setScreen({ kind: 'approval', workflowId, version, doc, ...(baseline !== undefined ? { baseline } : {}) })
+        setScreen({
+          kind: 'approval',
+          workflowId,
+          version,
+          doc,
+          ...(baseline !== undefined ? { baseline } : {}),
+          ...(gate !== undefined ? { gate } : {}),
+        })
       } catch {
         setNotice({ kind: 'error', text: 'Could not read the workflow from storage.' })
       }
@@ -422,7 +559,25 @@ export function App() {
           doc={screen.doc}
           effectByStep={screen.effectByStep}
           baseline={screen.baseline}
+          gate={screen.gate}
+          planState={planState}
+          onOpenReadiness={() => setScreen({ kind: 'readiness', workflowId: screen.workflowId })}
           onDone={backToStatus}
+        />
+      </main>
+    )
+  }
+
+  // add-readiness-check (task 4.1): the readiness view — the checklist, its
+  // fix actions, the standing questions and the trial confirmation card.
+  if (screen.kind === 'readiness') {
+    return (
+      <main className="panel">
+        <ReadinessView
+          workflowId={screen.workflowId}
+          now={now}
+          onDone={backToStatus}
+          onChanged={() => void refresh()}
         />
       </main>
     )
@@ -436,6 +591,7 @@ export function App() {
         <VersionHistory
           record={screen.record}
           now={now}
+          autonomyHistory={screen.autonomyHistory}
           onRestore={(version, plan) => void handleRestore(screen.workflowId, version, plan)}
           onDone={backToStatus}
         />
@@ -455,6 +611,23 @@ export function App() {
             onDone={backToStatus}
             onChanged={() => void refresh()}
             onDraftCreated={(workflowId, version, effectByStep) => void handleDraftCreated(workflowId, version, effectByStep)}
+            onDraftWithAi={(workflowId) => setScreen({ kind: 'drafting', workflowId })}
+          />
+        )}
+      </main>
+    )
+  }
+  // add-own-ai-drafting: opened from the review screen's "Draft with AI"
+  // action. STORE_THIN: its only entry point is the gated review screen, so
+  // the same fold applies (the import drops from the bundle too).
+  if (screen.kind === 'drafting') {
+    return (
+      <main className="panel">
+        {STORE_THIN ? null : (
+          <DraftingView
+            workflowId={screen.workflowId}
+            onDone={backToStatus}
+            onDraftValid={(workflowId, version) => void handleDraftingDraftValid(workflowId, version)}
           />
         )}
       </main>
@@ -518,6 +691,37 @@ export function App() {
               section, present unpaired too. */}
           <AwaySummarySection snapshot={snapshot} now={now} onSeen={() => void refresh()} />
 
+          {/* add-ratings-and-autonomy (task 3.1): the rating sheet — the
+              ONE most recent run asking for a verdict (a trial run or a
+              flagged run), above the workflow list like every must-act
+              card. Dismissed runs stay hidden for this panel session. */}
+          {(() => {
+            const rows = toWorkflowRows(snapshot, now).filter(
+              (row) => row.ratingRequest !== undefined && !dismissedRatingRuns.has(row.ratingRequest.runId),
+            )
+            const ratingRow = pickRatingRequestRow(rows, snapshot.lastRunPerWorkflow)
+            return ratingRow !== undefined && ratingRow.ratingRequest !== undefined ? (
+              <section className="section" aria-label="Rate this run">
+                <RatingSheet
+                  workflowId={ratingRow.workflowId}
+                  workflowName={ratingRow.name}
+                  runId={ratingRow.ratingRequest.runId}
+                  reason={ratingRow.ratingRequest.reason}
+                  now={now}
+                  onRate={(verdict: RatingVerdict, note?: string) => handleRateRun(ratingRow.workflowId, ratingRow.ratingRequest?.runId ?? '', verdict, note)}
+                  onFlag={(reason?: string) => handleFlagRun(ratingRow.workflowId, ratingRow.ratingRequest?.runId ?? '', reason)}
+                  onDismiss={() =>
+                    setDismissedRatingRuns((prev) => {
+                      const next = new Set(prev)
+                      if (ratingRow.ratingRequest !== undefined) next.add(ratingRow.ratingRequest.runId)
+                      return next
+                    })
+                  }
+                />
+              </section>
+            ) : null
+          })()}
+
           {/* Task 3.4: the on-demand input form, above the workflow list
               while it is open. */}
           {runForm !== null && (
@@ -571,9 +775,12 @@ export function App() {
               onRunNow={(workflowId) => void handleRunNow(workflowId)}
               onApprove={(workflowId, version) => void handleApproveFromList(workflowId, version)}
               onHistory={(workflowId) => void handleHistory(workflowId)}
+              onReadiness={(workflowId) => setScreen({ kind: 'readiness', workflowId })}
               onResumeSchedule={(workflowId) => void handleResumeSchedule(workflowId)}
               onToggleSuccessNotices={(workflowId, enabled) => void handleToggleSuccessNotices(workflowId, enabled)}
               onDeleteWorkflow={isRecorderInspectEnabled(devFlags) ? (workflowId) => void handleDeleteWorkflow(workflowId) : undefined}
+              onFlagLastRun={handleFlagRun}
+              planState={planState}
             />
           </section>
 
@@ -582,15 +789,18 @@ export function App() {
             now={now}
             onEngageHold={() => void handleEngageHold()}
             onStopRun={(runId) => void handleStopRun(runId)}
+            onFlagRun={handleFlagRun}
           />
         </>
       )}
 
       {/* Account / pairing (task 8.3): reads its own polled delivery status,
-          independent of the workflow snapshot. */}
+          independent of the workflow snapshot. add-billing: the cached plan
+          rides along for the paired plan line + backup prompt. */}
       <AccountSection
         status={deliveryStatus}
         now={now}
+        planState={planState}
         onPair={(code) => api.pairDevice(code)}
         onSync={() => api.syncNow()}
         onRestore={() => api.restoreFromBackup()}

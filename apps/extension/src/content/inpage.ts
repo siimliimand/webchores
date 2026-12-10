@@ -24,6 +24,7 @@ import {
   isDownloadCommand,
   isSavePageCommand,
   isSignInProbeCommand,
+  readRowsInDocument,
   resolveDownloadTargetInDocument,
   resolveInDocument,
   serializePageInDocument,
@@ -206,6 +207,24 @@ export function startInpage(runtime: InpageRuntime, doc: Document = document): (
             ...(reply.ok ? { tag: reply.tag } : {}),
             ...(reply.ok && reply.value !== undefined ? { fieldValue: reply.value } : {}),
             ...(reply.ok && reply.matchCount !== undefined ? { matchCount: reply.matchCount } : {}),
+            ...(!reply.ok && reply.scope !== undefined ? { scope: reply.scope } : {}),
+          },
+          ...(reply.ok ? { frameUrl: reply.frameUrl } : {}),
+        })
+        return false
+      }
+      case 'read-rows': {
+        // The scoped multiplicity read (add-watch-workflows): the same scope
+        // resolution as read-page, then EVERY row inside the container —
+        // zero rows a valid answer (an empty list).
+        const reply = readRowsInDocument(doc, command.target.locators, command.target.within)
+        sendResponse({
+          type: 'read-rows-result',
+          result: {
+            matched: reply.ok,
+            locatorIndex: reply.ok ? reply.locatorIndex : null,
+            matchedLocator: reply.ok ? reply.matchedLocator : null,
+            rows: reply.ok ? reply.rows : [],
             ...(!reply.ok && reply.scope !== undefined ? { scope: reply.scope } : {}),
           },
           ...(reply.ok ? { frameUrl: reply.frameUrl } : {}),

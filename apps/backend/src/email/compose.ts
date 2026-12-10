@@ -3,12 +3,16 @@ import type { EmailKind } from '../auth/mailer.js'
 /**
  * Composes the product notification emails (task 9.8 + add-email-file-
  * attachments) from STORED data only — workflow names, times, statuses and
- * links. Never page content. The one exception to "no files": a workflow that
- * DECLARES an attachment (`attach` on its email_notice output) emails the
- * user's own captured file bytes — data the user's device uploaded for exactly
- * this delivery — and the notice says so, or explains why no file is attached.
- * Still never page content. Pure functions: no DB, no env, no clock — the
- * email worker resolves the data and passes it in.
+ * links. Never page content. The two exceptions, both data the user's device
+ * uploaded for exactly this delivery, and the notice says so or explains why
+ * it is absent — still never page content beyond what was chosen:
+ * - a workflow that DECLARES an attachment (`attach` on its email_notice
+ *   output) emails the user's own captured file bytes;
+ * - a Watch workflow that declares `includeChanges` (add-watch-workflows,
+ *   decision 7) emails the changed lines themselves, held server-side only
+ *   until this email is accepted (send-then-delete).
+ * Pure functions: no DB, no env, no clock — the email worker resolves the
+ * data and passes it in.
  *
  * Text and simple HTML variants are generated from the same lines, so the
  * two forms cannot drift apart.
@@ -53,6 +57,20 @@ export type RunNoticeAttachment =
       sizeText?: string
     }
 
+/**
+ * The Watch part of a run notice (add-watch-workflows design decisions 7–8).
+ * Resolved by the worker from the run's `run_change_lines` row — the one
+ * transient store of page content, held only until this email is accepted.
+ */
+export interface WatchNoticeChanges {
+  /** New items the compare found (0 on a baseline check). */
+  changeCount: number
+  /** Present ONLY on a baseline check: the items the baseline saved. */
+  baselineSavedCount?: number
+  /** The changed lines, when the workflow declared `includeChanges`. */
+  lines?: readonly string[]
+}
+
 export interface RunNoticeData {
   kind: 'run-notice'
   workflowName: string
@@ -61,6 +79,8 @@ export interface RunNoticeData {
   outcome: 'succeeded' | string
   /** Present only for attach workflows — the explanation line's input. */
   attachment?: RunNoticeAttachment
+  /** Present only for Watch runs — the count / baseline / changed lines. */
+  watch?: WatchNoticeChanges
 }
 
 export interface FailureData {
@@ -118,6 +138,37 @@ export interface AttachmentEmailData {
   when: Date
 }
 
+/**
+ * The lapse email (add-billing design decision 7 + billing spec "Backups
+ * outlive a lapsed plan for 90 days"): the paid period ended without renewal,
+ * so the stored backups now live on borrowed time. Sent DIRECTLY by the
+ * backup-lapse sweep (jobs/backup-lapse.ts) — never through the notice email
+ * queue, so the email worker is not involved (same lane as the auth emails).
+ */
+export interface BackupLapsedData {
+  kind: 'backup-lapsed'
+  /** Web app origin (env WEB_ORIGIN ?? BASE_URL) — the Billing-page link. */
+  webOrigin: string
+  /** When the paid period ended (the subscriptions row's currentPeriodEnd). */
+  periodEndedAt: Date
+}
+
+/**
+ * The deletion-warning email (add-billing design decision 7): the 90-day
+ * backup window ends in 7 days — the last reminder before the sweep deletes
+ * the stored backups. Sent directly by the backup-lapse sweep, like the
+ * lapse email.
+ */
+export interface BackupDeletionWarningData {
+  kind: 'backup-deletion-warning'
+  /** Web app origin (env WEB_ORIGIN ?? BASE_URL) — the Billing-page link. */
+  webOrigin: string
+  /** When the paid period ended (the lapse instant). */
+  periodEndedAt: Date
+  /** When the stored backups will be deleted (lapse + 90 days). */
+  deletionAt: Date
+}
+
 export type ComposeData =
   | RunNoticeData
   | FailureData
@@ -125,6 +176,8 @@ export type ComposeData =
   | MissedRunData
   | OfflineDeviceData
   | AttachmentEmailData
+  | BackupLapsedData
+  | BackupDeletionWarningData
 
 /** `2026-11-26 14:05 UTC` — explicit UTC; the server does not know the user's zone. */
 function formatInstant(date: Date): string {
@@ -189,12 +242,38 @@ function attachmentLine(attachment: RunNoticeAttachment): Line {
   }
 }
 
+/**
+ * The Watch sentences a run notice carries (add-watch-workflows design
+ * decisions 7–8; wordings pinned):
+ * - baseline: "Baseline saved: N items. You will hear about new ones."
+ * - changes: the count line in the existing sentence style ("3 new items on
+ *   "<workflow name>"."), then each changed line as a list entry when the
+ *   workflow declared `includeChanges`.
+ */
+function watchChangeLines(workflowName: string, watch: WatchNoticeChanges): Line[] {
+  const lines: Line[] = []
+  if (watch.baselineSavedCount !== undefined) {
+    lines.push({ text: `Baseline saved: ${watch.baselineSavedCount} items. You will hear about new ones.`, bold: true })
+    return lines
+  }
+  const count = watch.changeCount
+  lines.push({
+    text: count === 1 ? `1 new item on "${workflowName}".` : `${count} new items on "${workflowName}".`,
+    bold: true,
+  })
+  for (const line of watch.lines ?? []) {
+    lines.push({ text: `- ${line}` })
+  }
+  return lines
+}
+
 function composeRunNotice(data: RunNoticeData): ComposedEmail {
   const lines: Line[] = [
     { text: `Your workflow "${data.workflowName}" ran.`, bold: true },
     { text: `Outcome: ${data.outcome}.` },
   ]
   if (data.attachment) lines.push(attachmentLine(data.attachment))
+  if (data.watch) lines.push(...watchChangeLines(data.workflowName, data.watch))
   lines.push(
     { text: `When: ${formatInstant(data.when)}.` },
     { text: 'Open the web app to see the run history.' },
@@ -306,6 +385,45 @@ function composeAttachmentEmail(data: AttachmentEmailData): ComposedEmail {
   )
 }
 
+/** The Billing page in the web app — the resubscribe path both lapse emails point at. */
+function billingPageLink(webOrigin: string): string {
+  const base = webOrigin.endsWith('/') ? webOrigin.slice(0, -1) : webOrigin
+  return `${base}/billing`
+}
+
+/**
+ * The lapse email (add-billing design decision 7): honest about what ends,
+ * what is kept for how long, and what happens after — plus the resubscribe
+ * path. The device is the source of truth, so the local copies line is part
+ * of the honest picture (the sweep only deletes the server copies).
+ */
+function composeBackupLapsed(data: BackupLapsedData): ComposedEmail {
+  return compose(
+    'backup-lapsed',
+    'Your subscription ended — your stored backups are kept for 90 days',
+    [
+      { text: `Your paid subscription ended ${formatInstant(data.periodEndedAt)}.`, bold: true },
+      { text: 'The workflow backups stored on our servers are kept for 90 days and will be deleted after that.' },
+      { text: 'Your computer keeps its own copies in the browser extension — only the copies stored on our servers are affected.' },
+      { text: `To keep your stored backups, resubscribe from the Billing page: ${billingPageLink(data.webOrigin)}` },
+    ],
+  )
+}
+
+/** The deletion-warning email: the last one before the sweep deletes the stored backups. */
+function composeBackupDeletionWarning(data: BackupDeletionWarningData): ComposedEmail {
+  return compose(
+    'backup-deletion-warning',
+    'Your stored backups will be deleted in 7 days',
+    [
+      { text: `The workflow backups stored on our servers will be deleted ${formatInstant(data.deletionAt)} — in 7 days.`, bold: true },
+      { text: `Your subscription ended ${formatInstant(data.periodEndedAt)} and the 90-day backup window is ending.` },
+      { text: 'Your computer keeps its own copies in the browser extension — only the copies stored on our servers are deleted.' },
+      { text: `To keep your stored backups, resubscribe from the Billing page: ${billingPageLink(data.webOrigin)}` },
+    ],
+  )
+}
+
 /** The one entry point the email worker calls. */
 export function composeEmail(data: ComposeData): ComposedEmail {
   switch (data.kind) {
@@ -322,5 +440,9 @@ export function composeEmail(data: ComposeData): ComposedEmail {
       return composeOfflineDevice(data)
     case 'attachment-email':
       return composeAttachmentEmail(data)
+    case 'backup-lapsed':
+      return composeBackupLapsed(data)
+    case 'backup-deletion-warning':
+      return composeBackupDeletionWarning(data)
   }
 }

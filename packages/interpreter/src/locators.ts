@@ -440,6 +440,32 @@ function resolvePos(locator: string, root: ParentNode, opts: LocatorOptions): El
 }
 
 /**
+ * EVERY visible element one locator answers, in resolution order
+ * (add-watch-workflows: the real adapter's `readRows` needs the whole row
+ * list, not just the first candidate). Same per-kind resolution and
+ * visibility filtering `resolveLocator` applies — a null here is the empty
+ * array there.
+ */
+export function resolveLocatorCandidates(locator: string, root: ParentNode, opts: LocatorOptions = {}): Element[] {
+  const parsed = parseLocator(locator)
+  if (parsed === null) return []
+  switch (parsed.kind) {
+    case 'role':
+      return resolveRole(locator, root, opts)
+    case 'label':
+      return resolveLabel(locator, root, opts)
+    case 'attr':
+      return resolveAttr(locator, root, opts)
+    case 'text':
+      return resolveText(locator, root, opts)
+    case 'css':
+      return resolveCss(locator, root, opts)
+    case 'pos':
+      return resolvePos(locator, root, opts)
+  }
+}
+
+/**
  * Resolves ONE locator against `root`. Returns null when the locator's
  * syntax is unknown or nothing visible matches; a match carries the count
  * of visible candidates (`matchCount`) so the caller can tell 0 / 1 / N
@@ -448,29 +474,7 @@ function resolvePos(locator: string, root: ParentNode, opts: LocatorOptions): El
  * policy — this module stays policy-free.
  */
 export function resolveLocator(locator: string, root: ParentNode, opts: LocatorOptions = {}): LocatorMatch | null {
-  const parsed = parseLocator(locator)
-  if (parsed === null) return null
-  let candidates: Element[]
-  switch (parsed.kind) {
-    case 'role':
-      candidates = resolveRole(locator, root, opts)
-      break
-    case 'label':
-      candidates = resolveLabel(locator, root, opts)
-      break
-    case 'attr':
-      candidates = resolveAttr(locator, root, opts)
-      break
-    case 'text':
-      candidates = resolveText(locator, root, opts)
-      break
-    case 'css':
-      candidates = resolveCss(locator, root, opts)
-      break
-    case 'pos':
-      candidates = resolvePos(locator, root, opts)
-      break
-  }
+  const candidates = resolveLocatorCandidates(locator, root, opts)
   const element = candidates[0]
   if (element === undefined) return null
   return { element, matchedVia: locator, matchCount: candidates.length }

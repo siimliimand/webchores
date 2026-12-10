@@ -93,6 +93,10 @@ export type RetentionJob = z.infer<typeof retentionJobSchema>
 export const attachmentCleanupJobSchema = z.object({ kind: z.literal('sweep') }).strict()
 export type AttachmentCleanupJob = z.infer<typeof attachmentCleanupJobSchema>
 
+/** Sweep payload for the expired Watch change-lines cleanup (add-watch-workflows). */
+export const changeLinesCleanupJobSchema = z.object({ kind: z.literal('sweep') }).strict()
+export type ChangeLinesCleanupJob = z.infer<typeof changeLinesCleanupJobSchema>
+
 /**
  * Whole-account deletion job (add-account-data-rights, task 1.3). Enqueued by
  * POST /api/v1/account/delete after re-authentication; the operator script

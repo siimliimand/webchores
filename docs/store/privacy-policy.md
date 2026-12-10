@@ -32,7 +32,9 @@ browser. Files your workflows save land in your Downloads folder. Nothing leaves
 computer unless you pair the device with our server — and pairing is optional. If you
 pair, we store your account email, the workflow documents you chose to back up, and small
 status metadata, so you can restore your own workflows on another computer and get email
-notices. We never sell data, never show ads, never track your browsing, and never run your
+notices. If you buy a paid plan, the payment itself is handled by our merchant of record,
+Paddle, and your card details go to Paddle's checkout, never to us (see Paying for a plan
+below). We never sell data, never show ads, never track your browsing, and never run your
 workflows anywhere but your own machine.
 
 ## What stays on your device
@@ -70,6 +72,31 @@ and fully skippable. If you pair, the following reaches our server:
   is information about your planned local runs — it never triggers a run remotely.
 - **Run results**: statuses and timings (for example "succeeded at 09:04", or the step
   list of a failed run). Run results carry no page content and no files.
+
+## Your own AI key
+
+<!--
+  Ships with the add-own-ai-drafting build; it is not in the currently submitted thin
+  build (the listing's "No AI" claim describes that build). Before this section goes
+  live: add the provider-origin row to the permissions table above, and give the short
+  version's "Nothing leaves your computer unless you pair" its own-AI exception.
+-->
+
+Drafting can also use AI you already have. You can copy the request into a chat of your
+choice and paste the answer back, or store your own API key and let the extension call
+the provider you chose directly. That provider is your choice, under your own agreement
+with it — it is not our subprocessor or vendor, and we never see what is sent or what
+comes back.
+
+What the extension sends is only the masked recording — placeholders, never the values
+behind them — plus your notes and your answers to the drafting questions. A draft comes
+back as an unapproved workflow version, like any import: nothing runs until you approve
+it on this device.
+
+If you store an API key, it lives only in your browser's local extension storage. It is
+never synced, never included in backups, exports or uninstall data, and you can remove
+it in one click. The optional site permission for the provider's API address is
+requested when you add the key and released when you remove it.
 
 ## What we never do
 
@@ -115,7 +142,30 @@ Honest state of the storage, so this policy matches reality:
 - The parties that can see server data are named in our public
   [subprocessor list](https://bwa.pagepocket.app/legal/subprocessors): Contabo (the
   hosting provider), Cloudflare (the TLS proxy — it sees every request it proxies),
-  and Postmark (email, from the day transactional email goes live).
+  Postmark (email, from the day transactional email goes live), and Paddle (payments,
+  from the first production checkout — see Paying for a plan below).
+
+## Paying for a plan
+
+<!--
+  Ships with the add-billing build; it is not in the currently submitted thin build (no
+  checkout exists in it). This section goes live with, or before, the first production
+  checkout — update the effective date at the top when it does.
+-->
+
+The free plan covers everything local; the paid Solo plan adds what runs on our servers.
+If you buy a plan, the sale itself is handled by our merchant of record, Paddle (Paddle.com
+Market Ltd and its related entities). Paddle is our authorised reseller: it sells the plan
+to you, so it — not us — is the seller on the payment; it calculates and remits the sales
+tax or VAT your jurisdiction requires; and it issues your invoice and retains it, as tax
+law requires of the merchant of record.
+
+You give your name, email address, billing address and payment details to Paddle's own
+checkout. Card details go to Paddle and never reach our servers; our server stores only
+the Paddle customer and subscription ids for your account, so it knows which plan you are
+on. Paddle is named in our
+[subprocessor list](https://bwa.pagepocket.app/legal/subprocessors). Deleting your
+account (below) cancels your subscription at Paddle first, before any data is deleted.
 
 ## Deletion
 

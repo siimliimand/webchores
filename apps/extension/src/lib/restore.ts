@@ -2,7 +2,11 @@
  * Backup-restore planning (task 9.13/A4): the pure mapping from a
  * `GET /api/v1/sync/backup` payload to on-device import operations. The UI
  * and the background handler are thin renderers/executors over this — no
- * messaging, no stores, no react, so vitest pins every rule in plain Node.
+ * messaging, no storage runtime, no react, so vitest pins every rule in
+ * plain Node. (add-ratings-and-autonomy task 5.1: the plan now also carries
+ * each workflow's autonomy data — TYPE-only imports from the stores module,
+ * no runtime dependency — and the executor persists it through the store
+ * paths.)
  *
  * THE SPEC'S SEMANTICS:
  * - Restored workflows arrive as UNAPPROVED DRAFTS: clientId + name are
@@ -23,7 +27,8 @@
  */
 
 import { validateWorkflow, type WorkflowDocument } from '@bwa/workflow-schema'
-import type { BackupRestorePayload } from './backend'
+import type { BackupRatingWire, BackupRestorePayload } from './backend'
+import type { AutonomyState, RatingRecord, TestCaseRecord } from './stores'
 
 /** One planned import: `importWorkflow(doc)` upserts exactly this version. */
 export interface RestoreImportOp {
@@ -39,6 +44,23 @@ export interface RestoreInvalidEntry {
   message: string
 }
 
+/**
+ * One workflow's AUTONOMY data from the backup (add-ratings-and-autonomy
+ * task 5.1), planned alongside its import ops: the backed-up level (device
+ * state riding the backup, design decision 1), the user's ratings and the
+ * test cases. `testCases` arrives as the wire's `unknown[]` and is coerced
+ * here — records that do not carry the `TestCaseRecord` shape are skipped
+ * (a hand-edited or half-written backup never blocks the restore; the skip
+ * is honest absence, not a fabricated case).
+ */
+export interface RestoreWorkflowExtras {
+  clientId: string
+  /** The backed-up autonomy level; ABSENT when the device never stored one — the store default then applies. */
+  autonomy?: { level: 0 | 2 | 3 }
+  ratings: BackupRatingWire[]
+  testCases: TestCaseRecord[]
+}
+
 export interface RestorePlan {
   /** Import operations, payload order, versions ascending within a workflow. */
   ops: RestoreImportOp[]
@@ -46,6 +68,13 @@ export interface RestorePlan {
   workflowIds: string[]
   /** Versions excluded by the validator, named for the summary. */
   invalid: RestoreInvalidEntry[]
+  /**
+   * Per-workflow autonomy/rating/case data, payload order, only for
+   * workflows with at least one plannable version (ADDITIVE —
+   * add-ratings-and-autonomy task 5.1). The executor applies it AFTER the
+   * imports, through the store paths below.
+   */
+  workflows: RestoreWorkflowExtras[]
 }
 
 /** Sorts decimal version keys numerically ascending (string record keys). */
@@ -56,10 +85,127 @@ function versionKeys(versions: Record<string, unknown>): number[] {
     .sort((a, b) => a - b)
 }
 
+/* ------------------------------------------------------------------ */
+/* Autonomy-data coercion (add-ratings-and-autonomy task 5.1)          */
+/* ------------------------------------------------------------------ */
+
+const RATING_VERDICTS = ['good', 'needs-fix', 'wrong'] as const
+const CASE_ORIGINS = ['failed-run', 'needs-fix', 'wrong'] as const
+
+/** A pragmatic structural guard for a wire test-case record (the wire type is `unknown[]`). */
+function isTestCaseRecordLike(value: unknown): value is TestCaseRecord {
+  if (typeof value !== 'object' || value === null) return false
+  const record = value as Record<string, unknown>
+  return (
+    typeof record.id === 'string' &&
+    record.id !== '' &&
+    typeof record.runId === 'string' &&
+    typeof record.version === 'number' &&
+    Number.isFinite(record.version) &&
+    typeof record.createdAt === 'string' &&
+    typeof record.problem === 'string' &&
+    (record.dueTimeIso === null || typeof record.dueTimeIso === 'string') &&
+    typeof record.origin === 'string' &&
+    (CASE_ORIGINS as readonly string[]).includes(record.origin) &&
+    typeof record.inputs === 'object' &&
+    record.inputs !== null &&
+    typeof record.outcome === 'object' &&
+    record.outcome !== null &&
+    typeof (record.outcome as Record<string, unknown>).status === 'string' &&
+    typeof record.expect === 'object' &&
+    record.expect !== null &&
+    typeof (record.expect as Record<string, unknown>).mustSucceed === 'boolean' &&
+    typeof record.active === 'boolean'
+  )
+}
+
+/** A pragmatic structural guard for a wire rating. */
+function isRatingWireLike(value: unknown): value is BackupRatingWire {
+  if (typeof value !== 'object' || value === null) return false
+  const record = value as Record<string, unknown>
+  return (
+    typeof record.runId === 'string' &&
+    record.runId !== '' &&
+    typeof record.version === 'number' &&
+    Number.isFinite(record.version) &&
+    typeof record.verdict === 'string' &&
+    (RATING_VERDICTS as readonly string[]).includes(record.verdict) &&
+    typeof record.at === 'string' &&
+    (record.note === undefined || typeof record.note === 'string')
+  )
+}
+
+/**
+ * The backup's per-workflow autonomy data, coerced honestly: case records
+ * that do not carry the `TestCaseRecord` shape and ratings with an unknown
+ * verdict are skipped (documented absence — a coerced lie would be worse),
+ * surviving case records are re-pointed at THIS workflow's clientId (the
+ * payload's nesting is the authority), and everything else passes through
+ * verbatim — including a case's RETIRED state (`active: false`,
+ * `retiredAt`, `retiredReason` ride along untouched).
+ */
+function extrasFromWire(clientId: string, workflow: BackupRestorePayload['workflows'][number]): RestoreWorkflowExtras {
+  const testCases = (Array.isArray(workflow.testCases) ? workflow.testCases : []).filter(isTestCaseRecordLike).map((testCase) => ({
+    ...testCase,
+    workflowId: clientId,
+  }))
+  const ratings = (Array.isArray(workflow.ratings) ? workflow.ratings : []).filter(isRatingWireLike)
+  const level = workflow.autonomy?.level
+  return {
+    clientId,
+    ratings,
+    testCases,
+    // Absent when never stored (or a level the ladder does not know — the
+    // read-only rungs are 0/2/3): the restoring device then keeps its store
+    // default rather than invent a level.
+    ...(level === 0 || level === 2 || level === 3 ? { autonomy: { level } } : {}),
+  }
+}
+
+/**
+ * The backup's ratings as store `RatingRecord`s for `workflowId` — the
+ * workflow id is re-attached from the backup's `clientId` (the wire shape
+ * omits it). Pure; the executor persists the MERGED list.
+ */
+export function restoredRatingRecords(clientId: string, ratings: readonly BackupRatingWire[]): RatingRecord[] {
+  return ratings.map((rating) => ({
+    runId: rating.runId,
+    workflowId: clientId,
+    version: rating.version,
+    verdict: rating.verdict,
+    ...(rating.note !== undefined ? { note: rating.note } : {}),
+    at: rating.at,
+  }))
+}
+
+/**
+ * Merge restored ratings into a workflow's existing ones (pure): a run the
+ * device has ALREADY rated keeps its local record (the local verdict is the
+ * user's own latest word; the backup's copy of the same run adds nothing),
+ * the backup's runs are appended in payload order, and the result is capped
+ * at the store's newest-100 rule by the caller (`RATINGS_LIMIT`).
+ */
+export function mergeRestoredRatings(existing: readonly RatingRecord[], incoming: readonly RatingRecord[]): RatingRecord[] {
+  const ratedRunIds = new Set(existing.map((rating) => rating.runId))
+  return [...existing, ...incoming.filter((rating) => !ratedRunIds.has(rating.runId))]
+}
+
+/**
+ * The restored autonomy STATE for a backed-up level (design decision 1): a
+ * fresh device-side state whose level IS the backed-up level — never higher
+ * (only a backup a device wrote can carry a level, so restore can only ever
+ * set what a device earned). The streak starts at 0 and the state explains
+ * itself; the engine's history stays append-only from here.
+ */
+export function restoredAutonomyState(level: 0 | 2 | 3, now: string): AutonomyState {
+  return { level, cleanStreak: 0, since: now, reason: 'restored from backup' }
+}
+
 export function planRestore(payload: BackupRestorePayload): RestorePlan {
   const ops: RestoreImportOp[] = []
   const workflowIds: string[] = []
   const invalid: RestoreInvalidEntry[] = []
+  const workflows: RestoreWorkflowExtras[] = []
 
   for (const workflow of payload.workflows) {
     let plannable = false
@@ -78,10 +224,13 @@ export function planRestore(payload: BackupRestorePayload): RestorePlan {
       ops.push({ clientId: workflow.clientId, doc: workflow.versions[String(version)] as WorkflowDocument, version })
       plannable = true
     }
-    if (plannable) workflowIds.push(workflow.clientId)
+    if (plannable) {
+      workflowIds.push(workflow.clientId)
+      workflows.push(extrasFromWire(workflow.clientId, workflow))
+    }
   }
 
-  return { ops, workflowIds, invalid }
+  return { ops, workflowIds, invalid, workflows }
 }
 
 /** The panel's result summary line for a plan (also used for the no-op case). */

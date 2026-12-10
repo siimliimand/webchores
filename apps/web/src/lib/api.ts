@@ -1,7 +1,9 @@
 /**
  * Typed fetch wrappers for the pinned read + device routes (backend contract
- * rows 2–4 and 9–11), the account data-rights routes (add-account-data-rights)
- * and the response parsers for them. Pure module — the
+ * rows 2–4 and 9–11), the account data-rights routes (add-account-data-rights),
+ * the run-flag route (add-ratings-and-autonomy), the billing checkout/portal
+ * routes (add-billing) and the response parsers for
+ * them. Pure module — the
  * fetch implementation and base URL arrive as parameters (defaults:
  * `globalThis.fetch`, same-origin `/api/v1`), so vitest in plain Node drives
  * every path with a fake fetch and `new Response(...)`.
@@ -26,6 +28,12 @@ export interface LastRunSummary {
   finishedAt: string | null
 }
 
+/** The per-workflow autonomy block on the wire (`{ level }`, device state). */
+export interface WorkflowAutonomy {
+  /** 0 = Draft, 2 = Automatic, 3 = Quiet (the level ladder on the device). */
+  level: number
+}
+
 /** GET /api/v1/workflows row. */
 export interface WorkflowSummary {
   id: string
@@ -34,6 +42,8 @@ export interface WorkflowSummary {
   /** Highest stored version (frozen-schema compromise) — null when none. */
   activeVersion: number | null
   lastRun: LastRunSummary | null
+  /** Autonomy level from the backup; null when the row predates the field. */
+  autonomy: WorkflowAutonomy | null
 }
 
 export interface StepCheck {
@@ -78,10 +88,14 @@ export interface SupersededByRef {
   dueTimeIso: string
 }
 
-/** GET /api/v1/settings — the account's editable settings. */
+/** GET /api/v1/settings — the account's editable settings plus the reported plan. */
 export interface AccountSettings {
   /** Days of device silence before the offline-period email (1–14). */
   offlineAlertAfterDays: number
+  /** The account's plan, reported regardless of enforcement (add-billing). */
+  plan: BillingPlan
+  /** The server-feature entitlements behind that plan. */
+  entitlements: BillingEntitlements
 }
 
 /** GET /api/v1/devices row. */
@@ -126,6 +140,47 @@ export interface DeleteAccountInput {
   totpCode?: string
   /** Must equal `delete my account` exactly (the server rejects anything else). */
   confirmation: string
+}
+
+/** POST /api/v1/runs/:id/flag body — the optional reason. */
+export interface FlagRunInput {
+  reason?: string
+}
+
+/** POST /api/v1/runs/:id/flag response (201) — the stored flag row. */
+export interface RunFlag {
+  id: string
+  runId: string
+  workflowClientId: string
+  reason: string | null
+  createdAt: string
+}
+
+/** The price groups the checkout body accepts; pilots are FORCED onto
+ * `solo-pilot` server-side, so the group here is only a default (add-billing). */
+export type BillingPriceGroup = 'solo' | 'solo-pilot'
+
+/** POST /api/v1/billing/checkout response — the provider's hosted-checkout URL. */
+export interface CheckoutUrl {
+  checkoutUrl: string
+}
+
+/** POST /api/v1/billing/portal response — the provider's customer-portal URL
+ * (card changes, invoices, cancellation live there, never on this site). */
+export interface PortalUrl {
+  portalUrl: string
+}
+
+/** The plans the backend reports (add-billing; matches the heartbeat reply). */
+export type BillingPlan = 'free' | 'solo' | 'pilot'
+
+/** The server-feature entitlements behind a plan. */
+export interface BillingEntitlements {
+  emailNotices: boolean
+  backup: boolean
+  attachments: boolean
+  watchEmails: boolean
+  hostedAi: boolean
 }
 
 /* ------------------------------------------------------------------ */
@@ -212,6 +267,14 @@ function parseLastRun(value: unknown): LastRunSummary | null {
   return { id, status, startedAt, finishedAt: asString(record.finishedAt) }
 }
 
+/** Tolerant autonomy parse: `{ level: <finite number> }` or null — never a guess. */
+export function parseAutonomy(value: unknown): WorkflowAutonomy | null {
+  const record = asRecord(value)
+  if (record === null) return null
+  const level = asNumberOrNull(record.level)
+  return level !== null ? { level } : null
+}
+
 /** Parses a step-log row; null when the required fields are unusable. */
 function parseStepLog(value: unknown): StepLog | null {
   const record = asRecord(value)
@@ -273,12 +336,15 @@ function parseSupersededBy(value: unknown): SupersededByRef | null {
   return id !== null && dueTimeIso !== null ? { id, dueTimeIso } : null
 }
 
-/** The `{ offlineAlertAfterDays }` settings body; null when unusable. */
+/** The `{ offlineAlertAfterDays, plan, entitlements }` settings body; null when unusable. */
 export function parseSettings(data: unknown): AccountSettings | null {
   const record = asRecord(data)
   if (record === null) return null
   const days = asNumberOrNull(record.offlineAlertAfterDays)
-  return days !== null ? { offlineAlertAfterDays: days } : null
+  const plan = parsePlan(record.plan)
+  const entitlements = parseEntitlements(record.entitlements)
+  if (days === null || plan === null || entitlements === null) return null
+  return { offlineAlertAfterDays: days, plan, entitlements }
 }
 
 /* ------------------------------------------------------------------ */
@@ -303,6 +369,7 @@ export function parseWorkflows(data: unknown): WorkflowSummary[] | null {
       name,
       activeVersion: asNumberOrNull(record.activeVersion),
       lastRun: parseLastRun(record.lastRun),
+      autonomy: parseAutonomy(record.autonomy),
     })
   }
   return workflows
@@ -371,6 +438,60 @@ export function parseDeleteRuns(data: unknown): DeleteRunsResult | null {
   return deletedRuns !== null && deletedStepLogs !== null ? { ok: true, deletedRuns, deletedStepLogs } : null
 }
 
+/** One POST /runs/:id/flag body; null when unrecognisable. */
+export function parseRunFlag(data: unknown): RunFlag | null {
+  const record = asRecord(data)
+  if (record === null) return null
+  const id = asString(record.id)
+  const runId = asString(record.runId)
+  const workflowClientId = asString(record.workflowClientId)
+  const createdAt = asString(record.createdAt)
+  if (id === null || runId === null || workflowClientId === null || createdAt === null) return null
+  return { id, runId, workflowClientId, reason: asString(record.reason), createdAt }
+}
+
+/** `{ checkoutUrl }`; null when unrecognisable. */
+export function parseCheckoutUrl(data: unknown): CheckoutUrl | null {
+  const record = asRecord(data)
+  if (record === null) return null
+  const checkoutUrl = asString(record.checkoutUrl)
+  return checkoutUrl !== null ? { checkoutUrl } : null
+}
+
+/** `{ portalUrl }`; null when unrecognisable. */
+export function parsePortalUrl(data: unknown): PortalUrl | null {
+  const record = asRecord(data)
+  if (record === null) return null
+  const portalUrl = asString(record.portalUrl)
+  return portalUrl !== null ? { portalUrl } : null
+}
+
+/** A plan name; null when it is not one of the three. */
+export function parsePlan(data: unknown): BillingPlan | null {
+  return data === 'free' || data === 'solo' || data === 'pilot' ? data : null
+}
+
+/** The entitlements object; null unless all five booleans are present. */
+export function parseEntitlements(data: unknown): BillingEntitlements | null {
+  const record = asRecord(data)
+  if (record === null) return null
+  const emailNotices = asBool(record.emailNotices)
+  const backup = asBool(record.backup)
+  const attachments = asBool(record.attachments)
+  const watchEmails = asBool(record.watchEmails)
+  const hostedAi = asBool(record.hostedAi)
+  if (
+    emailNotices === null ||
+    backup === null ||
+    attachments === null ||
+    watchEmails === null ||
+    hostedAi === null
+  ) {
+    return null
+  }
+  return { emailNotices, backup, attachments, watchEmails, hostedAi }
+}
+
 /* ------------------------------------------------------------------ */
 /* Client                                                              */
 /* ------------------------------------------------------------------ */
@@ -392,14 +513,22 @@ export interface ApiClient {
   listWorkflows(): Promise<WorkflowSummary[]>
   listWorkflowRuns(workflowId: string, query?: ListRunsQuery): Promise<RunWithLogs[]>
   getRun(runId: string): Promise<RunWithLogs>
+  flagRun(runId: string, input?: FlagRunInput): Promise<RunFlag>
   listDevices(): Promise<DeviceSummary[]>
   issuePairingCode(): Promise<PairingCode>
   removeDevice(deviceId: string): Promise<void>
   getSettings(): Promise<AccountSettings>
-  putSettings(settings: AccountSettings): Promise<AccountSettings>
+  /** Only the threshold is editable; the reply carries the reported plan too. */
+  putSettings(settings: Pick<AccountSettings, 'offlineAlertAfterDays'>): Promise<AccountSettings>
   exportMyData(input: ExportMyDataInput): Promise<ExportMyDataResult>
   deleteRunHistory(): Promise<DeleteRunsResult>
   deleteAccount(input: DeleteAccountInput): Promise<void>
+  /* add-billing: provider checkout + portal (session auth). Pinned errors
+   * surface as ApiError codes: 'billing-not-configured' (503),
+   * 'billing-provider-error' (502, details.message), 'no-billing-profile'
+   * (409, portal only). */
+  startCheckout(priceGroup?: BillingPriceGroup): Promise<CheckoutUrl>
+  openPortal(): Promise<PortalUrl>
 }
 
 function buildQuery(query: ListRunsQuery | undefined): string {
@@ -467,6 +596,15 @@ export function createApiClient(deps: ApiClientDeps = {}): ApiClient {
       const body = await request(`/runs/${encodeURIComponent(runId)}`, { method: 'GET' }, parseRun)
       return parseRun(body)!
     },
+    async flagRun(runId: string, input?: FlagRunInput): Promise<RunFlag> {
+      const body = input?.reason === undefined ? {} : { reason: input.reason }
+      const response = await request(
+        `/runs/${encodeURIComponent(runId)}/flag`,
+        { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) },
+        parseRunFlag,
+      )
+      return parseRunFlag(response)!
+    },
     async listDevices(): Promise<DeviceSummary[]> {
       const body = await request('/devices', { method: 'GET' }, parseDevices)
       return parseDevices(body)!
@@ -511,6 +649,21 @@ export function createApiClient(deps: ApiClientDeps = {}): ApiClient {
     },
     async deleteAccount(input: DeleteAccountInput): Promise<void> {
       await request('/account/delete', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input) }, parseOk)
+    },
+    async startCheckout(priceGroup?: BillingPriceGroup): Promise<CheckoutUrl> {
+      // `{}` without a group (the backend defaults to solo); a pilot's group
+      // is forced server-side, so the page never has to know pilot status.
+      const body = priceGroup === undefined ? {} : { priceGroup }
+      const response = await request(
+        '/billing/checkout',
+        { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) },
+        parseCheckoutUrl,
+      )
+      return parseCheckoutUrl(response)!
+    },
+    async openPortal(): Promise<PortalUrl> {
+      const response = await request('/billing/portal', { method: 'POST' }, parsePortalUrl)
+      return parsePortalUrl(response)!
     },
   }
 }

@@ -38,9 +38,27 @@ export const stepLogEntrySchema = z.strictObject({
    */
   warnings: z.array(z.string().min(1)).optional(),
   error: z.string().optional(),
+  /**
+   * add-readiness-check (task 2.2): the item step's `nothingFound:
+   * "succeed_empty"` ending logs `outcome: 'nothing-found'` on its step-log
+   * entry (the interpreter pins the field to that one value). Doc-derived,
+   * never page content — accepted here so the "Nothing to fetch this time"
+   * success ingests like any other; absent on every other entry.
+   */
+  outcome: z.string().min(1).optional(),
 })
 
 export type StepLogEntry = z.infer<typeof stepLogEntrySchema>
+
+/**
+ * Watch-result caps (add-watch-workflows design decision 7): the DEVICE
+ * truncates the changed lines to these (appending an "and N more" line);
+ * this schema rejects overflow, so page content can never slip past the
+ * caps on re-sent or hand-built payloads either. 10 KB is measured over the
+ * lines' UTF-8 bytes.
+ */
+export const MAX_CHANGE_LINES = 50
+export const MAX_CHANGE_LINES_TOTAL_BYTES = 10 * 1024
 
 export const runResultEntrySchema = z
   .strictObject({
@@ -68,9 +86,29 @@ export const runResultEntrySchema = z
     triggerKind: z.enum(['schedule', 'on-demand']),
     noticeWanted: z.boolean(),
     log: z.array(stepLogEntrySchema),
+    /**
+     * Watch-result fields (add-watch-workflows, additive — absent on every
+     * Fetch result, and absent on a Watch run that produced no compare
+     * result, such as a broken page). `changeCount` is the number of NEW
+     * items the compare found. `baselineSavedCount` marks a BASELINE check
+     * (the first check, or the first after the compared thing changed) and
+     * carries the number of items the baseline saved — the encoding follows
+     * the supersededBy pattern: a field that is only valid on one outcome
+     * kind, with the cross-field rules below turning misuse into a 400. A
+     * baseline check has changeCount 0. `changeLines` carries the changed
+     * lines themselves — present ONLY when the workflow's email output
+     * declares `includeChanges`, capped at MAX_CHANGE_LINES lines /
+     * MAX_CHANGE_LINES_TOTAL_BYTES UTF-8 bytes. Lines are stored transiently
+     * (run_change_lines, deleted once the notice email is accepted, expired
+     * after 72 h) and NEVER copied into runs or step_logs (privacy spec).
+     */
+    changeCount: z.number().int().min(0).optional(),
+    baselineSavedCount: z.number().int().min(0).optional(),
+    changeLines: z.array(z.string().min(1)).max(MAX_CHANGE_LINES).optional(),
   })
-  // Cross-field rule: supersededBy is meaningless without the status that
-  // carries it — contract drift must surface as a 400, not as silent data.
+  // Cross-field rules: fields that are meaningless without the outcome that
+  // carries them — contract drift must surface as a 400, not as silent data
+  // (same discipline as the supersededBy rule below).
   .superRefine((entry, ctx) => {
     if (entry.supersededBy !== undefined && entry.status !== 'skipped-superseded') {
       ctx.addIssue({
@@ -78,6 +116,39 @@ export const runResultEntrySchema = z
         path: ['supersededBy'],
         message: 'supersededBy is only allowed with status "skipped-superseded"',
       })
+    }
+    if (entry.changeLines !== undefined && entry.changeCount === undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['changeLines'],
+        message: 'changeLines is only allowed together with changeCount',
+      })
+    }
+    if (entry.baselineSavedCount !== undefined) {
+      if (entry.status !== 'succeeded') {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['baselineSavedCount'],
+          message: 'baselineSavedCount is only allowed with status "succeeded"',
+        })
+      }
+      if (entry.changeCount !== undefined && entry.changeCount > 0) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['baselineSavedCount'],
+          message: 'a baseline check has changeCount 0 — it saved the baseline, it found no new items',
+        })
+      }
+    }
+    if (entry.changeLines !== undefined) {
+      const totalBytes = entry.changeLines.reduce((sum, line) => sum + Buffer.byteLength(line, 'utf8'), 0)
+      if (totalBytes > MAX_CHANGE_LINES_TOTAL_BYTES) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['changeLines'],
+          message: `changeLines carries ${totalBytes} UTF-8 bytes — the cap is ${MAX_CHANGE_LINES_TOTAL_BYTES} (the device truncates; overflow is rejected here)`,
+        })
+      }
     }
   })
 
@@ -129,6 +200,38 @@ export const syncSchedulesBodySchema = z.strictObject({
 
 export type SyncSchedulesBody = z.infer<typeof syncSchedulesBodySchema>
 
+/**
+ * One device-reported run rating riding the backup (add-ratings-and-autonomy,
+ * server side of task 5.1): the verdict the user gave one run of one workflow
+ * version. Stored verbatim inside the frozen version envelope (see
+ * src/sync/backup.ts) — the device is the source of truth, the backend only
+ * validates the shape.
+ */
+export const backupRatingEntrySchema = z.strictObject({
+  /** The device-local run id the verdict names (opaque to the backend). */
+  runId: z.string().min(1),
+  version: z.number().int().min(1),
+  verdict: z.enum(['good', 'needs-fix', 'wrong']),
+  /** Optional free-text note; capped so one payload cannot grow unbounded. */
+  note: z.string().min(1).max(2000).optional(),
+  /** When the rating was given. */
+  at: isoInstant,
+})
+
+export type BackupRatingEntry = z.infer<typeof backupRatingEntrySchema>
+
+/**
+ * The device-reported autonomy level riding the backup
+ * (add-ratings-and-autonomy, server side of task 5.1). Read-only workflows
+ * use three rungs — 0 Draft, 2 Automatic with review, 3 Quiet (1 is for write
+ * workflows, phase 5) — so levels outside {0, 2, 3} are a 400.
+ */
+export const backupAutonomySchema = z.strictObject({
+  level: z.union([z.literal(0), z.literal(2), z.literal(3)]),
+})
+
+export type BackupAutonomy = z.infer<typeof backupAutonomySchema>
+
 export const syncBackupBodySchema = z.strictObject({
   workflows: z.array(
     z.strictObject({
@@ -142,6 +245,14 @@ export const syncBackupBodySchema = z.strictObject({
         z.strictObject({ approvedAt: isoInstant }),
       ),
       testCases: z.array(z.unknown()),
+      /**
+       * Additive (add-ratings-and-autonomy, task 5.1): the workflow's earned
+       * autonomy level and its run ratings. Absent from payloads predating
+       * the fields; `ratings` defaults to [] so legacy senders stay valid.
+       * Rejected levels: 1 (write workflows, phase 5) and anything else.
+       */
+      autonomy: backupAutonomySchema.optional(),
+      ratings: z.array(backupRatingEntrySchema).max(200).default([]),
     }),
   ),
 })
@@ -172,9 +283,60 @@ export const heartbeatBodySchema = z.strictObject({
     .max(1000),
   /** Schedules the device expects an alarm for but Chrome does not hold. Default empty — payloads predating the field stay valid. */
   missing: z.array(z.string().min(1)).max(1000).default([]),
+  /**
+   * Run-flag acknowledgement (add-ratings-and-autonomy, design decision 7):
+   * the `id`s of the pendingFlags the device processed in its LAST contacts
+   * (it acks each one exactly once, after applying it). Max 100 per contact
+   * — the pending list is UI-sized. Unknown ids are SILENTLY ignored: the
+   * device may ack a flag the backend already cleaned (a deleted run's flag
+   * dies with the run). Default empty — payloads predating the field stay
+   * valid.
+   */
+  acknowledgedFlagIds: z.array(z.uuid()).max(100).default([]),
 })
 
 export type HeartbeatBody = z.infer<typeof heartbeatBodySchema>
+
+/**
+ * One entry of the heartbeat response's `pendingFlags` list (pinned wire
+ * shape, add-ratings-and-autonomy design decision 7 — the extension
+ * consumes this EXACTLY):
+ *
+ * ```json
+ * { "pendingFlags": [
+ *   { "id": "<run_flags row id — the ack handle>",
+ *     "workflowClientId": "wf-1",   // device-local workflow id (store key)
+ *     "runId": "run-3",             // the DEVICE's client run id
+ *     "reason": null }              // the web-app user's free text, or null
+ * ]}
+ * ```
+ *
+ * `runId` is the CLIENT run id (the device's own outbox/history key), NOT
+ * the backend run uuid — the device looks the run up in its local history
+ * and a flag naming a run it does not know is acknowledged and ignored.
+ * (`id`, by contrast, IS the backend uuid — it is what the device echoes
+ * back in `acknowledgedFlagIds`.)
+ */
+export const pendingFlagSchema = z.strictObject({
+  id: z.uuid(),
+  workflowClientId: z.string().min(1),
+  runId: z.string().min(1),
+  reason: z.string().nullable(),
+})
+
+export type PendingFlag = z.infer<typeof pendingFlagSchema>
+
+/**
+ * POST /api/v1/runs/:id/flag (add-ratings-and-autonomy, task 5.2): the web
+ * app marks one of the account's runs as wrong. `reason` is the optional
+ * free text shown to the device user; ≤ 500 chars (stored column cap).
+ * strictObject: any extra field is a 400 before handler logic runs.
+ */
+export const flagRunBodySchema = z.strictObject({
+  reason: z.string().max(500).optional(),
+})
+
+export type FlagRunBody = z.infer<typeof flagRunBodySchema>
 
 export const pairRequestBodySchema = z.strictObject({
   code: z.string().min(1).max(32),

@@ -86,6 +86,119 @@ describe('background → panel guards accept the recorder replies', () => {
   })
 })
 
+describe('panel → background guards accept the drafting messages', () => {
+  test('the add-own-ai-drafting members pass isPanelToBackground', () => {
+    const messages: unknown[] = [
+      { type: 'drafting-get-state', workflowId: 'wf_1' },
+      { type: 'drafting-configure-key', provider: 'anthropic', apiKey: 'sk-ant-test', model: 'claude-sonnet-5-5' },
+      { type: 'drafting-remove-key', provider: 'google' },
+      { type: 'drafting-ack-disclosure' },
+      {
+        type: 'drafting-start',
+        workflowId: 'wf_1',
+        provider: 'manual',
+        notes: 'monthly statement',
+        standingAnswers: { nothingFound: 'succeed_empty', several: 'stop' },
+        markedInputs: [{ name: 'v1', type: 'month' }],
+      },
+      { type: 'drafting-start', workflowId: 'wf_1', provider: 'anthropic', notes: '', standingAnswers: { nothingFound: 'ask', several: 'ask' }, markedInputs: [] },
+      { type: 'drafting-copy-text', workflowId: 'wf_1' },
+      { type: 'drafting-submit-answer', workflowId: 'wf_1', text: 'pasted answer' },
+      { type: 'drafting-cancel', workflowId: 'wf_1' },
+    ]
+    for (const message of messages) expect(isPanelToBackground(message)).toBe(true)
+  })
+
+  test('unknown drafting-ish types still fail', () => {
+    expect(isPanelToBackground({ type: 'drafting-run' })).toBe(false)
+  })
+})
+
+describe('panel → background guards accept the ratings/flag/gate messages (add-ratings-and-autonomy)', () => {
+  test('rate-run / flag-run / retire-test-case / run-version-gate / get-version-gate pass isPanelToBackground', () => {
+    const messages: unknown[] = [
+      { type: 'rate-run', runId: 'run-1', workflowId: 'wf_1', verdict: 'good' },
+      { type: 'rate-run', runId: 'run-1', workflowId: 'wf_1', verdict: 'needs-fix', note: 'wrong column' },
+      { type: 'rate-run', runId: 'run-1', workflowId: 'wf_1', verdict: 'wrong', note: 'it should have stopped' },
+      { type: 'flag-run', runId: 'run-1', workflowId: 'wf_1' },
+      { type: 'flag-run', runId: 'run-1', workflowId: 'wf_1', reason: 'looked wrong' },
+      { type: 'retire-test-case', workflowId: 'wf_1', caseId: 'run-1:failed-run', reason: 'site no longer lists 2024' },
+      { type: 'run-version-gate', workflowId: 'wf_1', version: 2 },
+      { type: 'get-version-gate', workflowId: 'wf_1', version: 2 },
+    ]
+    for (const message of messages) expect(isPanelToBackground(message)).toBe(true)
+    expect(isPanelToBackground({ type: 'rate-run', runId: 'run-1', workflowId: 'wf_1', verdict: 'excellent' })).toBe(true) // guard checks the discriminator only
+    expect(isPanelToBackground({ type: 'un-rate-run', runId: 'run-1' })).toBe(false)
+  })
+})
+
+describe('background → panel guards accept the ratings/flag/gate replies (add-ratings-and-autonomy)', () => {
+  test('rate-run-result / flag-run-result / retire-test-case-result / version-gate-started / version-gate pass isBackgroundToPanel', () => {
+    const replies: unknown[] = [
+      { type: 'rate-run-result', ok: true },
+      { type: 'rate-run-result', ok: false, error: 'workflow not found' },
+      { type: 'flag-run-result', ok: true },
+      { type: 'retire-test-case-result', ok: true },
+      { type: 'retire-test-case-result', ok: false, error: 'no such active test case' },
+      { type: 'version-gate-started', workflowId: 'wf_1', version: 2, started: 3, skipped: 1 },
+      {
+        type: 'version-gate',
+        workflowId: 'wf_1',
+        version: 2,
+        cases: [
+          { caseId: 'run-1:failed-run', status: 'pass' },
+          { caseId: 'run-2:failed-run', status: 'fail', detail: 'the October row is missing' },
+          { caseId: 'run-3:failed-run', status: 'running' },
+        ],
+        canApprove: false,
+      },
+    ]
+    for (const reply of replies) expect(isBackgroundToPanel(reply)).toBe(true)
+    expect(isBackgroundToPanel({ type: 'version-gate-blocking' })).toBe(false)
+  })
+
+  test('get-autonomy-history passes isPanelToBackground; autonomy-history passes isBackgroundToPanel (task 6.1)', () => {
+    expect(isPanelToBackground({ type: 'get-autonomy-history', workflowId: 'wf_1' })).toBe(true)
+    expect(isPanelToBackground({ type: 'get-autonomy-history' })).toBe(true) // guard checks the discriminator only
+    expect(
+      isBackgroundToPanel({
+        type: 'autonomy-history',
+        workflowId: 'wf_1',
+        events: [{ at: '2026-12-01T10:00:00.000Z', kind: 'promote', from: 0, to: 2, reason: 'two clean trial runs' }],
+        ratings: [],
+        cases: [],
+        caseResults: [],
+      }),
+    ).toBe(true)
+    expect(isBackgroundToPanel({ type: 'autonomy-history-result' })).toBe(false)
+  })
+})
+
+describe('background → panel guards accept the drafting replies', () => {
+  test('drafting replies pass isBackgroundToPanel', () => {
+    const replies: unknown[] = [
+      { type: 'drafting-state', workflowId: 'wf_1', session: null, keys: { anthropic: null, google: null }, disclosureSeen: false, attemptsRemaining: { session: 3, day: 10 } },
+      {
+        type: 'drafting-state',
+        workflowId: 'wf_1',
+        session: { workflowId: 'wf_1', provider: 'manual', status: 'active', startedAt: '2026-12-10T00:00:00.000Z', attemptsUsed: 1, attemptsRemaining: { session: 2, day: 9 }, questions: null, questionsTruncated: false, copyText: 'x', lastVersion: null, lastReport: null },
+        keys: { anthropic: { provider: 'anthropic', model: 'claude-sonnet-5-5', tested: true }, google: null },
+        disclosureSeen: true,
+        attemptsRemaining: { session: 2, day: 9 },
+      },
+      { type: 'drafting-key-result', ok: true, originGranted: true, tested: false },
+      { type: 'drafting-start-result', ok: true, workflowId: 'wf_1', outcome: 'pending_paste', status: null },
+      { type: 'drafting-submit-result', ok: true, workflowId: 'wf_1', outcome: 'draft_valid', version: 1, doc: { id: 'wf_1' } },
+      { type: 'drafting-submit-result', ok: false, workflowId: 'wf_1', outcome: 'provider_error', errorKind: 'quota', error: '429' },
+      { type: 'drafting-submit-result', ok: true, workflowId: 'wf_1', outcome: 'needs_answers', questions: ['q?'], questionsTruncated: false },
+      { type: 'drafting-copy-text', ok: true, text: 'the exact pending turn' },
+      { type: 'operation-result', request: 'drafting-cancel', ok: true },
+    ]
+    for (const reply of replies) expect(isBackgroundToPanel(reply)).toBe(true)
+    expect(isBackgroundToPanel({ type: 'drafting-flow' })).toBe(false)
+  })
+})
+
 describe('content → background guards accept the recorder frame messages', () => {
   test('recorder-capture / recorder-suspended / recorder-resumed pass isContentToBackground', () => {
     expect(

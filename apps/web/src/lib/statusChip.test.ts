@@ -4,7 +4,7 @@
  */
 
 import { describe, expect, test } from 'vitest'
-import { deviceStatusView, runStatusView } from './statusChip'
+import { autonomyLevelView, deviceStatusView, runStatusView } from './statusChip'
 
 describe('runStatusView', () => {
   test('succeeded is the only green state', () => {
@@ -49,5 +49,18 @@ describe('deviceStatusView', () => {
     expect(deviceStatusView('active')).toEqual({ label: 'Active', tone: 'ok' })
     expect(deviceStatusView('removed')).toEqual({ label: 'Removed', tone: 'neutral' })
     expect(deviceStatusView('?')).toEqual({ label: '?', tone: 'neutral' })
+  })
+})
+
+describe('autonomyLevelView', () => {
+  test('the three read-only rungs map to their labels; the earned rungs are green', () => {
+    expect(autonomyLevelView(0)).toEqual({ label: 'Draft', tone: 'neutral' })
+    expect(autonomyLevelView(2)).toEqual({ label: 'Automatic', tone: 'ok' })
+    expect(autonomyLevelView(3)).toEqual({ label: 'Quiet', tone: 'ok' })
+  })
+
+  test('unseen levels stay visible as their number, never silently mapped (1 is write-workflow territory)', () => {
+    expect(autonomyLevelView(1)).toEqual({ label: '1', tone: 'neutral' })
+    expect(autonomyLevelView(9)).toEqual({ label: '9', tone: 'neutral' })
   })
 })

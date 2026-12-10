@@ -133,6 +133,20 @@ A workflow trigger MAY declare `catchUp` as `each` or `latest`. When it is absen
 - **WHEN** a workflow declares `catchUp: each` and has no time-relative inputs
 - **THEN** its effective policy is `each`
 
+### Requirement: Standing answers are declared in the document
+
+A workflow MAY declare `cases` with `item` naming one `download`, `extract` or `click` step, `nothingFound` as `succeed_empty`, `stop` or `ask`, and `several` as `stop` or `ask`. Validation MUST reject a `cases.item` that names a missing step or another step type, and the plain-language view MUST state both answers.
+
+#### Scenario: Item names a navigate step
+
+- **WHEN** `cases.item` names a `navigate` step
+- **THEN** validation fails naming `cases.item`
+
+#### Scenario: Answers shown before approval
+
+- **WHEN** a workflow declares `nothingFound: succeed_empty` and `several: ask`
+- **THEN** the approval screen says that a missing item ends the run without a file and that several matches pause to ask
+
 ### Requirement: Targets may declare a container scope
 
 A step target MAY declare `within` with a container `role` and a `containsText` value that may use input placeholders. Validation MUST check that the placeholders name declared inputs, and the plain-language view MUST describe the scope.

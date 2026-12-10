@@ -1,11 +1,14 @@
 import {
   parseLocator,
   type Expectations,
+  type NothingFoundAction,
+  type SeveralAction,
   type Target,
   type Within,
   type WorkflowDocument,
   type WorkflowStep,
 } from './schema'
+import { resolveCompareSource } from './watch'
 import type { FieldChange, WorkflowChange } from './diff'
 
 /**
@@ -20,6 +23,12 @@ export interface RenderedWorkflow {
   steps: string[]
   /** The sites the workflow may visit. */
   sites: string[]
+  /**
+   * The standing answers (task 1.1 of add-readiness-check), one plain-language
+   * sentence per declared answer; empty when the document declares no cases.
+   * The approval screen states these BEFORE the user approves.
+   */
+  answers: string[]
 }
 
 const WHOLE_PLACEHOLDER_PATTERN = /^\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}$/
@@ -150,6 +159,16 @@ function renderArgs(args: Record<string, string | number | boolean>, doc: Workfl
     .join(', ')
 }
 
+/**
+ * The watched container in plain words (add-watch-workflows): "the table
+ * that contains …". Same noun table as `describeWithin`, phrased as the
+ * thing being watched rather than a scope.
+ */
+function describeWatchedContainer(within: Within, doc: WorkflowDocument): string {
+  const noun = CONTAINER_ROLE_NOUNS[within.role] ?? within.role
+  return `the ${noun} that contains ${quote(within.containsText, doc)}`
+}
+
 function renderStep(step: WorkflowStep, doc: WorkflowDocument): string {
   const expect = 'expect' in step ? step.expect : undefined
   const target = 'target' in step ? step.target : undefined
@@ -195,18 +214,45 @@ function renderStep(step: WorkflowStep, doc: WorkflowDocument): string {
       return `Save the current page${step.kind === 'text' ? ' as plain text' : ''}${
         step.saveAs === undefined ? '' : ` as "${renderValue(step.saveAs, doc)}"`
       }.`
-    case 'compare':
-      return 'Compare two saved results side by side (not available in this build).'
+    case 'compare': {
+      // What is watched and how items are identified (workflow-schema spec,
+      // "Valid Watch without a key"): the watched list or table, then the
+      // item key. The source names an earlier extract's variable; when the
+      // document does not resolve (a draft mid-edit), the sentence falls
+      // back to the named variable.
+      const fill = resolveCompareSource(doc, step)
+      const watched =
+        fill !== null && fill.step.target.within !== undefined
+          ? describeWatchedContainer(fill.step.target.within, doc)
+          : `the saved list "${renderValue(step.source, doc)}"`
+      const report = step.report === 'new_and_removed' ? 'new and removed items' : 'new items'
+      const identifiedBy =
+        step.key === undefined
+          ? 'recognising each item by its whole text'
+          : `recognising each item by its ${step.key.map((field) => quote(field, doc)).join(' and ')} field${
+              step.key.length === 1 ? '' : 's'
+            }`
+      const empty = step.allowEmpty === true ? ' An empty list is allowed.' : ''
+      return `Report ${report} in ${watched}, ${identifiedBy}.${empty}`
+    }
     case 'output': {
       if (step.kind !== 'email_notice') {
         return `Save the result as a local file${step.path === undefined ? '' : ` at "${renderValue(step.path, doc)}"`}.`
       }
+      // Declared changed lines travel through the server like an attachment
+      // does (design decision 7 of add-watch-workflows): the sentence says
+      // so, because the approval screen must disclose it.
+      const subject = step.subject === undefined ? '' : ` with the subject "${renderValue(step.subject, doc)}"`
       if (step.attach !== undefined) {
-        return `Email you the file from step "${step.attach}"${
-          step.subject === undefined ? '' : ` with the subject "${renderValue(step.subject, doc)}"`
-        } — the file passes through our server on its way to your email address.`
+        const through =
+          step.includeChanges === true
+            ? ' — the file and the changed lines pass through our server on their way to your email address.'
+            : ' — the file passes through our server on its way to your email address.'
+        return `Email you the file from step "${step.attach}"${subject}${through}`
       }
-      return `Notify you by email${step.subject === undefined ? '' : ` with the subject "${renderValue(step.subject, doc)}"`}.`
+      return step.includeChanges === true
+        ? `Notify you by email${subject} — the changed lines pass through our server on their way to your email address.`
+        : `Notify you by email${subject}.`
     }
     case 'ask_human':
       return `Ask you: ${quote(step.question, doc)}.`
@@ -238,6 +284,23 @@ function earlyCheckPhrase(doc: WorkflowDocument): string {
     : ', and on the due day it checks early that you are signed in'
 }
 
+/**
+ * The standing answers in plain words (task 1.1 of add-readiness-check),
+ * phrased to complete "If nothing is found: …" / "If several match: …".
+ * Exported so `readiness.ts` reuses the same wording in its reasons — one
+ * vocabulary, so the approval screen and the readiness report cannot drift.
+ */
+export const NOTHING_FOUND_ANSWERS: Record<NothingFoundAction, string> = {
+  succeed_empty: 'finish without a file',
+  stop: 'stop the run',
+  ask: 'ask me',
+}
+
+export const SEVERAL_ANSWERS: Record<SeveralAction, string> = {
+  stop: 'stop the run',
+  ask: 'pause and ask me',
+}
+
 /** Renders the user-facing summary, step sentences and site list from the document itself. */
 export function renderWorkflow(doc: WorkflowDocument): RenderedWorkflow {
   const sites = [...doc.permissions.domains]
@@ -245,8 +308,18 @@ export function renderWorkflow(doc: WorkflowDocument): RenderedWorkflow {
     doc.trigger === undefined
       ? 'It runs only when you start it.'
       : `It runs on a schedule (cron "${doc.trigger.cron}", ${doc.trigger.timezone}${lateWindowPhrase(doc)}${earlyCheckPhrase(doc)}).`
-  const summary = `${doc.name}: fetches data from ${sites.join(', ')}. ${schedule}`
-  return { summary, steps: doc.steps.map((step) => renderStep(step, doc)), sites }
+  const summary = `${doc.name}: ${doc.kind === 'watch' ? 'watches' : 'fetches data from'} ${sites.join(', ')}. ${schedule}`
+  const answers: string[] = []
+  const cases = doc.cases
+  if (cases !== undefined) {
+    if (cases.nothingFound !== undefined) {
+      answers.push(`If nothing is found: ${NOTHING_FOUND_ANSWERS[cases.nothingFound]}`)
+    }
+    if (cases.several !== undefined) {
+      answers.push(`If several match: ${SEVERAL_ANSWERS[cases.several]}`)
+    }
+  }
+  return { summary, steps: doc.steps.map((step) => renderStep(step, doc)), sites, answers }
 }
 // ---------------------------------------------------------------------------
 // Change sentences (add-version-history-and-diff, design decisions 2 and 3):
@@ -348,6 +421,14 @@ function describeStepField(
     }
     case 'within':
       return 'where it searches for its target changed'
+    case 'includeChanges': {
+      // Design decision 7 of add-watch-workflows: the approval screen must
+      // disclose that declared changed lines leave the device.
+      if (after === true) {
+        return 'it now includes the changed lines in the notice email — the changed lines pass through our server'
+      }
+      return 'it no longer includes the changed lines in the notice email'
+    }
     default: {
       const shown = (value: unknown): string =>
         typeof value === 'string' ? quote(value, doc) : textOf(value)
@@ -430,6 +511,59 @@ function describeFailureField(field: string, before: unknown, after: unknown): s
   }
 }
 
+/**
+ * The standing answers as verb phrases for the diff voice ("it now …").
+ * Separate from the answer completions above: a diff sentence conjugates,
+ * an answer sentence does not.
+ */
+const NOTHING_FOUND_VERBS: Record<NothingFoundAction, string> = {
+  succeed_empty: 'finishes without a file',
+  stop: 'stops the run',
+  ask: 'asks me',
+}
+
+const SEVERAL_VERBS: Record<SeveralAction, string> = {
+  stop: 'stops the run',
+  ask: 'pauses and asks me',
+}
+
+/**
+ * The standing answers in the diff voice (task 1.1 of add-readiness-check):
+ * the two answers use the verb phrases above, `item` names the step that
+ * picks the item to fetch the way other sentences name steps.
+ */
+function nothingFoundPhrase(action: unknown): string {
+  return NOTHING_FOUND_VERBS[action as NothingFoundAction] ?? String(action)
+}
+
+function severalPhrase(action: unknown): string {
+  return SEVERAL_VERBS[action as SeveralAction] ?? String(action)
+}
+
+function describeCasesField(
+  field: string,
+  before: unknown,
+  after: unknown,
+  doc: WorkflowDocument,
+): string {
+  switch (field) {
+    case 'item':
+      if (after === undefined) return `it no longer names ${stepName(textOf(before), doc)} as the item step`
+      if (before === undefined) return `it now picks the item at ${stepName(textOf(after), doc)}`
+      return `the item step moves from ${stepName(textOf(before), doc)} to ${stepName(textOf(after), doc)}`
+    case 'nothingFound':
+      if (after === undefined) return `when nothing is found it no longer ${nothingFoundPhrase(before)}`
+      if (before === undefined) return `when nothing is found it now ${nothingFoundPhrase(after)}`
+      return `when nothing is found it now ${nothingFoundPhrase(after)} instead of ${nothingFoundPhrase(before)}`
+    case 'several':
+      if (after === undefined) return `when several match it no longer ${severalPhrase(before)}`
+      if (before === undefined) return `when several match it now ${severalPhrase(after)}`
+      return `when several match it now ${severalPhrase(after)} instead of ${severalPhrase(before)}`
+    default:
+      return `the standing-answer field "${field}" changed`
+  }
+}
+
 function describeFieldChanges(
   fields: FieldChange[],
   prefix: (field: FieldChange) => string,
@@ -489,6 +623,12 @@ export function describeChange(change: WorkflowChange, doc: WorkflowDocument): s
       return change.to === 'each'
         ? 'If your computer was off, each missed run is fetched.'
         : 'If your computer was off, it now runs once when you return.'
+    case 'baseline-reset':
+      // Design decision 4 of add-watch-workflows: an approved version that
+      // changes what the compare watches (the source extract's target or
+      // mode, the key or the report mode) starts over. The sentence is
+      // pinned — the approval screen shows it verbatim.
+      return 'The next check starts a new baseline.'
     case 'input-added': {
       const input = doc.inputs[change.name]
       return `It now asks you for ${humanizeInput(change.name, input?.type ?? 'text')}.`
@@ -510,6 +650,31 @@ export function describeChange(change: WorkflowChange, doc: WorkflowDocument): s
         describeFailureField(field.field, field.before, field.after),
       )
       return `When a run fails: ${fragments}.`
+    }
+    case 'cases-added': {
+      // Sentence built from the newer document's declaration (same direction
+      // as trigger-added): each declared answer becomes one fragment.
+      const parts: string[] = []
+      if (change.after.item !== undefined) {
+        parts.push(`it picks the item at ${stepName(change.after.item, doc)}`)
+      }
+      if (change.after.nothingFound !== undefined) {
+        parts.push(`when nothing is found it now ${nothingFoundPhrase(change.after.nothingFound)}`)
+      }
+      if (change.after.several !== undefined) {
+        parts.push(`when several match it now ${severalPhrase(change.after.several)}`)
+      }
+      return parts.length === 0
+        ? 'It now declares its standing answers.'
+        : `It now declares its standing answers: ${parts.join(', ')}.`
+    }
+    case 'cases-removed':
+      return 'It no longer declares what to do when nothing is found or when several match.'
+    case 'cases-changed': {
+      const fragments = describeFieldChanges(change.fields, (field) =>
+        describeCasesField(field.field, field.before, field.after, doc),
+      )
+      return `The standing answers change: ${fragments}.`
     }
   }
 }

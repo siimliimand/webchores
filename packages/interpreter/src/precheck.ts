@@ -19,16 +19,17 @@
 import { STEP_TYPES } from '@bwa/workflow-schema'
 
 /**
- * Every step type of the v1 vocabulary except `compare` (which the schema
- * keeps structurally valid but this build refuses). The engine-level gate
- * for "can this build execute it" is the intersection of this list with the
- * registered executors — see `implementedStepTypes()` in `machine.ts`; as
- * executor tasks land, the refusal set shrinks automatically.
+ * Every step type of the v1 vocabulary. Through add-watch-workflows (task
+ * 2.2) the interpreter implements ALL of them — `compare` included — so the
+ * engine-level gate "can this build execute it" is simply this list against
+ * the registered executors (see `implementedStepTypes()` in `machine.ts`).
+ * The list stays for FORWARD compatibility: a document from a newer schema
+ * vocabulary meets a build whose executors (and this list) do not cover it.
  */
-export const SUPPORTED_STEP_TYPES_V1: readonly string[] = STEP_TYPES.filter((type) => type !== 'compare')
+export const SUPPORTED_STEP_TYPES_V1: readonly string[] = STEP_TYPES
 
 export const PRECHECK_CODES = {
-  /** Schema-valid type this build does not implement (e.g. `compare`). */
+  /** A schema-valid type this installed build does not implement (forward compatibility). */
   STEP_TYPE_REJECTED: 'STEP_TYPE_REJECTED',
   /** A step declares `effect: "write"`; v1 is read-only. */
   WRITE_STEP_REFUSED: 'WRITE_STEP_REFUSED',

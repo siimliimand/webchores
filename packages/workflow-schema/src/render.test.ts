@@ -21,14 +21,14 @@ const allTypesDoc: WorkflowDocument = {
     { id: 's4', type: 'select', effect: 'read', target: { locators: ['role=combobox[name=Month]', 'label=Month'] }, value: '{{month}}', expect: { fieldEquals: '{{month}}' } },
     { id: 's5', type: 'check', effect: 'read', target: { locators: ['role=checkbox[name=Archived]'] }, value: 'true', expect: {} },
     { id: 's6', type: 'wait_for', expect: { textVisible: 'Results', timeoutMs: 30000 } },
-    { id: 's7', type: 'extract', target: { locators: ['css=#total'] }, expect: {} },
+    { id: 's7', type: 'extract', set: 'rows', target: { locators: ['css=#results tbody tr'], within: { role: 'table', containsText: 'Results' } }, expect: {} },
     { id: 's8', type: 'transform', set: 'label', fn: 'format_date', args: { value: '{{month}}', pattern: 'MM.YYYY' } },
     { id: 's9', type: 'assert', expect: { textVisible: 'Total', minBytes: 1000 } },
     { id: 's10', type: 'branch', left: '{{label}}', op: 'contains', right: '01', thenStep: 's11', elseStep: 's12' },
     { id: 's11', type: 'loop', over: 'label', while: { left: 'count', op: '<', right: '10' }, maxIterations: 50, steps: ['s2', 's3'] },
     { id: 's12', type: 'download', effect: 'read', target: { locators: ['role=link[name=Download PDF]'] }, saveAs: 'Statements/x-{{month}}.pdf', expect: { mime: 'application/pdf', minBytes: 10000, maxBytes: 5000000 } },
     { id: 's13', type: 'save_page', saveAs: 'Archive/page.html', expect: {} },
-    { id: 's14', type: 'compare' },
+    { id: 's14', type: 'compare', source: 'rows' },
     { id: 's15', type: 'output', kind: 'email_notice', to: 'owner', subject: 'Statement {{month}} ready' },
     { id: 's16', type: 'ask_human', question: 'Is this the right account?' },
   ],
@@ -63,7 +63,8 @@ describe('renderWorkflow', () => {
     expect(rendered.steps[11]).toContain('Download')
     expect(rendered.steps[11]).toContain('application/pdf')
     expect(rendered.steps[12]).toContain('Save the current page as "Archive/page.html"')
-    expect(rendered.steps[13]).toContain('Compare two saved results')
+    expect(rendered.steps[13]).toContain('Report new items in the table that contains "Results"')
+    expect(rendered.steps[13]).toContain('recognising each item by its whole text')
     expect(rendered.steps[14]).toContain('Notify you by email')
     expect(rendered.steps[15]).toContain('Ask you:')
     expect(text).toContain('the month you pick')
@@ -193,6 +194,103 @@ describe('renderWorkflow', () => {
     const rendered = renderWorkflow({ ...allTypesDoc, steps } as WorkflowDocument)
     expect(rendered.steps[0]).toBe('Save the result as a local file at "Archive/result.txt".')
   })
+
+  test('a compare sentence says what is watched and how items are identified (add-watch-workflows task 1.3)', () => {
+    const extract: WorkflowStep = {
+      id: 's1',
+      type: 'extract',
+      set: 'rows',
+      target: { locators: ['css=tbody tr'], within: { role: 'table', containsText: 'Inbox' } },
+      expect: {},
+    }
+    const base = [extract] as WorkflowStep[]
+
+    // Whole text (no key) — the "Valid Watch without a key" scenario: the
+    // plain-language view says what is watched.
+    const noKey = [{ id: 's2', type: 'compare', source: 'rows' }] as WorkflowStep[]
+    expect(renderWorkflow({ ...allTypesDoc, steps: [...base, ...noKey] } as WorkflowDocument).steps[1]).toBe(
+      'Report new items in the table that contains "Inbox", recognising each item by its whole text.',
+    )
+
+    // A key naming the item fields.
+    const keyed = [
+      { id: 's2', type: 'compare', source: 'rows', key: ['orderNumber'] },
+    ] as WorkflowStep[]
+    expect(renderWorkflow({ ...allTypesDoc, steps: [...base, ...keyed] } as WorkflowDocument).steps[1]).toBe(
+      'Report new items in the table that contains "Inbox", recognising each item by its "orderNumber" field.',
+    )
+
+    // Two key fields, removals, and an allowed empty list.
+    const full = [
+      {
+        id: 's2',
+        type: 'compare',
+        source: 'rows',
+        key: ['orderNumber', 'subject'],
+        report: 'new_and_removed',
+        allowEmpty: true,
+      },
+    ] as WorkflowStep[]
+    expect(renderWorkflow({ ...allTypesDoc, steps: [...base, ...full] } as WorkflowDocument).steps[1]).toBe(
+      'Report new and removed items in the table that contains "Inbox", recognising each item by its "orderNumber" and "subject" fields. An empty list is allowed.',
+    )
+
+    // A list container reads the same way, under its own noun.
+    const listExtract = {
+      ...extract,
+      target: { locators: ['css=li'], within: { role: 'list', containsText: 'Announcements' } },
+    } as WorkflowStep
+    const listCompare = [{ id: 's2', type: 'compare', source: 'rows' }] as WorkflowStep[]
+    expect(
+      renderWorkflow({ ...allTypesDoc, steps: [listExtract, ...listCompare] } as WorkflowDocument).steps[1],
+    ).toBe('Report new items in the list that contains "Announcements", recognising each item by its whole text.')
+  })
+
+  test('a compare whose source does not resolve falls back to the named variable', () => {
+    const steps = [{ id: 's1', type: 'compare', source: 'rows', key: ['orderNumber'] }] as WorkflowStep[]
+    const rendered = renderWorkflow({ ...allTypesDoc, steps } as WorkflowDocument)
+    expect(rendered.steps[0]).toBe(
+      'Report new items in the saved list "rows", recognising each item by its "orderNumber" field.',
+    )
+  })
+
+  test('an email notice with includeChanges says the changed lines pass through our server (add-watch-workflows task 1.3)', () => {
+    const steps = [
+      { id: 's1', type: 'output', kind: 'email_notice', to: 'owner', subject: 'New items', includeChanges: true },
+    ] as WorkflowStep[]
+    const rendered = renderWorkflow({ ...allTypesDoc, steps } as WorkflowDocument)
+    expect(rendered.steps[0]).toBe(
+      'Notify you by email with the subject "New items" — the changed lines pass through our server on their way to your email address.',
+    )
+
+    const plain = [{ id: 's1', type: 'output', kind: 'email_notice', to: 'owner', includeChanges: true }] as WorkflowStep[]
+    expect(renderWorkflow({ ...allTypesDoc, steps: plain } as WorkflowDocument).steps[0]).toBe(
+      'Notify you by email — the changed lines pass through our server on their way to your email address.',
+    )
+
+    // Next to an attachment, one clause covers both.
+    const download: WorkflowStep = {
+      id: 's1',
+      type: 'download',
+      effect: 'read',
+      target: { locators: ['role=link[name=Download PDF]'] },
+      saveAs: 'Statements/statement.pdf',
+      expect: {},
+    }
+    const both = [
+      download,
+      { id: 's2', type: 'output', kind: 'email_notice', to: 'owner', attach: 's1', includeChanges: true },
+    ] as WorkflowStep[]
+    expect(renderWorkflow({ ...allTypesDoc, steps: both } as WorkflowDocument).steps[1]).toBe(
+      'Email you the file from step "s1" — the file and the changed lines pass through our server on their way to your email address.',
+    )
+  })
+
+  test('a watch summary says it watches, not fetches', () => {
+    const watchDoc = { ...allTypesDoc, kind: 'watch' } as WorkflowDocument
+    expect(renderWorkflow(watchDoc).summary).toContain('watches portal.supplier.example')
+    expect(renderWorkflow(allTypesDoc).summary).toContain('fetches data from portal.supplier.example')
+  })
 })
 describe('describeChange', () => {
   const doc = allTypesDoc
@@ -518,3 +616,200 @@ describe('describeChange', () => {
   })
 })
 
+
+describe('describeChange: watch sentences (add-watch-workflows task 1.3)', () => {
+  const doc = allTypesDoc
+
+  test('a baseline reset renders the pinned approval-screen sentence', () => {
+    expect(describeChange({ kind: 'baseline-reset' }, doc)).toBe('The next check starts a new baseline.')
+  })
+
+  test('a newly declared includeChanges discloses the server pass-through', () => {
+    const added = describeChange(
+      {
+        kind: 'step-changed',
+        id: 's15',
+        fields: [{ field: 'includeChanges', before: undefined, after: true }],
+      },
+      doc,
+    )
+    expect(added).toBe(
+      'Step 15 changes: it now includes the changed lines in the notice email — the changed lines pass through our server.',
+    )
+    const removed = describeChange(
+      {
+        kind: 'step-changed',
+        id: 's15',
+        fields: [{ field: 'includeChanges', before: true, after: false }],
+      },
+      doc,
+    )
+    expect(removed).toBe('Step 15 changes: it no longer includes the changed lines in the notice email.')
+  })
+
+  test('compare field changes keep their raw sentences next to the baseline reset', () => {
+    const sentence = describeChange(
+      {
+        kind: 'step-changed',
+        id: 's14',
+        fields: [{ field: 'source', before: 'rows', after: 'rows2' }],
+      },
+      doc,
+    )
+    expect(sentence).toBe('Step 14 changes: source changes from "rows" to "rows2".')
+  })
+})
+
+describe('standing answers on the rendered view (task 1.1 of add-readiness-check)', () => {
+  const casesDoc: WorkflowDocument = {
+    id: 'wf_cases',
+    schema: SCHEMA_VERSION,
+    version: 1,
+    name: 'Monthly statement',
+    kind: 'fetch',
+    permissions: { domains: ['portal.supplier.example'], writes: false },
+    inputs: {},
+    steps: [
+      { id: 's1', type: 'navigate', url: 'https://portal.supplier.example/', expect: {} },
+      {
+        id: 's2',
+        type: 'download',
+        effect: 'read',
+        target: { locators: ['role=link[name=Download PDF]'] },
+        expect: {},
+      },
+    ],
+    cases: { item: 's2', nothingFound: 'succeed_empty', several: 'ask' },
+  }
+
+  test('the two answers appear as plain sentences, in question order', () => {
+    expect(renderWorkflow(casesDoc).answers).toEqual([
+      'If nothing is found: finish without a file',
+      'If several match: pause and ask me',
+    ])
+  })
+
+  test('stop answers read as stopping the run', () => {
+    const doc = { ...casesDoc, cases: { item: 's2', nothingFound: 'stop', several: 'stop' } } as WorkflowDocument
+    expect(renderWorkflow(doc).answers).toEqual([
+      'If nothing is found: stop the run',
+      'If several match: stop the run',
+    ])
+  })
+
+  test('a partial declaration renders only the answer it carries', () => {
+    const doc = { ...casesDoc, cases: { nothingFound: 'ask' } } as WorkflowDocument
+    expect(renderWorkflow(doc).answers).toEqual(['If nothing is found: ask me'])
+  })
+
+  test('a document without cases renders no answers', () => {
+    const doc = { ...casesDoc, cases: undefined } as WorkflowDocument
+    expect(renderWorkflow(doc).answers).toEqual([])
+  })
+})
+
+describe('describeChange: standing answers (task 1.1 of add-readiness-check)', () => {
+  const doc: WorkflowDocument = {
+    id: 'wf_cases',
+    schema: SCHEMA_VERSION,
+    version: 2,
+    name: 'Monthly statement',
+    kind: 'fetch',
+    permissions: { domains: ['portal.supplier.example'], writes: false },
+    inputs: {},
+    steps: [
+      { id: 's1', type: 'navigate', url: 'https://portal.supplier.example/', expect: {} },
+      {
+        id: 's2',
+        type: 'download',
+        effect: 'read',
+        target: { locators: ['role=link[name=Download PDF]'] },
+        expect: {},
+      },
+    ],
+    cases: { item: 's2', nothingFound: 'succeed_empty', several: 'ask' },
+  }
+
+  test('cases-added states the item step and both answers', () => {
+    expect(
+      describeChange(
+        { kind: 'cases-added', after: { item: 's2', nothingFound: 'succeed_empty', several: 'ask' } },
+        doc,
+      ),
+    ).toBe(
+      'It now declares its standing answers: it picks the item at step 2, when nothing is found it now finishes without a file, when several match it now pauses and asks me.',
+    )
+  })
+
+  test('cases-added with a partial declaration states only what it carries', () => {
+    expect(describeChange({ kind: 'cases-added', after: { nothingFound: 'ask' } }, doc)).toBe(
+      'It now declares its standing answers: when nothing is found it now asks me.',
+    )
+    expect(describeChange({ kind: 'cases-added', after: {} }, doc)).toBe('It now declares its standing answers.')
+  })
+
+  test('cases-removed says the workflow no longer declares its answers', () => {
+    expect(
+      describeChange({ kind: 'cases-removed', before: { item: 's2', nothingFound: 'stop', several: 'stop' } }, doc),
+    ).toBe('It no longer declares what to do when nothing is found or when several match.')
+  })
+
+  test('cases-changed pins each field sentence in the diff voice', () => {
+    expect(
+      describeChange(
+        {
+          kind: 'cases-changed',
+          fields: [{ field: 'item', before: 's1', after: 's2' }],
+        },
+        doc,
+      ),
+    ).toBe('The standing answers change: the item step moves from step 1 to step 2.')
+    expect(
+      describeChange(
+        {
+          kind: 'cases-changed',
+          fields: [{ field: 'nothingFound', before: 'ask', after: 'succeed_empty' }],
+        },
+        doc,
+      ),
+    ).toBe('The standing answers change: when nothing is found it now finishes without a file instead of asks me.')
+    expect(
+      describeChange(
+        {
+          kind: 'cases-changed',
+          fields: [{ field: 'several', before: 'stop', after: 'ask' }],
+        },
+        doc,
+      ),
+    ).toBe('The standing answers change: when several match it now pauses and asks me instead of stops the run.')
+  })
+
+  test('a removed answer is stated as no longer declaring it', () => {
+    expect(
+      describeChange(
+        {
+          kind: 'cases-changed',
+          fields: [{ field: 'several', before: 'ask', after: undefined }],
+        },
+        doc,
+      ),
+    ).toBe('The standing answers change: when several match it no longer pauses and asks me.')
+  })
+
+  test('multiple changed fields join with "; "', () => {
+    expect(
+      describeChange(
+        {
+          kind: 'cases-changed',
+          fields: [
+            { field: 'nothingFound', before: 'stop', after: 'succeed_empty' },
+            { field: 'several', before: 'ask', after: 'stop' },
+          ],
+        },
+        doc,
+      ),
+    ).toBe(
+      'The standing answers change: when nothing is found it now finishes without a file instead of stops the run; when several match it now stops the run instead of pauses and asks me.',
+    )
+  })
+})

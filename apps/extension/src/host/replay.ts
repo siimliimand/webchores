@@ -59,7 +59,7 @@ import {
   type WorkflowInput,
   type WorkflowStep,
 } from '@bwa/workflow-schema'
-import type { QueueEntry } from '../lib/stores'
+import type { QueueEntry, TestCaseRecord } from '../lib/stores'
 import { needsEffectAnswer } from '../recorder/review'
 import { newRunId } from './ids'
 import { makeQueueEntry } from './queue'
@@ -78,6 +78,16 @@ import { makeQueueEntry } from './queue'
 declare module '@bwa/interpreter' {
   interface RunState {
     replay?: true
+    /**
+     * add-ratings-and-autonomy (task 3.3, design decision 6): set ONLY on a
+     * TEST-CASE gate replay — which version is being gated and which case it
+     * replays. Rides the machine's spreads, so the terminal hook
+     * (`recordCaseReplayOutcome`, host/versionGate.ts) can cache the verdict
+     * under the right (version, case) pair and the status view can label the
+     * run. Always paired with `replay: true` (the diagnostic flag), never
+     * alone. Never a wire field.
+     */
+    caseReplay?: { caseId: string; version: number }
   }
 }
 
@@ -89,6 +99,15 @@ declare module '@bwa/interpreter' {
 declare module '../lib/stores' {
   interface QueueEntry {
     replay?: true
+    /**
+     * add-ratings-and-autonomy (task 3.3): the test-case gate replay's
+     * marker — the runner reads it to rebuild the run document from the
+     * WORKFLOW STORE's pinned version (`record.versions[version].doc`,
+     * NOT the recording store like a bare `replay` entry) and refuses
+     * write-workflow versions (the gate is read-only). Always paired with
+     * `replay: true`.
+     */
+    caseReplay?: { caseId: string; version: number }
   }
 }
 
@@ -493,6 +512,66 @@ export async function startReplayRun(workflowId: string, deps: ReplayDeps): Prom
       now: deps.now(),
     }),
     replay: true,
+  })
+  return { ok: true, runId }
+}
+
+/* ------------------------------------------------------------------ */
+/* Task 3.3 (add-ratings-and-autonomy): the TEST-CASE gate replay      */
+/* ------------------------------------------------------------------ */
+
+/**
+ * The deps the case-replay starter needs: persist the entry, then try to
+ * start it (the same `enqueue` seam `startReplayRun` takes), and the
+ * injected clock for ids/timestamps.
+ */
+export interface CaseReplayDeps {
+  enqueue(entry: QueueEntry): Promise<void>
+  now(): Date
+}
+
+/**
+ * Starts ONE test-case gate replay (task 3.3, design decision 6): an
+ * ordinary on-demand queue entry carrying BOTH the `replay` diagnostic flag
+ * (no notices, no clean-run count, no seen-items/idempotency writes — the
+ * existing skips apply unchanged) and the `caseReplay` marker ({ caseId,
+ * version }) the runner and the terminal hook read.
+ *
+ * Deliberate differences from `startReplayRun`:
+ * - `version` is the CANDIDATE version being gated (not 1): the runner
+ *   rebuilds the run document from the WORKFLOW STORE's
+ *   `record.versions[version].doc` at start time;
+ * - `resolvedInputs` are the case's STORED inputs verbatim — they were
+ *   resolved when the original run was captured (task 3.2), so re-resolving
+ *   them now (month defaults against today's clock) would run the case on
+ *   different inputs than the user flagged;
+ * - `occurrence` is null and `trigger` is 'on-demand' — a gate replay is a
+ *   manual diagnostic, never a scheduled occurrence.
+ *
+ * No refusal paths: the entry is honest by construction; everything that
+ * can go wrong (version doc missing, write-workflow version, missing site
+ * access, a failing flow) is a refusal or a verdict at RUN time — and a
+ * failing replay is a legitimate verdict (the case fails).
+ */
+export async function startCaseReplayRun(
+  workflowId: string,
+  version: number,
+  testCase: TestCaseRecord,
+  deps: CaseReplayDeps,
+): Promise<{ ok: true; runId: string }> {
+  const runId = newRunId(deps.now())
+  await deps.enqueue({
+    ...makeQueueEntry({
+      runId,
+      workflowId,
+      version,
+      occurrence: null,
+      trigger: 'on-demand',
+      resolvedInputs: { ...testCase.inputs },
+      now: deps.now(),
+    }),
+    replay: true,
+    caseReplay: { caseId: testCase.id, version },
   })
   return { ok: true, runId }
 }

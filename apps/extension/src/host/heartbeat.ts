@@ -24,6 +24,16 @@
  * the device settings (cleared on success — a silent dead contact loop would
  * read as "computer off" to the backend) and NEVER crash the worker.
  *
+ * SERVER FLAGS (add-ratings-and-autonomy task 5.4, design decision 7): the
+ * reply's ADDITIVE `pendingFlags` lists unacknowledged web-app flags for
+ * this device (oldest first). Each is applied DEMOTE-ONLY after the contact
+ * — a known run loses one rung through `setRunFlag(source: 'server')`, an
+ * unknown run is acknowledged and ignored — and its uuid joins the
+ * persisted `pendingFlagAcks` ledger, which the NEXT beat's request carries
+ * as `acknowledgedFlagIds` and a successful contact clears (the backend
+ * re-lists flags until acked, the withdrawals' re-delivery semantics). No
+ * server message can ever RAISE a level.
+ *
  * The alarm is a true `chrome.alarms` PERIODIC alarm (`periodInMinutes`, not
  * a re-armed one-shot like the sync loops): the contact must keep flowing
  * even when an attempt dies with the service worker.
@@ -37,9 +47,21 @@ import {
   isUnauthorizedError,
   type HeartbeatNextDueEntry,
   type HeartbeatWirePayload,
+  type PendingRunFlagWire,
 } from '../lib/backend'
+import { clearPlanCache, savePlanCache } from '../lib/stores'
 import { DEFAULT_BACKEND_URL } from '../lib/config'
-import { isPairedSettings, loadSchedules, loadSettings, loadWorkflows, updateSettings, type ScheduleStore, type WorkflowStore } from '../lib/stores'
+import {
+  isPairedSettings,
+  loadRunHistory,
+  loadSchedules,
+  loadSettings,
+  loadWorkflows,
+  setRunFlag,
+  updateSettings,
+  type ScheduleStore,
+  type WorkflowStore,
+} from '../lib/stores'
 import { applyWithdrawnWorkflows } from './withdrawals'
 import { rearmScheduleAlarmFromStores, workflowAlarmName } from './scheduler'
 import type { AlarmsDep } from './types'
@@ -53,6 +75,14 @@ export const HEARTBEAT_ALARM = 'heartbeat'
 
 /** The contact cadence in minutes (design decision 1; the soak decides whether 30 is enough). */
 export const HEARTBEAT_INTERVAL_MINUTES = 15
+
+/**
+ * The `acknowledgedFlagIds` wire cap (add-ratings-and-autonomy task 5.4 —
+ * the backend contract accepts at most 100 uuids per request). A longer
+ * backlog stays persisted (`pendingFlagAcks`) and flows over later beats —
+ * the backend re-lists flags until acked, so nothing is lost.
+ */
+export const PENDING_FLAG_ACK_LIMIT = 100
 
 /* ------------------------------------------------------------------ */
 /* Payload builder (reads the alarms — the store is NOT the armed set)  */
@@ -95,6 +125,46 @@ export async function buildHeartbeatNextDue(workflows: WorkflowStore, schedules:
 }
 
 /* ------------------------------------------------------------------ */
+/* Server flags (add-ratings-and-autonomy task 5.4, design decision 7)  */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Apply the beat's `pendingFlags` (design decision 7 — a web-app flag "can
+ * only demote, never promote"): per flag, the workflow must be known
+ * locally and the run must exist in run history — anything else is
+ * ACK-AND-IGNORED (a server-side flag naming a run this device does not
+ * know carries no local truth, and acknowledging it is what stops the
+ * re-delivery). A known run is demoted exactly one rung through the wave-1
+ * store API (`setRunFlag` with `source: 'server'`, which can never raise
+ * the level — level 0 stays 0) and its flag record makes the run surface as
+ * a rating request in the status snapshot. Returns EVERY processed flag's
+ * ack id — applied or ignored, both stop the backend's re-listing.
+ */
+export async function applyServerFlags(flags: readonly PendingRunFlagWire[], now: Date): Promise<string[]> {
+  if (flags.length === 0) return []
+  const [workflows, history] = await Promise.all([loadWorkflows(), loadRunHistory()])
+  const acknowledged: string[] = []
+  for (const flag of flags) {
+    const known = workflows[flag.workflowClientId] !== undefined
+    const run = known ? history.filter((record) => record.runId === flag.runId && record.workflowId === flag.workflowClientId).at(-1) : undefined
+    if (run === undefined) {
+      // Unknown run (or unknown workflow): ack-and-ignore — NO local change,
+      // no level move, no event (decision 7's compromised-server answer).
+      acknowledged.push(flag.id)
+      continue
+    }
+    await setRunFlag(flag.runId, {
+      workflowId: flag.workflowClientId,
+      ...(flag.reason !== null ? { reason: flag.reason } : {}),
+      source: 'server',
+      at: now.toISOString(),
+    })
+    acknowledged.push(flag.id)
+  }
+  return acknowledged
+}
+
+/* ------------------------------------------------------------------ */
 /* Outcomes                                                             */
 /* ------------------------------------------------------------------ */
 
@@ -124,6 +194,14 @@ export interface HeartbeatDeps {
    * (the ack). Fire-and-forget by contract. Absent → no sync.
    */
   onSchedulesChanged?: () => void
+  /**
+   * ADDITIVE (add-ratings-and-autonomy task 5.4): called when an applied
+   * server flag changed the LEVEL — device state riding the backup
+   * (design decision 1), so the account backup push must follow. Fire-and-
+   * forget by contract; absent → no push (the next dirty-state push carries
+   * the level anyway).
+   */
+  onBackupChanged?: () => void
 }
 
 export interface Heartbeat {
@@ -158,10 +236,20 @@ export function createHeartbeat(deps: HeartbeatDeps): Heartbeat {
     }
     const [workflows, schedules] = await Promise.all([loadWorkflows(), loadSchedules()])
     const payload = await buildHeartbeatNextDue(workflows, schedules, deps.alarms)
+    // The flag-ack ledger (add-ratings-and-autonomy task 5.4): ids APPLIED
+    // on an earlier beat ride this request (≤100, oldest first — the wire
+    // cap); a successful contact clears exactly the sent ones. A failed
+    // beat never touches the ledger, so the ack is retried with the flag
+    // still listed (the backend re-delivers until acked, like withdrawals).
+    const acksSent = (settings.pendingFlagAcks ?? []).slice(0, PENDING_FLAG_ACK_LIMIT)
+    const wirePayload: HeartbeatWirePayload = {
+      ...payload,
+      ...(acksSent.length > 0 ? { acknowledgedFlagIds: acksSent } : {}),
+    }
     const backendUrl = deps.backendUrl ?? settings.backendUrl ?? DEFAULT_BACKEND_URL
     const backend = createBackendClient({ backendUrl, fetch: deps.fetch, token: async () => settings.deviceToken ?? null })
     try {
-      const result = await backend.heartbeat(payload)
+      const result = await backend.heartbeat(wirePayload)
       await updateSettings({ heartbeatError: undefined })
       // The contact is THROUGH: heal the alarms it just reported missing
       // (fix-offline-and-recorder-review design decision 1). Strictly AFTER
@@ -187,12 +275,34 @@ export function createHeartbeat(deps: HeartbeatDeps): Heartbeat {
           onSchedulesChanged: deps.onSchedulesChanged,
         })
       }
+      // Server flags (add-ratings-and-autonomy task 5.4, design decision
+      // 7): apply DEMOTE-ONLY (unknown runs ack-and-ignored), ack AFTER the
+      // apply — the next beat's request carries these ids and its success
+      // clears them (the backend re-lists flags until acked, so a lost
+      // response re-applies; a flag re-applied demotes the same one rung).
+      const appliedNow = await applyServerFlags(result.pendingFlags, deps.now())
+      const remainingAcks = (settings.pendingFlagAcks ?? []).filter((id) => !acksSent.includes(id))
+      const nextAcks = [...remainingAcks, ...appliedNow]
+      await updateSettings({ pendingFlagAcks: nextAcks.length > 0 ? nextAcks : undefined })
+      // An applied flag moved a level (backed-up state) — the backup follows.
+      if (appliedNow.length > 0) deps.onBackupChanged?.()
+      // add-billing ("the device learns its plan at each contact"): cache
+      // the reply's plan + entitlements for the panel and the offline
+      // limits. A lagging backend omits the fields — the cache is then LEFT
+      // AS IS (never reset from an omission). A granted entitlement also
+      // clears a recorded runtime upgrade notice (savePlanCache).
+      if (result.plan !== undefined && result.entitlements !== undefined && settings.deviceId !== undefined) {
+        await savePlanCache(settings.deviceId, result.plan, result.entitlements, deps.now().toISOString())
+      }
       return { outcome: 'sent', schedules: payload.nextDue.length }
     } catch (error) {
       if (isAccountDeletedError(error)) {
         // The account was deleted (410, add-account-data-rights — see
         // host/delivery.ts): clear the pairing like the 401 path below and
-        // flag the deletion for the panel's one-time notice.
+        // flag the deletion for the panel's one-time notice. The plan cache
+        // dies with the pairing (add-billing): an unpaired device shows no
+        // plan and answers no prompts.
+        await clearPlanCache()
         await updateSettings({
           deviceToken: undefined,
           paired: false,
@@ -205,6 +315,8 @@ export function createHeartbeat(deps: HeartbeatDeps): Heartbeat {
       if (isUnauthorizedError(error)) {
         // Token revoked: clear it and reflect `paired: false` (the panel
         // reflects it) — same handling as the schedule-registration sync.
+        // The plan cache dies with the pairing (add-billing).
+        await clearPlanCache()
         await updateSettings({
           deviceToken: undefined,
           paired: false,
@@ -212,6 +324,9 @@ export function createHeartbeat(deps: HeartbeatDeps): Heartbeat {
         })
         return { outcome: 'unauthorized' }
       }
+      // A 402 plan-required CANNOT arrive on a heartbeat (the contact is
+      // never gated — the backend answers it for every plan), and no other
+      // failure ever touches the pairing or the plan cache.
       const message = backendErrorText(error)
       await updateSettings({ heartbeatError: message })
       return { outcome: 'failed', message }

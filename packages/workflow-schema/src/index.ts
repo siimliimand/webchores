@@ -37,3 +37,9 @@ export * from './recording'
 
 // version diff for history + approval screen: added by task 1.2 (add-version-history-and-diff)
 export * from './diff'
+
+// watch helpers (source resolution, fingerprint): added by task 1.1 (add-watch-workflows)
+export * from './watch'
+
+// readiness gate: added by tasks 1.1-1.2 (add-readiness-check)
+export * from './readiness'

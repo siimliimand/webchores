@@ -35,7 +35,11 @@ import {
   type PermissionOutcome,
 } from '../approval-logic'
 import { buildApprovalDiff } from '../view-model'
+import type { ApprovalGate } from '../readiness-logic'
+import { planPrompt, UPGRADE_LINK_LABEL, type PlanPanelState } from '../plan-logic'
 import { ApprovalDiff, hasApprovalDiffContent } from './ApprovalDiff'
+import { ReadinessItemsList } from './ReadinessItems'
+import { VersionGateSection } from './VersionGateSection'
 import * as api from '../api'
 
 export interface ApprovalScreenProps {
@@ -58,6 +62,26 @@ export interface ApprovalScreenProps {
    * approval on a device).
    */
   baseline?: { version: number; doc: WorkflowDocument }
+  /**
+   * add-readiness-check (task 4.2, design decision 6): present ONLY when
+   * the schedule click must be withheld — a recording/ai origin whose
+   * readiness report is not ready. The screen then shows the report (spec
+   * "Recorded workflow not ready": the readiness report and no schedule
+   * option) instead of the Approve button; import/sample origins never
+   * receive a gate (their report is informational).
+   */
+  gate?: ApprovalGate
+  /** Opens the readiness view for this workflow (the gate's fix path). */
+  onOpenReadiness?: () => void
+  /**
+   * add-billing (task 4.2): the cached plan + entitlements + Billing link
+   * (null before the first read). Purely informational here — the prompts
+   * for the ATTACH and `includeChanges` choices render as lines in the
+   * Access section; the approval itself is NEVER gated (billing spec: local
+   * workflows are never limited — approving a tenth workflow prompts
+   * nothing).
+   */
+  planState?: PlanPanelState | null
   /** Back to the status view (after scheduled, or via Back). */
   onDone: () => void
 }
@@ -74,9 +98,13 @@ function phaseMessage(flow: ApprovalFlowState): { text: string; kind: 'info' | '
   }
 }
 
-export function ApprovalScreen({ workflowId, version, doc, effectByStep, baseline, onDone }: ApprovalScreenProps) {
+export function ApprovalScreen({ workflowId, version, doc, effectByStep, baseline, gate, onOpenReadiness, planState = null, onDone }: ApprovalScreenProps) {
   const [flow, setFlow] = useState<ApprovalFlowState>(initialApprovalFlowState)
   const [ownerWarning, setOwnerWarning] = useState<string | null>(null)
+  // add-ratings-and-autonomy (task 4.1): the version gate's answer —
+  // Approve stays DISABLED while any saved test case fails or is still
+  // running (`canApprove` false), and until the first answer lands.
+  const [gateCanApprove, setGateCanApprove] = useState(false)
   const view = buildApprovalView(doc)
   const plan = planPermissionRequest(doc)
   // Task 2.2: the diff against the last version approved on this device.
@@ -252,10 +280,69 @@ export function ApprovalScreen({ workflowId, version, doc, effectByStep, baselin
         </div>
       )}
 
+      {/* add-readiness-check (task 4.2): the readiness gate BEFORE the
+          access ask — for a gated origin (recording/ai) that is not ready,
+          the report shows here and the Approve (schedule) button does not
+          render at all; "Open the readiness view" is the fix path. */}
+      {gate !== undefined && (
+        <div className="readiness-gate" role="note">
+          <p className="notice notice--warn">
+            This workflow taught itself to the panel — the schedule option stays hidden until the readiness checklist passes.
+          </p>
+          {gate.report !== undefined && <ReadinessItemsList items={gate.report.items} />}
+          {onOpenReadiness !== undefined && (
+            <div className="actions">
+              <button type="button" className="btn btn--primary" onClick={onOpenReadiness}>
+                Open the readiness view
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
       <h2 className="section-title">Access</h2>
       <div className="approval-permissions">
         <p>{view.accessLine}</p>
         {view.downloadsLine !== null && <p>{view.downloadsLine}</p>}
+        {/* add-email-file-attachments (task 3.4) + add-billing (task 4.2):
+            the attach disclosure — the file passes through the server to the
+            user's email — and, while the cached entitlements say the plan
+            lacks attachments, the prompt that says emailing the file needs
+            Solo. The step itself still runs locally; only the email/upload
+            needs the plan. */}
+        {view.attachmentLine !== null && <p>{view.attachmentLine}</p>}
+        {view.attachmentLine !== null && planPrompt(planState, 'attachments') !== null && (
+          <p className="notice notice--warn" role="note" data-plan-prompt="attachments">
+            {planPrompt(planState, 'attachments')?.text}
+            {planPrompt(planState, 'attachments')?.url !== null && (
+              <>
+                {' '}
+                <a href={planPrompt(planState, 'attachments')?.url ?? undefined} target="_blank" rel="noreferrer">
+                  {UPGRADE_LINK_LABEL}
+                </a>
+              </>
+            )}
+          </p>
+        )}
+        {/* add-watch-workflows (task 3.3): the includeChanges disclosure —
+            the changed lines leave the device only by choice. add-billing
+            (task 4.2): while the cached entitlements say the plan lacks
+            Watch change lines, the prompt renders under the choice; the
+            notice still sends with the count only. */}
+        {view.changeLinesLine !== null && <p>{view.changeLinesLine}</p>}
+        {view.changeLinesLine !== null && planPrompt(planState, 'watchEmails') !== null && (
+          <p className="notice notice--warn" role="note" data-plan-prompt="watchEmails">
+            {planPrompt(planState, 'watchEmails')?.text}
+            {planPrompt(planState, 'watchEmails')?.url !== null && (
+              <>
+                {' '}
+                <a href={planPrompt(planState, 'watchEmails')?.url ?? undefined} target="_blank" rel="noreferrer">
+                  {UPGRADE_LINK_LABEL}
+                </a>
+              </>
+            )}
+          </p>
+        )}
         {plan.needsRequest && (
           <p className="muted">Chrome will ask you to confirm this access when you approve.</p>
         )}
@@ -276,15 +363,27 @@ export function ApprovalScreen({ workflowId, version, doc, effectByStep, baselin
         </p>
       )}
 
+      {/* add-ratings-and-autonomy (task 4.1): the saved-test-case gate —
+          the version replays read-only against every active case before
+          this screen allows approval; it applies to fresh approvals AND
+          restore-driven ones (task 4.2's approval-screen half). */}
+      <VersionGateSection workflowId={workflowId} version={version} onCanApprove={setGateCanApprove} />
+
       <div className="actions">
-        <button
-          type="button"
-          className="btn btn--primary"
-          onClick={onApprove}
-          disabled={flow.phase !== 'pending'}
-        >
-          Approve{plan.needsRequest ? ' and grant access' : ''}
-        </button>
+        {/* Task 4.2: the approve click IS the schedule request — withheld
+            entirely while the readiness gate blocks this version. Task 4.1
+            (add-ratings-and-autonomy): DISABLED while the version gate has
+            not passed — the section names the reason under the button. */}
+        {gate === undefined && (
+          <button
+            type="button"
+            className="btn btn--primary"
+            onClick={onApprove}
+            disabled={flow.phase !== 'pending' || !gateCanApprove}
+          >
+            Approve{plan.needsRequest ? ' and grant access' : ''}
+          </button>
+        )}
         <button type="button" className="btn" onClick={onDecline} disabled={flow.phase !== 'pending'}>
           Decline
         </button>

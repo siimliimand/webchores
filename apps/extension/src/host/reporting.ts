@@ -19,18 +19,23 @@
  * outbox enqueue is fire-and-forget storage, delivery is task 8.3's loop.
  */
 
-import { isTerminal, type RunState } from '@bwa/interpreter'
+import { isTerminal, type RunState, type WatchCompareResult } from '@bwa/interpreter'
 import type { WorkflowDocument } from '@bwa/workflow-schema'
 import {
   appendRunRecord,
-  countSuccessForVersion,
+  applyAutonomy,
+  captureTestCasesFromRun,
   enqueueOutboxEntry,
+  flushAutonomyFor,
   loadNoticePrefs,
+  loadRatingForRun,
+  loadRunFlag,
   loadStoredAttachments,
   loadWorkflowRecord,
   removeStoredAttachments,
   type RunResultOutboxEntry,
 } from '../lib/stores'
+import { applyRunOutcomeToAutonomy } from './autonomy'
 import { newOutboxId } from './ids'
 
 export interface RecordOutcomeOptions {
@@ -39,14 +44,6 @@ export interface RecordOutcomeOptions {
   /** The workflow's display name when the caller has the doc; loaded from the workflow store otherwise. */
   workflowName?: string
 }
-
-/**
- * How many successes of the current approved version still notify under the
- * default limit (task 6.1, design decision 9): "The first two send a
- * success notice; after that success notices are off unless the user turns
- * them on for that workflow."
- */
-export const SUCCESS_NOTICE_LIMIT = 2
 
 /**
  * True when the document's email output attaches a file
@@ -58,34 +55,118 @@ function hasAttachOutput(doc: WorkflowDocument | undefined): boolean {
 }
 
 /**
- * The success-notice decision for one recorded state (task 6.1): undefined
- * for every state whose notice flag keeps its built-in meaning (failures,
- * sign-in, missed runs, duplicates — all unaffected; waiting; replays).
- * For a `succeeded` run the DEVICE counts successful runs per approved
- * version (reset when a new version is approved, i.e. when the record's
- * `activeVersion` changes): the first `SUCCESS_NOTICE_LIMIT` successes of
- * the version notify, later ones only when the per-workflow toggle is on.
- * Replays never count (they are diagnostic runs that never notify).
- *
- * add-email-file-attachments (design decision 6, task 2.5's device half):
- * a workflow whose email output ATTACHES a file gets its success notice on
- * EVERY successful run — choosing attachments means the user wants every
- * file, so the limit never suppresses it and the per-workflow toggle is
- * irrelevant. Implemented as "counts as success notices on".
+ * True when the document's email output declares `includeChanges`
+ * (add-watch-workflows design decision 7): only then do the changed lines
+ * themselves travel with the run result — without it the notice carries the
+ * count only, and no item text ever leaves the device.
  */
-async function successNoticeDecision(state: RunState): Promise<boolean | undefined> {
-  if (state.status !== 'succeeded' || state.replay === true) return undefined
+function hasIncludeChangesOutput(doc: WorkflowDocument | undefined): boolean {
+  return doc?.steps.some((step) => step.type === 'output' && step.kind === 'email_notice' && step.includeChanges === true) ?? false
+}
+
+/** The device-side caps for `changeLines` — the backend 400s on overflow. */
+const MAX_CHANGE_LINES = 50
+const MAX_CHANGE_LINES_TOTAL_BYTES = 10 * 1024
+/** Byte reserve for the eventual "and N more" marker line (5-digit headroom). */
+const MARKER_RESERVE_BYTES = 16
+
+/**
+ * The changed items rendered into the notice's lines (design decision 7):
+ * added items as their whole text, removed items prefixed "removed: " —
+ * whitespace collapsed so one row is exactly one line. Capped at 50 lines
+ * and 10 KB UTF-8 TOTAL; on overflow the device appends the "and N more"
+ * truncation line (the backend rejects an overflow rather than truncate).
+ */
+export function watchChangeLines(commit: WatchCompareResult): string[] {
+  const items: Array<{ text: string; removed: boolean }> = [
+    ...commit.added.map((item) => ({ text: item.text, removed: false })),
+    ...commit.removed.map((item) => ({ text: item.text, removed: true })),
+  ]
+  const rendered = items.map((item) => `${item.removed ? 'removed: ' : ''}${item.text.replace(/\s+/g, ' ').trim()}`).filter((line) => line !== '')
+  const lines: string[] = []
+  let bytes = 0
+  let overflow = 0
+  // Reserve one line slot AND the marker's bytes so the FINISHED array —
+  // marker included — never exceeds either cap (the backend validates the
+  // whole array, not the lines alone).
+  for (const line of rendered) {
+    const lineBytes = BufferText.byteLength(line)
+    if (lines.length + 1 > MAX_CHANGE_LINES - 1 || bytes + lineBytes + MARKER_RESERVE_BYTES > MAX_CHANGE_LINES_TOTAL_BYTES) {
+      overflow = rendered.length - lines.length
+      break
+    }
+    lines.push(line)
+    bytes += lineBytes
+  }
+  if (overflow > 0) lines.push(`and ${overflow} more`)
+  return lines
+}
+
+/** Minimal UTF-8 byte length (TextEncoder where available, Buffer otherwise). */
+const BufferText = {
+  byteLength(text: string): number {
+    return new TextEncoder().encode(text).length
+  },
+}
+
+/**
+ * The watch fields one succeeded run's outbox entry carries (task 3.2):
+ * undefined when the run carries no compare result (a Fetch run, or a Watch
+ * run that died before its compare — a broken page). On a commit:
+ * `changeCount` always (0 on a baseline), `baselineSavedCount` ONLY on a
+ * baseline, `changeLines` only under the doc's `includeChanges`.
+ */
+function watchEntryFields(state: RunState, doc: WorkflowDocument | undefined): { changeCount: number; baselineSavedCount?: number; changeLines?: string[] } | undefined {
+  const commit = state.watchCommit
+  if (state.status !== 'succeeded' || commit === undefined) return undefined
+  if (isDiagnostic(state)) return undefined // replays/trials are diagnostic: no notice fields either
+  const changed = commit.added.length + commit.removed.length
+  return {
+    changeCount: commit.added.length,
+    ...(commit.baseline === true ? { baselineSavedCount: commit.savedCopy.length } : {}),
+    // Lines only when the doc declares includeChanges AND something changed —
+    // a baseline or no-change check carries no lines at all.
+    ...(hasIncludeChangesOutput(doc) && changed > 0 ? { changeLines: watchChangeLines(commit) } : {}),
+  }
+}
+
+/**
+ * The success-notice decision for one recorded state (add-ratings-and-
+ * autonomy task 2.1, design decision 8): the stopgap "first two successes
+ * per approved version" counter is REMOVED — the workflow's autonomy LEVEL
+ * decides. Undefined for every state whose notice flag keeps its built-in
+ * meaning (failures, sign-in, missed runs, duplicates — all unaffected;
+ * waiting; replays; readiness trials). For a `succeeded` run, in the
+ * decision's contractual order:
+ * 1. the per-workflow toggle ON → true (the user forced notices);
+ * 2. an ATTACH output → true (choosing attachments means every file is
+ *    wanted — the level is irrelevant);
+ * 3. a WATCH check that FOUND CHANGES → true (add-watch-workflows design
+ *    decision 8: the change alert is the whole point of watching — the
+ *    default success-notice limit never suppresses it);
+ * 4. level 0 or 2 → true (on trial / every run reviewed);
+ * 5. level 3 → false (quiet — the run still lands in history). Baseline
+ *    checks (baselineSavedCount present, changeCount 0) and no-change checks
+ *    have no rule 3 hit and follow the limit like any fetch success.
+ * The level is read through the autonomy store and FLUSHED first, so an
+ * unrated success whose 24-hour grace elapsed counts before the decision
+ * (the lazy 24-hour rule, design decision 4 — the flush writes only when a
+ * pending candidate actually converted).
+ */
+async function successNoticeDecision(state: RunState, now: string): Promise<boolean | undefined> {
+  // Trials (add-readiness-check task 3.3) are diagnostic like replays: they
+  // keep the built-in (quiet) flag and never consult the level.
+  if (state.status !== 'succeeded' || state.replay === true || state.trial !== undefined) return undefined
   const record = await loadWorkflowRecord(state.workflowId)
   if (record === undefined) return undefined
   const version = record.activeVersion
   if (version === undefined) return undefined // never approved here: keep the built-in flag
-  if (hasAttachOutput(record.versions[version]?.doc)) return true // attachments: every success notifies
-  const [prefs, count] = await Promise.all([
-    loadNoticePrefs(),
-    countSuccessForVersion(state.workflowId, version),
-  ])
+  const prefs = await loadNoticePrefs()
   if (prefs[state.workflowId]?.successNotices === true) return true // the user turned them on
-  return count.successes <= SUCCESS_NOTICE_LIMIT
+  if (hasAttachOutput(record.versions[version]?.doc)) return true // attachments: every success notifies
+  if ((state.watchCommit?.added.length ?? 0) > 0) return true // watch changes always notify (decision 8)
+  const level = (await flushAutonomyFor(state.workflowId, now)).level
+  return level !== 3 // levels 0 and 2 notify every success; level 3 is quiet
 }
 
 /**
@@ -101,7 +182,7 @@ export function runStartedAt(state: RunState, recordedAt: string): string {
 /** Build the run-result outbox entry for one recorded state (pure). */
 export function buildRunResultEntry(
   state: RunState,
-  params: { workflowName: string; recordedAt: string; noticeWanted?: boolean },
+  params: { workflowName: string; recordedAt: string; noticeWanted?: boolean; watch?: { changeCount: number; baselineSavedCount?: number; changeLines?: string[] } },
 ): RunResultOutboxEntry {
   const terminal = isTerminal(state.status)
   return {
@@ -120,6 +201,16 @@ export function buildRunResultEntry(
     ...(state.status === 'skipped-superseded' && state.supersededBy !== undefined
       ? { supersededBy: { id: state.supersededBy.id, dueTimeIso: state.supersededBy.dueTimeIso } }
       : {}),
+    // Watch-result fields (add-watch-workflows task 3.2, additive): present
+    // only on a succeeded run that carried a compare result — the count, the
+    // baseline marker and (under includeChanges) the changed lines.
+    ...(params.watch !== undefined
+      ? {
+          changeCount: params.watch.changeCount,
+          ...(params.watch.baselineSavedCount !== undefined ? { baselineSavedCount: params.watch.baselineSavedCount } : {}),
+          ...(params.watch.changeLines !== undefined ? { changeLines: params.watch.changeLines } : {}),
+        }
+      : {}),
     attempts: 0,
     queuedAt: params.recordedAt,
     workflowName: params.workflowName,
@@ -134,12 +225,14 @@ export function buildRunResultEntry(
     // a waiting state is not a notice — false. A REPLAY run (task 4.1 of
     // add-recorder, design decision 8) is a diagnostic replay of a recording:
     // its result lands in history and the outbox for the record, but it must
-    // not email the user like a fetched result.
-    // Task 6.1: `recordRunOutcome` overrides this for SUCCESSES — the
-    // success-notice limit (first two per approved version, unless the
-    // per-workflow toggle is on). Failure/sign-in/missed-run notices keep
-    // the built-in flag (task 6.2: always on).
-    noticeWanted: params.noticeWanted ?? (terminal && state.replay !== true),
+    // not email the user like a fetched result. A TRIAL run (add-readiness-
+    // check task 3.3) is the same kind of diagnostic — a readiness-evidence
+    // fetch the user confirms in the panel — so it stays quiet too.
+    // Task 2.1 of add-ratings-and-autonomy: `recordRunOutcome` overrides this
+    // for SUCCESSES — the AUTONOMY LEVEL decides (levels 0/2 notify, level 3
+    // is quiet, the toggle and attachments force true). Failure/sign-in/
+    // missed-run notices keep the built-in flag (task 6.2: always on).
+    noticeWanted: params.noticeWanted ?? (terminal && state.replay !== true && state.trial === undefined),
     // The full per-step log (task 8.1). It carries NO page content — the
     // no-leak invariant is pinned by tests on both this entry and history.
     log: state.log,
@@ -149,10 +242,21 @@ export function buildRunResultEntry(
 /**
  * Record one state: append the history record (the FULL RunState — the log
  * rides along) and enqueue the run-result entry. Returns the entry. For a
- * `succeeded` state the success-notice decision is computed first (task
- * 6.1 — the count and the per-workflow toggle), so the entry's
- * `noticeWanted` reflects the limit; every other state keeps the built-in
- * flag.
+ * `succeeded` state the success-notice decision is computed first (task 2.1
+ * of add-ratings-and-autonomy — the level, the toggle and the attach rule),
+ * so the entry's `noticeWanted` reflects the level; every other state keeps
+ * the built-in flag.
+ *
+ * add-ratings-and-autonomy (tasks 1.3 + 3.2): this is the LEVEL ENGINE's
+ * and failed-run capture's CHOKE POINT. After the history append, terminal
+ * outcomes and an `ask-human` pause feed the pure engine
+ * (`applyRunOutcomeToAutonomy`: failure/ask-human demote one rung, a clean
+ * success parks as a pending 24-hour candidate); a terminal
+ * `failed-and-notified` run is captured as a test case (design decision 5).
+ * REPLAY runs are skipped ENTIRELY — they never count, never demote and
+ * never capture (design decision 6) — and readiness TRIALS are skipped the
+ * same way (the same kind of diagnostic). Neither feed can fail the
+ * recording itself: they are wrapped, logged, never thrown.
  *
  * add-email-file-attachments (task 3.2): on a TERMINAL record, bytes the
  * download hooks kept for this run become `attachment-upload` entries
@@ -164,17 +268,51 @@ export function buildRunResultEntry(
  */
 export async function recordRunOutcome(state: RunState, opts: RecordOutcomeOptions): Promise<RunResultOutboxEntry> {
   const recordedAt = opts.now.toISOString()
-  const workflowName =
-    opts.workflowName ?? (await loadWorkflowRecord(state.workflowId))?.name ?? state.workflowId
-  await appendRunRecord({
-    runId: state.runId,
-    workflowId: state.workflowId,
-    occurrenceId: state.occurrence?.id,
-    state,
+  const record = await loadWorkflowRecord(state.workflowId)
+  const workflowName = opts.workflowName ?? record?.name ?? state.workflowId
+  // add-watch-workflows (design decision 2): a succeeded run's compare
+  // commit lands in the SAME storage write as this terminal record —
+  // `appendRunRecord` merges it into the seen-items store under one
+  // `setMany`. A failed/stopped/crashed run never reaches this call with a
+  // commit to apply, so the store stays untouched and the items re-report.
+  // A replay or trial is diagnostic: its compare result must not consume the
+  // workflow's seen items, so diagnostics pass no commit.
+  const watchCommit = state.status === 'succeeded' && state.watchCommit !== undefined && !isDiagnostic(state)
+    ? { workflowId: state.workflowId, commit: state.watchCommit, at: recordedAt }
+    : undefined
+  // Task 3.2: the outbox entry's watch fields (count, baseline marker,
+  // changed lines under includeChanges). RunState does not carry the version
+  // it executed (the same honest gap `captureTestCasesFromRun` documents) —
+  // best effort: the record's active version.
+  const doc =
+    state.watchCommit !== undefined
+      ? (record?.activeVersion !== undefined ? record.versions[record.activeVersion]?.doc : undefined)
+      : undefined
+  const watchFields = watchEntryFields(state, doc)
+  await appendRunRecord(
+    {
+      runId: state.runId,
+      workflowId: state.workflowId,
+      occurrenceId: state.occurrence?.id,
+      state,
+      recordedAt,
+    },
+    watchCommit,
+  )
+  if (isDiagnostic(state)) {
+    // Replays and trials never count, never demote, never capture
+    // (design decision 6): the engine and the case store see nothing.
+  } else {
+    await feedAutonomyEngine(state, recordedAt)
+    if (state.status === 'failed-and-notified') await captureFailedRunCase(state, opts.now)
+  }
+  const noticeWanted = await successNoticeDecision(state, recordedAt)
+  const entry = buildRunResultEntry(state, {
+    workflowName,
     recordedAt,
+    ...(noticeWanted !== undefined ? { noticeWanted } : {}),
+    ...(watchFields !== undefined ? { watch: watchFields } : {}),
   })
-  const noticeWanted = await successNoticeDecision(state)
-  const entry = buildRunResultEntry(state, { workflowName, recordedAt, ...(noticeWanted !== undefined ? { noticeWanted } : {}) })
   await enqueueOutboxEntry(entry)
   if (isTerminal(state.status)) {
     const refs = await loadStoredAttachments(state.runId)
@@ -195,4 +333,62 @@ export async function recordRunOutcome(state: RunState, opts: RecordOutcomeOptio
     if (refs.length > 0) await removeStoredAttachments(state.runId) // consumed: the outbox entry is the once-token now
   }
   return entry
+}
+
+/** A REPLAY or readiness-TRIAL run — diagnostic, invisible to the level engine and the case store. */
+function isDiagnostic(state: RunState): boolean {
+  return state.replay === true || state.trial !== undefined
+}
+
+/**
+ * The level engine's store-side feed (task 1.3): load the state, apply the
+ * pure outcome step (the facts that make a success UNCLEAN — a flag or a
+ * needs-fix/wrong verdict already on record — ride along so a late-recorded
+ * outcome cannot double-count a run whose rating or flag already demoted),
+ * save + record the event. Terminal outcomes AND an `ask-human` pause feed
+ * the ladder (a pause is not clean, design decision 3); every other state
+ * (waits that are not ask-human, duplicates, expiries, user stops) neither
+ * counts nor demotes, so it never reaches the engine at all.
+ */
+async function feedAutonomyEngine(state: RunState, recordedAt: string): Promise<void> {
+  if (!isTerminal(state.status) && state.status !== 'ask-human') return
+  try {
+    const [flag, rating] = await Promise.all([loadRunFlag(state.runId), loadRatingForRun(state.workflowId, state.runId)])
+    await applyAutonomy(
+      state.workflowId,
+      (current) =>
+        applyRunOutcomeToAutonomy(
+          current,
+          {
+            runId: state.runId,
+            status: state.status,
+            ...(flag !== undefined ? { flagged: true } : {}),
+            ...(rating !== undefined ? { verdict: rating.verdict } : {}),
+          },
+          recordedAt,
+        ),
+      recordedAt,
+    )
+  } catch (error) {
+    console.error('[bwa] autonomy engine feed failed', error)
+  }
+}
+
+/**
+ * Every failed run becomes a test case (task 3.2, design decision 5): the
+ * case expects a future version to SUCCEED on the same inputs and due time.
+ * The problem text quotes the run's own failure report; the rated-run
+ * capture path (the rating sheet, task 3.1) adds the mustNotReproduce
+ * expectations on top — this hook is only the automatic failed-run half.
+ */
+async function captureFailedRunCase(state: RunState, now: Date): Promise<void> {
+  try {
+    await captureTestCasesFromRun(state, {
+      origin: 'failed-run',
+      problem: `Run ${state.runId} failed: ${state.failure?.message ?? state.failure?.code ?? 'the run ended failed-and-notified'}`,
+      now,
+    })
+  } catch (error) {
+    console.error('[bwa] failed-run test-case capture failed', error)
+  }
 }

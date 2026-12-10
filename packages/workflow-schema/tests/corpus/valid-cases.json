@@ -1,0 +1,21 @@
+{
+  "id": "wf_standing_answers",
+  "schema": "1.0",
+  "version": 3,
+  "name": "Fetch the monthly statement",
+  "kind": "fetch",
+  "permissions": { "domains": ["portal.supplier.example"], "writes": false },
+  "inputs": { "month": { "type": "month", "default": "previous_month" } },
+  "cases": { "item": "get", "nothingFound": "succeed_empty", "several": "ask" },
+  "steps": [
+    { "id": "s1", "type": "navigate", "url": "https://portal.supplier.example/statements/{{month}}",
+      "expect": { "textVisible": "Statements" } },
+    { "id": "get", "type": "download", "effect": "read",
+      "target": { "locators": ["role=link[name=Download PDF]"] },
+      "saveAs": "Statements/statement.pdf",
+      "expect": { "mime": "application/pdf" } },
+    { "id": "s3", "type": "output", "kind": "email_notice", "to": "owner",
+      "subject": "Statement {{month}}", "attach": "get" }
+  ],
+  "onFailure": { "retry": 1, "then": "pause_and_notify" }
+}

@@ -1,5 +1,5 @@
 {
-  "description": "Parity corpus. Each entry names a workflow document next to this file and what validateWorkflow must decide. `semanticOnly` marks documents rejected only by rules a JSON Schema cannot express (locator order, effects, expect presence, loop cap, step references, email attachments, site boundary, placeholders, the idempotency-key rule, unique ids, rejected types, late-window conflict) — for those the generated schema.v1.json must still ACCEPT the document, keeping the contractual direction: JSON Schema accepts ⊇ validator accepts.",
+  "description": "Parity corpus. Each entry names a workflow document next to this file and what validateWorkflow must decide. `semanticOnly` marks documents rejected only by rules a JSON Schema cannot express (locator order, effects, expect presence, loop cap, step references, email attachments, the cases.item rule, includeChanges, the compare/watch rules, site boundary, placeholders, the idempotency-key rules, unique ids, late-window conflict) — for those the generated schema.v1.json must still ACCEPT the document, keeping the contractual direction: JSON Schema accepts ⊇ validator accepts.",
   "docs": [
     { "file": "valid-final-plan.json", "expect": "accept" },
     { "file": "valid-late-run-hours.json", "expect": "accept" },
@@ -11,6 +11,8 @@
     { "file": "valid-within-early-check.json", "expect": "accept" },
     { "file": "valid-change-note.json", "expect": "accept" },
     { "file": "valid-attach-download.json", "expect": "accept" },
+    { "file": "valid-watch.json", "expect": "accept" },
+    { "file": "valid-cases.json", "expect": "accept" },
 
     { "file": "invalid-schema-version.json", "expect": "reject", "code": "SCHEMA_VERSION_UNSUPPORTED" },
     { "file": "invalid-writes-true.json", "expect": "reject", "code": "WRITES_FORBIDDEN" },
@@ -27,13 +29,21 @@
     { "file": "invalid-placeholder-unknown.json", "expect": "reject", "code": "PLACEHOLDER_UNKNOWN", "semanticOnly": true },
     { "file": "invalid-within-placeholder-unknown.json", "expect": "reject", "code": "PLACEHOLDER_UNKNOWN", "semanticOnly": true },
     { "file": "invalid-idempotency-key-fixed-input.json", "expect": "reject", "code": "IDEMPOTENCY_KEY_NOT_TIME_RELATIVE", "semanticOnly": true },
-    { "file": "invalid-compare.json", "expect": "reject", "code": "STEP_TYPE_REJECTED", "semanticOnly": true },
+    { "file": "invalid-compare.json", "expect": "reject", "code": "COMPARE_INVALID", "semanticOnly": true },
+    { "file": "invalid-watch-compare-later-extract.json", "expect": "reject", "code": "COMPARE_INVALID", "semanticOnly": true },
+    { "file": "invalid-watch-two-compares.json", "expect": "reject", "code": "COMPARE_INVALID", "semanticOnly": true },
+    { "file": "invalid-watch-compare-key-on-list.json", "expect": "reject", "code": "COMPARE_INVALID", "semanticOnly": true },
+    { "file": "invalid-watch-catch-up-each.json", "expect": "reject", "code": "CATCH_UP_FORBIDDEN", "semanticOnly": true },
+    { "file": "invalid-watch-idempotency-key.json", "expect": "reject", "code": "IDEMPOTENCY_KEY_FORBIDDEN", "semanticOnly": true },
     { "file": "invalid-save-page-kind.json", "expect": "reject", "code": "ZOD_INVALID_VALUE" },
     { "file": "invalid-duplicate-step-id.json", "expect": "reject", "code": "DUPLICATE_STEP_ID", "semanticOnly": true },
     { "file": "invalid-attach-later-step.json", "expect": "reject", "code": "ATTACH_INVALID", "semanticOnly": true },
     { "file": "invalid-attach-unknown-step.json", "expect": "reject", "code": "ATTACH_INVALID", "semanticOnly": true },
     { "file": "invalid-attach-wrong-type.json", "expect": "reject", "code": "ATTACH_INVALID", "semanticOnly": true },
     { "file": "invalid-attach-on-local-file.json", "expect": "reject", "code": "ATTACH_INVALID", "semanticOnly": true },
+    { "file": "invalid-cases-item-unknown.json", "expect": "reject", "code": "CASES_ITEM_INVALID", "semanticOnly": true },
+    { "file": "invalid-cases-item-navigate.json", "expect": "reject", "code": "CASES_ITEM_INVALID", "semanticOnly": true },
+    { "file": "invalid-cases-several-value.json", "expect": "reject", "code": "ZOD_INVALID_VALUE" },
     { "file": "invalid-missing-name.json", "expect": "reject", "code": "ZOD_INVALID_TYPE" },
     { "file": "invalid-change-note-too-long.json", "expect": "reject", "code": "ZOD_TOO_BIG" }
   ]

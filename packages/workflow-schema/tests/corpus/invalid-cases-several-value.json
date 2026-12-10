@@ -1,0 +1,17 @@
+{
+  "id": "wf_cases_bad_several",
+  "schema": "1.0",
+  "version": 1,
+  "name": "Several answer outside the vocabulary",
+  "kind": "fetch",
+  "permissions": { "domains": ["portal.supplier.example"], "writes": false },
+  "inputs": {},
+  "cases": { "item": "get", "nothingFound": "stop", "several": "succeed_empty" },
+  "steps": [
+    { "id": "s1", "type": "navigate", "url": "https://portal.supplier.example/statements",
+      "expect": { "textVisible": "Statements" } },
+    { "id": "get", "type": "download", "effect": "read",
+      "target": { "locators": ["role=link[name=Download PDF]"] },
+      "expect": { "mime": "application/pdf" } }
+  ]
+}

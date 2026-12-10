@@ -19,6 +19,7 @@ import { TotpPage } from './pages/Totp'
 import { PairingPage } from './pages/Pairing'
 import { DevicesPage } from './pages/Devices'
 import { SettingsPage } from './pages/Settings'
+import { BillingPage } from './pages/Billing'
 import { AccountDeletedPage } from './pages/AccountDeleted'
 import { LegalPrivacyPage } from './pages/LegalPrivacy'
 import { LegalSubprocessorsPage } from './pages/LegalSubprocessors'
@@ -56,6 +57,8 @@ function RoutePage({ route }: { route: Route }) {
       return <DevicesPage />
     case 'settings':
       return <SettingsPage />
+    case 'billing':
+      return <BillingPage route={route} />
     case 'account-deleted':
       return <AccountDeletedPage />
     case 'legal-privacy':

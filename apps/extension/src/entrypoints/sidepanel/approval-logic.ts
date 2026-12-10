@@ -15,6 +15,7 @@
 import { effectiveCatchUp, renderWorkflow, type WorkflowDocument } from '@bwa/workflow-schema'
 import { computeApprovalRequest } from '../../lib/approval'
 import type { ApprovalResultReply, OperationResult, ScheduleOwnerReply } from '../../lib/protocol'
+import type { VersionGateCaseStatus } from '../../host/versionGate'
 
 /** Surfaced inline whenever the permission request is declined or cancelled. */
 export const DECLINE_NOTICE = 'Access declined — the version stays unscheduled.'
@@ -111,6 +112,14 @@ export interface ApprovalView {
    */
   attachmentLine: string | null
   /**
+   * add-watch-workflows (task 3.3): the summary-level line shown when the
+   * workflow's email output declares `includeChanges` — the changed lines
+   * the watch finds pass through the server on their way to the user's
+   * email. null otherwise (the count-only default keeps item text on the
+   * device; the per-step renderer sentence still appears in `steps`).
+   */
+  changeLinesLine: string | null
+  /**
    * The Schedule section's plain words (task 2.4): the effective catch-up
    * policy + the late-run window. Empty for trigger-less docs — the section
    * is omitted when there is no schedule to describe.
@@ -151,6 +160,13 @@ export function buildApprovalView(doc: WorkflowDocument): ApprovalView {
     // server…") comes from renderWorkflow's steps above automatically.
     attachmentLine: doc.steps.some((step) => step.type === 'output' && step.kind === 'email_notice' && step.attach !== undefined)
       ? 'The file this workflow downloads passes through our server to your email address.'
+      : null,
+    // add-watch-workflows (task 3.3): next to the attachment line, iff the
+    // email output declares includeChanges — the changed lines leave the
+    // device like the file does. Without it the notice carries the count
+    // only and no item text leaves the device (the default).
+    changeLinesLine: doc.steps.some((step) => step.type === 'output' && step.kind === 'email_notice' && step.includeChanges === true)
+      ? 'The changed items this workflow finds pass through our server on their way to your email address.'
       : null,
     scheduleLines:
       doc.trigger === undefined
@@ -299,3 +315,71 @@ export function onScheduleReply(state: ApprovalFlowState, reply: OperationResult
   }
   return { ...state, phase: 'scheduled', scheduled: true, notice: null }
 }
+
+/* ------------------------------------------------------------------ */
+/* The version gate (add-ratings-and-autonomy task 4.1, UI half)       */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Pure helpers for the approval screen's test-case section: the per-case
+ * status words, the keep-polling rule, the disabled-Approve reason and the
+ * retirement reason validation. The component (VersionGateSection.tsx)
+ * owns the sends and the interval; every DECISION lives here so the gate's
+ * behaviour is Node-testable like the rest of this module.
+ */
+
+/**
+ * The per-case status chip's plain words. `pending` / `running` say the
+ * replay has not answered yet; `pass` / `fail` are the cached verdicts.
+ */
+export function gateStatusLabel(status: VersionGateCaseStatus['status']): string {
+  switch (status) {
+    case 'pending':
+      return 'waiting to run'
+    case 'running':
+      return 'running'
+    case 'pass':
+      return 'passed'
+    case 'fail':
+      return 'failed'
+  }
+}
+
+/**
+ * True while any case is still `pending` or `running` — the poll continues
+ * (same cadence as the panel's status poll). All-passed / all-failed (and
+ * the zero-cases case) stop it: nothing can change without a new action.
+ */
+export function gateStillRunning(cases: VersionGateCaseStatus[]): boolean {
+  return cases.some((entry) => entry.status === 'pending' || entry.status === 'running')
+}
+
+/**
+ * The one-line reason under a gate-disabled Approve button. The gate's
+ * contract: approval stays blocked while ANY case fails or is still
+ * running — the background's `canApprove: false` says it; this is the
+ * sentence the screen shows for it.
+ */
+export const GATE_APPROVAL_BLOCKED_LINE = 'Approval unlocks when every saved case passes.'
+
+/**
+ * "Checking the saved test cases…" — shown until the first `get-version-gate`
+ * answer lands (the Approve button reads disabled until then: the gate's
+ * answer is load-bearing, and the screen needs the background anyway).
+ */
+export const GATE_PENDING_LINE = 'Checking the saved test cases — approval unlocks once they pass.'
+
+/**
+ * The retirement reason must be non-empty (the retirement and its reason
+ * are recorded — spec). Returns the inline error, or null when the reason
+ * is usable.
+ */
+export function retireReasonError(reason: string): string | null {
+  return reason.trim() === '' ? 'Give a reason — it is recorded with the retirement.' : null
+}
+
+/**
+ * The honest line for a stale retire click (`retire-test-case` answered
+ * `ok: false`: the case was retired elsewhere / in another tab meanwhile).
+ */
+export const RETIRE_STALE_LINE = 'This case was already retired.'

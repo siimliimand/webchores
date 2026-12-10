@@ -27,6 +27,7 @@ import {
 import { deriveBadge } from '../lib/badge'
 import type { StatusSnapshot, WorkflowStatusEntry } from '../lib/protocol'
 import { loadRecorderSession } from '../recorder/store'
+import { loadWatchStore } from './watchStore'
 
 /**
  * The schedule flags read the dedicated schedule store (task 5.1) — the same
@@ -70,7 +71,25 @@ function unpairedAttachmentField(record: WorkflowRecord, unpaired: boolean, last
   return { ...(filename !== undefined ? { filename } : {}) }
 }
 
-function workflowEntry(record: WorkflowRecord, schedules: ScheduleStore, noticePrefs: Record<string, { successNotices?: boolean }>, unpairedAttachment?: { filename?: string }): WorkflowStatusEntry {
+/**
+ * add-watch-workflows (task 3.4): the workflow's device-side Watch state for
+ * the side panel row — baseline moment, last committed check, latest new
+ * item texts. Read from the watch store (chrome.storage.local) ONLY, never
+ * from the server; undefined when the device holds no entry for the
+ * workflow (it never committed a check).
+ */
+function watchField(record: WorkflowRecord, watchStore: import('./watchStore').WatchStoreMap): WorkflowStatusEntry['watch'] | undefined {
+  const entry = watchStore[record.id]
+  if (entry === undefined || entry.fingerprint === null) return undefined // never committed a check
+  return {
+    ...(entry.baselineAt !== undefined ? { baselineAt: entry.baselineAt } : {}),
+    ...(entry.lastCheckAt !== undefined ? { lastCheckAt: entry.lastCheckAt } : {}),
+    ...(entry.latestNewItems !== undefined ? { latestNewItems: entry.latestNewItems.map((item) => item.text) } : {}),
+    ...(entry.latestNewAt !== undefined ? { latestNewAt: entry.latestNewAt } : {}),
+  }
+}
+
+function workflowEntry(record: WorkflowRecord, schedules: ScheduleStore, noticePrefs: Record<string, { successNotices?: boolean }>, unpairedAttachment?: { filename?: string }, watch?: WorkflowStatusEntry['watch']): WorkflowStatusEntry {
   const versions = Object.keys(record.versions)
     .map(Number)
     .sort((a, b) => a - b)
@@ -86,6 +105,9 @@ function workflowEntry(record: WorkflowRecord, schedules: ScheduleStore, noticeP
         requestedOptionalPermissions: approval?.requestedOptionalPermissions ?? [],
         scheduled: isScheduled(schedules, record, version),
         active: record.activeVersion === version,
+        // add-readiness-check (design decision 5): the version's stored
+        // readiness evidence, when it has any (a new version has none).
+        ...(entry?.evidence !== undefined ? { evidence: entry.evidence } : {}),
       }
     })
   return {
@@ -101,6 +123,8 @@ function workflowEntry(record: WorkflowRecord, schedules: ScheduleStore, noticeP
     // add-email-file-attachments (task 3.3): present only on an unpaired
     // device whose workflow attaches a file (additive-field convention).
     ...(unpairedAttachment !== undefined ? { unpairedAttachment } : {}),
+    // add-watch-workflows (task 3.4): the device-side Watch row state.
+    ...(watch !== undefined ? { watch } : {}),
   }
 }
 
@@ -112,7 +136,7 @@ export function lastRunPerWorkflow(history: RunRecord[]): Record<string, RunReco
 }
 
 export async function buildStatusSnapshot(): Promise<StatusSnapshot> {
-  const [workflows, activeRun, waitingRuns, queuedRuns, killSwitch, history, schedules, signInRequests, awaySummary, recorderSession, deviceNotices, noticePrefs, settings] =
+  const [workflows, activeRun, waitingRuns, queuedRuns, killSwitch, history, schedules, signInRequests, awaySummary, recorderSession, deviceNotices, noticePrefs, settings, watchStore] =
     await Promise.all([
       loadWorkflows() as Promise<WorkflowStore>,
       loadActiveRun(),
@@ -133,13 +157,21 @@ export async function buildStatusSnapshot(): Promise<StatusSnapshot> {
       // add-email-file-attachments (task 3.3): the pairing state decides the
       // per-workflow unpaired-attachment hint.
       loadSettings(),
+      // add-watch-workflows (task 3.4): the device-side Watch rows.
+      loadWatchStore(),
     ])
   const held = killSwitch !== null
   const lastRuns = lastRunPerWorkflow(history)
   const unpaired = !isPairedSettings(settings)
   return {
     workflows: Object.values(workflows).map((record) =>
-      workflowEntry(record, schedules, noticePrefs, unpairedAttachmentField(record, unpaired, lastRuns[record.id])),
+      workflowEntry(
+        record,
+        schedules,
+        noticePrefs,
+        unpairedAttachmentField(record, unpaired, lastRuns[record.id]),
+        watchField(record, watchStore),
+      ),
     ),
     activeRun,
     waitingRuns,

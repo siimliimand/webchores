@@ -22,6 +22,12 @@ export type EmailKind =
   // The late-attachment email (add-email-file-attachments): a run notice went
   // out before its file upload landed; the file follows in this separate email.
   | 'attachment-email'
+  // Lapsed-backup emails (add-billing, design decision 7): sent DIRECTLY by
+  // the backup-lapse sweep (jobs/backup-lapse.ts), not through the notice
+  // email queue — no email_log row is written for them; the sweep dedupes
+  // through billing_events marker rows instead.
+  | 'backup-lapsed'
+  | 'backup-deletion-warning'
   // Ops emails (jobs alerting — sent to the operator mailbox, never written
   // to email_log): the backend's own alert channel.
   | 'ops-alert'

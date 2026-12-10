@@ -13,11 +13,18 @@ import { api, ApiError, isAuthError, type AccountSettings } from '../lib/api'
 import { authClient } from '../lib/authClient'
 import { userTwoFactorEnabled } from '../lib/totp'
 import { isDeletePhraseConfirmed, totpRequired, triggerDownload } from '../lib/dataRights'
-import { useNavigate } from '../nav'
+import { useNavigate, Link } from '../nav'
 import { href } from '../lib/router'
 
 const MIN_DAYS = 1
 const MAX_DAYS = 14
+
+/** Plain-language plan labels for the settings plan line (add-billing 3.1). */
+const PLAN_LABEL: Record<AccountSettings['plan'], string> = {
+  free: 'Free',
+  solo: 'Solo',
+  pilot: 'Pilot',
+}
 
 export function SettingsPage() {
   const navigate = useNavigate()
@@ -101,6 +108,20 @@ export function SettingsPage() {
   return (
     <main className="page">
       <h1>Settings</h1>
+      {/* add-billing task 3.1: the plan line — the plan is reported by
+        GET /api/v1/settings regardless of enforcement (same contract as the
+        device heartbeat); plan changes happen on the billing page. */}
+      {settings !== null && (
+        <p className="muted">
+          Plan: {PLAN_LABEL[settings.plan]} — plan, invoices and cancellation are managed on the{' '}
+          <Link to={href.billing}>billing page</Link>.
+        </p>
+      )}
+      {settings === null && (
+        <p className="muted">
+          Plan, invoices and cancellation are managed on the <Link to={href.billing}>billing page</Link>.
+        </p>
+      )}
       {loading && <p className="muted">Loading settings…</p>}
       {!loading && (
         <>

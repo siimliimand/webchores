@@ -17,6 +17,11 @@ import type {
   BackgroundToPanel,
   DeliveryStatus,
   DeliveryStatusReply,
+  DraftingConfigureKeyReply,
+  DraftingCopyTextReply,
+  DraftingFlowReply,
+  DraftingProviderId,
+  DraftingStateReply,
   ExportWorkflowReply,
   ImportResultReply,
   OperationResult,
@@ -34,8 +39,16 @@ import type {
   ScheduleOwnerReply,
   StatusReply,
   StatusSnapshot,
+  AutonomyHistoryReply,
+  FlagRunResultReply,
+  RateRunResultReply,
+  RetireTestCaseResultReply,
+  VersionGateReply,
+  VersionGateStartedReply,
 } from '../../lib/protocol'
-import { loadDevFlags, type DevFlags } from '../../lib/stores'
+import { PROVIDER_ORIGINS } from '../../drafting/keys'
+import { loadDevFlags, loadPlan, loadSettings, type DevFlags } from '../../lib/stores'
+import { toPlanPanelState, type PlanPanelState } from './plan-logic'
 
 /** One send + reply guard; `null` = no (usable) answer. */
 async function send(message: PanelToBackground): Promise<BackgroundToPanel | null> {
@@ -210,6 +223,52 @@ export async function stopRun(runId: string): Promise<OperationResult | null> {
   return result !== null && result.request === 'stop-run' ? result : null
 }
 
+/* ------------------------------------------------------------------ */
+/* Readiness (add-readiness-check tasks 4.1–4.2)                        */
+/* ------------------------------------------------------------------ */
+
+/*
+ * The readiness view's five sends, over the messages task group 3 landed
+ * (lib/protocol.ts): run the self-test, start a trial with other values,
+ * answer "Is this the right result?", record "no other items", and the
+ * one-tap effect confirmations. Same rules as every wrapper above — `null`
+ * means the background did not (usably) answer, and `operation-result`
+ * replies must name their request or they read as "no answer".
+ */
+
+/** Run the self-test of one version (replays it with the recorded values; the report lands per version). */
+export async function runSelfTest(workflowId: string, version: number): Promise<RunAcceptedReply | null> {
+  const reply = await send({ type: 'run-self-test', workflowId, version })
+  return replyOf<RunAcceptedReply>(reply, 'run-accepted')
+}
+
+/** Start a trial run of one version with OTHER input values (the trial's stored outcome prompts for confirmation). */
+export async function startTrialRun(workflowId: string, version: number, inputs: Record<string, string>): Promise<RunAcceptedReply | null> {
+  const reply = await send({ type: 'start-trial-run', workflowId, version, inputs })
+  return replyOf<RunAcceptedReply>(reply, 'run-accepted')
+}
+
+/** Answer the trial prompt for one stored trial run. */
+export async function confirmTrialRun(workflowId: string, version: number, runId: string, confirmed: boolean): Promise<OperationResult | null> {
+  const reply = await send({ type: 'confirm-trial-run', workflowId, version, runId, confirmed })
+  const result = replyOf<OperationResult>(reply, 'operation-result')
+  return result !== null && result.request === 'confirm-trial-run' ? result : null
+}
+
+/** Record the trials alternative answer: there are no other items. */
+export async function setNoOtherItems(workflowId: string, version: number): Promise<OperationResult | null> {
+  const reply = await send({ type: 'set-no-other-items', workflowId, version })
+  const result = replyOf<OperationResult>(reply, 'operation-result')
+  return result !== null && result.request === 'set-no-other-items' ? result : null
+}
+
+/** One-tap "only shows results" confirmations for steps without a recorded effect answer (design decision 7). */
+export async function setEffectConfirmed(workflowId: string, version: number, stepIds: string[]): Promise<OperationResult | null> {
+  const reply = await send({ type: 'set-effect-confirmed', workflowId, version, stepIds })
+  const result = replyOf<OperationResult>(reply, 'operation-result')
+  return result !== null && result.request === 'set-effect-confirmed' ? result : null
+}
+
 /**
  * Bring the automation window forward (task 6.3, design.md decision 10) —
  * the panel button next to every open sign-in request. The background
@@ -311,6 +370,23 @@ export async function readDevFlags(): Promise<DevFlags | null> {
   }
 }
 
+/**
+ * add-billing (tasks 4.1/4.2): the cached plan + entitlements + the Billing
+ * link, read DIRECTLY from storage the same way (the heartbeat writes the
+ * cache in the service worker; the panel only reads). Null when storage is
+ * unreachable — every plan line and prompt then renders nothing, never a
+ * wrong plan. Re-read on every status tick, so an upgrade's next contact
+ * flips the panel within one poll.
+ */
+export async function readPlan(): Promise<PlanPanelState | null> {
+  try {
+    const [plan, settings] = await Promise.all([loadPlan(), loadSettings()])
+    return toPlanPanelState({ ...plan, backendUrl: settings.backendUrl })
+  } catch {
+    return null
+  }
+}
+
 /* ------------------------------------------------------------------ */
 /* Parsed-file guard for the import flow                               */
 /* ------------------------------------------------------------------ */
@@ -405,4 +481,144 @@ export async function deleteRecording(workflowId: string): Promise<OperationResu
   const reply = await send({ type: 'recorder-delete', workflowId })
   const result = replyOf<OperationResult>(reply, 'operation-result')
   return result !== null && result.request === 'recorder-delete' ? result : null
+}
+
+/* ------------------------------------------------------------------ */
+/* Drafting (add-own-ai-drafting, panel half)                          */
+/* ------------------------------------------------------------------ */
+
+/*
+ * INTEGRATED: these wrappers speak the REAL protocol types (lib/protocol.ts)
+ * through the shared `send()` + `isBackgroundToPanel` guard above — the
+ * panel-local contract copy (drafting-contract.ts) is gone. Every helper
+ * keeps the nullable convention: `null` = "the background did not answer".
+ */
+
+/** The `drafting-start` payload minus its wire discriminator. */
+export type DraftingStartRequest = Omit<Extract<PanelToBackground, { type: 'drafting-start' }>, 'type'>
+
+/**
+ * Request the provider's API origin permission IN THE PANEL, from the
+ * key-form click: `browser.permissions.request` needs the live user
+ * gesture, which a background handler reached via runtime.sendMessage
+ * cannot rely on (decision 8 — the same reason the approve click does it).
+ * Resolves false when the user refused or the prompt failed.
+ */
+export async function requestProviderOriginPermission(provider: DraftingProviderId): Promise<boolean> {
+  try {
+    return (await browser.permissions.request({ origins: [PROVIDER_ORIGINS[provider]] })) === true
+  } catch {
+    return false
+  }
+}
+
+/** The drafting session + key + disclosure + attempt state for one workflow. */
+export async function draftingGetState(workflowId: string): Promise<DraftingStateReply | null> {
+  return replyOf<DraftingStateReply>(await send({ type: 'drafting-get-state', workflowId }), 'drafting-state')
+}
+
+/**
+ * Store a route-B key (the panel requested the origin permission in its
+ * click FIRST — `requestProviderOriginPermission` above). The key travels
+ * once to the background for storage and is NEVER returned to the panel —
+ * the view shows provider + model + tested only. `originGranted: false` =
+ * the provider's site permission is not granted (the honest notice
+ * renders; the key itself may be saved).
+ */
+export async function draftingConfigureKey(provider: DraftingProviderId, apiKey: string, model: string): Promise<DraftingConfigureKeyReply | null> {
+  return replyOf<DraftingConfigureKeyReply>(await send({ type: 'drafting-configure-key', provider, apiKey, model }), 'drafting-key-result')
+}
+
+/** Remove the key for one provider (also releases the provider's site permission — background side). */
+export async function draftingRemoveKey(provider: DraftingProviderId): Promise<OperationResult | null> {
+  const result = replyOf<OperationResult>(await send({ type: 'drafting-remove-key', provider }), 'operation-result')
+  return result !== null && result.request === 'drafting-remove-key' ? result : null
+}
+
+/** The user accepted the first-draft disclosure (task 5.2). */
+export async function draftingAckDisclosure(): Promise<OperationResult | null> {
+  const result = replyOf<OperationResult>(await send({ type: 'drafting-ack-disclosure' }), 'operation-result')
+  return result !== null && result.request === 'drafting-ack-disclosure' ? result : null
+}
+
+/**
+ * Start a drafting session: API routes answer with the session mid-flight
+ * (`active`), the manual route with the copy text pending — in both cases
+ * the reply carries the session state AFTER the step (`status`).
+ */
+export async function draftingStart(request: DraftingStartRequest): Promise<DraftingFlowReply | null> {
+  return replyOf<DraftingFlowReply>(await send({ type: 'drafting-start', ...request }), 'drafting-start-result')
+}
+
+/** The EXACT text to copy (route D) — the copy box shows it and nothing is added on paste. */
+export async function draftingCopyText(workflowId: string): Promise<DraftingCopyTextReply | null> {
+  return replyOf<DraftingCopyTextReply>(await send({ type: 'drafting-copy-text', workflowId }), 'drafting-copy-text')
+}
+
+/**
+ * Submit one conversation turn: a pasted answer (route D) or the model's
+ * answers (route B). The reply carries the session AFTER the whole turn —
+ * including the draft's self-test replay (task 4.1). `draft_valid` =
+ * the replay PASSED; `version` names the stored draft for the approval
+ * hand-off. On a failed replay the session's `lastReport` carries the
+ * failing step + check.
+ */
+export async function draftingSubmitAnswer(workflowId: string, text: string): Promise<DraftingFlowReply | null> {
+  return replyOf<DraftingFlowReply>(await send({ type: 'drafting-submit-answer', workflowId, text }), 'drafting-submit-result')
+}
+
+/** Cancel the live session. */
+export async function draftingCancel(workflowId: string): Promise<OperationResult | null> {
+  const result = replyOf<OperationResult>(await send({ type: 'drafting-cancel', workflowId }), 'operation-result')
+  return result !== null && result.request === 'drafting-cancel' ? result : null
+}
+
+/* ------------------------------------------------------------------ */
+/* Ratings, flags and the version gate (add-ratings-and-autonomy)      */
+/* ------------------------------------------------------------------ */
+
+/*
+ * One helper per protocol member, same rules as every wrapper above:
+ * `null` means the background did not (usably) answer, and the `ok:
+ * false` replies carry the honest inline error the caller renders.
+ */
+
+/** The rating sheet's answer (task 3.1): good / needs-fix / wrong with an optional note. */
+export async function rateRun(runId: string, workflowId: string, verdict: 'good' | 'needs-fix' | 'wrong', note?: string): Promise<RateRunResultReply | null> {
+  const reply = await send({ type: 'rate-run', runId, workflowId, verdict, ...(note !== undefined ? { note } : {}) })
+  return replyOf<RateRunResultReply>(reply, 'rate-run-result')
+}
+
+/** The flag action on a run row (task 3.1): records the device flag (demote-only) with its optional reason. */
+export async function flagRun(runId: string, workflowId: string, reason?: string): Promise<FlagRunResultReply | null> {
+  const reply = await send({ type: 'flag-run', runId, workflowId, ...(reason !== undefined ? { reason } : {}) })
+  return replyOf<FlagRunResultReply>(reply, 'flag-run-result')
+}
+
+/**
+ * Retire one active test case with its recorded reason (task 4.1).
+ * `ok: false` = a stale click (the case was not active anymore) — the
+ * caller shows the already-retired line, never an error surface.
+ */
+export async function retireTestCase(workflowId: string, caseId: string, reason: string): Promise<RetireTestCaseResultReply | null> {
+  const reply = await send({ type: 'retire-test-case', workflowId, caseId, reason })
+  return replyOf<RetireTestCaseResultReply>(reply, 'retire-test-case-result')
+}
+
+/** Start the version gate (task 4.1): enqueue one read-only replay per active case. */
+export async function runVersionGate(workflowId: string, version: number): Promise<VersionGateStartedReply | null> {
+  const reply = await send({ type: 'run-version-gate', workflowId, version })
+  return replyOf<VersionGateStartedReply>(reply, 'version-gate-started')
+}
+
+/** The version gate's current status (task 4.1): polled while cases run. */
+export async function getVersionGate(workflowId: string, version: number): Promise<VersionGateReply | null> {
+  const reply = await send({ type: 'get-version-gate', workflowId, version })
+  return replyOf<VersionGateReply>(reply, 'version-gate')
+}
+
+/** The version-history view's autonomy + ratings record (task 6.1). */
+export async function getAutonomyHistory(workflowId: string): Promise<AutonomyHistoryReply | null> {
+  const reply = await send({ type: 'get-autonomy-history', workflowId })
+  return replyOf<AutonomyHistoryReply>(reply, 'autonomy-history')
 }

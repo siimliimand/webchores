@@ -78,6 +78,9 @@ importers:
 
   apps/extension:
     dependencies:
+      '@bwa/drafting':
+        specifier: workspace:*
+        version: link:../../packages/drafting
       '@bwa/interpreter':
         specifier: workspace:*
         version: link:../../packages/interpreter
@@ -193,6 +196,22 @@ importers:
       tsx:
         specifier: ^4.23.15
         version: 4.23.15
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+      vitest:
+        specifier: ^5.1.2
+        version: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@22.20.7)(jsdom@31.0.1(@noble/hashes@2.4.0))(vite@8.3.8(@types/node@22.20.7)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15))
+
+  packages/drafting:
+    dependencies:
+      '@bwa/workflow-schema':
+        specifier: workspace:*
+        version: link:../workflow-schema
+    devDependencies:
+      '@types/node':
+        specifier: ^22.18.0
+        version: 22.20.7
       typescript:
         specifier: ^5.9.3
         version: 5.9.3

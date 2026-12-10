@@ -25,6 +25,36 @@ portal currently shows), `each` for the monthly statement (its `month` input def
 the derivation is right for each job's purpose, and the soak then exercises the
 derivation and its plain-words approval screen too.
 
+## The Watch workflow (add-watch-workflows task 5.3)
+
+| File | Cadence | Cron (Europe/Tallinn) | Late window | Watches |
+|---|---|---|---|---|
+| `x-history-watch.json` | Weekly | `30 9 * * 1` (Mondays 9:30, staggered 30 min after the weekly fetch) | `lateRunDays: 2` (same window as the weekly fetch) | **REAL SITE** — the x.com History page's posts list (`css=[data-testid=tweet]` rows, the same elements the weekly fetch verified through v4). Reports how many posts are new since the last check. |
+
+Authoring choices, so the drill evidence is readable:
+
+- **List source, whole-text keys** — the rows are tweet cells, not named
+  fields, so the compare declares no `key`: items are identified by their
+  whole normalised text. The extract carries the required container scope
+  (`within: role=main, containsText "History"`), which is what makes it a
+  list a compare can watch.
+- **`report` defaults to `new`** — deletions on X are noisy (retracts,
+  edits), so the notice counts new posts only.
+- **`allowEmpty` omitted (false)** — an active account's history page is
+  never legitimately empty; an empty list should pause as a broken page,
+  not sail through as "no changes".
+- **Count-only notice** — the `email_notice` output carries no
+  `includeChanges`, so the email gives "N new posts" and the post texts
+  never leave the device.
+
+Before the drill (the human/team steps — authoring + validation happened in
+the repo, running does not): verify the extract locators in DevTools on the
+live page (the per-file checklist above applies to this file too — in
+particular confirm the `main` landmark whose text contains "History" wraps
+the timeline), import, approve, sign in, and let the first occurrence pass
+as the **baseline** (it reports nothing and saves the seen items). A second
+occurrence after posting reports the new posts once.
+
 ## Sign-in model
 
 No credentials live in these files (never put passwords in workflow JSON).
@@ -71,9 +101,9 @@ For each file:
 node --import tsx -e "
 import { validateWorkflow } from '@bwa/workflow-schema'
 import { readFileSync } from 'node:fs'
-for (const f of ['soak-monthly-statement.json','soak-weekly-report.json','soak-daily-digest.json']) {
+for (const f of ['soak-monthly-statement.json','soak-weekly-report.json','soak-daily-digest.json','x-history-weekly.json','x-history-watch.json']) {
   const r = validateWorkflow(JSON.parse(readFileSync('workflows/soak/'+f,'utf8')))
-  console.log(f, r.ok ? 'VALID' : JSON.stringify(r.issues, null, 2))
+  console.log(f, r.ok ? 'VALID' : JSON.stringify(r.issues ?? r.errors, null, 2))
 }"
 ```
 

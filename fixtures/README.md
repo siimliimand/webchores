@@ -46,6 +46,7 @@ Every portal route exists twice: normal at the root and **drifted** under
 | `GET /files/interrupted.bin` | Streams 64 KiB of a promised 1 MiB, then destroys the socket 100 ms in | Interrupted download: the step fails, no partial file is reported (task 7.8) |
 | `GET /trusted` | Button "Trusted only" reacts only to `isTrusted === true` clicks; synthetic clicks produce the red span "Ignored untrusted event" | "Plain page events only" failure path |
 | `GET /captcha` | Fake captcha: `role="checkbox"` aria-label "I am not a robot" + image placeholder; never auto-passes, marks checked 1 s after a click | Failure path when automation is blocked |
+| `GET /notices` | Notice table ("Notice", "Summary"), stable item text `Notice #N`; grows on demand — see below | Watch workflows: compare/baseline, `allowEmpty` empty list, container-missing broken page (add-watch-workflows task 5.1) |
 
 `SESSION_TTL_MINUTES` expiry: sessions live in `src/sessions.ts`; a lazy check
 plus a periodic sweep drop expired ids, so a signed-in flow starts redirecting
@@ -57,6 +58,31 @@ The portal serves the fixed year `2026` (`STATEMENT_MONTHS` in
 `src/pages/statements.ts`), months `2026-01` … `2026-12`, displayed as
 "January 2026" etc. Each PDF embeds the month label in its title, so file sizes
 differ slightly per month.
+
+## Notices page (Watch fixture)
+
+`/notices` (and `/drift/notices`) renders a real `<table>` (caption "Notices",
+columns "Notice" and "Summary") whose rows are a Watch workflow's comparable
+items. Item text is deterministic: row #N always reads `Notice #N` with the
+same fixed summary, never a timestamp, so compare keys are stable across runs
+and growing the list only appends higher-numbered rows.
+
+The list is backed by a per-app board (`createNoticesBoard()` in
+`src/pages/notices.ts`); every e2e test boots its own portal via
+`createApp()`, so boards start fresh at 3 items. Growth mechanism (documented
+in the page module's header comment):
+
+| Navigation | Effect |
+| --- | --- |
+| `GET /notices` | Renders the board's current list (default 3). |
+| `GET /notices?items=N` | Renders exactly N items **and remembers N** — one navigation (or `page.request.get`) grows the list for every later plain `/notices` render, including the fixed URL a workflow's navigate step visits. Valid: `0`…`50`; anything else is a `400`. |
+| `GET /notices?items=0` | The empty list: container present, zero rows — the `allowEmpty` scenario. |
+| `GET /notices?broken=1` | The page without the table container at all — the container-missing broken-page scenario; the board is untouched. |
+
+Driving it from a Watch workflow: navigate to `/notices`, then extract
+`css=tbody tr` within `{ "role": "table", "containsText": "Notices" }` (the
+caption gives the table its accessible name), then compare. It is a table
+source, so a compare step may use `key: ["Notice"]`.
 
 ## Drifted variants
 

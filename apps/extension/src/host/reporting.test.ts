@@ -289,9 +289,19 @@ describe('the runner records contract-complete entries (host harness)', () => {
 /* Success-notice counting (task 6.1 — design decision 9)               */
 /* ------------------------------------------------------------------ */
 
-import { recordApproval, setActiveVersion, saveNoticePref } from '../lib/stores'
+import {
+  flushAutonomyFor,
+  loadAutonomyEvents,
+  loadAutonomyState,
+  loadTestCasesFor,
+  recordApproval,
+  saveAutonomyState,
+  saveNoticePref,
+  saveRating,
+  setActiveVersion,
+} from '../lib/stores'
 
-/** Import + approve + activate a workflow, so it HAS an approved version to count under. */
+/** Import + approve + activate a workflow, so it HAS an approved version to decide under. */
 async function seedApproved(id: string): Promise<void> {
   const doc = makeFetchDoc(id)
   await importWorkflow(doc)
@@ -299,7 +309,12 @@ async function seedApproved(id: string): Promise<void> {
   await setActiveVersion(id, 1)
 }
 
-describe('success-notice counting (task 6.1): the first two successes notify, later ones do not', () => {
+/** A succeeded state for a workflow other than the fixtures' default wf_rep. */
+function success(workflowId: string, runId: string): RunState {
+  return { ...makeState('succeeded', { occurrence: null }), workflowId, runId }
+}
+
+describe('success notices follow the autonomy level (task 2.1, design decision 8)', () => {
   let clock: FakeClock
 
   beforeEach(() => {
@@ -307,88 +322,204 @@ describe('success-notice counting (task 6.1): the first two successes notify, la
     clock = new FakeClock('2026-11-25T08:05:00.000Z')
   })
 
-  test('a daily job: successes 1 and 2 keep noticeWanted true, successes 3+ are false', async () => {
-    await seedApproved('wf_limit')
-    for (let count = 1; count <= 3; count++) {
-      const state = { ...makeState('succeeded', { occurrence: null }), workflowId: 'wf_limit', runId: `run-limit-${count}` }
-      const entry = await recordRunOutcome(state, { now: clock.now() })
-      if (count <= 2) expect(entry.noticeWanted).toBe(true)
-      else expect(entry.noticeWanted).toBe(false)
+  test('a newly approved workflow starts at level 0 (the approval rules ran) and every success notifies', async () => {
+    await seedApproved('wf_l0')
+    expect((await loadAutonomyState('wf_l0')).level).toBe(0)
+    expect((await recordRunOutcome(success('wf_l0', 'run-l0-1'), { now: clock.now() })).noticeWanted).toBe(true)
+    expect((await recordRunOutcome(success('wf_l0', 'run-l0-2'), { now: clock.now() })).noticeWanted).toBe(true)
+  })
+
+  test('level 2 notifies EVERY success — the tenth included (the first-two stopgap limit is gone)', async () => {
+    await seedApproved('wf_l2')
+    await saveAutonomyState('wf_l2', { level: 2, cleanStreak: 0, since: clock.now().toISOString() })
+    const flags: boolean[] = []
+    for (let count = 1; count <= 10; count++) {
+      flags.push((await recordRunOutcome(success('wf_l2', `run-l2-${count}`), { now: clock.now() })).noticeWanted === true)
     }
-    // The stored entries agree with the returns (the flush loop delivers them).
-    const stored = (await loadResultOutbox()).filter(isRunResultOutboxEntry).filter((entry) => entry.runId.startsWith('run-limit-'))
-    expect(stored.map((entry) => entry.noticeWanted)).toEqual([true, true, false])
+    expect(flags).toEqual(Array.from({ length: 10 }, () => true))
   })
 
-  test('the per-workflow toggle ON sends a success notice for every success', async () => {
-    await seedApproved('wf_toggle')
-    await saveNoticePref('wf_toggle', { successNotices: true })
-    for (let count = 1; count <= 4; count++) {
-      const state = { ...makeState('succeeded', { occurrence: null }), workflowId: 'wf_toggle', runId: `run-toggle-${count}` }
-      const entry = await recordRunOutcome(state, { now: clock.now() })
-      expect(entry.noticeWanted).toBe(true)
-    }
+  test('level 3 is silent on success unless the per-workflow toggle is on', async () => {
+    await seedApproved('wf_l3')
+    await saveAutonomyState('wf_l3', { level: 3, cleanStreak: 5, since: clock.now().toISOString() })
+    expect((await recordRunOutcome(success('wf_l3', 'run-l3-quiet'), { now: clock.now() })).noticeWanted).toBe(false)
+    // The toggle forces them back on (design decision 8: toggle on → true).
+    await saveNoticePref('wf_l3', { successNotices: true })
+    expect((await recordRunOutcome(success('wf_l3', 'run-l3-toggle'), { now: clock.now() })).noticeWanted).toBe(true)
   })
 
-  test('a new approved version resets the count (task 3.2: successes count per approved version)', async () => {
-    const doc = makeFetchDoc('wf_versions')
-    await importWorkflow(doc)
-    await recordApproval('wf_versions', 1, { requestedOrigins: [], requestedOptionalPermissions: [] })
-    await setActiveVersion('wf_versions', 1)
-    await recordRunOutcome({ ...makeState('succeeded', { occurrence: null }), workflowId: 'wf_versions', runId: 'run-v1-a' }, { now: clock.now() })
-    await recordRunOutcome({ ...makeState('succeeded', { occurrence: null }), workflowId: 'wf_versions', runId: 'run-v1-b' }, { now: clock.now() })
-    // Third success of v1: silenced.
-    expect((await recordRunOutcome({ ...makeState('succeeded', { occurrence: null }), workflowId: 'wf_versions', runId: 'run-v1-c' }, { now: clock.now() })).noticeWanted).toBe(false)
-
-    // A NEW version is approved: the count restarts — the next success notifies.
-    await importWorkflow({ ...doc, version: 2 })
-    await recordApproval('wf_versions', 2, { requestedOrigins: [], requestedOptionalPermissions: [] })
-    await setActiveVersion('wf_versions', 2)
-    expect((await recordRunOutcome({ ...makeState('succeeded', { occurrence: null }), workflowId: 'wf_versions', runId: 'run-v2-a' }, { now: clock.now() })).noticeWanted).toBe(true)
-    expect((await recordRunOutcome({ ...makeState('succeeded', { occurrence: null }), workflowId: 'wf_versions', runId: 'run-v2-b' }, { now: clock.now() })).noticeWanted).toBe(true)
-    expect((await recordRunOutcome({ ...makeState('succeeded', { occurrence: null }), workflowId: 'wf_versions', runId: 'run-v2-c' }, { now: clock.now() })).noticeWanted).toBe(false)
+  test('a workflow with no autonomy entry reads as the task-1.1 default (level 2) and notifies', async () => {
+    // import + activate WITHOUT an approval record: no autonomy entry exists
+    // (this is how the fakes' `activate` prepares workflows — the migration
+    // default must behave like level 2 without materialising a write).
+    await importWorkflow(makeFetchDoc('wf_migrate'))
+    await setActiveVersion('wf_migrate', 1)
+    expect((await loadAutonomyState('wf_migrate')).level).toBe(2)
+    expect((await recordRunOutcome(success('wf_migrate', 'run-mig-1'), { now: clock.now() })).noticeWanted).toBe(true)
   })
 
-  test('failures, sign-in waits and missed runs keep notifying unconditionally (task 6.2)', async () => {
-    await seedApproved('wf_unaffected')
-    // Burn the two free successes first: nothing in the failure/miss paths
-    // may depend on the counter.
-    await recordRunOutcome({ ...makeState('succeeded', { occurrence: null }), workflowId: 'wf_unaffected', runId: 'run-burn-1' }, { now: clock.now() })
-    await recordRunOutcome({ ...makeState('succeeded', { occurrence: null }), workflowId: 'wf_unaffected', runId: 'run-burn-2' }, { now: clock.now() })
-
-    const failed = await recordRunOutcome({ ...makeState('failed-and-notified', { occurrence: null }), workflowId: 'wf_unaffected' }, { now: clock.now() })
+  test('failure, missed-run and duplicate notices always go out — even at level 3; a wait stays quiet', async () => {
+    await seedApproved('wf_always')
+    await saveAutonomyState('wf_always', { level: 3, cleanStreak: 0, since: clock.now().toISOString() })
+    const failed = await recordRunOutcome({ ...makeState('failed-and-notified', { occurrence: null }), workflowId: 'wf_always' }, { now: clock.now() })
     expect(failed.noticeWanted).toBe(true)
     const missed = await recordRunOutcome(
-      { ...makeState('expired-missed', { occurrence: { id: 'wf_unaffected@2026-11-25T08:00:00.000Z', dueTimeIso: '2026-11-25T08:00:00.000Z' } }), workflowId: 'wf_unaffected' },
+      { ...makeState('expired-missed', { occurrence: { id: 'wf_always@2026-11-25T08:00:00.000Z', dueTimeIso: '2026-11-25T08:00:00.000Z' } }), workflowId: 'wf_always' },
       { now: clock.now() },
     )
     expect(missed.noticeWanted).toBe(true)
-    const duplicate = await recordRunOutcome({ ...makeState('skipped-duplicate', { occurrence: null }), workflowId: 'wf_unaffected' }, { now: clock.now() })
+    const duplicate = await recordRunOutcome({ ...makeState('skipped-duplicate', { occurrence: null }), workflowId: 'wf_always' }, { now: clock.now() })
     expect(duplicate.noticeWanted).toBe(true)
     const waiting = await recordRunOutcome(
-      { ...makeState('sign-in-requested', { occurrence: null }), workflowId: 'wf_unaffected', waiting: { reason: 'sign-in', stepId: 's1', sinceIso: clock.now().toISOString(), message: 'sign in' } },
+      { ...makeState('sign-in-requested', { occurrence: null }), workflowId: 'wf_always', waiting: { reason: 'sign-in', stepId: 's1', sinceIso: clock.now().toISOString() } },
       { now: clock.now() },
     )
     expect(waiting.noticeWanted).toBe(false) // a wait is not a notice (unchanged)
-    // None of the above touched the success counter (still 2).
-    const third = await recordRunOutcome({ ...makeState('succeeded', { occurrence: null }), workflowId: 'wf_unaffected', runId: 'run-burn-3' }, { now: clock.now() })
-    expect(third.noticeWanted).toBe(false)
   })
 
-  test('a replay success never notifies and never counts toward the limit', async () => {
-    await seedApproved('wf_replay_count')
-    const replay = { ...makeState('succeeded', { occurrence: null }), workflowId: 'wf_replay_count', runId: 'run-replay-1', replay: true as const }
-    const entry = await recordRunOutcome(replay, { now: clock.now() })
-    expect(entry.noticeWanted).toBe(false)
-    // The counter stayed at zero: the next REAL success is the first.
-    const real = await recordRunOutcome({ ...makeState('succeeded', { occurrence: null }), workflowId: 'wf_replay_count', runId: 'run-real-1' }, { now: clock.now() })
-    expect(real.noticeWanted).toBe(true)
+  test('an attach output notifies on every success at ANY level; a plain workflow at level 3 stays silent', async () => {
+    // Attach workflow approved and parked at level 3: the file is still wanted.
+    await seedAttachWorkflow('wf_attach_level3')
+    await saveAutonomyState('wf_attach_level3', { level: 3, cleanStreak: 5, since: clock.now().toISOString() })
+    const attachFlags: boolean[] = []
+    for (let count = 1; count <= 3; count++) {
+      attachFlags.push(
+        (await recordRunOutcome({ ...makeState('succeeded', { occurrence: null }), workflowId: 'wf_attach_level3', runId: `run-attach-l3-${count}` }, { now: clock.now() }))
+          .noticeWanted === true,
+      )
+    }
+    expect(attachFlags).toEqual([true, true, true])
+    expect((await loadNoticePrefs())['wf_attach_level3']?.successNotices).toBeUndefined() // no toggle involved
+
+    // The attach bypass does not leak: a plain workflow at level 3 stays quiet.
+    await seedApproved('wf_plain_l3')
+    await saveAutonomyState('wf_plain_l3', { level: 3, cleanStreak: 5, since: clock.now().toISOString() })
+    expect((await recordRunOutcome(success('wf_plain_l3', 'run-plain-l3'), { now: clock.now() })).noticeWanted).toBe(false)
   })
 
-  test('a success of a workflow with no approved version keeps the built-in flag (defensive)', async () => {
-    await importWorkflow(makeFetchDoc('wf_unapproved'))
-    const entry = await recordRunOutcome(makeState('succeeded', { occurrence: null }), { now: clock.now() })
-    expect(entry.noticeWanted).toBe(true)
+  test('a replay success never notifies and never feeds the engine (skipped entirely)', async () => {
+    await seedApproved('wf_replay_n')
+    const replay = { ...success('wf_replay_n', 'run-replay-9'), replay: true as const }
+    expect((await recordRunOutcome(replay, { now: clock.now() })).noticeWanted).toBe(false)
+    const state = await loadAutonomyState('wf_replay_n')
+    expect(state.pending).toBeUndefined() // no clean candidate parked
+    expect((await loadAutonomyEvents())['wf_replay_n']).toHaveLength(1) // only the approval's reset
+  })
+})
+
+describe('recordRunOutcome feeds the level engine + captures failed-run cases (tasks 1.3 + 3.2)', () => {
+  let clock: FakeClock
+
+  beforeEach(() => {
+    setStorageDriver(new MemoryDriver())
+    clock = new FakeClock('2026-11-25T08:05:00.000Z')
+  })
+
+  test('a failed run at level 2 drops to level 0 and the event names the run', async () => {
+    await seedApproved('wf_feed')
+    await saveAutonomyState('wf_feed', { level: 2, cleanStreak: 3, since: clock.now().toISOString() })
+    await recordRunOutcome({ ...makeState('failed-and-notified', { occurrence: null }), workflowId: 'wf_feed', runId: 'run-feed-1' }, { now: clock.now() })
+    expect(await loadAutonomyState('wf_feed')).toMatchObject({ level: 0, cleanStreak: 0, reason: 'run run-feed-1 failed' })
+    // The approval's `reset` event is already in the log; the demotion is appended after it.
+    const events = (await loadAutonomyEvents())['wf_feed'] ?? []
+    expect(events.at(-1)).toEqual({ at: clock.now().toISOString(), kind: 'demote', from: 2, to: 0, reason: 'run run-feed-1 failed' })
+  })
+
+  test('a failed run is captured as a test case expecting the new version to SUCCEED on the same inputs', async () => {
+    await importWorkflow(makeFetchDoc('wf_case'))
+    const occurrence = { id: 'wf_case@2026-11-01T08:00:00.000Z', dueTimeIso: '2026-11-01T08:00:00.000Z' }
+    const failed = {
+      ...makeState('failed-and-notified', { occurrence }),
+      workflowId: 'wf_case',
+      runId: 'run-case-1',
+      failure: { code: 'check-failed', stepId: 's2', message: 'the October row is missing' },
+      resolvedInputs: { month: '2026-10' },
+      vars: { row: 'October 2026' },
+    }
+    await recordRunOutcome(failed, { now: clock.now() })
+
+    const cases = await loadTestCasesFor('wf_case')
+    expect(cases).toHaveLength(1)
+    expect(cases[0]).toMatchObject({
+      id: 'run-case-1:failed-run',
+      workflowId: 'wf_case',
+      runId: 'run-case-1',
+      version: 1, // the record's active version (makeFetchDoc's)
+      dueTimeIso: occurrence.dueTimeIso,
+      origin: 'failed-run',
+      inputs: { month: '2026-10' },
+      outcome: {
+        status: 'failed-and-notified',
+        failingStepId: 's2',
+        failureCode: 'check-failed',
+        failureMessage: 'the October row is missing',
+        extractedValues: { row: 'October 2026' },
+      },
+      expect: { mustSucceed: true },
+      active: true,
+    })
+    expect(cases[0]?.expect.mustNotReproduce).toBeUndefined() // nothing was flagged yet
+  })
+
+  test('skipped / expired / stopped runs neither count nor demote nor capture; an ask-human pause demotes', async () => {
+    await seedApproved('wf_neutral')
+    await saveAutonomyState('wf_neutral', { level: 2, cleanStreak: 1, since: clock.now().toISOString() })
+    for (const status of ['skipped-duplicate', 'expired-missed', 'stopped-by-user'] as const) {
+      await recordRunOutcome({ ...makeState(status, { occurrence: null }), workflowId: 'wf_neutral', runId: `run-neutral-${status}` }, { now: clock.now() })
+    }
+    expect(await loadAutonomyState('wf_neutral')).toMatchObject({ level: 2, cleanStreak: 1 }) // untouched
+    // Only the approval's `reset` event exists — the neutral outcomes added none.
+    expect((await loadAutonomyEvents())['wf_neutral']).toHaveLength(1)
+
+    // An ask-human pause is not clean (design decision 3): one rung down.
+    await recordRunOutcome(
+      { ...makeState('ask-human', { occurrence: null }), workflowId: 'wf_neutral', runId: 'run-neutral-ask', waiting: { reason: 'question', stepId: 's1', sinceIso: clock.now().toISOString() } },
+      { now: clock.now() },
+    )
+    expect(await loadAutonomyState('wf_neutral')).toMatchObject({ level: 0, cleanStreak: 0 })
+  })
+
+  test('a replay failure captures nothing and changes no level (design decision 6)', async () => {
+    await seedApproved('wf_replay_case')
+    await saveAutonomyState('wf_replay_case', { level: 2, cleanStreak: 1, since: clock.now().toISOString() })
+    const replayFailure = {
+      ...makeState('failed-and-notified', { occurrence: null }),
+      workflowId: 'wf_replay_case',
+      runId: 'run-replay-case-1',
+      failure: { code: 'STEP_FAILED', message: 'nope' },
+      replay: true as const,
+    }
+    await recordRunOutcome(replayFailure, { now: clock.now() })
+    expect(await loadTestCasesFor('wf_replay_case')).toEqual([])
+    expect(await loadAutonomyState('wf_replay_case')).toMatchObject({ level: 2, cleanStreak: 1 })
+    expect((await loadAutonomyEvents())['wf_replay_case']).toHaveLength(1) // only the approval's reset
+  })
+
+  test('two unrated successes at level 0 park as pending, then the 24-hour flush promotes (design decision 4)', async () => {
+    await seedApproved('wf_slow') // level 0
+    await recordRunOutcome(success('wf_slow', 'run-slow-1'), { now: clock.now() })
+    clock.set('2026-11-25T09:05:00.000Z') // an hour later
+    await recordRunOutcome(success('wf_slow', 'run-slow-2'), { now: clock.now() })
+    expect(await loadAutonomyState('wf_slow')).toMatchObject({ level: 0, cleanStreak: 0 }) // not yet
+
+    clock.set('2026-11-26T10:05:00.000Z') // past both candidates' 24-hour grace
+    const flushed = await flushAutonomyFor('wf_slow', clock.now().toISOString())
+    expect(flushed.level).toBe(2)
+    expect(flushed.cleanStreak).toBe(0) // the trial ended; the quiet count starts fresh
+    expect(flushed.pending).toBeUndefined()
+  })
+
+  test('an unrated success parks; a later needs-fix rating for it demotes (no double counting)', async () => {
+    await seedApproved('wf_rating')
+    await saveAutonomyState('wf_rating', { level: 2, cleanStreak: 0, since: clock.now().toISOString() })
+    await recordRunOutcome(success('wf_rating', 'run-rate-1'), { now: clock.now() })
+    expect((await loadAutonomyState('wf_rating')).pending).toHaveLength(1)
+    // The user rates the run needs-fix (the rating sheet, task 3.1 → saveRating).
+    await saveRating({ runId: 'run-rate-1', workflowId: 'wf_rating', version: 1, verdict: 'needs-fix', at: clock.now().toISOString() })
+    const rated = await loadAutonomyState('wf_rating')
+    expect(rated.level).toBe(0)
+    expect(rated.cleanStreak).toBe(0)
+    expect(rated.pending).toBeUndefined()
   })
 })
 
@@ -422,7 +553,7 @@ describe('attachment notice policy + outbox entries (add-email-file-attachments)
 
   test('a workflow with an attach output gets its success notice on EVERY success (task 2.5 device half, design decision 6)', async () => {
     await seedAttachWorkflow('wf_attach')
-    // The THIRD success and beyond — beyond SUCCESS_NOTICE_LIMIT — still notify.
+    // Every success notifies regardless of the level the workflow is at.
     const notices: boolean[] = []
     for (let count = 1; count <= 3; count++) {
       const state = { ...makeState('succeeded', { occurrence: null }), workflowId: 'wf_attach', runId: `run-attach-${count}` }
@@ -434,14 +565,18 @@ describe('attachment notice policy + outbox entries (add-email-file-attachments)
     expect(prefs['wf_attach']?.successNotices).toBeUndefined()
   })
 
-  test('the attach bypass does not leak to workflows without attach: the third success stays capped', async () => {
+  test('the attach bypass does not leak to workflows without attach: a plain workflow at level 3 stays capped silent', async () => {
     await seedApproved('wf_plain')
+    // Park the plain workflow at level 3 (quiet): without attach output and
+    // without the toggle, successes stay silent — while the attach workflow
+    // above would keep notifying at the same level.
+    await saveAutonomyState('wf_plain', { level: 3, cleanStreak: 5, since: clock.now().toISOString() })
     const flags: boolean[] = []
     for (let count = 1; count <= 3; count++) {
       const state = { ...makeState('succeeded', { occurrence: null }), workflowId: 'wf_plain', runId: `run-plain-${count}` }
       flags.push((await recordRunOutcome(state, { now: clock.now() })).noticeWanted === true)
     }
-    expect(flags).toEqual([true, true, false])
+    expect(flags).toEqual([false, false, false])
   })
 
   test('stored refs become attachment-upload entries IMMEDIATELY AFTER the run-result entry (terminal states only)', async () => {

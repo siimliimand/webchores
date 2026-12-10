@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest'
-import { FakeClock, FakePageAdapter, matchesNothingPage } from './fakeAdapter'
+import { FakeClock, FakePageAdapter, FakeSeenItems, matchesNothingPage } from './fakeAdapter'
 
 describe('FakePageAdapter', () => {
   test('openPage returns a session on the requested URL and currentSession tracks it', async () => {
@@ -245,5 +245,125 @@ describe('FakePageAdapter', () => {
     })
     scripted.disarmSignInSignal()
     expect(await (await scripted.openPage('https://portal.example.com/other')).hasSignInSignal()).toEqual({ present: false })
+  })
+})
+
+describe('readRows: the scoped multiplicity read (add-watch-workflows task 2.1)', () => {
+  const noticesPage = {
+    urlPrefix: 'https://portal.example.com/list',
+    elements: [
+      { text: 'Notices board' },
+      { id: 'board', role: 'list', text: 'Notices board' },
+      { inside: 'board', locators: ['css=ul.notices li'], text: 'First notice' },
+      { inside: 'board', locators: ['css=ul.notices li'], text: 'Second notice' },
+      // Outside the container: never a row.
+      { locators: ['css=ul.notices li'], text: 'Footer notice' },
+    ],
+  }
+
+  test('returns every row inside the resolved container, in page order', async () => {
+    const adapter = new FakePageAdapter({ clock: new FakeClock(), pages: [noticesPage] })
+    const session = await adapter.openPage('https://portal.example.com/list')
+    const result = await session.readRows({ locators: ['css=ul.notices li'], within: { role: 'list', containsText: 'Notices board' } })
+    expect(result.matched).toBe(true)
+    expect(result.matchedLocator).toBe('css=ul.notices li')
+    expect(result.rows).toEqual([{ text: 'First notice' }, { text: 'Second notice' }])
+  })
+
+  test('zero rows inside a found container is a valid empty answer, not a miss', async () => {
+    const emptyPage = {
+      urlPrefix: 'https://portal.example.com/list',
+      elements: [{ id: 'board', role: 'list', text: 'Empty inbox' }],
+    }
+    const adapter = new FakePageAdapter({ clock: new FakeClock(), pages: [emptyPage] })
+    const session = await adapter.openPage('https://portal.example.com/list')
+    const result = await session.readRows({ locators: ['css=ul.inbox li'], within: { role: 'list', containsText: 'Empty inbox' } })
+    expect(result).toEqual({ matched: false, locatorIndex: null, matchedLocator: null, rows: [] })
+    expect(result.scope).toBeUndefined()
+  })
+
+  test('reports the scope outcome instead of rows when the container is ambiguous or missing', async () => {
+    const doubled = {
+      urlPrefix: 'https://portal.example.com/list',
+      elements: [
+        { id: 'a', role: 'list', text: 'Notices board' },
+        { id: 'b', role: 'list', text: 'Notices board (archive)' },
+      ],
+    }
+    const adapter = new FakePageAdapter({ clock: new FakeClock(), pages: [doubled] })
+    const session = await adapter.openPage('https://portal.example.com/list')
+    expect(await session.readRows({ locators: ['css=li'], within: { role: 'list', containsText: 'Notices board' } })).toEqual({
+      matched: false,
+      locatorIndex: null,
+      matchedLocator: null,
+      scope: { kind: 'ambiguous', count: 2 },
+      rows: [],
+    })
+    const missing = await new FakePageAdapter({ clock: new FakeClock(), pages: [matchesNothingPage('https://portal.example.com/list')] })
+    const gone = await missing.openPage('https://portal.example.com/list')
+    expect((await gone.readRows({ locators: ['css=li'], within: { role: 'list', containsText: 'Notices' } })).scope).toEqual({
+      kind: 'not-found',
+      count: 0,
+    })
+  })
+
+  test('table rows carry their scripted fields', async () => {
+    const tablePage = {
+      urlPrefix: 'https://portal.example.com/orders',
+      elements: [
+        { id: 'tbl', role: 'table', text: 'Orders' },
+        {
+          inside: 'tbl',
+          locators: ['css=tbody tr'],
+          text: 'A-1 pending',
+          fields: { orderNumber: 'A-1', status: 'pending' },
+        },
+        {
+          inside: 'tbl',
+          locators: ['css=tbody tr'],
+          text: 'A-2 shipped',
+          fields: { orderNumber: 'A-2', status: 'shipped' },
+        },
+      ],
+    }
+    const adapter = new FakePageAdapter({ clock: new FakeClock(), pages: [tablePage] })
+    const session = await adapter.openPage('https://portal.example.com/orders')
+    const result = await session.readRows({ locators: ['css=tbody tr'], within: { role: 'table', containsText: 'Orders' } })
+    expect(result.rows).toEqual([
+      { text: 'A-1 pending', fields: { orderNumber: 'A-1', status: 'pending' } },
+      { text: 'A-2 shipped', fields: { orderNumber: 'A-2', status: 'shipped' } },
+    ])
+  })
+})
+
+describe('FakeSeenItems (add-watch-workflows task 2.1)', () => {
+  test('seed, load and lookup answer from one per-workflow store', async () => {
+    const store = new FakeSeenItems()
+    store.seed('wf-watch', { fingerprint: 'fp-1', items: [{ text: 'A' }], seen: ['key-a'] })
+    store.seed('wf-other', { fingerprint: 'fp-2' })
+
+    expect(await store.load('wf-watch')).toEqual({ fingerprint: 'fp-1', items: [{ text: 'A' }] })
+    expect(await store.load('wf-other')).toEqual({ fingerprint: 'fp-2', items: [] })
+    // An unseeded workflow is an empty store: no baseline yet.
+    expect(await store.load('wf-unknown')).toEqual({ fingerprint: null, items: [] })
+
+    // lookup answers the SEEN subset; unknown keys are absent (added items).
+    expect(await store.lookup('wf-watch', ['key-a', 'key-b'])).toEqual(new Set(['key-a']))
+    expect(await store.lookup('wf-other', ['key-a'])).toEqual(new Set())
+  })
+
+  test('records every read; the port exposes no write path (design decision 2)', async () => {
+    const store = new FakeSeenItems()
+    store.seed('wf-watch', { fingerprint: 'fp-1', seen: ['key-a'] })
+    await store.load('wf-watch')
+    await store.lookup('wf-watch', ['key-a', 'key-b'])
+    expect(store.loadCalls).toEqual(['wf-watch'])
+    expect(store.lookupCalls).toEqual([{ workflowId: 'wf-watch', keys: ['key-a', 'key-b'] }])
+    // The store state is exactly what was seeded — nothing a run did moved it.
+    expect(store.snapshot('wf-watch')).toEqual({ fingerprint: 'fp-1', items: [], seen: ['key-a'] })
+    // The port TYPE has no write method; the write lives in the host's
+    // terminal-commit path (task 3.1), never in the interpreter.
+    const port: ReadonlySet<keyof FakeSeenItems> = new Set(['load', 'lookup'])
+    for (const method of port) expect(typeof store[method]).toBe('function')
   })
 })

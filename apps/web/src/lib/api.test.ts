@@ -9,11 +9,15 @@ import {
   ApiError,
   createApiClient,
   isAuthError,
+  parseAutonomy,
   parseChecks,
+  parseCheckoutUrl,
   parseDevices,
   parseOk,
   parsePairingCode,
+  parsePortalUrl,
   parseRun,
+  parseRunFlag,
   parseRuns,
   parseSettings,
   parseWorkflows,
@@ -31,6 +35,7 @@ const workflowRow: WorkflowSummary = {
   name: 'Check portal',
   activeVersion: 3,
   lastRun: { id: 'r-1', status: 'succeeded', startedAt: '2026-11-26T10:00:00Z', finishedAt: '2026-11-26T10:00:05Z' },
+  autonomy: null,
 }
 
 describe('parseWorkflows', () => {
@@ -38,10 +43,22 @@ describe('parseWorkflows', () => {
     const parsed = parseWorkflows({
       workflows: [
         workflowRow,
-        { id: 'w-2', clientId: 'c-2', name: 'Never run', activeVersion: null, lastRun: null },
+        { id: 'w-2', clientId: 'c-2', name: 'Never run', activeVersion: null, lastRun: null, autonomy: null },
       ],
     })
-    expect(parsed).toEqual([workflowRow, { id: 'w-2', clientId: 'c-2', name: 'Never run', activeVersion: null, lastRun: null }])
+    expect(parsed).toEqual([
+      workflowRow,
+      { id: 'w-2', clientId: 'c-2', name: 'Never run', activeVersion: null, lastRun: null, autonomy: null },
+    ])
+  })
+
+  test('autonomy parses tolerantly: { level } kept, absent/malformed → null (legacy rows)', () => {
+    expect(parseWorkflows({ workflows: [{ ...workflowRow, autonomy: { level: 3 } }] })?.at(0)?.autonomy).toEqual({ level: 3 })
+    expect(parseAutonomy(undefined)).toBeNull()
+    expect(parseAutonomy({ level: 'two' })).toBeNull()
+    expect(parseAutonomy({ level: Number.NaN })).toBeNull()
+    expect(parseAutonomy({ level: 2, extra: 'ignored' })).toEqual({ level: 2 })
+    expect(parseAutonomy('junk')).toBeNull()
   })
 
   test('missing lastRun fields degrade honestly: bad lastRun becomes null, but bad row fails the whole envelope', () => {
@@ -167,12 +184,58 @@ describe('parseDevices / parsePairingCode / parseOk', () => {
 })
 
 describe('parseSettings', () => {
-  test('the { offlineAlertAfterDays } body parses; junk is null, never guessed', () => {
-    expect(parseSettings({ offlineAlertAfterDays: 3 })).toEqual({ offlineAlertAfterDays: 3 })
-    expect(parseSettings({ offlineAlertAfterDays: 14 })).toEqual({ offlineAlertAfterDays: 14 })
-    expect(parseSettings({ offlineAlertAfterDays: '3' })).toBeNull()
+  const ENT = { emailNotices: true, backup: true, attachments: true, watchEmails: true, hostedAi: false }
+  test('the { offlineAlertAfterDays, plan, entitlements } body parses; junk is null, never guessed', () => {
+    expect(parseSettings({ offlineAlertAfterDays: 3, plan: 'free', entitlements: ENT })).toEqual({
+      offlineAlertAfterDays: 3,
+      plan: 'free',
+      entitlements: ENT,
+    })
+    expect(parseSettings({ offlineAlertAfterDays: 14, plan: 'solo', entitlements: ENT })).toEqual({
+      offlineAlertAfterDays: 14,
+      plan: 'solo',
+      entitlements: ENT,
+    })
+    expect(parseSettings({ offlineAlertAfterDays: '3', plan: 'free', entitlements: ENT })).toBeNull()
+    expect(parseSettings({ offlineAlertAfterDays: 3, plan: 'premium', entitlements: ENT })).toBeNull()
+    expect(parseSettings({ offlineAlertAfterDays: 3, plan: 'free', entitlements: { emailNotices: true } })).toBeNull()
+    expect(parseSettings({ offlineAlertAfterDays: 3, plan: 'free' })).toBeNull()
     expect(parseSettings({})).toBeNull()
     expect(parseSettings(null)).toBeNull()
+  })
+})
+
+describe('parseRunFlag', () => {
+  const flagRow = {
+    id: 'f-1',
+    runId: 'r-1',
+    workflowClientId: 'client-1',
+    reason: 'wrong column',
+    createdAt: '2026-12-09T10:00:00Z',
+  }
+
+  test('the 201 flag row parses; reason is nullable', () => {
+    expect(parseRunFlag(flagRow)).toEqual(flagRow)
+    expect(parseRunFlag({ ...flagRow, reason: null })).toEqual({ ...flagRow, reason: null })
+  })
+
+  test('a missing id/runId/workflowClientId/createdAt is null, never guessed', () => {
+    expect(parseRunFlag({ runId: 'r-1', workflowClientId: 'client-1', createdAt: 'x' })).toBeNull()
+    expect(parseRunFlag({ ...flagRow, createdAt: 42 })).toBeNull()
+    expect(parseRunFlag('junk')).toBeNull()
+    expect(parseRunFlag(null)).toBeNull()
+  })
+})
+
+describe('parseCheckoutUrl / parsePortalUrl', () => {
+  test('the `{ checkoutUrl }` / `{ portalUrl }` bodies parse; junk is null, never guessed', () => {
+    expect(parseCheckoutUrl({ checkoutUrl: 'https://buy.paddle.test/x' })).toEqual({ checkoutUrl: 'https://buy.paddle.test/x' })
+    expect(parseCheckoutUrl({ checkoutUrl: 42 })).toBeNull()
+    expect(parseCheckoutUrl({})).toBeNull()
+    expect(parseCheckoutUrl(null)).toBeNull()
+    expect(parsePortalUrl({ portalUrl: 'https://paddle.test/portal' })).toEqual({ portalUrl: 'https://paddle.test/portal' })
+    expect(parsePortalUrl({ nope: true })).toBeNull()
+    expect(parsePortalUrl('junk')).toBeNull()
   })
 })
 
@@ -221,6 +284,40 @@ describe('createApiClient', () => {
     expect(calls[0]?.url).toBe('/api/v1/runs/r-1')
   })
 
+  test('flagRun POSTs /api/v1/runs/:id/flag with the reason and parses the 201 flag row', async () => {
+    const flagRow = { id: 'f-1', runId: 'r-1', workflowClientId: 'client-1', reason: 'wrong column', createdAt: '2026-12-09T10:00:00Z' }
+    const { impl, calls } = fetchWith(() => ({ status: 201, body: flagRow }))
+    expect(await clientWith(impl).flagRun('r-1', { reason: 'wrong column' })).toEqual(flagRow)
+    expect(calls[0]?.url).toBe('/api/v1/runs/r-1/flag')
+    expect(calls[0]?.init.method).toBe('POST')
+    expect(calls[0]?.init.body).toBe(JSON.stringify({ reason: 'wrong column' }))
+  })
+
+  test('flagRun omits reason from the body when none is given', async () => {
+    const { impl, calls } = fetchWith(() => ({
+      status: 201,
+      body: { id: 'f-1', runId: 'r-1', workflowClientId: 'client-1', reason: null, createdAt: '2026-12-09T10:00:00Z' },
+    }))
+    await expect(clientWith(impl).flagRun('r-1')).resolves.toMatchObject({ reason: null })
+    expect(calls[0]?.init.body).toBe('{}')
+  })
+
+  test('flagRun maps the pinned errors honestly: 409 already flagged, 404 unknown run', async () => {
+    const { impl } = fetchWith((url) => {
+      if (url === '/api/v1/runs/r-already/flag') return { status: 409, body: { error: 'already-flagged' } }
+      if (url === '/api/v1/runs/r-unknown/flag') return { status: 404, body: { error: 'not-found' } }
+      return undefined
+    })
+    const client = clientWith(impl)
+    await expect(client.flagRun('r-already')).rejects.toMatchObject({ status: 409, code: 'already-flagged' })
+    await expect(client.flagRun('r-unknown')).rejects.toMatchObject({ status: 404, code: 'not-found' })
+  })
+
+  test('flagRun refuses to guess an unrecognisable 201 body', async () => {
+    const { impl } = fetchWith(() => ({ status: 201, body: { id: 'f-1' } }))
+    await expect(clientWith(impl).flagRun('r-1')).rejects.toMatchObject({ code: 'invalid-response', status: 201 })
+  })
+
   test('device methods: pairing code POST, list GET, remove DELETE', async () => {
     const { impl, calls } = fetchWith((url, init) => {
       if (url === '/api/v1/devices/pairing-code') return { status: 200, body: { code: 'ABCD-EFGH', expiresAt: '2026-11-26T14:10:00Z' } }
@@ -240,14 +337,21 @@ describe('createApiClient', () => {
   })
 
   test('settings methods: GET and PUT hit /api/v1/settings with the JSON body', async () => {
+    const ENT = { emailNotices: true, backup: true, attachments: true, watchEmails: true, hostedAi: false }
     const { impl, calls } = fetchWith((url, init) => {
-      if (url === '/api/v1/settings' && init.method === 'GET') return { status: 200, body: { offlineAlertAfterDays: 3 } }
-      if (url === '/api/v1/settings' && init.method === 'PUT') return { status: 200, body: { offlineAlertAfterDays: 7 } }
+      if (url === '/api/v1/settings' && init.method === 'GET')
+        return { status: 200, body: { offlineAlertAfterDays: 3, plan: 'free', entitlements: ENT } }
+      if (url === '/api/v1/settings' && init.method === 'PUT')
+        return { status: 200, body: { offlineAlertAfterDays: 7, plan: 'solo', entitlements: ENT } }
       return undefined
     })
     const client = clientWith(impl)
-    expect(await client.getSettings()).toEqual({ offlineAlertAfterDays: 3 })
-    expect(await client.putSettings({ offlineAlertAfterDays: 7 })).toEqual({ offlineAlertAfterDays: 7 })
+    expect(await client.getSettings()).toEqual({ offlineAlertAfterDays: 3, plan: 'free', entitlements: ENT })
+    expect(await client.putSettings({ offlineAlertAfterDays: 7 })).toEqual({
+      offlineAlertAfterDays: 7,
+      plan: 'solo',
+      entitlements: ENT,
+    })
     expect(calls.map((call) => `${call.init.method} ${call.url}`)).toEqual(['GET /api/v1/settings', 'PUT /api/v1/settings'])
     expect(calls[1]?.init.body).toBe(JSON.stringify({ offlineAlertAfterDays: 7 }))
   })
@@ -353,5 +457,66 @@ describe('createApiClient', () => {
       status: 403,
       code: 'reauth-failed',
     })
+  })
+
+  test('startCheckout POSTs /api/v1/billing/checkout — {} without a group, the group when given', async () => {
+    const { impl, calls } = fetchWith((url) => {
+      if (url === '/api/v1/billing/checkout') return { status: 200, body: { checkoutUrl: 'https://buy.paddle.test/x' } }
+      return undefined
+    })
+    const client = clientWith(impl)
+    await expect(client.startCheckout()).resolves.toEqual({ checkoutUrl: 'https://buy.paddle.test/x' })
+    expect(calls[0]?.url).toBe('/api/v1/billing/checkout')
+    expect(calls[0]?.init.method).toBe('POST')
+    expect(calls[0]?.init.body).toBe('{}')
+    await expect(client.startCheckout('solo-pilot')).resolves.toEqual({ checkoutUrl: 'https://buy.paddle.test/x' })
+    expect(calls[1]?.init.body).toBe(JSON.stringify({ priceGroup: 'solo-pilot' }))
+  })
+
+  test('startCheckout maps the pinned errors honestly: 503 not configured, 502 provider error', async () => {
+    const notConfigured = clientWith(
+      fetchWith(() => ({ status: 503, body: { error: 'billing-not-configured', details: { message: 'no price for solo' } } })).impl,
+    )
+    await expect(notConfigured.startCheckout()).rejects.toMatchObject({
+      status: 503,
+      code: 'billing-not-configured',
+      details: { message: 'no price for solo' },
+    })
+    const providerError = clientWith(
+      fetchWith(() => ({ status: 502, body: { error: 'billing-provider-error', details: { message: 'paddle unreachable' } } })).impl,
+    )
+    await expect(providerError.startCheckout('solo')).rejects.toMatchObject({
+      status: 502,
+      code: 'billing-provider-error',
+      details: { message: 'paddle unreachable' },
+    })
+  })
+
+  test('startCheckout refuses to guess an unrecognisable 200 body', async () => {
+    const { impl } = fetchWith(() => ({ status: 200, body: { url: 'https://buy.paddle.test/x' } }))
+    await expect(clientWith(impl).startCheckout()).rejects.toMatchObject({ code: 'invalid-response', status: 200 })
+  })
+
+  test('openPortal POSTs /api/v1/billing/portal with no body and parses the portal URL', async () => {
+    const { impl, calls } = fetchWith(() => ({ status: 200, body: { portalUrl: 'https://paddle.test/portal' } }))
+    await expect(clientWith(impl).openPortal()).resolves.toEqual({ portalUrl: 'https://paddle.test/portal' })
+    expect(calls[0]?.url).toBe('/api/v1/billing/portal')
+    expect(calls[0]?.init.method).toBe('POST')
+    expect(calls[0]?.init.body).toBeUndefined()
+  })
+
+  test('openPortal maps 409 no-billing-profile and 502 billing-provider-error with their codes', async () => {
+    const noProfile = clientWith(
+      fetchWith(() => ({ status: 409, body: { error: 'no-billing-profile', details: { message: 'start with checkout' } } })).impl,
+    )
+    await expect(noProfile.openPortal()).rejects.toMatchObject({
+      status: 409,
+      code: 'no-billing-profile',
+      details: { message: 'start with checkout' },
+    })
+    const providerError = clientWith(
+      fetchWith(() => ({ status: 502, body: { error: 'billing-provider-error', details: { message: 'portal mint failed' } } })).impl,
+    )
+    await expect(providerError.openPortal()).rejects.toMatchObject({ status: 502, code: 'billing-provider-error' })
   })
 })

@@ -126,6 +126,21 @@ R9–R12.
 | R14 | "Button labels are approximate" | Explicit hedge in the notes; labels match current source (`WorkflowList.tsx` "Run now"/"Approve v{n}", `ApprovalScreen.tsx` "Approve and grant access") | Shipped |
 | R15 | Test account provided | Credentials TODO; `apps/backend/scripts/README-reviewer-account.md` does not exist yet | Blocked by B5 |
 
+## Own-AI drafting claims (`add-own-ai-drafting`, in flight)
+
+These rows are the claims the `add-own-ai-drafting` change adds to the privacy
+policy ("Your own AI key") and the reviewer notes ("AI drafting"). They are recorded
+now, with the decision-log check they rest on, and enter the mapped count only when
+that build is tagged for submission — at which point L25 ("No AI") and the policy's
+short version must be re-audited against the new build.
+
+| # | Claim | Shipped evidence | Status |
+| --- | --- | --- | --- |
+| A1 | Own-AI routes send masked data only: the masked recording (placeholders, never the values behind them), the user's notes and answers; the value mapping never leaves the device | `recorder/mask.ts` (existing masking); `packages/drafting` prompt builder (task 1.1); privacy policy "Your own AI key"; design.md decision 7 of `add-own-ai-drafting` ("Placeholders stay placeholders"); decision-log 013 | Pending — ships with `add-own-ai-drafting` |
+| A2 | The API key is stored only in the browser's local extension storage; excluded from backup, export and uninstall payloads, with a test per builder; removable in one click | Design decision 5 of `add-own-ai-drafting`; task 2.3 (one exclusion test per builder); `host/backup-sync.ts` (the builder to exclude); privacy policy "Your own AI key" | Pending — ships with `add-own-ai-drafting` |
+| A3 | The provider's API origin is an optional host permission, requested when the key is added and released when it is removed; never at install (same pattern as per-site access, L15) | Design decision 5 of `add-own-ai-drafting`; task 2.3; existing per-site optional-permission precedent (`lib/approval.ts`, `wxt` `optional_host_permissions`); privacy policy "Your own AI key" paragraph | Pending — ships with `add-own-ai-drafting` |
+| A4 | No remote logic is executed from an AI answer: the answer is a data document validated against the schema shipped in the package and executed only after on-device approval; nothing is fetched or executed from it; no AI in the background or during runs | Existing approval machinery the draft reuses: `packages/workflow-schema` `validateWorkflow`; `bg` `import-workflow` validate-before-store (L11); approval screen (L4, L12, L13); `wxt`/`manifest.test.ts` no-`background` (L18); design.md context + decision 3 of `add-own-ai-drafting`; reviewer notes "AI drafting" | Pending — the approval path is already shipped (L4/L11/L13); drafting lands with `add-own-ai-drafting` |
+
 ## Result
 
 Mapped claims: 54 of 54 rows map to shipped code, tests or deployed state — with rows
@@ -134,3 +149,8 @@ R15 on B5, P5/P6 on B9, L21/P9 on B11 — the **[deployed]** rows count as mappe
 once the production live check passes). **Submission gate: all items in "Gate blockers"
 must be closed and this audit re-run against the tagged artefact — including its DEPLOYED
 configuration (the tightened task 2.3 rule) — before the item is uploaded.**
+
+The own-AI rows (A1–A4) are outside this count: they describe the
+`add-own-ai-drafting` build, not the tagged thin build, and this audit is re-run
+including them — together with the L25 ("No AI") and policy-short-version re-checks —
+when that build is submitted.

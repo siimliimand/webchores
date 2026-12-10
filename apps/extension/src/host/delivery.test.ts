@@ -539,3 +539,146 @@ describe('attachment uploads (add-email-file-attachments task 3.2)', () => {
     expect(await loadResultOutbox()).toHaveLength(1)
   })
 })
+
+/* ------------------------------------------------------------------ */
+/* Watch change lines vs the plan (add-billing tasks 4.1/4.2)            */
+/* ------------------------------------------------------------------ */
+
+/** The full entitlement set an enforcement-OFF backend answers. */
+const FULL_ENTITLEMENTS = { emailNotices: true, backup: true, attachments: true, watchEmails: true, hostedAi: true }
+const FREE_ENTITLEMENTS = { emailNotices: false, backup: false, attachments: false, watchEmails: false, hostedAi: false }
+
+async function savePlan(plan: 'free' | 'solo' | 'pilot', entitlements: typeof FULL_ENTITLEMENTS): Promise<void> {
+  const { savePlanCache } = await import('../lib/stores')
+  await savePlanCache('dev-1', plan, entitlements, '2026-11-25T08:00:00.000Z')
+}
+
+/** A Watch run result whose doc declared includeChanges (the gated lines ride the entry). */
+function makeWatchEntry(id: string): OutboxEntry {
+  return makeRunResultEntry(id, {
+    changeCount: 2,
+    changeLines: ['New statement for October 2026', 'removed: September row'],
+  })
+}
+
+describe('watch change lines vs the plan (add-billing)', () => {
+  test('the offline gate: a free plan with NO change-line entries records no upgrade notice (nothing was chosen)', async () => {
+    await pair()
+    await savePlan('free', FREE_ENTITLEMENTS)
+    await enqueueOutboxEntry(makeRunResultEntry('plain1'))
+    expect(await t.delivery.flushNow()).toMatchObject({ outcome: 'delivered' })
+    // The lines gate never spoke: nothing in the batch chose the feature.
+    expect((await loadSettings()).planUpgradeNotice).toBeUndefined()
+  })
+
+  test('the offline gate: a cached false watchEmails strips the lines BEFORE the send — the run result still lands, no round trip refused', async () => {
+    await pair()
+    await savePlan('free', FREE_ENTITLEMENTS)
+    await enqueueOutboxEntry(makeWatchEntry('w1'))
+
+    const outcome = await t.delivery.flushNow()
+
+    expect(outcome).toMatchObject({ outcome: 'delivered', remaining: 0 })
+    expect(await loadResultOutbox()).toEqual([]) // the run result delivered
+    const body = JSON.parse(String(t.fetch.calls[0]?.init?.body)) as { entries: Array<Record<string, unknown>> }
+    expect(body.entries[0]?.changeCount).toBe(2) // the COUNT is not gated
+    expect(body.entries[0]?.changeLines).toBeUndefined() // the LINES stayed home
+    // The upgrade prompt is recorded once for the panel.
+    expect((await loadSettings()).planUpgradeNotice).toEqual({ entitlement: 'watchEmails', at: '2026-11-25T08:00:00.000Z' })
+  })
+
+  test('runtime answer: a stale cache answers 402 watchEmails — the SAME batch re-delivers without the lines', async () => {
+    await pair()
+    await savePlan('solo', FULL_ENTITLEMENTS) // the cache said ON — stale
+    await enqueueOutboxEntry(makeWatchEntry('w2'))
+    await enqueueOutboxEntry(makeRunResultEntry('w3')) // a Fetch result shares the batch
+    const posts: Array<{ url: string; body: string }> = []
+    t.respond((call) => {
+      posts.push({ url: call.url, body: String(call.init?.body) })
+      if (posts.length === 1) return jsonResponse(402, { error: 'plan-required', entitlement: 'watchEmails' })
+      const parsed = JSON.parse(String(call.init?.body)) as { entries: unknown[] }
+      return jsonResponse(200, { accepted: parsed.entries.length })
+    })
+
+    const outcome = await t.delivery.flushNow()
+
+    // Both batches landed: the run results are NEVER refused (ingest is not
+    // gated; only the change LINES are).
+    expect(outcome).toMatchObject({ outcome: 'delivered', remaining: 0 })
+    expect(await loadResultOutbox()).toEqual([])
+    expect(posts).toHaveLength(2)
+    const first = JSON.parse(posts[0]?.body ?? '{}') as { entries: Array<Record<string, unknown>> }
+    const second = JSON.parse(posts[1]?.body ?? '{}') as { entries: Array<Record<string, unknown>> }
+    expect(first.entries[0]?.changeLines).toEqual(['New statement for October 2026', 'removed: September row'])
+    expect(second.entries[0]?.changeLines).toBeUndefined()
+    expect(second.entries[0]?.changeCount).toBe(2)
+    expect(second.entries[1]?.id).toBe('w3') // the same batch, verbatim minus the lines
+    // The cache learned the answer; the upgrade prompt is recorded once.
+    const { loadPlan } = await import('../lib/stores')
+    expect((await loadPlan()).entitlements.watchEmails).toBe(false)
+    expect((await loadSettings()).planUpgradeNotice).toEqual({ entitlement: 'watchEmails', at: '2026-11-25T08:00:00.000Z' })
+  })
+
+  test('a 402 on ingest NEVER unpairs: a later named entitlement (or a line-free batch) falls to the honest retry', async () => {
+    await pair()
+    await savePlan('solo', FULL_ENTITLEMENTS)
+    await enqueueOutboxEntry(makeRunResultEntry('w4')) // NO change lines: a 402 for them cannot apply
+    t.respond(() => jsonResponse(402, { error: 'plan-required', entitlement: 'watchEmails' }))
+
+    const outcome = await t.delivery.flushNow()
+
+    // A backend bug (402 on an ungated, line-free batch) is an honest
+    // retryable failure — the entry stays, the pairing is intact.
+    expect(outcome.outcome).toBe('failed')
+    expect(t.fetch.calls).toHaveLength(1)
+    expect(await loadResultOutbox()).toHaveLength(1)
+    const settings = await loadSettings()
+    expect(settings.deviceToken).toBe('tok-1')
+    expect(settings.paired).toBe(true)
+  })
+
+  test('the cached plan holds while the lines deliver after an upgrade (limits hold offline, upgrade reaches the device)', async () => {
+    await pair()
+    await savePlan('free', FREE_ENTITLEMENTS)
+    await enqueueOutboxEntry(makeWatchEntry('w5'))
+    // Flush 1 (offline cache): lines stripped, run result delivered.
+    expect(await t.delivery.flushNow()).toMatchObject({ outcome: 'delivered' })
+    // The upgrade: the next contact's cache grants watchEmails; a NEW watch
+    // result delivers its lines untouched.
+    await savePlan('solo', FULL_ENTITLEMENTS)
+    await enqueueOutboxEntry(makeWatchEntry('w6'))
+    expect(await t.delivery.flushNow()).toMatchObject({ outcome: 'delivered' })
+    const body = JSON.parse(String(t.fetch.calls[1]?.init?.body)) as { entries: Array<Record<string, unknown>> }
+    expect(body.entries[0]?.changeLines).toEqual(['New statement for October 2026', 'removed: September row'])
+    // The notice cleared when the contact granted the entitlement.
+    expect((await loadSettings()).planUpgradeNotice).toBeUndefined()
+  })
+})
+
+describe('attachment uploads vs the plan (add-billing)', () => {
+  test('a 402 plan-required drops the upload permanently (like 413): entry + local copy gone, notice still sent', async () => {
+    await pair()
+    await savePlan('solo', FULL_ENTITLEMENTS) // the cache said ON — stale
+    await enqueueOutboxEntry(makeRunResultEntry('e1'))
+    await enqueueOutboxEntry(makeAttachmentEntry('a-1'))
+    const offscreen = makeOffscreenBridge()
+    t.respond((call) => (call.url.endsWith('/runs/attachments') ? jsonResponse(402, { error: 'plan-required', entitlement: 'attachments' }) : jsonResponse(200, { accepted: 1 })))
+
+    const delivery = createDelivery({ now: () => t.clock.now(), alarms: t.alarms, fetch: t.fetch.fetch, sendMessage: offscreen.sendMessage })
+    const outcome = await delivery.flushNow()
+
+    // The ingest (the notice's run result) still delivered; the upload is a
+    // completed PERMANENT refusal.
+    expect(outcome.outcome).toBe('delivered')
+    expect(await loadResultOutbox()).toEqual([])
+    expect(offscreen.deleted).toEqual(['run-1:s2']) // the local copy dies — the file cannot follow
+    expect(t.fetch.calls.filter((call) => call.url.endsWith('/runs/attachments'))).toHaveLength(1) // never retried
+    // The pairing and the local stores are untouched; the prompt is recorded once.
+    const settings = await loadSettings()
+    expect(settings.deviceToken).toBe('tok-1')
+    expect(settings.paired).toBe(true)
+    expect(settings.planUpgradeNotice).toEqual({ entitlement: 'attachments', at: '2026-11-25T08:00:00.000Z' })
+    const { loadPlan } = await import('../lib/stores')
+    expect((await loadPlan()).entitlements.attachments).toBe(false) // the cache learned the answer
+  })
+})

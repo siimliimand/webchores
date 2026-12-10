@@ -5,6 +5,7 @@ export default defineConfig({
     projects: [
       'packages/workflow-schema/vitest.config.ts',
       'packages/interpreter/vitest.config.ts',
+      'packages/drafting/vitest.config.ts',
       'fixtures/vitest.config.ts',
       'apps/extension/vitest.config.ts',
       'apps/web/vitest.config.ts',

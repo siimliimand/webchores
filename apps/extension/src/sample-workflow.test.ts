@@ -143,6 +143,12 @@ describe('sample imports through the same store path as user-made workflows', ()
     expect(record?.approvals[1]).toBeUndefined()
     expect(record?.activeVersion).toBeUndefined()
 
+    // The bundled sample marks its own origin (add-readiness-check decision 6):
+    // the file imports through this ordinary path, so the store recognises it
+    // by id — if the file's id ever drifts from stores.ts SAMPLE_WORKFLOW_ID,
+    // this is where it shows.
+    expect(record?.origin).toBe('sample')
+
     // The change log records the import and nothing else.
     expect(record?.changeLog).toHaveLength(1)
     expect(record?.changeLog[0]?.kind).toBe('imported')

@@ -72,6 +72,51 @@ export function makeAdapter(pages: FakePageScript[] = []): { adapter: FakePageAd
   return { adapter: new FakePageAdapter({ clock, pages }), clock }
 }
 
+/**
+ * A valid WATCH workflow (add-watch-workflows): navigate → scoped extract
+ * (the list/table read the compare watches) → compare. The fixture is
+ * asserted through the one validator, so a shape the schema rejects fails
+ * the test loudly at construction. `compareOverrides` reshapes the compare
+ * step (key/report/allowEmpty/onFail), `extractOverrides` the source extract
+ * (its `onFail` matters for the broken-page gates), `docOverrides` for
+ * document-level fields.
+ */
+export function makeWatchDoc(
+  compareOverrides: Partial<Extract<WorkflowStep, { type: 'compare' }>> = {},
+  docOverrides: Partial<WorkflowDocument> = {},
+  extractOverrides: Partial<Extract<WorkflowStep, { type: 'extract' }>> = {},
+): WorkflowDocument {
+  const doc: WorkflowDocument = {
+    id: 'wf-watch',
+    schema: '1.0',
+    version: 1,
+    name: 'Watch the notices',
+    kind: 'watch',
+    permissions: { domains: [SITE], writes: false },
+    inputs: {},
+    steps: [
+      { id: 'go', type: 'navigate', url: LIST_URL, expect: { textVisible: 'Notices', timeoutMs: 5000 } },
+      {
+        id: 'rows',
+        type: 'extract',
+        set: 'rows_var',
+        target: { locators: ['css=ul.notices li'], within: { role: 'list', containsText: 'Notices' } },
+        expect: { elementPresent: 'css=ul.notices li', timeoutMs: 5000 },
+        ...extractOverrides,
+      },
+      { id: 'check_updates', type: 'compare', source: 'rows_var', ...compareOverrides },
+    ],
+    ...docOverrides,
+  }
+  const validation = validateWorkflow(doc)
+  if (!validation.ok) {
+    throw new Error(
+      `test fixture document is invalid: ${validation.errors.map((e) => `${e.code}: ${e.message}`).join('; ')}`,
+    )
+  }
+  return doc
+}
+
 /** Asserts `actual` is JSON-round-trippable — the host persists states verbatim. */
 export function expectJsonRoundTrip<T>(actual: T): T {
   const restored = JSON.parse(JSON.stringify(actual)) as T

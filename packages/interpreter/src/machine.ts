@@ -48,11 +48,35 @@
  * (`stop`/absent leave it unset; watchdog, refusals and interruptions are
  * not step failures and never set it).
  *
+ * add-watch-workflows (design decision 5) carves ONE exception: a BROKEN
+ * PAGE in a watch workflow — the compare's source extract loses its
+ * container, or the watched list is empty without `allowEmpty` (the compare
+ * re-reads the list and enforces the same gate) — ends the run immediately
+ * with `BROKEN_PAGE`: no retry, no `onFail` detour, `pauseSchedule: true`
+ * whatever the failure policy says (the baseline requires "pause for
+ * repair"). The compare's own result rides the run state (`watchCommit`)
+ * and the HOST commits it to the seen-items store only when the run ends
+ * `succeeded` — a failed run leaves the store untouched (design decision 2).
+ *
  * Target uniqueness (tasks 2.1–2.3, design decisions 1–3): a locator that
  * matches several visible elements ends uniqueness-bound steps with
  * `AMBIGUOUS_MATCH` naming the locator and the count — no fall-through to
  * later locators; a `within` scope must resolve to exactly one container
  * before the target's locators try inside it.
+ *
+ * Standing answers (add-readiness-check tasks 2.1–2.3, design decisions
+ * 1–3): the workflow-level `cases` declaration names ONE item step
+ * (`cases.item`, a download/extract/click step). When THAT step — or its
+ * `within` scope — finds nothing, the declared `nothingFound` replaces the
+ * baseline miss (`succeed_empty` → the run ends `succeeded` with the step
+ * logged `outcome: 'nothing-found'`, the pinned "Nothing to fetch this
+ * time" note, no file and `nothingFound: true` on the state so the host
+ * records NO idempotency key; `ask` → an ask-human pause until the item
+ * appears); when it matches several elements, `several` replaces the
+ * ambiguity failure (`ask` → an ask-human pause naming the count whose
+ * resume continues ON THE ELEMENT THE USER ACTIVATED via the adapter's
+ * dispatch). `stop` — and steps that are not the item step — keep the
+ * baseline failure results exactly as they were.
  *
  * Control flow (tasks 3.5/3.6): the flat machine knows ONE next step
  * (`stepIndex`). `branch` jumps via a `{kind:'jump'}` outcome the advance
@@ -66,11 +90,16 @@
 import {
   ACTING_STEP_TYPES,
   defaultTimeoutMs,
+  compareFingerprint,
   interpolate,
+  isTableSource,
   PlaceholderResolutionError,
+  resolveCompareSource,
   validateWorkflow,
   type BranchOp,
   type Expectations,
+  type NothingFoundAction,
+  type SeveralAction,
   type TransformFn,
   type WorkflowDocument,
   type WorkflowStep,
@@ -79,7 +108,7 @@ import { assertWithinSites, checkUrlAllowed } from './boundary'
 import { bytesMatchMime, mimeMatchesDeclared } from './downloadChecks'
 import { prechecks } from './precheck'
 import { runTransform } from './transforms'
-import { type LoopFrame, type RunOutput, canTransition, isTerminal, isWaiting, type CheckResult, type RunState, type WaitingReason } from './runState'
+import { type CompareItem, type LoopFrame, type RunOutput, type WatchCompareResult, canTransition, isTerminal, isWaiting, type CheckResult, type RunState, type WaitingReason } from './runState'
 import type { DownloadArmOptions, DownloadMethod, PageAdapter, PageCaptureKind, PageSession, PlainEvent, ReadResult, SignInSignal } from './adapter'
 
 /** Events the host delivers; each one steps the machine forward. */
@@ -136,7 +165,24 @@ export const FAILURE_CODES = {
    * scheduled run without the grant fails with a named reason).
    */
   DOWNLOADS_UNAVAILABLE: 'DOWNLOADS_UNAVAILABLE',
+  /**
+   * The adapter exposes no seen-items store (`adapter.seenItems === null`,
+   * add-watch-workflows task 2.1) — a watch workflow cannot compare without
+   * its device store, so the compare step fails naming the missing port
+   * (the same named-refusal shape as DOWNLOADS_UNAVAILABLE).
+   */
+  SEEN_ITEMS_UNAVAILABLE: 'SEEN_ITEMS_UNAVAILABLE',
 } as const
+
+/**
+ * add-readiness-check (task 2.2, design decision 2): the PINNED note the item
+ * step logs on a `nothingFound: "succeed_empty"` ending — the exact wording
+ * the run notice reads ("Nothing to fetch this time"). Exported so the
+ * notice composers (backend email worker, side panel) cannot drift from the
+ * engine; it rides the step log entry's `warnings` (stored verbatim by the
+ * ingest) next to the typed `outcome: 'nothing-found'`.
+ */
+export const NOTHING_FOUND_NOTE = 'Nothing to fetch this time'
 
 // ---------------------------------------------------------------------------
 // Step executor registry
@@ -170,10 +216,53 @@ export type StepOutcome =
       setVars?: Record<string, string>
       /** An `output` record to append to the run state (task 3.6). */
       output?: RunOutput
+      /**
+       * The compare step's result (add-watch-workflows design decision 2):
+       * merged onto the run state's `watchCommit` — the host commits it to
+       * the seen-items store only when the run finalizes `succeeded`.
+       */
+      watchCommit?: WatchCompareResult
     }
-  | { kind: 'pause'; reason: WaitingReason; message: string; /** Recorded on `waiting` for the side panel. */ waitingMessage?: string }
-  | { kind: 'failed'; code: string; message: string }
+  | {
+      kind: 'pause'
+      reason: WaitingReason
+      message: string
+      /** Recorded on `waiting` for the side panel. */
+      waitingMessage?: string
+      /**
+       * add-readiness-check (task 2.3): this pause is the item step's
+       * `several: "ask"` standing answer — recorded as `waiting.severalAsk`
+       * so the resume re-runs the step in continue-on-the-user's-element
+       * mode instead of refusing the ambiguity again.
+       */
+      severalAsk?: true
+    }
+  | {
+      kind: 'failed'
+      code: string
+      message: string
+      /**
+       * add-watch-workflows (design decision 5): the watched page is BROKEN —
+       * the compare step's container is gone, or the list is empty without
+       * `allowEmpty`. The machine ends the run HERE: no retry, no `onFail`
+       * detour, and `pauseSchedule: true` whatever the workflow's failure
+       * policy says (the baseline requires "pause for repair").
+       */
+      brokenPage?: true
+    }
   | { kind: 'jump'; stepId: string; setVars?: Record<string, string>; loop?: LoopFrame | null }
+  | {
+      /**
+       * add-readiness-check (task 2.2, design decision 2): the item step
+       * found nothing and the document answers `nothingFound:
+       * "succeed_empty"`. The run ends `succeeded` — NOT a new terminal
+       * state — with the step log entry marked `outcome: 'nothing-found'`
+       * and the pinned note, no file, and `nothingFound: true` on the state
+       * so the host skips the idempotency record. Remaining steps do not
+       * run (there is nothing left to fetch).
+       */
+      kind: 'nothing-found'
+    }
 
 /**
  * Everything an executor needs. `values` is the interpolation scope
@@ -193,8 +282,18 @@ export interface StepContext {
   adapter: PageAdapter
   logger: StepLogger
   now: () => Date
+  /** The run's workflow id — the seen-items store is per-workflow (task 2.1). */
+  workflowId: string
   /** The active loop frame, when the machine is mid-body (task 3.6). */
   loopFrame: LoopFrame | undefined
+  /**
+   * add-readiness-check (task 2.3): true when THIS execution re-enters the
+   * step after the user answered its `several: "ask"` pause — the step
+   * continues ON THE ELEMENT THE USER ACTIVATED (the adapter's dispatch
+   * resolves it; a re-query would refuse the same ambiguity again). Set by
+   * the machine from the cleared waiting record; never persisted beyond it.
+   */
+  continueAfterAsk?: boolean
 }
 
 /** One step type's behaviour. Registered per type; never store state here. */
@@ -214,6 +313,16 @@ const executors: Record<string, StepExecutor | undefined> = {}
 
 export function registerExecutor(type: string, executor: StepExecutor): void {
   executors[type] = executor
+}
+
+/**
+ * Removes an executor from the registry — the test hook for the refusal
+ * paths (a schema-valid type THIS build suddenly cannot execute must be
+ * refused before the first step, STEP_TYPE_REJECTED). Production code never
+ * unregisters.
+ */
+export function unregisterExecutor(type: string): void {
+  delete executors[type]
 }
 
 export function getExecutor(type: string): StepExecutor | undefined {
@@ -439,7 +548,7 @@ async function assertOnSite(ctx: StepContext, session: PageSession): Promise<Ste
   }
 }
 
-type TargetResolution = { ok: true; read: ReadResult } | { ok: false; outcome: StepOutcome }
+type TargetResolution = { ok: true; read: ReadResult } | { ok: false; outcome: StepOutcome; read?: ReadResult }
 
 /**
  * Whether the step's target MUST resolve to exactly one visible element
@@ -465,6 +574,55 @@ function targetMustBeUnique(step: WorkflowStep): boolean {
     default:
       return false
   }
+}
+
+// ---------------------------------------------------------------------------
+// The item step's standing answers (add-readiness-check tasks 2.1–2.3,
+// design decisions 1–3)
+//
+// `cases` is workflow-level and names ONE item step (`cases.item`, validated
+// to be a download/extract/click step). When THAT step — or its `within`
+// container scope — finds nothing or matches several elements, the declared
+// standing answer replaces the baseline failure result:
+// - `nothingFound: "succeed_empty"` ends the run `succeeded` with the
+//   nothing-found outcome (no file, no idempotency record);
+// - `nothingFound: "ask"` pauses as ask-human until the page shows the item;
+// - `several: "ask"` pauses as ask-human naming the match count; the resume
+//   continues on the element the user activated in the automation window;
+// - `"stop"` (and an undeclared answer) keeps today's baseline failure —
+//   including the retry policy and the `onFail` hook, unchanged.
+// Steps OTHER than the item step always keep the baseline behaviour (spec
+// scenario "Other step unaffected"): page problems there are not the
+// workflow's standing answers.
+// ---------------------------------------------------------------------------
+
+/** The standing answers that apply to THIS step, or null when it is not the item step. */
+function casesRoutingFor(ctx: StepContext): { nothingFound: NothingFoundAction | undefined; several: SeveralAction | undefined } | null {
+  const cases = ctx.doc.cases
+  if (cases?.item === undefined || cases.item !== ctx.step.id) return null
+  return { nothingFound: cases.nothingFound, several: cases.several }
+}
+
+/** The ask-human pause outcome the standing answers produce (reason `question`, as `ask_human`). */
+function casesPauseOutcome(message: string, severalAsk?: true): StepOutcome {
+  return { kind: 'pause', reason: 'question', message, waitingMessage: message, ...(severalAsk !== undefined ? { severalAsk } : {}) }
+}
+
+/** The `several: "ask"` question (design decision 3): names the match count and what matched. */
+function severalAskQuestion(noun: string, count: number, what: string): string {
+  return `${count} ${noun} match ${JSON.stringify(what)}. Pick the right one in the automation window, then press Continue`
+}
+
+/** The `nothingFound: "ask"` question: the item is not on the page yet. */
+function nothingFoundAskQuestion(what: string): string {
+  return `Nothing on the page matches ${what} yet. Make it appear, then press Continue`
+}
+
+/** The `succeed_empty` outcome: pinned note first (the notice wording), then the log-safe detail. */
+function nothingFoundOutcome(ctx: StepContext, detail: string): StepOutcome {
+  ctx.logger.note(NOTHING_FOUND_NOTE)
+  ctx.logger.note(`${detail} cases.nothingFound is "succeed_empty", so the run ends succeeded with nothing to fetch.`)
+  return { kind: 'nothing-found' }
 }
 
 /**
@@ -519,11 +677,29 @@ async function resolveTarget(ctx: StepContext, session: PageSession): Promise<Ta
 
   // Scope outcome (task 2.3): exactly one container, or the step ends —
   // several containers are an ambiguity, none a not-found miss (which the
-  // retry policy may answer: the container can still appear).
+  // retry policy may answer: the container can still appear). The ITEM
+  // STEP's standing answers (add-readiness-check) replace the baseline
+  // failure when declared.
   if (read.scope !== undefined) {
     const declared = step.target.within
     const scopeDesc = `within scope (role "${declared?.role ?? ''}" containing ${JSON.stringify(target.within?.containsText ?? '')})`
+    const routing = casesRoutingFor(ctx)
     if (read.scope.kind === 'ambiguous') {
+      if (routing !== null && routing.several === 'ask') {
+        if (ctx.continueAfterAsk === true) {
+          // The continue pass (task 2.3): the user activated an element in
+          // the automation window — proceed so the dispatch lands on THAT
+          // element (the adapter prefers it among the locator's answers)
+          // instead of refusing the same scope ambiguity again.
+          ctx.logger.note(`continuing on the element the user activated (${read.scope.count} containers still match the scope)`)
+          return { ok: true, read }
+        }
+        ctx.logger.note(`${scopeDesc} matched ${read.scope.count} containers; asking the user which to use`)
+        return {
+          ok: false,
+          outcome: casesPauseOutcome(severalAskQuestion(`${declared?.role ?? 'container'}s`, read.scope.count, target.within?.containsText ?? ''), true),
+        }
+      }
       ctx.logger.warn(`${scopeDesc} matched ${read.scope.count} containers; no fall-through to the target's locators`)
       return {
         ok: false,
@@ -534,9 +710,21 @@ async function resolveTarget(ctx: StepContext, session: PageSession): Promise<Ta
         },
       }
     }
+    if (routing !== null && routing.nothingFound === 'succeed_empty') {
+      return { ok: false, read, outcome: nothingFoundOutcome(ctx, `Step "${step.id}" ${scopeDesc} matched no container;`) }
+    }
+    if (routing !== null && routing.nothingFound === 'ask') {
+      ctx.logger.note(`${scopeDesc} matched no container; asking the user`)
+      return {
+        ok: false,
+        read,
+        outcome: casesPauseOutcome(nothingFoundAskQuestion(`${declared?.role ?? 'container'}s matching ${JSON.stringify(target.within?.containsText ?? '')}`)),
+      }
+    }
     ctx.logger.warn(`${scopeDesc} matched no container`)
     return {
       ok: false,
+      read,
       outcome: {
         kind: 'failed',
         code: FAILURE_CODES.LOCATOR_MISS,
@@ -548,24 +736,59 @@ async function resolveTarget(ctx: StepContext, session: PageSession): Promise<Ta
   // Ambiguity (task 2.1): more than one visible element for the FIRST
   // locator that matched anything. Uniqueness-bound steps end here — later
   // locators are structural (CSS path, position) and were captured on the
-  // recorded item, so falling through would fetch the WRONG element.
+  // recorded item, so falling through would fetch the WRONG element. The
+  // item step's `several: "ask"` pauses instead (task 2.3); its CONTINUE
+  // pass proceeds on the element the user activated — no re-query refusal.
   const matchCount = read.matchCount ?? 1
   if (read.matched && matchCount > 1 && targetMustBeUnique(step)) {
     const locator = read.matchedLocator ?? ''
-    ctx.logger.warn(`locator "${locator}" matched ${matchCount} visible elements; no fall-through to later locators`)
-    return {
-      ok: false,
-      outcome: {
-        kind: 'failed',
-        code: FAILURE_CODES.AMBIGUOUS_MATCH,
-        message: `Step "${step.id}" locator "${locator}" matches ${matchCount} visible elements; the step ends instead of guessing which one, and later locators are not tried.`,
-      },
+    const routing = casesRoutingFor(ctx)
+    if (routing === null || routing.several !== 'ask') {
+      ctx.logger.warn(`locator "${locator}" matched ${matchCount} visible elements; no fall-through to later locators`)
+      return {
+        ok: false,
+        outcome: {
+          kind: 'failed',
+          code: FAILURE_CODES.AMBIGUOUS_MATCH,
+          message: `Step "${step.id}" locator "${locator}" matches ${matchCount} visible elements; the step ends instead of guessing which one, and later locators are not tried.`,
+        },
+      }
     }
+    if (ctx.continueAfterAsk !== true) {
+      ctx.logger.note(`${matchCount} elements answer "${locator}"; asking the user which to use`)
+      return {
+        ok: false,
+        outcome: casesPauseOutcome(severalAskQuestion(step.type === 'extract' ? 'elements' : 'links', matchCount, locator), true),
+      }
+    }
+    // The continue pass: fall through to the shared matched path below, so
+    // the matched locator is logged exactly like any passing step.
+    ctx.logger.note(`continuing on the element the user activated (${matchCount} elements still answer "${locator}")`)
   }
 
   if (!read.matched) {
+    const routing = casesRoutingFor(ctx)
+    if (routing !== null && routing.nothingFound === 'succeed_empty') {
+      return {
+        ok: false,
+        read,
+        outcome: nothingFoundOutcome(
+          ctx,
+          `Step "${step.id}" matched none of its ${step.target.locators.length} locators (${step.target.locators.join(', ')});`,
+        ),
+      }
+    }
+    if (routing !== null && routing.nothingFound === 'ask') {
+      ctx.logger.note(`Step "${step.id}" matched none of its locators; asking the user`)
+      return {
+        ok: false,
+        read,
+        outcome: casesPauseOutcome(nothingFoundAskQuestion(JSON.stringify(step.target.locators[0] ?? ''))),
+      }
+    }
     return {
       ok: false,
+      read,
       outcome: {
         kind: 'failed',
         code: FAILURE_CODES.LOCATOR_MISS,
@@ -647,8 +870,12 @@ async function actingPageExecutor(ctx: StepContext): Promise<StepOutcome> {
   }
 
   // Dispatch on the locator that actually matched — on a drifted page the
-  // primary locators may not resolve for the dispatch any more.
-  await session.dispatch(resolution.read.matchedLocator ?? '', event)
+  // primary locators may not resolve for the dispatch any more. The `??`
+  // first-declared locator covers the several-ask CONTINUE pass after a
+  // scope ambiguity (add-readiness-check task 2.3): the read reported no
+  // matched locator, and the dispatch must still name one for the adapter
+  // to resolve onto the element the user activated.
+  await session.dispatch(resolution.read.matchedLocator ?? step.target.locators[0] ?? '', event)
 
   // The action may have moved the tab (a click that navigates): the site
   // boundary holds before any expected-result READ on the new location.
@@ -666,10 +893,34 @@ registerExecutor('select', actingPageExecutor)
 registerExecutor('check', actingPageExecutor)
 
 /**
+ * The compare step whose SOURCE this extract fills, when one exists
+ * (add-watch-workflows): the extract feeding a compare carries the
+ * broken-page duties of design decision 5 — it must find its container, and
+ * an empty list is a broken page unless the compare declares `allowEmpty`.
+ * Undefined for a plain (non-watch) extract, whose behaviour is unchanged.
+ */
+function watchCompareFor(doc: WorkflowDocument, extract: WorkflowStep): Extract<WorkflowStep, { type: 'compare' }> | undefined {
+  if (extract.type !== 'extract') return undefined
+  return doc.steps.find((step): step is Extract<WorkflowStep, { type: 'compare' }> => {
+    if (step.type !== 'compare') return false
+    return resolveCompareSource(doc, step)?.step.id === extract.id
+  })
+}
+
+/**
  * extract: resolve the target and put the matched element's text into `vars`
  * under the step's declared `set` name, falling back to the step id when the
  * document gives no name. v1 extracts text; attribute extraction
  * needs a schema extension.
+ *
+ * add-watch-workflows (design decision 5): when THIS extract fills a
+ * compare's source, a missing container or an empty list is a BROKEN PAGE —
+ * the run fails with BROKEN_PAGE (the `brokenPage` marker ends it without
+ * retry or `onFail` detour, pausing the schedule) instead of a locator
+ * miss, so a broken page can never report "no changes". An empty list the
+ * compare allows (`allowEmpty: true`) passes with the variable empty; the
+ * declared row-presence `expect` is skipped — a legitimately empty list
+ * must not fail a presence check.
  */
 async function extractExecutor(ctx: StepContext): Promise<StepOutcome> {
   const step = ctx.step
@@ -683,7 +934,35 @@ async function extractExecutor(ctx: StepContext): Promise<StepOutcome> {
   if (offSite !== null) return offSite
 
   const resolution = await resolveTarget(ctx, session)
-  if (!resolution.ok) return resolution.outcome
+  if (!resolution.ok) {
+    const compare = watchCompareFor(ctx.doc, step)
+    const read = resolution.read
+    if (compare !== undefined && read !== undefined) {
+      // Decision 5 wins over the item-step standing answers (a watch
+      // extract must not answer "nothing found" for a broken page).
+      if (read.scope !== undefined && read.scope.kind === 'not-found') {
+        return brokenPageOutcome(
+          step.id,
+          `Step "${step.id}"'s watched list (the source of compare step "${compare.id}") has no container: its within scope matches no visible element; the run reports a broken page instead of "no changes".`,
+        )
+      }
+      if (read.scope === undefined && read.matched === false) {
+        // The container resolved; the row locator found NOTHING — an empty
+        // list. `allowEmpty` accepts it (the variable extracts empty and the
+        // compare succeeds with no changes); otherwise it is a broken page.
+        if (compare.allowEmpty === true) {
+          ctx.logger.note(`the watched list (the source of compare step "${compare.id}") is empty; allowEmpty accepts it`)
+          const varName = step.set ?? step.id
+          return { kind: 'passed', setVars: { [varName]: '' } }
+        }
+        return brokenPageOutcome(
+          step.id,
+          `Step "${step.id}"'s watched list (the source of compare step "${compare.id}") is empty; an empty list is a broken page unless the workflow declares allowEmpty, so the run reports one instead of "no changes".`,
+        )
+      }
+    }
+    return resolution.outcome
+  }
 
   if (step.expect !== undefined) {
     const failed = await checkDeclaredExpectations(ctx, session, step.expect)
@@ -765,7 +1044,7 @@ registerExecutor('wait_for', waitForExecutor)
 //
 // Registration is what un-refuses `download` documents: `implementedStepTypes()`
 // gains 'download' and prechecks stop refusing them automatically. `save_page`
-// lands with task 7.7; `compare` stays refused.
+// lands with task 7.7.
 // ---------------------------------------------------------------------------
 
 /** The allowed preference order the executor hands the hook (the hook narrows). */
@@ -904,9 +1183,12 @@ async function downloadExecutor(ctx: StepContext): Promise<StepOutcome> {
 
   // The fetch method transfers the href itself (requiresClick: false) — a
   // click would start a SECOND, unmanaged Chrome download. Everything else
-  // is the design-11 shape: arm, click, take whichever fires.
+  // is the design-11 shape: arm, click, take whichever fires. The `??`
+  // first-declared locator covers the several-ask CONTINUE pass after a
+  // scope ambiguity (add-readiness-check task 2.3) — see the acting
+  // executor's dispatch for the full story.
   if (token.requiresClick !== false) {
-    await session.dispatch(resolution.read.matchedLocator ?? '', { kind: 'click' })
+    await session.dispatch(resolution.read.matchedLocator ?? step.target.locators[0] ?? '', { kind: 'click' })
     // The click may have moved the tab (form post navigations); the site
     // boundary holds before any further read (task 3.9).
     const moved = await assertOnSite(ctx, session)
@@ -989,8 +1271,7 @@ registerExecutor('download', downloadExecutor)
 // step, naming the failed check.
 //
 // Registration is what un-refuses `save_page` documents: implementedStepTypes()
-// gains 'save_page' and prechecks stop refusing them automatically. `compare`
-// remains the sole refused type.
+// gains 'save_page' and prechecks stop refusing them automatically.
 // ---------------------------------------------------------------------------
 
 /** The kind-appropriate extension of the derived default name. */
@@ -1116,6 +1397,222 @@ async function savePageExecutor(ctx: StepContext): Promise<StepOutcome> {
 }
 
 registerExecutor('save_page', savePageExecutor)
+
+// ---------------------------------------------------------------------------
+// compare step (add-watch-workflows tasks 2.1–2.3; design decisions 1, 2, 4, 5)
+//
+// The watch comparison. The step reads the seen-items store (task 2.1's port,
+// READ-ONLY — design decision 2: the host commits the run state's
+// `watchCommit` in the same storage write as the `succeeded` terminal record,
+// so a failed or interrupted run leaves the store untouched), re-reads the
+// watched list/table from the page through the SOURCE EXTRACT's scoped target
+// (the fingerprint covers that target — decision 4), classifies the items and
+// writes the changes variable (named by the step's own id, like an extract
+// without `set`): JSON of `{ baseline, added, removed }`, items carrying their
+// text (list) or text + named fields (table) so the notice's changed lines
+// render straight from it.
+//
+// Keys are SHA-256 hex of the normalised identity: whitespace collapsed, case
+// kept (decision 1); a table with `key` hashes the named fields' values, a
+// list (or a table without `key`) hashes the whole item text. The digest is
+// Web Crypto's `subtle` (async, available in the service worker and Node) —
+// the pure core computes it, the store only ever sees hex.
+//
+// Baseline (decision 4): store empty or fingerprint mismatch → report
+// nothing, `keys`/`savedCopy` become the new baseline. Broken page
+// (decision 5): container missing or an empty list without `allowEmpty`
+// fails with BROKEN_PAGE through the `brokenPage` marker — the machine ends
+// the run immediately (no retry, no `onFail` detour) with
+// `pauseSchedule: true`, whatever the failure policy says.
+//
+// Registration is what un-refuses `compare` documents: implementedStepTypes()
+// gains 'compare' and prechecks stop refusing them automatically.
+// ---------------------------------------------------------------------------
+
+/** Whitespace collapsed, case kept (design decision 1) — the text a key hashes. */
+function normalizeItemText(text: string): string {
+  return text.replace(/\s+/g, ' ').trim()
+}
+
+/** SHA-256 hex of the UTF-8 text — the key format the seen store holds. */
+async function sha256Hex(text: string): Promise<string> {
+  const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))
+  return [...new Uint8Array(bytes)].map((byte) => byte.toString(16).padStart(2, '0')).join('')
+}
+
+/**
+ * An item's key MATERIAL before hashing (design decision 1): the declared
+ * `key` fields' normalised values (table mode — the compare executor checked
+ * the fields exist), else the whole normalised item text. JSON-joined so two
+ * fields cannot blur into one identity.
+ */
+function compareKeyMaterial(item: CompareItem, keyFields: readonly string[] | undefined): string {
+  if (keyFields !== undefined && item.fields !== undefined) {
+    return JSON.stringify(keyFields.map((field) => normalizeItemText(item.fields?.[field] ?? '')))
+  }
+  return normalizeItemText(item.text)
+}
+
+/**
+ * The shape of the changes variable (task 2.2): what the compare step writes
+ * under its own id, JSON-serialised. Downstream documents interpolate it;
+ * the run state carries the same classification structured (`WatchCompareResult`)
+ * for the host.
+ */
+export interface WatchChanges {
+  /** True when this check started a new baseline: nothing is reported. */
+  baseline: boolean
+  /** Items the store had not seen. */
+  added: CompareItem[]
+  /** Saved-copy items missing from the page; only for `report: new_and_removed`. */
+  removed: CompareItem[]
+}
+
+/** The broken-page failure outcome (decision 5): ends the run, pauses the schedule. */
+function brokenPageOutcome(stepId: string, message: string): StepOutcome {
+  return { kind: 'failed', code: FAILURE_CODES.BROKEN_PAGE, message, brokenPage: true }
+}
+
+async function compareExecutor(ctx: StepContext): Promise<StepOutcome> {
+  const step = ctx.step
+  if (step.type !== 'compare') {
+    return { kind: 'failed', code: FAILURE_CODES.STEP_FAILED, message: `compare executor invoked for step "${step.id}" of type "${step.type}"` }
+  }
+  const store = ctx.adapter.seenItems
+  if (store === null) {
+    return {
+      kind: 'failed',
+      code: FAILURE_CODES.SEEN_ITEMS_UNAVAILABLE,
+      message: `Step "${step.id}" compares this check with the workflow's saved items, but the page adapter exposes no seen-items store; a watch workflow cannot run without one.`,
+    }
+  }
+  const session = ctx.session
+  if (session === null) return noSessionOutcome(step.id, step.type)
+
+  const offSite = await assertOnSite(ctx, session)
+  if (offSite !== null) return offSite
+
+  // The source extract's scoped target IS the watched list/table (the
+  // validator's COMPARE_INVALID guards this; re-checked as runtime defence).
+  const source = resolveCompareSource(ctx.doc, step)
+  if (source === null || source.step.target.within === undefined) {
+    return {
+      kind: 'failed',
+      code: FAILURE_CODES.STEP_FAILED,
+      message: `Step "${step.id}" reads source "${step.source}", which no earlier scoped extract step fills; the run stops instead of comparing the wrong thing.`,
+    }
+  }
+  const within = source.step.target.within
+  const tableMode = isTableSource(within)
+
+  // Read the rows AGAIN (the extract filled its variable earlier; the
+  // compared thing is the target itself — the fingerprint covers it). The
+  // scope's containsText is interpolated here like on every other
+  // placeholder surface: the adapter receives the resolved text.
+  const scope = interpolateOr(within.containsText, ctx.values)
+  if (!scope.ok) {
+    return {
+      kind: 'failed',
+      code: scope.error.code,
+      message: `Step "${step.id}" has an unresolvable placeholder in its source extract's within scope: ${scope.error.message}`,
+    }
+  }
+  const read = await session.readRows({ ...source.step.target, within: { ...within, containsText: scope.value } })
+  const scopeDesc = `within scope (role "${within.role}" containing ${JSON.stringify(scope.value)})`
+  if (read.scope !== undefined) {
+    if (read.scope.kind === 'ambiguous') {
+      ctx.logger.warn(`${scopeDesc} matched ${read.scope.count} containers; no fall-through to the row locator`)
+      return {
+        kind: 'failed',
+        code: FAILURE_CODES.AMBIGUOUS_MATCH,
+        message: `Step "${step.id}" ${scopeDesc} matches ${read.scope.count} visible containers; the step ends instead of guessing which one.`,
+      }
+    }
+    // Broken page (decision 5): the watched list's container is GONE —
+    // never "no changes".
+    ctx.logger.warn(`${scopeDesc} matched no container; the run reports a broken page`)
+    return brokenPageOutcome(
+      step.id,
+      `Step "${step.id}" ${scopeDesc} matches no visible container; the watched list is gone, so the run reports a broken page instead of "no changes".`,
+    )
+  }
+
+  const items: CompareItem[] = read.rows.map((row) =>
+    row.fields !== undefined ? { text: row.text, fields: row.fields } : { text: row.text },
+  )
+
+  // Whether each named key field exists is a property of the page (its
+  // column headers), so the compare executor checks it at run time: the
+  // FIRST row is the honest probe — a table's headers apply to every row.
+  if (step.key !== undefined && items.length > 0) {
+    const first = items[0]
+    const missing = step.key.filter((field) => !(first?.fields !== undefined && field in first.fields))
+    if (missing.length > 0) {
+      return {
+        kind: 'failed',
+        code: FAILURE_CODES.STEP_FAILED,
+        message: `Step "${step.id}" keys items by ${JSON.stringify(step.key)}, but the table's rows carry no field(s) ${JSON.stringify(missing)}${tableMode ? '' : ' (the source is a list; its items have no fields)'}; the page's columns drifted from what the workflow approved.`,
+      }
+    }
+  }
+
+  // Broken page (decision 5): an empty list is one unless `allowEmpty` —
+  // an empty inbox is legitimate only when the workflow says so.
+  if (items.length === 0 && step.allowEmpty !== true) {
+    ctx.logger.warn(`the watched list is empty (${scopeDesc}); the run reports a broken page`)
+    return brokenPageOutcome(
+      step.id,
+      `Step "${step.id}" found an empty list ${scopeDesc}; an empty list is a broken page unless the workflow declares allowEmpty, so the run reports one instead of "no changes".`,
+    )
+  }
+
+  const fingerprint = compareFingerprint(ctx.doc)
+  if (fingerprint === null) {
+    // Unreachable: the document HAS a compare step, so the fingerprint
+    // exists — a registry drift would have failed the executor lookup.
+    return {
+      kind: 'failed',
+      code: FAILURE_CODES.STEP_FAILED,
+      message: `Step "${step.id}" has no fingerprint; the document lost its compare step mid-run.`,
+    }
+  }
+
+  // The store is READ here (load + lookup) and NEVER written (decision 2).
+  const snapshot = await store.load(ctx.workflowId)
+  const baseline = snapshot.fingerprint === null || snapshot.fingerprint !== fingerprint
+  const keyFields = step.key
+  const keys = await Promise.all(items.map((item) => sha256Hex(compareKeyMaterial(item, keyFields))))
+
+  if (baseline) {
+    // Decision 4: report nothing; the current items BECOME the baseline.
+    ctx.logger.note(`compare saved a baseline: ${items.length} item(s) under fingerprint ${fingerprint}`)
+    const commit: WatchCompareResult = { fingerprint, baseline: true, added: [], removed: [], keys, savedCopy: items }
+    return {
+      kind: 'passed',
+      setVars: { [step.id]: JSON.stringify({ baseline: true, added: [], removed: [] } satisfies WatchChanges) },
+      watchCommit: commit,
+    }
+  }
+
+  const seen = await store.lookup(ctx.workflowId, keys)
+  const added = items.filter((item, index) => !seen.has(keys[index] ?? ''))
+  let removed: CompareItem[] = []
+  if ((step.report ?? 'new') === 'new_and_removed') {
+    const currentKeys = new Set(keys)
+    const savedKeys = await Promise.all(snapshot.items.map((item) => sha256Hex(compareKeyMaterial(item, keyFields))))
+    removed = snapshot.items.filter((item, index) => !currentKeys.has(savedKeys[index] ?? ''))
+  }
+  ctx.logger.note(`compare found ${added.length} new and ${removed.length} removed item(s)`)
+  const changes: WatchChanges = { baseline: false, added, removed }
+  const commit: WatchCompareResult = { fingerprint, baseline: false, added, removed, keys, savedCopy: items }
+  return {
+    kind: 'passed',
+    setVars: { [step.id]: JSON.stringify(changes) },
+    watchCommit: commit,
+  }
+}
+
+registerExecutor('compare', compareExecutor)
 
 // ---------------------------------------------------------------------------
 // Bundled executors: control flow, output, questions (tasks 3.6, 3.7)
@@ -1420,13 +1917,25 @@ function failRun(state: RunState, failure: { code: string; stepId?: string; mess
   }
 }
 
-function waitForUser(state: RunState, reason: WaitingReason, stepId: string, now: () => Date, message?: string): RunState {
+/**
+ * Moves the run into a waiting status. `message` carries the question or
+ * failure context for the side panel; `flags.severalAsk` marks the item
+ * step's `several: "ask"` pause (add-readiness-check task 2.3) — the resume
+ * reads it to continue on the user's activated element.
+ */
+function waitForUser(state: RunState, reason: WaitingReason, stepId: string, now: () => Date, message?: string, flags?: { severalAsk?: true }): RunState {
   const to: RunState['status'] = reason === 'sign-in' ? 'sign-in-requested' : 'ask-human'
   assertTransition(state.status, to, `pause ${reason}`)
   return {
     ...state,
     status: to,
-    waiting: message === undefined ? { reason, stepId, sinceIso: now().toISOString() } : { reason, stepId, sinceIso: now().toISOString(), message },
+    waiting: {
+      reason,
+      stepId,
+      sinceIso: now().toISOString(),
+      ...(message !== undefined ? { message } : {}),
+      ...(flags !== undefined ? flags : {}),
+    },
   }
 }
 
@@ -1606,10 +2115,14 @@ const MAX_CONSECUTIVE_JUMPS = 1000
 /**
  * Executes the step at `state.stepIndex` and returns the advanced state:
  * stepIndex+1 with the outcome applied, a jump to another step, a waiting
- * status, a terminal failure, a retry of the same step, or `succeeded`
- * when the last step passed.
+ * status, a terminal failure, a retry of the same step, `succeeded`
+ * when the last step passed — or `succeeded` early with
+ * `nothingFound: true` when the item step found nothing under
+ * `cases.nothingFound: "succeed_empty"` (add-readiness-check task 2.2).
+ * `opts.continueAfterAsk` re-enters a step whose `several: "ask"` pause the
+ * user answered (task 2.3).
  */
-async function runCurrentStep(state: RunState, doc: WorkflowDocument, adapter: PageAdapter, now: () => Date): Promise<RunState> {
+async function runCurrentStep(state: RunState, doc: WorkflowDocument, adapter: PageAdapter, now: () => Date, opts?: { continueAfterAsk?: boolean }): Promise<RunState> {
   const step = currentStep(doc, state)
   if (step === undefined) {
     // Steps exhausted without the eager flip (host kept driving); the run
@@ -1643,7 +2156,9 @@ async function runCurrentStep(state: RunState, doc: WorkflowDocument, adapter: P
     adapter,
     logger,
     now,
+    workflowId: state.workflowId,
     loopFrame: state.loop,
+    ...(opts?.continueAfterAsk === true ? { continueAfterAsk: true } : {}),
   }
 
   let outcome: StepOutcome
@@ -1715,6 +2230,9 @@ async function runCurrentStep(state: RunState, doc: WorkflowDocument, adapter: P
       loop: nextLoop,
       jumpCount: 0,
       stepRetry: undefined,
+      // The compare result rides the state until the run ends (design
+      // decision 2): the host commits it only on the `succeeded` record.
+      watchCommit: outcome.watchCommit ?? state.watchCommit,
       log: [...state.log, entry],
     }
     if (nextIndex >= doc.steps.length) {
@@ -1766,12 +2284,42 @@ async function runCurrentStep(state: RunState, doc: WorkflowDocument, adapter: P
 
   if (outcome.kind === 'pause') {
     entry.status = 'skipped'
-    const paused = waitForUser(state, outcome.reason, step.id, now, outcome.waitingMessage)
+    const paused = waitForUser(state, outcome.reason, step.id, now, outcome.waitingMessage, outcome.severalAsk === true ? { severalAsk: true } : undefined)
     return withLogEntry(paused, entry)
+  }
+
+  if (outcome.kind === 'nothing-found') {
+    // add-readiness-check (task 2.2, design decision 2): `succeed_empty` is
+    // a success WITH A NOTE, not a new terminal state — the run ends
+    // `succeeded`, the step log entry carries `outcome: 'nothing-found'`
+    // plus the pinned "Nothing to fetch this time" note (logged by the
+    // executor path), no file was saved (the download never armed), and
+    // `nothingFound: true` tells the host NOT to record the idempotency
+    // key. Remaining steps do not run.
+    entry.status = 'passed'
+    entry.outcome = 'nothing-found'
+    assertTransition(state.status, 'succeeded', 'nothing found (cases.nothingFound: succeed_empty)')
+    return {
+      ...state,
+      status: 'succeeded',
+      waiting: undefined,
+      jumpCount: 0,
+      stepRetry: undefined,
+      log: [...state.log, entry],
+      nothingFound: true,
+    }
   }
 
   entry.status = 'failed'
   const failedState: RunState = { ...state, log: [...state.log, entry] }
+  // add-watch-workflows (design decision 5): a BROKEN PAGE ends the run
+  // HERE — no retry (the page will not fix itself inside this run), no
+  // `onFail` detour (a missing list must not raise a sign-in request or a
+  // question), and the schedule pauses whatever the workflow's
+  // `onFailure.then` says, because the baseline requires "pause for repair".
+  if (outcome.kind === 'failed' && outcome.brokenPage === true) {
+    return failRun(failedState, { code: outcome.code, stepId: step.id, message: outcome.message }, { pauseSchedule: true })
+  }
   if (retryEligible(failedState, doc, outcome.code)) {
     const attempts = (failedState.stepRetry?.stepId === step.id ? failedState.stepRetry.attempt : 0) + 1
     return runCurrentStep({ ...failedState, stepRetry: { stepId: step.id, attempt: attempts } }, doc, adapter, now)
@@ -1865,6 +2413,9 @@ export async function startRun(
     outputs: [],
     jumpCount: 0,
     stepRetry: undefined,
+    // A fresh pass computes its own compare result (add-watch-workflows):
+    // anything left over from an abandoned pass must not be committed.
+    watchCommit: undefined,
   }
   return runCurrentStep(started, doc, opts.adapter, now)
 }
@@ -1907,8 +2458,11 @@ export async function advance(
       if (event.reason === 'worker-restart') {
         // The host checks tab liveness and passes `resume` when the tab
         // survived; either way the machine continues from the saved step
-        // (safe: v1 is read-only).
-        return runCurrentStep({ ...state, status: 'running', waiting: undefined }, doc, adapter, now)
+        // (safe: v1 is read-only). A several-ask wait re-enters in the
+        // user's continue mode (add-readiness-check task 2.3).
+        return runCurrentStep({ ...state, status: 'running', waiting: undefined }, doc, adapter, now, {
+          continueAfterAsk: state.waiting?.severalAsk === true,
+        })
       }
       // tab-gone / chrome-restart: restart from step 1, at most twice; the
       // third interruption ends the run (task 3.10). Bookkeeping only — the
@@ -1933,13 +2487,21 @@ export async function advance(
         outputs: [],
         jumpCount: 0,
         stepRetry: undefined,
+        // The fresh pass recomputes the compare result (add-watch-workflows);
+        // a stale payload from the abandoned pass must not survive.
+        watchCommit: undefined,
       }
     }
     case 'resume': {
       if (!(isWaiting(state.status) || state.status === 'running')) {
         throw new Error(`resume expects a waiting or running run, got "${state.status}".`)
       }
-      return runCurrentStep({ ...state, status: 'running', waiting: undefined }, doc, adapter, now)
+      // A `several: "ask"` wait (add-readiness-check task 2.3): the user
+      // activated an element in the automation window — the re-run continues
+      // on THAT element instead of refusing the same ambiguity again.
+      return runCurrentStep({ ...state, status: 'running', waiting: undefined }, doc, adapter, now, {
+        continueAfterAsk: state.waiting?.severalAsk === true,
+      })
     }
     case 'step-completed': {
       if (state.status !== 'running') {

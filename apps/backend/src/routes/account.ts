@@ -18,6 +18,14 @@ export interface AccountRoutesDeps {
   authSecret: string
   /** Started pg-boss (JOBS_ENABLED) or null — deletion then runs inline (dev/test). */
   boss: PgBoss | null
+  /**
+   * Cancels the account's subscription at the payment provider BEFORE any
+   * account data is deleted (add-billing design decision 8) — REQUIRED in
+   * every mode: the pg-boss worker path gets it from jobs/register.ts, and
+   * this route's dev/test inline path passes it straight through, so the two
+   * paths cannot drift. server.ts injects the real one (billing/cancel.ts).
+   */
+  cancelAtProvider: (accountId: string) => Promise<void>
 }
 
 const reauthBodySchema = z.strictObject({
@@ -113,7 +121,7 @@ export function registerAccountRoutes(app: FastifyInstance, deps: AccountRoutesD
       } else {
         // Dev/test mode (JOBS_ENABLED=false): no queue exists, so run the SAME
         // deletion function inline. Production always has the boss handle.
-        await runAccountDeletion({ db: deps.db, boss: null, log: (line) => request.log.warn(line) }, {
+        await runAccountDeletion({ db: deps.db, boss: null, log: (line) => request.log.warn(line), cancelAtProvider: deps.cancelAtProvider }, {
           accountId: account.id,
           requestedVia: 'self',
         })

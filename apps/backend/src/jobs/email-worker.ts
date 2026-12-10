@@ -1,7 +1,7 @@
 import { and, asc, desc, eq, isNull } from 'drizzle-orm'
 import type { PgBoss } from 'pg-boss'
 import type { Db } from '../db/client.js'
-import { devices, emailLog, expectedRuns, runAttachments, runs, stepLogs, workflows, workflowVersions, type EmailLogStatus } from '../db/schema.js'
+import { devices, emailLog, expectedRuns, runAttachments, runChangeLines, runs, stepLogs, workflows, workflowVersions, type EmailLogStatus } from '../db/schema.js'
 import type { Mailer } from '../auth/mailer.js'
 import { composeEmail, type AttachmentEmailData, type ComposedEmail, type ComposeData, type RunNoticeData } from '../email/compose.js'
 import {
@@ -13,6 +13,7 @@ import {
 import { QUEUES } from '../boss.js'
 import { emailJobPayloadSchema, enqueueEmailJob, NOTICE_KINDS, type EmailJobPayload } from './payloads.js'
 import { recipientForAccount } from './recipients.js'
+import { loadEntitlements, type PlanGateEntitlement } from '../billing/resolve.js'
 import type { Alerts } from './alerts.js'
 
 /** Waiting runs listed in one offline email; the rest are counted, not named. */
@@ -27,7 +28,17 @@ export const MAX_OFFLINE_RUNS_LISTED = 5
  * declared file ('waiting' — nothing is sent or logged while waiting), then
  * attaches it or explains why it is missing; the 'attachment-email' kind
  * delivers one late file in its own email. Attachments are deleted right
- * after the provider accepts the message (send-then-delete).
+ * after the provider accepts the message (send-then-delete), and so is a
+ * Watch run's run_change_lines row (add-watch-workflows decision 7) — the
+ * notice carries the changed lines, then the backend holds no copy.
+ *
+ * add-billing (task 2.5): while BILLING_ENFORCED is on, notice kinds are
+ * plan-gated at send time (see noticeGateEntitlement for the full kind →
+ * entitlement map and the never-gated account/security list). A gated email
+ * is NOT sent, recorded as a 'plan-gated' email_log row, and the job
+ * completes without error — no retry, no noticeSentAt, no send-then-delete.
+ * Run-result ingest keeps storing everything for free accounts; only the
+ * email is gated (design decision 3).
  *
  * Visibility beats delivery (baseline rule): every ATTEMPT that gets as far
  * as knowing recipient + subject leaves its outcome in `email_log` — 'sent'
@@ -68,6 +79,44 @@ export interface EmailWorkerDeps {
  * loop re-enqueues the payload with a delay instead.
  */
 export type EmailSendOutcome = 'sent' | 'skipped' | 'failed' | 'waiting'
+
+/**
+ * Which entitlement (if any) gates one email-job kind at send time
+ * (add-billing task 2.5, design decision 3). Pure — pinned row by row by the
+ * billing enforcement tests:
+ *
+ * - `run-notice` / `failure` / `missed-run` / `offline-device` →
+ *   `emailNotices`, EXCEPT the Watch change-line email: a run-notice whose
+ *   composition carries the changed lines (`includeChanges`) is gated by
+ *   `watchEmails` — a count-only or baseline watch notice carries no lines
+ *   and stays a plain `emailNotices` notice.
+ * - `attachment-email` (the late-file delivery) → `attachments`.
+ *
+ * NEVER GATED (account/security email, design decision 3's never-gated
+ * list): `sign-in` and `grouped-sign-in` here, plus everything that never
+ * rides this worker at all — Better Auth's verification, password-reset and
+ * email-change sends, the account-deletion notice
+ * (jobs/account-deletion.ts) and the ops alerts (jobs/alerts-email.ts).
+ * Those flows mail directly through the Mailer and must never check a plan.
+ */
+export function noticeGateEntitlement(
+  payload: Pick<EmailJobPayload, 'kind'>,
+  runNoticeCarriesChangeLines: boolean,
+): PlanGateEntitlement | null {
+  switch (payload.kind) {
+    case 'run-notice':
+      return runNoticeCarriesChangeLines ? 'watchEmails' : 'emailNotices'
+    case 'failure':
+    case 'missed-run':
+    case 'offline-device':
+      return 'emailNotices'
+    case 'attachment-email':
+      return 'attachments'
+    case 'sign-in':
+    case 'grouped-sign-in':
+      return null
+  }
+}
 
 /** Pure dedupe decision — unit-tested without a database. */
 export function dedupeDecision(
@@ -216,6 +265,8 @@ interface RunNoticeContext {
   warnings: string[]
   /** run_attachments rows for the run, first-first (pilot scope: one file). */
   attachments: ResolvedAttachmentRow[]
+  /** The run's run_change_lines row (add-watch-workflows); null = not a watch result (or already deleted). */
+  watch: { changeCount: number; baselineSavedCount: number | null; lines: string[] | null } | null
 }
 
 /**
@@ -269,20 +320,47 @@ async function resolveRunNoticeContext(deps: EmailWorkerDeps, payload: EmailJobP
     .where(eq(runAttachments.runId, payload.runId))
     .orderBy(asc(runAttachments.createdAt), asc(runAttachments.stepId))
 
+  // The Watch summary (add-watch-workflows decision 7): one row per run,
+  // absent for every Fetch run. Loaded HERE so the compose and the
+  // send-then-delete below cannot race the cleanup sweep.
+  const [watchRow] = await deps.db
+    .select({
+      changeCount: runChangeLines.changeCount,
+      baselineSavedCount: runChangeLines.baselineSavedCount,
+      lines: runChangeLines.lines,
+    })
+    .from(runChangeLines)
+    .where(eq(runChangeLines.runId, payload.runId))
+    .limit(1)
+
   const when = row.finishedAt ?? row.startedAt
+  const warnings = logs.flatMap((log) => (Array.isArray(log.warnings) ? log.warnings : []))
+  // The nothing-found success (add-readiness-check design decision 2): the
+  // notice reads "Nothing to fetch this time", not a bare "succeeded". The
+  // wording is the interpreter's pinned NOTHING_FOUND_NOTE (packages/
+  // interpreter/src/machine.ts); the backend ships the note in the step-log
+  // warnings, so matching it here needs no schema or interpreter dependency.
+  const nothingFound = warnings.includes('Nothing to fetch this time')
   return {
     workflowName: row.name,
     status: row.status,
     when,
-    outcome: row.status === 'succeeded' ? 'succeeded' : row.status,
+    outcome: nothingFound
+      ? 'Nothing to fetch this time'
+      : row.status === 'succeeded'
+        ? 'succeeded'
+        : row.status,
     attachWorkflow: version !== undefined && hasAttachOutput(version.doc),
-    warnings: logs.flatMap((log) => (Array.isArray(log.warnings) ? log.warnings : [])),
+    warnings,
     attachments: attachmentRows.map((attachment) => ({
       filename: attachment.filename,
       mime: attachment.mime,
       sizeBytes: attachment.size,
       bytes: attachment.bytes,
     })),
+    watch: watchRow
+      ? { changeCount: watchRow.changeCount, baselineSavedCount: watchRow.baselineSavedCount, lines: watchRow.lines }
+      : null,
   }
 }
 
@@ -392,8 +470,13 @@ export async function processEmailJob(
   // a FAILED send keeps the rows so the pg-boss retry re-attaches.
   let composed: ComposedEmail
   let attachmentsCleanup: 'run' | 'step' | null = null
+  /** add-watch-workflows: delete the run's run_change_lines row after an accepted notice. */
+  let changeLinesCleanup = false
+  /** add-billing: whether this run-notice's composition carries the Watch changed lines (the watchEmails discriminator). */
+  let runNoticeCarriesChangeLines = false
   if (payload.kind === 'run-notice') {
     const context = await resolveRunNoticeContext(deps, payload)
+    runNoticeCarriesChangeLines = context.watch !== null && context.watch.lines !== null
     const decision = attachmentNoticeDecision({
       attachWorkflow: context.attachWorkflow,
       status: context.status,
@@ -407,12 +490,22 @@ export async function processEmailJob(
       deps.log(`[jobs:email] waiting for attachment dedupeKey=${payload.dedupeKey} (within 1h of the run)`)
       return 'waiting'
     }
+    const watch = context.watch
     const data: RunNoticeData = {
       kind: 'run-notice',
       workflowName: context.workflowName,
       when: context.when,
       outcome: context.outcome,
       ...(decision.action === 'send' && decision.attachment ? { attachment: decision.attachment } : {}),
+      ...(watch
+        ? {
+            watch: {
+              changeCount: watch.changeCount,
+              ...(watch.baselineSavedCount !== null ? { baselineSavedCount: watch.baselineSavedCount } : {}),
+              ...(watch.lines !== null ? { lines: watch.lines } : {}),
+            },
+          }
+        : {}),
     }
     composed = composeEmail(data)
     if (decision.action === 'send' && decision.attachment?.status === 'attached') {
@@ -420,6 +513,7 @@ export async function processEmailJob(
       if (row) composed = withAttachmentBytes(composed, row)
     }
     if (decision.action === 'send') attachmentsCleanup = 'run'
+    changeLinesCleanup = true
   } else if (payload.kind === 'attachment-email') {
     const context = await resolveAttachmentEmailContext(deps, payload)
     if (!context) {
@@ -431,6 +525,49 @@ export async function processEmailJob(
     attachmentsCleanup = 'step'
   } else {
     composed = composeEmail(await resolveComposeData(deps, payload))
+  }
+
+  // 2.5 Plan gate (add-billing task 2.5, design decisions 2+3): classify the
+  // kind and, while BILLING_ENFORCED is on, refuse sends the plan does not
+  // cover. Enforcement off → loadEntitlements reports the full set → this
+  // never fires. When it does fire:
+  // - the email is NOT sent;
+  // - the attempt is recorded HONESTLY in email_log as 'plan-gated' (the
+  //   missing entitlement in failure_reason) — visibility beats delivery;
+  // - the job completes WITHOUT error: no pg-boss retry, and no
+  //   runs.noticeSentAt (step 5 below is never reached), so a re-delivered
+  //   run result re-tries the enqueue and hits the existing row's dedupe
+  //   skip — no double row;
+  // - no send-then-delete: the change-lines / attachment rows stay until
+  //   their own expiry sweeps (we did not deliver them).
+  // The detector keeps materialising expected runs for free accounts — only
+  // the email is gated. A plan-gated row occupies the (account, dedupeKey)
+  // slot, so a later upgrade does not spam retroactive notices either.
+  const gateEntitlement = noticeGateEntitlement(payload, runNoticeCarriesChangeLines)
+  if (gateEntitlement !== null) {
+    const billing = await loadEntitlements(deps.db, payload.accountId)
+    if (billing.enforced && !billing.entitlements[gateEntitlement]) {
+      const gatedValues = {
+        status: 'plan-gated' as EmailLogStatus,
+        providerMessageId: null,
+        failureReason: `plan-gated: ${gateEntitlement}`,
+      }
+      if (existing) {
+        await deps.db.update(emailLog).set(gatedValues).where(eq(emailLog.id, existing.id))
+      } else {
+        await deps.db.insert(emailLog).values({
+          accountId: payload.accountId,
+          recipient,
+          // payload.kind is exactly the email_log kind union (the pinned seam).
+          kind: payload.kind,
+          subject: composed.subject,
+          dedupeKey: payload.dedupeKey,
+          ...gatedValues,
+        })
+      }
+      deps.log(`[jobs:email] plan-gated kind=${composed.kind} entitlement=${gateEntitlement} dedupeKey=${payload.dedupeKey} (not sent)`)
+      return 'skipped'
+    }
   }
 
   // 3. Send. One typed send attempt; outcome is persisted either way.
@@ -511,6 +648,18 @@ export async function processEmailJob(
     await deps.db
       .delete(runAttachments)
       .where(and(eq(runAttachments.runId, payload.runId), eq(runAttachments.stepId, payload.stepId)))
+  }
+  // Send-then-delete for Watch change lines (add-watch-workflows, decision
+  // 7): once the provider ACCEPTED the message, the backend holds no copy of
+  // the lines. A failed send keeps the row — the pg-boss retry re-attaches
+  // them; the cleanup sweep is the backstop for rows that never reach an
+  // accepted send (expires_at 72 h).
+  if (status === 'sent' && changeLinesCleanup && payload.runId) {
+    const deleted = await deps.db
+      .delete(runChangeLines)
+      .where(eq(runChangeLines.runId, payload.runId))
+      .returning({ id: runChangeLines.id })
+    if (deleted.length > 0) deps.log(`[jobs:email] deleted change lines after accepted notice ${payload.dedupeKey}`)
   }
 
   if (status === 'failed') {

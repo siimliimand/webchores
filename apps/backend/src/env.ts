@@ -60,6 +60,8 @@ export const envSchema = z.object({
   JOBS_OFFLINE_ALERT_CRON: z.string().default('0 4 * * *'),
   /** Cron (pg-boss): expired run-attachment cleanup sweep (hourly; add-email-file-attachments). */
   JOBS_ATTACHMENT_CLEANUP_CRON: z.string().default('20 * * * *'),
+  /** Cron (pg-boss): expired Watch change-lines cleanup sweep (hourly; add-watch-workflows). */
+  JOBS_CHANGE_LINES_CLEANUP_CRON: z.string().default('35 * * * *'),
   /** Run logs older than this many days are deleted; run rows stay as the history skeleton (privacy spec: 30). */
   JOBS_RETENTION_LOG_DAYS: z.coerce.number().int().positive().default(30),
   /**
@@ -118,6 +120,55 @@ export const envSchema = z.object({
   PAIRING_MAX_FAILURES: z.coerce.number().int().positive().default(5),
   /** Pairing rate limit window in milliseconds. */
   PAIRING_FAILURE_WINDOW_MS: z.coerce.number().int().positive().default(600_000),
+
+  // --- Billing (change add-billing) ---------------------------------------
+
+  /**
+   * Arms plan enforcement (design decision 2). Off — the default until the
+   * public launch — every account keeps the full feature set and the plan
+   * is only REPORTED (heartbeat reply, Billing page). On, entitlements gate
+   * the server-side features (email notices, backup and restore,
+   * attachments, Watch emails) with 402 plan-required; ingest and heartbeats
+   * stay open regardless. Flipping this on in production requires the Paddle
+   * credentials below (superRefine) — half-configured billing must fail at
+   * boot, never at the first checkout.
+   */
+  BILLING_ENFORCED: z
+    .enum(['true', 'false'])
+    .default('false')
+    .transform((v) => v === 'true'),
+  /** Paddle Billing API key — Bearer token for api.paddle.com (sandbox deploys use a sandbox key + sandbox base URL). */
+  PADDLE_API_KEY: z.string().min(1).optional(),
+  /**
+   * Paddle webhook destination secret (`pdl_ntfset_…`) — verifies the
+   * Paddle-Signature header on the webhook route. Events whose signature
+   * does not verify are rejected without touching subscription state.
+   */
+  PADDLE_WEBHOOK_SECRET: z.string().min(1).optional(),
+  /** Paddle price id for the 'solo' price group — the public-listing Solo price. */
+  PADDLE_PRICE_ID_SOLO: z.string().min(1).optional(),
+  /**
+   * Paddle price id for the 'solo-pilot' price group — the pilot-deposit
+   * price: a pilot's checkout bills this price with their demand-test
+   * deposit (`pilot_accounts.deposit_dollars`) credited once against the
+   * first invoice, at the price group they saw (`price_group_seen`, the
+   * $15 / $39 groups).
+   */
+  PADDLE_PRICE_ID_SOLO_PILOT: z.string().min(1).optional(),
+  /**
+   * Paddle discount id (a fixed-amount discount object created at the
+   * provider, matching the standard deposit amount) applied to a pilot's
+   * FIRST checkout invoice — the deposit credit (add-billing design
+   * decision 6). Its one-time use is recorded as a billing_events row
+   * (`deposit-credit:<account id>`), so a later checkout is minted WITHOUT
+   * the discount. Unset, pilots' checkouts bill full price (the route logs
+   * a warning).
+   */
+  PADDLE_DEPOSIT_DISCOUNT_ID: z.string().min(1).optional(),
+  /** Cron (pg-boss): billing reconciliation sweep (daily; pulls provider state for accounts whose last event is older than 24 hours). */
+  JOBS_BILLING_RECONCILE_CRON: z.string().default('15 4 * * *'),
+  /** Cron (pg-boss): lapsed-backup sweep (daily; add-billing design decision 7 — stamps lapsed plans, emails at lapse and 7 days before deletion, deletes backups after 90 days). */
+  JOBS_BACKUP_LAPSE_CRON: z.string().default('25 4 * * *'),
 })
   // Cross-field rules: a half-configured Postmark mailer — or a production
   // deployment whose alerts would land nowhere a human reads — must fail at
@@ -143,6 +194,24 @@ export const envSchema = z.object({
     }
     if (env.NODE_ENV === 'production' && env.ALERTS_EMAIL && env.MAILER !== 'postmark') {
       ctx.addIssue({ code: 'custom', path: ['ALERTS_EMAIL'], message: 'ALERTS_EMAIL requires MAILER=postmark when NODE_ENV=production — a console mailer never reaches a person' })
+    }
+    // Billing (add-billing): the same production-honesty shape as the alert
+    // rules above. Enforcement switched on without the provider credentials
+    // would fail at the first checkout — and a webhook without its secret
+    // would silently reject every event — so fail at boot instead.
+    if (env.NODE_ENV === 'production' && env.BILLING_ENFORCED) {
+      if (!env.PADDLE_API_KEY) {
+        ctx.addIssue({ code: 'custom', path: ['PADDLE_API_KEY'], message: 'PADDLE_API_KEY is required when NODE_ENV=production and BILLING_ENFORCED=true' })
+      }
+      if (!env.PADDLE_WEBHOOK_SECRET) {
+        ctx.addIssue({ code: 'custom', path: ['PADDLE_WEBHOOK_SECRET'], message: 'PADDLE_WEBHOOK_SECRET is required when NODE_ENV=production and BILLING_ENFORCED=true' })
+      }
+      if (!env.PADDLE_PRICE_ID_SOLO) {
+        ctx.addIssue({ code: 'custom', path: ['PADDLE_PRICE_ID_SOLO'], message: 'PADDLE_PRICE_ID_SOLO is required when NODE_ENV=production and BILLING_ENFORCED=true' })
+      }
+      if (!env.PADDLE_PRICE_ID_SOLO_PILOT) {
+        ctx.addIssue({ code: 'custom', path: ['PADDLE_PRICE_ID_SOLO_PILOT'], message: 'PADDLE_PRICE_ID_SOLO_PILOT is required when NODE_ENV=production and BILLING_ENFORCED=true' })
+      }
     }
   })
 

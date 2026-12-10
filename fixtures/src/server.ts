@@ -12,8 +12,11 @@ import { driftHtml } from './drift.js'
 import { buildPdf } from './pdf.js'
 import {
   captchaPage,
+  createNoticesBoard,
   downloadBlobPage,
   downloadFormPage,
+  noticesPage,
+  parseNoticesCount,
   signinPage,
   statementFileName,
   statementPdfTitle,
@@ -80,6 +83,11 @@ export function createApp(options: CreateAppOptions = {}): Express {
   app.disable('x-powered-by')
   app.use(express.urlencoded({ extended: false }))
   app.set('sessions', sessions)
+  // The notices board (add-watch-workflows task 5.1): one per portal, shared by
+  // both mounts, so `/notices?items=N` grows what every later `/notices` and
+  // `/drift/notices` render. Each e2e test boots its own app, so boards never
+  // leak between tests.
+  const noticesBoard = createNoticesBoard()
 
   function buildRouter(drifted: boolean): Router {
     const router = express.Router()
@@ -233,6 +241,33 @@ export function createApp(options: CreateAppOptions = {}): Express {
 
     router.get('/trusted', (req, res) => {
       sendPage(res, trustedPage())
+    })
+
+    /**
+     * The notices page (task 5.1). Growth mechanism: `?items=N` renders N items
+     * AND remembers N on the board (see src/pages/notices.ts for the full
+     * contract); `?broken=1` drops the table container for the broken-page
+     * branch. No session requirement — the Watch specs exercise compare,
+     * baseline and broken-page paths, not sign-in.
+     */
+    router.get('/notices', (req, res) => {
+      const rawItems = req.query.items
+      if (rawItems !== undefined) {
+        const parsed = parseNoticesCount(rawItems)
+        if (parsed === null) {
+          res.status(400).send('Invalid items parameter')
+          return
+        }
+        noticesBoard.set(parsed)
+      }
+      sendPage(
+        res,
+        noticesPage({
+          base: req.baseUrl,
+          count: noticesBoard.count,
+          broken: req.query.broken === '1',
+        }),
+      )
     })
 
     router.get('/captcha', (req, res) => {

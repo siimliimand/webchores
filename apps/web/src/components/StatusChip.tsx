@@ -4,7 +4,7 @@
  * in lib/statusChip.ts; this is the render.
  */
 
-import { runStatusView, type StatusChipView } from '../lib/statusChip'
+import { autonomyLevelView, runStatusView, type StatusChipView } from '../lib/statusChip'
 
 export function StatusChip({ view }: { view: StatusChipView }) {
   return (
@@ -18,4 +18,9 @@ export function StatusChip({ view }: { view: StatusChipView }) {
 /** Convenience for run statuses straight off the wire. */
 export function RunStatusChip({ status }: { status: string }) {
   return <StatusChip view={runStatusView(status)} />
+}
+
+/** Convenience for a workflow's autonomy level straight off the wire. */
+export function AutonomyChip({ level }: { level: number }) {
+  return <StatusChip view={autonomyLevelView(level)} />
 }

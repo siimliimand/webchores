@@ -54,6 +54,32 @@ this build.
 | Misleading claims | Every claim in the listing, the privacy policy and these notes is audited against a shipped feature before submission; the audit file is part of the submission checklist. | `docs/store/claims-audit.md`; `openspec/changes/add-store-thin-build/specs/privacy-compliance/spec.md`, "Listing claims match the build". |
 | Single purpose | Run user-authored, read-only browser workflows on a schedule, on the user's own computer. No recorder, no AI, no billing ships in this build. | `openspec/changes/add-store-thin-build/proposal.md` (out of scope list); read-only refusal: `openspec/specs/workflow-schema/spec.md`, "Every acting step declares its effect". |
 
+## AI drafting (own AI and copy-and-paste)
+
+This section describes AI-assisted drafting, which ships with the
+`add-own-ai-drafting` build. It is not part of the currently submitted thin build —
+that build's "No AI" claim stays correct until this feature lands, and the claims
+audit tracks the delta.
+
+**The model's answer is treated strictly as data.** Drafting works like import: the
+user's recording (masked to placeholders on the device), the user's notes and answers
+go to a chat of their choice (copy and paste) or to the provider whose API key the
+user stored (own key; the per-provider browser-call check is decision-log 013 —
+Google permitted, OpenAI not added). What comes back must be a JSON workflow
+document: the extension validates it against the same fixed schema shipped in the
+package and stores it as an **unapproved draft**. It is executed only after the same
+on-device approval screen the walkthroughs above show — the one built from the
+document, listing every step, site and permission. Nothing in the answer is fetched,
+loaded or executed: no URL is fetched because the answer named it, no code is
+evaluated, and an answer that fails validation is discarded.
+
+**No AI runs in the background or during runs.** Drafting happens only when the user
+opens it in the panel and clicks. The only network call that screen makes is the
+user-configured request to the user-chosen provider, carrying masked data
+(placeholders — never the real values behind them), and the panel shows the exact
+text before anything is sent ("show what is sent"). On the copy-and-paste route the
+extension makes no network call at all.
+
 ## Walkthrough A — import, edit, approve and run the bundled sample
 
 The build bundles one sample workflow as a package file, `sample-workflow.json`, at the

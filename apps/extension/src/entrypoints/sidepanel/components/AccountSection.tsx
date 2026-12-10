@@ -47,11 +47,19 @@ import {
   reduceAccount,
   toAccountView,
 } from '../account-logic'
+import { PLAN_LINE_LABELS, planLineNeedsUpgradeLink, planPrompt, UPGRADE_LINK_LABEL, type PlanPanelState } from '../plan-logic'
 
 export interface AccountSectionProps {
   /** The polled delivery status (null while the background has not answered yet). */
   status: DeliveryStatus | null
   now: Date
+  /**
+   * add-billing (task 4.1): the cached plan + entitlements + Billing link
+   * (null before the first storage read). The PAIRED branch renders the
+   * plan line from it; the unpaired branch ignores it entirely (local-only
+   * mode: no plan line, no prompts, no links).
+   */
+  planState?: PlanPanelState | null
   /** Sends `pair-device` (App → api.ts); resolves with the reply, null when it did not answer. */
   onPair: (code: string) => Promise<OperationResult | null>
   /** Sends `sync-now`; resolves with the reply, null when it did not answer. */
@@ -63,7 +71,7 @@ export interface AccountSectionProps {
 /** The click-gate's answer: a refusal always names the origin it was refused for. */
 type BackendAccessOutcome = { ok: true } | { ok: false; origin: string }
 
-export function AccountSection({ status, now, onPair, onSync, onRestore }: AccountSectionProps) {
+export function AccountSection({ status, now, planState = null, onPair, onSync, onRestore }: AccountSectionProps) {
   const [state, dispatch] = useReducer(reduceAccount, undefined, initialAccountState)
   const [code, setCode] = useState('')
   // The local-only dismissal (task 1.4 of add-store-thin-build): the
@@ -274,6 +282,41 @@ export function AccountSection({ status, now, onPair, onSync, onRestore }: Accou
         {view.phase === 'paired' ? (
           <>
             <strong>Paired{view.deviceId !== null ? ` — device ${view.deviceId}` : ''}</strong>
+            {/* add-billing (task 4.1): the plan line — paired devices only.
+                'free' carries the upgrade link (the Billing page at
+                `<web origin>/billing`); solo/pilot show plain. An unresolvable
+                origin renders the label without a link — never a broken one. */}
+            {planState !== null && (
+              <p className="muted account-meta" data-plan-line={planState.plan}>
+                {PLAN_LINE_LABELS[planState.plan]}
+                {planLineNeedsUpgradeLink(planState.plan) && planState.billingUrl !== null && (
+                  <>
+                    {' — '}
+                    <a href={planState.billingUrl} target="_blank" rel="noreferrer">
+                      {UPGRADE_LINK_LABEL}
+                    </a>
+                  </>
+                )}
+              </p>
+            )}
+            {/* add-billing (task 4.2, backup at its choice point): pairing is
+                what opts a device into account backup — the prompt lives
+                next to the sync/restore actions while the cached
+                entitlements say the plan lacks backup. Nothing here is
+                blocked: runs, scheduling and the panel all keep working. */}
+            {planPrompt(planState, 'backup') !== null && (
+              <p className="notice notice--warn" role="note" data-plan-prompt="backup">
+                {planPrompt(planState, 'backup')?.text}
+                {planPrompt(planState, 'backup')?.url !== null && (
+                  <>
+                    {' '}
+                    <a href={planPrompt(planState, 'backup')?.url ?? undefined} target="_blank" rel="noreferrer">
+                      {UPGRADE_LINK_LABEL}
+                    </a>
+                  </>
+                )}
+              </p>
+            )}
             <p className="muted account-meta">
               {view.lastSyncLabel === null ? 'Never synced.' : `Last synced ${view.lastSyncLabel}.`}
               {view.pendingLabel !== null ? ` ${view.pendingLabel}.` : ''}

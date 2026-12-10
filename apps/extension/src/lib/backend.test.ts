@@ -6,7 +6,7 @@
  */
 
 import { beforeEach, describe, expect, test } from 'vitest'
-import { BackendError, ACCOUNT_DELETED_NOTICE, backendErrorText, createBackendClient, isAccountDeletedError, resolveScheduleOwner, toIngestEntry, toRunResultWireEntry, type FetchLike, type IngestEntry, type RunResultWireEntry, type SyncBackupWirePayload } from './backend'
+import { BackendError, ACCOUNT_DELETED_NOTICE, backendErrorText, createBackendClient, isAccountDeletedError, isPlanRequiredError, isUnauthorizedError, resolveScheduleOwner, retryableFailureReason, toIngestEntry, toRunResultWireEntry, type FetchLike, type IngestEntry, type RunResultWireEntry, type SyncBackupWirePayload } from './backend'
 import { DEFAULT_BACKEND_URL } from './config'
 import type { OutboxEntry, RunResultOutboxEntry } from './stores'
 
@@ -129,10 +129,21 @@ describe('registerSchedules / pushBackup / fetchBackup', () => {
     expect(JSON.parse(String(fake.last?.init?.body))).toEqual(payload)
   })
 
-  test('fetchBackup GETs the restore payload (approvals are metadata in the reply)', async () => {
+  test('fetchBackup GETs the restore payload (approvals are metadata; ratings + autonomy ride through, task 5.1)', async () => {
     const wire = {
       workflows: [
-        { clientId: 'wf_1', name: 'Fetch', versions: { '1': { id: 'wf_1' } }, activeVersion: null, approvals: { '1': { approvedAt: '2026-01-01T00:00:00.000Z' } }, testCases: [] },
+        {
+          clientId: 'wf_1',
+          name: 'Fetch',
+          versions: { '1': { id: 'wf_1' } },
+          activeVersion: null,
+          approvals: { '1': { approvedAt: '2026-01-01T00:00:00.000Z' } },
+          testCases: [{ id: 'run-1:failed-run', workflowId: 'wf_1', runId: 'run-1', version: 1, createdAt: '2026-01-01T00:00:00.000Z', dueTimeIso: null, origin: 'failed-run', problem: 'it failed', inputs: {}, outcome: { status: 'failed-and-notified' }, expect: { mustSucceed: true }, active: true }],
+          ratings: [{ runId: 'run-1', version: 1, verdict: 'needs-fix', note: 'wrong column', at: '2026-01-02T00:00:00.000Z' }],
+          autonomy: { level: 3 },
+        },
+        // A legacy entry carries neither ratings nor autonomy — both absent.
+        { clientId: 'wf_legacy', name: 'Legacy', versions: {}, activeVersion: null, approvals: {}, testCases: [] },
       ],
     }
     const fake = new FakeFetch(() => jsonResponse(200, wire))
@@ -141,6 +152,10 @@ describe('registerSchedules / pushBackup / fetchBackup', () => {
     const result = await client.fetchBackup()
 
     expect(result).toEqual(wire)
+    expect(result.workflows[0]?.ratings).toHaveLength(1)
+    expect(result.workflows[0]?.autonomy).toEqual({ level: 3 })
+    expect(result.workflows[1]?.ratings).toBeUndefined()
+    expect(result.workflows[1]?.autonomy).toBeUndefined()
     expect(fake.last?.url).toBe('https://backend.test/api/v1/sync/backup')
     expect(fake.last?.init?.method).toBe('GET')
     expect((fake.last?.init?.headers as Record<string, string>).authorization).toBe('Bearer tok-1')
@@ -220,6 +235,44 @@ describe('ingest', () => {
     expect(backendErrorText(error)).toBe(ACCOUNT_DELETED_NOTICE)
     // A plain unknown token keeps its plain meaning — 410 is ONLY the deleted account.
     expect(isAccountDeletedError(new BackendError('unauthorized', 401, 'nope'))).toBe(false)
+  })
+
+  test('402 parses to kind plan-required and carries the body\\u2019s entitlement (add-billing, decision 4)', async () => {
+    fake = new FakeFetch(() => jsonResponse(402, { error: 'plan-required', entitlement: 'backup', message: 'backup needs the solo plan' }))
+    const client = createBackendClient({ backendUrl: 'https://backend.test', token: async () => 'tok-1', fetch: fake.fetch })
+    const error = await client.pushBackup({ workflows: [] }).catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(BackendError)
+    expect((error as BackendError).kind).toBe('plan-required')
+    expect((error as BackendError).status).toBe(402)
+    expect((error as BackendError).entitlement).toBe('backup')
+    expect(isPlanRequiredError(error)).toBe(true)
+    expect(isPlanRequiredError(error, 'backup')).toBe(true)
+    // A different entitlement's answer does not match this one (and an
+    // unnamed 402 matches only the bare guard).
+    expect(isPlanRequiredError(error, 'watchEmails')).toBe(false)
+    // It is NOT an auth failure and NEVER a deletion: the unpair guards
+    // (401/410 only) cannot see it — the feature answer keeps the pairing.
+    expect(isUnauthorizedError(error)).toBe(false)
+    expect(isAccountDeletedError(error)).toBe(false)
+    expect(backendErrorText(error)).toContain('not part of the current plan')
+  })
+
+  test('a 402 without (or with a non-string) entitlement parses honestly as unnamed', async () => {
+    fake = new FakeFetch(() => jsonResponse(402, { error: 'plan-required' }))
+    const client = createBackendClient({ backendUrl: 'https://backend.test', token: async () => 'tok-1', fetch: fake.fetch })
+    const error = await client.pushBackup({ workflows: [] }).catch((e: unknown) => e)
+    expect((error as BackendError).kind).toBe('plan-required')
+    expect((error as BackendError).entitlement).toBeUndefined()
+    expect(isPlanRequiredError(error)).toBe(true)
+    expect(isPlanRequiredError(error, 'backup')).toBe(false) // unknown feature never matches a named guard
+  })
+
+  test('isPlanRequiredError guards reject non-plan errors and named mismatches', () => {
+    expect(isPlanRequiredError(new BackendError('unauthorized', 401, 'x'))).toBe(false)
+    expect(isPlanRequiredError(new BackendError('account-deleted', 410, 'x'))).toBe(false)
+    expect(isPlanRequiredError(new Error('plain'))).toBe(false)
+    expect(isPlanRequiredError(new BackendError('plan-required', 402, 'x', 'attachments'), 'backup')).toBe(false)
+    expect(isPlanRequiredError(new BackendError('plan-required', 402, 'x', 'attachments'), 'attachments')).toBe(true)
   })
 
   test('5xx and network errors are retryable failures', async () => {
@@ -322,7 +375,7 @@ describe('heartbeat', () => {
     const fake = new FakeFetch(() => jsonResponse(200, { withdrawnWorkflows: [] }))
     const client = createBackendClient({ backendUrl: 'https://backend.test', token: async () => 'tok-1', fetch: fake.fetch })
 
-    await expect(client.heartbeat(payload)).resolves.toEqual({ ok: true, withdrawnWorkflows: [] })
+    await expect(client.heartbeat(payload)).resolves.toEqual({ ok: true, withdrawnWorkflows: [], pendingFlags: [] })
 
     expect(fake.last?.url).toBe('https://backend.test/api/v1/sync/heartbeat')
     expect(fake.last?.init?.method).toBe('POST')
@@ -330,17 +383,84 @@ describe('heartbeat', () => {
     expect(JSON.parse(String(fake.last?.init?.body))).toEqual(payload)
   })
 
-  test('the reply carries the withdrawn-workflow list verbatim (design decision 8)', async () => {
-    const withdrawn = [{ clientId: 'wf_daily', name: 'Daily statements', withdrawnAtIso: '2026-12-09T12:00:00.000Z' }]
-    const fake = new FakeFetch(() => jsonResponse(200, { withdrawnWorkflows: withdrawn }))
+  test('the request carries acknowledgedFlagIds verbatim when the device has applied flags to ack (task 5.4)', async () => {
+    const fake = new FakeFetch(() => jsonResponse(200, { withdrawnWorkflows: [], pendingFlags: [] }))
     const client = createBackendClient({ backendUrl: 'https://backend.test', token: async () => 'tok-1', fetch: fake.fetch })
-    await expect(client.heartbeat(payload)).resolves.toEqual({ ok: true, withdrawnWorkflows: withdrawn })
+    const withAcks = { ...payload, acknowledgedFlagIds: ['flag-uuid-1', 'flag-uuid-2'] }
+
+    await expect(client.heartbeat(withAcks)).resolves.toEqual({ ok: true, withdrawnWorkflows: [], pendingFlags: [] })
+    expect(JSON.parse(String(fake.last?.init?.body))).toEqual(withAcks)
   })
 
-  test('a lagging backend answering the legacy 204 reads as "nothing withdrawn"', async () => {
+  test('the reply carries the withdrawn-workflow list verbatim (design decision 8) and pendingFlags verbatim (task 5.4)', async () => {
+    const withdrawn = [{ clientId: 'wf_daily', name: 'Daily statements', withdrawnAtIso: '2026-12-09T12:00:00.000Z' }]
+    const pendingFlags = [{ id: 'flag-1', workflowClientId: 'wf_daily', runId: 'run-9', reason: 'looked wrong in the web app' }]
+    const fake = new FakeFetch(() => jsonResponse(200, { withdrawnWorkflows: withdrawn, pendingFlags }))
+    const client = createBackendClient({ backendUrl: 'https://backend.test', token: async () => 'tok-1', fetch: fake.fetch })
+    await expect(client.heartbeat(payload)).resolves.toEqual({ ok: true, withdrawnWorkflows: withdrawn, pendingFlags })
+  })
+
+  test('a lagging backend omitting pendingFlags reads as [] (additive-field convention)', async () => {
+    const fake = new FakeFetch(() => jsonResponse(200, { withdrawnWorkflows: [] }))
+    const client = createBackendClient({ backendUrl: 'https://backend.test', token: async () => 'tok-1', fetch: fake.fetch })
+    await expect(client.heartbeat(payload)).resolves.toEqual({ ok: true, withdrawnWorkflows: [], pendingFlags: [] })
+  })
+
+  test('the reply carries plan + entitlements verbatim (add-billing: the device learns its plan at each contact)', async () => {
+    const entitlements = { emailNotices: true, backup: true, attachments: true, watchEmails: true, hostedAi: true }
+    const fake = new FakeFetch(() => jsonResponse(200, { withdrawnWorkflows: [], pendingFlags: [], plan: 'solo', entitlements }))
+    const client = createBackendClient({ backendUrl: 'https://backend.test', token: async () => 'tok-1', fetch: fake.fetch })
+    await expect(client.heartbeat(payload)).resolves.toEqual({ ok: true, withdrawnWorkflows: [], pendingFlags: [], plan: 'solo', entitlements })
+  })
+
+  test('a lagging backend omitting plan/entitlements reads them as undefined — never as defaults', async () => {
+    const fake = new FakeFetch(() => jsonResponse(200, { withdrawnWorkflows: [], pendingFlags: [] }))
+    const client = createBackendClient({ backendUrl: 'https://backend.test', token: async () => 'tok-1', fetch: fake.fetch })
+    const reply = await client.heartbeat(payload)
+    expect(reply.plan).toBeUndefined()
+    expect(reply.entitlements).toBeUndefined()
+  })
+
+  test('a malformed plan name or partial entitlements object is rejected (undefined, never guessed)', async () => {
+    const fake = new FakeFetch(() =>
+      jsonResponse(200, { withdrawnWorkflows: [], pendingFlags: [], plan: 'enterprise', entitlements: { emailNotices: true, backup: true } }),
+    )
+    const client = createBackendClient({ backendUrl: 'https://backend.test', token: async () => 'tok-1', fetch: fake.fetch })
+    const reply = await client.heartbeat(payload)
+    expect(reply.plan).toBeUndefined() // not in the pinned union
+    expect(reply.entitlements).toBeUndefined() // partial flags are not a shape to trust
+  })
+
+  test('a 402 on the heartbeat is parsed honestly but the endpoint is never gated: 200 answers for every plan', async () => {
+    // The contract row (device-sync spec): heartbeats MUST be accepted for
+    // every plan. This test pins the PARSING only — a misbehaving backend's
+    // 402 would map to the typed kind like any other status, and the sync
+    // loop's unpair guards (401/410) cannot see it.
+    const fake = new FakeFetch(() => jsonResponse(402, { error: 'plan-required', entitlement: 'backup' }))
+    const client = createBackendClient({ backendUrl: 'https://backend.test', token: async () => 'tok-1', fetch: fake.fetch })
+    const error = await client.heartbeat(payload).catch((e: unknown) => e)
+    expect((error as BackendError).kind).toBe('plan-required')
+    expect(isPlanRequiredError(error, 'backup')).toBe(true)
+    expect(isUnauthorizedError(error)).toBe(false)
+    expect(isAccountDeletedError(error)).toBe(false)
+  })
+
+  test('retryableFailureReason keeps the outcome unions honest across the new kind', () => {
+    expect(retryableFailureReason(new BackendError('network', null, 'x'))).toBe('network')
+    expect(retryableFailureReason(new BackendError('server', 500, 'x'))).toBe('server')
+    expect(retryableFailureReason(new BackendError('rate-limited', 429, 'x'))).toBe('rate-limited')
+    expect(retryableFailureReason(new BackendError('bad-request', 400, 'x'))).toBe('bad-request')
+    // Everything else — including the plan answer — reads as the generic
+    // retryable bucket; the loops that can receive a 402 intercept it first.
+    expect(retryableFailureReason(new BackendError('plan-required', 402, 'x', 'backup'))).toBe('network')
+    expect(retryableFailureReason(new BackendError('unauthorized', 401, 'x'))).toBe('network')
+    expect(retryableFailureReason(new TypeError('fetch failed'))).toBe('network')
+  })
+
+  test('a lagging backend answering the legacy 204 reads as "nothing withdrawn", no pending flags', async () => {
     const fake = new FakeFetch(() => new Response(undefined, { status: 204 }))
     const client = createBackendClient({ backendUrl: 'https://backend.test', token: async () => 'tok-1', fetch: fake.fetch })
-    await expect(client.heartbeat(payload)).resolves.toEqual({ ok: true, withdrawnWorkflows: [] })
+    await expect(client.heartbeat(payload)).resolves.toEqual({ ok: true, withdrawnWorkflows: [], pendingFlags: [] })
   })
 
   test('a 200 reply without a withdrawnWorkflows list is a server error; any other status is a BackendError', async () => {
@@ -455,6 +575,27 @@ describe('toIngestEntry (the contract the backend wave must match)', () => {
       { stepId: 's1', type: 'navigate', status: 'passed', startedAt: '2026-11-25T08:00:01.000Z', finishedAt: '2026-11-25T08:00:02.000Z', locatorMatched: null, checks: [] },
     ])
     expect('warnings' in (wire?.log[0] ?? {})).toBe(false) // strictObject-clean: absent, not []
+  })
+
+  test('watch-result fields map verbatim and stay ABSENT without them (add-watch-workflows task 3.2)', () => {
+    // A changes check with declared lines: all three fields ride.
+    const changed = toRunResultWireEntry(
+      makeStoredRunResult({ id: 'entry-watch', changeCount: 3, changeLines: ['Street fair on Saturday', 'removed: Old item'] }),
+    )
+    expect(changed).toMatchObject({ changeCount: 3, changeLines: ['Street fair on Saturday', 'removed: Old item'] })
+    expect('baselineSavedCount' in (changed ?? {})).toBe(false) // not a baseline
+
+    // A baseline check: the marker rides, no lines.
+    const baseline = toRunResultWireEntry(makeStoredRunResult({ id: 'entry-baseline', changeCount: 0, baselineSavedCount: 7 }))
+    expect(baseline).toMatchObject({ changeCount: 0, baselineSavedCount: 7 })
+    expect('changeLines' in (baseline ?? {})).toBe(false)
+
+    // A plain fetch result (or a Watch run whose compare never passed):
+    // NONE of the fields appear — the strictObject backend would 400 otherwise.
+    const plain = toRunResultWireEntry(makeStoredRunResult())
+    expect('changeCount' in (plain ?? {})).toBe(false)
+    expect('baselineSavedCount' in (plain ?? {})).toBe(false)
+    expect('changeLines' in (plain ?? {})).toBe(false)
   })
 
   test('entries stored by OLD builds (no type on the log) read as type "unknown"', () => {

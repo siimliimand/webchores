@@ -21,7 +21,7 @@
  *   the run log); it never solves anything (task 3.10).
  */
 
-import { deepQueryAll, isElementVisible, resolveLocator, resolveWithin } from '@bwa/interpreter'
+import { deepQueryAll, isElementVisible, resolveLocator, resolveLocatorCandidates, resolveWithin } from '@bwa/interpreter'
 import type { PlainEvent, WaitCheck } from '@bwa/interpreter'
 
 /* ------------------------------------------------------------------ */
@@ -112,6 +112,108 @@ export function resolveInDocument(doc: Document, locators: readonly string[], wi
       matchCount: match.matchCount,
       frameUrl,
     }
+  }
+  return { ok: false, frameUrl }
+}
+
+/* ------------------------------------------------------------------ */
+/* Row reads (add-watch-workflows task 2.2)                             */
+/* ------------------------------------------------------------------ */
+
+/**
+ * The column headers of the HTML table a row belongs to, by position: the
+ * `thead` cells' texts when present, else the first row's `th` cells. Null
+ * when no usable header row exists (the rows then carry no fields — the
+ * compare judges them by their whole text, like a list).
+ */
+function tableHeadersFor(row: Element): string[] | null {
+  const table = row.closest('table')
+  if (table === null) return null
+  const headerCells = table.querySelectorAll('thead th, thead td')
+  const source = headerCells.length > 0 ? headerCells : table.querySelectorAll('tr:first-of-type th')
+  const headers: string[] = []
+  for (const cell of source) headers.push(visibleText(cell))
+  return headers.some((header) => header !== '') ? headers : null
+}
+
+/**
+ * One row's named fields (table mode): the row's cells keyed by the table's
+ * column-header names, positioned. Rows with more cells than headers keep
+ * their position-based names for the extras ("column 4"); a row outside any
+ * real `<table>` carries no fields at all (a list item).
+ */
+function fieldsFor(row: Element, headers: string[] | null): Record<string, string> | undefined {
+  if (headers === null) return undefined
+  const cells = row.querySelectorAll(':scope td, :scope th')
+  if (cells.length === 0) return undefined
+  const fields: Record<string, string> = {}
+  for (let index = 0; index < cells.length; index++) {
+    const cell = cells[index]
+    if (cell === undefined) break
+    const header = headers[index]
+    fields[header !== undefined && header !== '' ? header : `column ${index + 1}`] = visibleText(cell)
+  }
+  return fields
+}
+
+export interface RowsReadOk {
+  ok: true
+  /** 0-based index into the target's declared locator list. */
+  locatorIndex: number
+  matchedLocator: string
+  /** The rows, in page order; zero rows = an empty list (a valid answer). */
+  rows: Array<{ text: string; fields?: Record<string, string> }>
+  frameUrl: string
+}
+
+export interface RowsReadMiss {
+  ok: false
+  frameUrl: string
+  /** The `within` scope outcome when the scope itself failed (task 2.3). */
+  scope?: { kind: 'ambiguous' | 'not-found'; count: number }
+}
+
+export type RowsReply = RowsReadOk | RowsReadMiss
+
+/**
+ * The scoped multiplicity read (add-watch-workflows task 2.2): the SAME
+ * scope resolution and ranked-locator fall-through as `resolveInDocument`,
+ * but EVERY visible element inside the resolved container answering the
+ * first locator with any match is a row — the rows keep page order and ZERO
+ * rows is a valid answer (an empty list, which the compare judges against
+ * `allowEmpty`). Rows nested inside an already-taken row (a locator matching
+ * both `li` and its inner link) are skipped: the outermost element wins.
+ * Table rows inside a real `<table>` carry their cells by column-header
+ * name (`fields`), so a compare's `key` can select stable columns.
+ */
+export function readRowsInDocument(doc: Document, locators: readonly string[], within?: WithinScopeWire): RowsReply {
+  const frameUrl = doc.defaultView?.location.href ?? ''
+  let root: ParentNode = doc
+  if (within !== undefined) {
+    const scope = resolveWithin(within, doc)
+    if (!scope.ok) return { ok: false, frameUrl, scope: { kind: scope.kind, count: scope.count } }
+    root = scope.container
+  }  for (let index = 0; index < locators.length; index++) {
+    const locator = locators[index] ?? ''
+    const candidates = resolveLocatorCandidates(locator, root)
+    if (candidates.length === 0) continue
+    const rows: Array<{ text: string; fields?: Record<string, string> }> = []
+    const taken: Element[] = []
+    for (const element of candidates) {
+      if (!isElementVisible(element)) continue
+      // Overlap filter: independent rows only — skip an element inside, or
+      // containing, a row already taken (a locator matching both `li` and
+      // its inner link takes the outer list item once).
+      if (taken.some((row) => row.contains(element) || element.contains(row))) continue
+      taken.push(element)
+      const headers = tableHeadersFor(element)
+      const fields = fieldsFor(element, headers)
+      // A table row's text is its CELLS joined with spaces (textContent would
+      // run the cells together); a list item keeps its whole text.
+      const text = fields !== undefined ? Object.values(fields).join(' ') : visibleText(element)
+      rows.push({ text, ...(fields !== undefined ? { fields } : {}) })
+    }
+    return { ok: true, locatorIndex: index, matchedLocator: locator, rows, frameUrl }
   }
   return { ok: false, frameUrl }
 }

@@ -110,18 +110,19 @@ describe('named structural errors', () => {
 })
 
 describe('named semantic errors', () => {
-  test('STEP_TYPE_REJECTED for compare, naming the step', () => {
+  test('COMPARE_INVALID when a fetch document contains a compare step, naming the step (add-watch-workflows)', () => {
     const errors = expectReject(
       baseDoc({
         steps: [
           { id: 's1', type: 'navigate', url: 'https://portal.supplier.example/', expect: {} },
-          { id: 's2', type: 'compare' },
+          { id: 's2', type: 'compare', source: 'rows' },
         ],
       }),
     )
-    const issue = errors.find((entry) => entry.code === 'STEP_TYPE_REJECTED')
+    const issue = errors.find((entry) => entry.code === 'COMPARE_INVALID')
     expect(issue?.stepId).toBe('s2')
-    expect(issue?.message).toMatch(/not supported by this build/)
+    expect(issue?.path).toBe('steps[1]')
+    expect(issue?.message).toMatch(/only a watch workflow/)
   })
 
   test('DUPLICATE_STEP_ID', () => {
@@ -460,6 +461,174 @@ describe('idempotency key rule (design decision 4, harden-run-correctness)', () 
   })
 })
 
+describe('watch workflows (add-watch-workflows tasks 1.1 and 1.2)', () => {
+  /** A table extract (container scope = the list/table marker) filling `rows`. */
+  const tableExtract = {
+    id: 's2',
+    type: 'extract',
+    set: 'rows',
+    target: {
+      locators: ['css=tbody tr'],
+      within: { role: 'table', containsText: 'Inbox' },
+    },
+    expect: { elementPresent: 'css=tbody tr' },
+  }
+  const listExtract = {
+    id: 's2',
+    type: 'extract',
+    set: 'rows',
+    target: {
+      locators: ['css=li'],
+      within: { role: 'list', containsText: 'Announcements' },
+    },
+    expect: { elementPresent: 'css=li' },
+  }
+  const nav = { id: 's1', type: 'navigate', url: 'https://portal.supplier.example/inbox', expect: { textVisible: 'Inbox' } }
+  const output = { id: 's4', type: 'output', kind: 'email_notice', to: 'owner' }
+  const compare = (overrides: Record<string, unknown> = {}): Record<string, unknown> => ({
+    id: 's3',
+    type: 'compare',
+    source: 'rows',
+    ...overrides,
+  })
+
+  function watchDoc(overrides: Record<string, unknown> = {}, steps: unknown[] = [nav, tableExtract, compare(), output]): Record<string, unknown> {
+    return baseDoc({
+      kind: 'watch',
+      trigger: { type: 'schedule', cron: '0 8 * * *', timezone: 'Europe/Berlin' },
+      ...overrides,
+      steps,
+    })
+  }
+
+  test('a valid watch with a table extract, a compare and no idempotency key validates', () => {
+    const result = validateWorkflow(watchDoc())
+    if (!result.ok) throw new Error(JSON.stringify(result.errors))
+    expect(result.doc.kind).toBe('watch')
+  })
+
+  test('a watch document without a compare step fails, naming the rule', () => {
+    const errors = expectReject(watchDoc({}, [nav, tableExtract, output]))
+    const issue = errors.find((entry) => entry.code === 'COMPARE_INVALID')
+    expect(issue?.path).toBe('steps')
+    expect(issue?.message).toMatch(/exactly one compare step/)
+  })
+
+  test('a watch document with two compare steps fails, naming each extra step', () => {
+    const steps = [nav, tableExtract, compare(), compare({ id: 's5' }), output]
+    const errors = expectReject(watchDoc({}, steps))
+    const issues = errors.filter((entry) => entry.code === 'COMPARE_INVALID')
+    expect(issues).toHaveLength(1)
+    expect(issues[0]?.stepId).toBe('s5')
+    expect(issues[0]?.message).toMatch(/second compare step/)
+  })
+
+  test('compare reading a LATER extract fails, naming the compare step', () => {
+    const steps = [nav, compare(), tableExtract, output]
+    const errors = expectReject(watchDoc({}, steps))
+    const issue = errors.find((entry) => entry.code === 'COMPARE_INVALID')
+    expect(issue?.stepId).toBe('s3')
+    expect(issue?.path).toBe('steps[1].source')
+    expect(issue?.message).toContain('"rows"')
+    expect(issue?.message).toMatch(/no earlier extract step fills/)
+  })
+
+  test('compare naming an unknown variable fails, naming the compare step', () => {
+    const steps = [nav, tableExtract, compare({ source: 'ghost' }), output]
+    const errors = expectReject(watchDoc({}, steps))
+    const issue = errors.find((entry) => entry.code === 'COMPARE_INVALID')
+    expect(issue?.stepId).toBe('s3')
+    expect(issue?.message).toContain('"ghost"')
+    expect(issue?.message).toMatch(/no earlier extract step fills/)
+  })
+
+  test('compare reading a single-value extract (no container scope) fails', () => {
+    const singleValue = {
+      id: 's2',
+      type: 'extract',
+      set: 'rows',
+      target: { locators: ['css=#total'] },
+      expect: {},
+    }
+    const steps = [nav, singleValue, compare(), output]
+    const errors = expectReject(watchDoc({}, steps))
+    const issue = errors.find((entry) => entry.code === 'COMPARE_INVALID')
+    expect(issue?.stepId).toBe('s3')
+    expect(issue?.message).toMatch(/single value/)
+    expect(issue?.message).toMatch(/target\.within/)
+  })
+
+  test('key fields are valid for a table source and rejected for a list source', () => {
+    const tableResult = validateWorkflow(watchDoc({}, [nav, tableExtract, compare({ key: ['orderNumber'] }), output]))
+    if (!tableResult.ok) throw new Error(JSON.stringify(tableResult.errors))
+
+    const errors = expectReject(watchDoc({}, [nav, listExtract, compare({ key: ['orderNumber'] }), output]))
+    const issue = errors.find((entry) => entry.code === 'COMPARE_INVALID')
+    expect(issue?.stepId).toBe('s3')
+    expect(issue?.path).toBe('steps[2].key')
+    expect(issue?.message).toMatch(/list/)
+  })
+
+  test('a watch document must not declare an idempotencyKey (design decision 6)', () => {
+    const errors = expectReject(watchDoc({ idempotencyKey: 'check:{{month}}', inputs: { month: { type: 'month', default: 'previous_month' } } }))
+    const issue = errors.find((entry) => entry.code === 'IDEMPOTENCY_KEY_FORBIDDEN')
+    expect(issue).toBeDefined()
+    expect(issue?.path).toBe('idempotencyKey')
+    expect(issue?.message).toMatch(/seen-items store/)
+    // The Fetch-only time-relative rule must not pile on: Watch has its own rule.
+    expect(errors.map((entry) => entry.code)).not.toContain('IDEMPOTENCY_KEY_NOT_TIME_RELATIVE')
+  })
+
+  test('a watch document must not declare catchUp each, naming the trigger', () => {
+    const errors = expectReject(
+      watchDoc({ trigger: { type: 'schedule', cron: '0 8 * * *', timezone: 'Europe/Berlin', catchUp: 'each' } }),
+    )
+    const issue = errors.find((entry) => entry.code === 'CATCH_UP_FORBIDDEN')
+    expect(issue).toBeDefined()
+    expect(issue?.path).toBe('trigger.catchUp')
+    expect(issue?.message).toMatch(/catches up latest/)
+  })
+
+  test('a watch document whose time-relative input derives each fails too', () => {
+    const errors = expectReject(
+      watchDoc({ inputs: { month: { type: 'month', default: 'previous_month' } } }),
+    )
+    const issue = errors.find((entry) => entry.code === 'CATCH_UP_FORBIDDEN')
+    expect(issue).toBeDefined()
+    expect(issue?.path).toBe('inputs.month')
+    expect(issue?.message).toMatch(/derives the catch-up policy "each"/)
+  })
+
+  test('a valid watch may declare catchUp latest and allowEmpty', () => {
+    const result = validateWorkflow(
+      watchDoc(
+        { trigger: { type: 'schedule', cron: '0 8 * * *', timezone: 'Europe/Berlin', catchUp: 'latest' } },
+        [nav, tableExtract, compare({ allowEmpty: true, report: 'new_and_removed' }), output],
+      ),
+    )
+    if (!result.ok) throw new Error(JSON.stringify(result.errors))
+  })
+
+  test('includeChanges is an email_notice-only choice (design decision 7)', () => {
+    const result = validateWorkflow(watchDoc({}, [nav, tableExtract, compare(), { ...output, includeChanges: true }]))
+    if (!result.ok) throw new Error(JSON.stringify(result.errors))
+
+    const errors = expectReject(
+      watchDoc({}, [nav, tableExtract, compare(), { id: 's4', type: 'output', kind: 'local_file', path: 'Out/x.txt', includeChanges: true }]),
+    )
+    const issue = errors.find((entry) => entry.code === 'INCLUDE_CHANGES_INVALID')
+    expect(issue).toBeDefined()
+    expect(issue?.stepId).toBe('s4')
+    expect(issue?.path).toBe('steps[3].includeChanges')
+    expect(issue?.message).toMatch(/only an email_notice output/)
+  })
+
+  test('existing fetch documents validate exactly as before', () => {
+    expect(validateWorkflow(baseDoc()).ok).toBe(true)
+    expect(validateWorkflow(finalPlanDoc).ok).toBe(true)
+  })
+})
+
 describe('save_page kinds (task 7.7)', () => {
   const nav = { id: 's1', type: 'navigate', url: 'https://portal.supplier.example/', expect: {} }
 
@@ -570,5 +739,90 @@ describe('email attachments (add-email-file-attachments task 1.1)', () => {
     const savePage = { id: 's2', type: 'save_page', saveAs: 'Archive/page.html', expect: {} }
     const result = validateWorkflow(baseDoc({ steps: [nav, savePage, output({ attach: 's2' })] }))
     if (!result.ok) throw new Error(JSON.stringify(result.errors))
+  })
+})
+
+describe('standing answers: cases (task 1.1 of add-readiness-check)', () => {
+  const nav = { id: 's1', type: 'navigate', url: 'https://portal.supplier.example/', expect: {} }
+  const download = {
+    id: 's2',
+    type: 'download',
+    effect: 'read',
+    target: { locators: ['role=link[name=Download PDF]'] },
+    expect: {},
+  }
+
+  test('accepts a full declaration naming a download item step', () => {
+    const result = validateWorkflow(
+      baseDoc({ cases: { item: 's2', nothingFound: 'succeed_empty', several: 'ask' }, steps: [nav, download] }),
+    )
+    if (!result.ok) throw new Error(JSON.stringify(result.errors))
+    expect(result.doc.cases).toEqual({ item: 's2', nothingFound: 'succeed_empty', several: 'ask' })
+  })
+
+  test('accepts every item step type and every answer combination', () => {
+    const extract = { id: 's2', type: 'extract', target: { locators: ['css=#total'] }, expect: {} }
+    const click = {
+      id: 's2',
+      type: 'click',
+      effect: 'read',
+      target: { locators: ['role=button[name=Go]'] },
+      expect: {},
+    }
+    for (const step of [download, extract, click]) {
+      for (const nothingFound of ['succeed_empty', 'stop', 'ask'] as const) {
+        for (const several of ['stop', 'ask'] as const) {
+          const result = validateWorkflow(baseDoc({ cases: { item: 's2', nothingFound, several }, steps: [nav, step] }))
+          if (!result.ok) throw new Error(JSON.stringify(result.errors))
+        }
+      }
+    }
+  })
+
+  test('accepts a partial declaration: every field is optional', () => {
+    for (const cases of [{ item: 's2' }, { nothingFound: 'ask' }, { several: 'stop' }, { item: 's2', several: 'stop' }]) {
+      const result = validateWorkflow(baseDoc({ cases, steps: [nav, download] }))
+      if (!result.ok) throw new Error(JSON.stringify(result.errors))
+    }
+  })
+
+  test('a document without cases validates exactly as before', () => {
+    const result = validateWorkflow(baseDoc({ steps: [nav, download] }))
+    if (!result.ok) throw new Error(JSON.stringify(result.errors))
+    expect(result.doc.cases).toBeUndefined()
+  })
+
+  test('CASES_ITEM_INVALID when the item names a missing step, naming cases.item', () => {
+    const errors = expectReject(baseDoc({ cases: { item: 's99' }, steps: [nav, download] }))
+    const issue = errors.find((entry) => entry.code === 'CASES_ITEM_INVALID')
+    expect(issue?.path).toBe('cases.item')
+    expect(issue?.message).toContain('cases.item')
+    expect(issue?.message).toContain('"s99"')
+    expect(issue?.message).toMatch(/no step with that id exists/)
+  })
+
+  test('CASES_ITEM_INVALID when the item names a navigate step (spec scenario)', () => {
+    const errors = expectReject(baseDoc({ cases: { item: 's1' }, steps: [nav, download] }))
+    const issue = errors.find((entry) => entry.code === 'CASES_ITEM_INVALID')
+    expect(issue?.path).toBe('cases.item')
+    expect(issue?.message).toContain('cases.item')
+    expect(issue?.message).toContain('"s1"')
+    expect(issue?.message).toMatch(/not a download, extract or click step/)
+  })
+
+  test('CASES_ITEM_INVALID for the other non-item types too (transform, output)', () => {
+    const transform = { id: 's2', type: 'transform', set: 'label', fn: 'format_date', args: { value: '2026-10-01', pattern: 'MM.YYYY' } }
+    const out = { id: 's2', type: 'output', kind: 'email_notice', to: 'owner' }
+    for (const step of [transform, out]) {
+      const errors = expectReject(baseDoc({ cases: { item: 's2' }, steps: [nav, step] }))
+      expect(errors.map((entry) => entry.code)).toContain('CASES_ITEM_INVALID')
+    }
+  })
+
+  test('an answer outside the vocabulary is a structural error (several: succeed_empty)', () => {
+    const errors = expectReject(
+      baseDoc({ cases: { item: 's2', nothingFound: 'stop', several: 'succeed_empty' }, steps: [nav, download] }),
+    )
+    expect(errors.map((issue) => issue.code)).toContain('ZOD_INVALID_VALUE')
   })
 })

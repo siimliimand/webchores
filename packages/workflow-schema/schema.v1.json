@@ -21,7 +21,10 @@
     },
     "kind": {
       "type": "string",
-      "const": "fetch"
+      "enum": [
+        "fetch",
+        "watch"
+      ]
     },
     "trigger": {
       "type": "object",
@@ -154,6 +157,30 @@
         "retry",
         "then"
       ],
+      "additionalProperties": false
+    },
+    "cases": {
+      "type": "object",
+      "properties": {
+        "item": {
+          "$ref": "#/$defs/__schema2"
+        },
+        "nothingFound": {
+          "type": "string",
+          "enum": [
+            "succeed_empty",
+            "stop",
+            "ask"
+          ]
+        },
+        "several": {
+          "type": "string",
+          "enum": [
+            "stop",
+            "ask"
+          ]
+        }
+      },
       "additionalProperties": false
     }
   },
@@ -656,13 +683,35 @@
               "type": "string",
               "const": "compare"
             },
+            "source": {
+              "type": "string",
+              "minLength": 1
+            },
+            "key": {
+              "minItems": 1,
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/__schema9"
+              }
+            },
+            "report": {
+              "type": "string",
+              "enum": [
+                "new",
+                "new_and_removed"
+              ]
+            },
+            "allowEmpty": {
+              "type": "boolean"
+            },
             "onFail": {
               "$ref": "#/$defs/__schema4"
             }
           },
           "required": [
             "id",
-            "type"
+            "type",
+            "source"
           ],
           "additionalProperties": false
         },
@@ -687,11 +736,14 @@
               "type": "string",
               "const": "owner"
             },
-            "subject": {
-              "type": "string"
-            },
             "attach": {
               "$ref": "#/$defs/__schema2"
+            },
+            "includeChanges": {
+              "type": "boolean"
+            },
+            "subject": {
+              "type": "string"
             },
             "path": {
               "type": "string"
@@ -825,6 +877,10 @@
     },
     "__schema8": {
       "type": "string"
+    },
+    "__schema9": {
+      "type": "string",
+      "minLength": 1
     }
   }
 }

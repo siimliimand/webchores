@@ -8,14 +8,19 @@ import { registerEmailWorker } from './email-worker.js'
 import { runMissedRunDetection } from './detector.js'
 import { runAccountDeletion } from './account-deletion.js'
 import { runAttachmentCleanup } from './attachment-cleanup.js'
+import { runChangeLinesCleanup } from './change-lines-cleanup.js'
 import { runOfflineAlert } from './offline-alert.js'
 import { runReconciliation } from './reconcile.js'
 import { runSelfCheck } from './self-check.js'
 import { runRetention } from './retention.js'
+import { runBillingReconcile } from './billing-reconcile.js'
+import { runBackupLapse, backupLapseJobSchema } from './backup-lapse.js'
+import { createPaddleProvider, cancelAtProvider } from '../billing/index.js'
 import { loadHorizonExtender } from './horizon.js'
 import {
   accountDeletionJobSchema,
   attachmentCleanupJobSchema,
+  changeLinesCleanupJobSchema,
   missedRunDetectionJobSchema,
   offlineAlertJobSchema,
   reconciliationJobSchema,
@@ -39,6 +44,12 @@ import {
  * - attachment-cleanup:   JOBS_ATTACHMENT_CLEANUP_CRON (default hourly at :20;
  *   add-email-file-attachments — the sweep is the backstop for files whose
  *   notice never went out; sent files are already deleted by the worker)
+ * - change-lines-cleanup: JOBS_CHANGE_LINES_CLEANUP_CRON (default hourly at :35;
+ *   add-watch-workflows — the same backstop for a Watch run's change lines,
+ *   whose row the email worker already deletes at send acceptance)
+ * - billing-reconcile:    JOBS_BILLING_RECONCILE_CRON (default daily 04:15 UTC;
+ *   add-billing task 2.3 — pulls provider state for accounts whose newest
+ *   billing event is older than 24 hours, the webhook-outage backstop)
  * The reconciliation queue carries two schedules (reconcile + self-check),
  * distinguished by payload kind. `schedule()` upserts per (name, key), so
  * repeated boots are safe.
@@ -61,6 +72,16 @@ export async function startWorkers(boss: PgBoss, deps: WorkersDeps): Promise<Wor
   const log = deps.log ?? ((line: string) => console.log(line))
   const alerts = deps.alerts ?? new LogAlerts()
   const graceMs = deps.env.JOBS_MISSED_RUN_GRACE_MINUTES * 60 * 1000
+
+  // --- billing provider (add-billing): empty strings keep the workers
+  //     bootable before billing is configured — cancelAtProvider resolves for
+  //     accounts without a subscription row, and cancelNow only throws on a
+  //     real outage (which must fail the deletion job, per design decision 8).
+  const billingProvider = createPaddleProvider({
+    apiKey: deps.env.PADDLE_API_KEY ?? '',
+    webhookSecret: deps.env.PADDLE_WEBHOOK_SECRET ?? '',
+  })
+  const cancelSubscription = (accountId: string) => cancelAtProvider(deps.db, accountId, billingProvider)
 
   // --- email worker (9.8): consumes the pinned `email` queue -------------
   registerEmailWorker(boss, {
@@ -119,7 +140,7 @@ export async function startWorkers(boss: PgBoss, deps: WorkersDeps): Promise<Wor
       const parsed = accountDeletionJobSchema.safeParse(job.data)
       if (!parsed.success) throw new Error(`invalid ${QUEUES.accountDeletion} payload: ${parsed.error.message}`)
       await runAccountDeletion(
-        { db: deps.db, boss, log },
+        { db: deps.db, boss, log, cancelAtProvider: cancelSubscription },
         parsed.data,
         { revokedTokenDays: deps.env.REVOKED_DEVICE_TOKEN_DAYS },
       )
@@ -135,6 +156,50 @@ export async function startWorkers(boss: PgBoss, deps: WorkersDeps): Promise<Wor
     }
   })
 
+  // --- expired Watch change-lines cleanup (add-watch-workflows, task 4.2) ---
+  const changeLinesCleanupWorkId = await boss.work(QUEUES.changeLinesCleanup, { batchSize: 1 }, async (jobs) => {
+    for (const job of jobs) {
+      const parsed = changeLinesCleanupJobSchema.safeParse(job.data)
+      if (!parsed.success) throw new Error(`invalid ${QUEUES.changeLinesCleanup} payload: ${parsed.error.message}`)
+      await runChangeLinesCleanup({ db: deps.db, log })
+    }
+  })
+
+  // --- billing reconciliation (add-billing, task 2.3): daily provider-state
+  //     pull for accounts whose newest billing event is older than 24 hours
+  //     (webhook outage backstop, design risk 3). Never throws (the run*
+  //     function alerts through the channel instead).
+  const billingReconcileWorkId = await boss.work(QUEUES.billingReconcile, { batchSize: 1 }, async () => {
+    await runBillingReconcile({
+      db: deps.db,
+      alerts,
+      log,
+      apiKey: deps.env.PADDLE_API_KEY,
+      webhookSecret: deps.env.PADDLE_WEBHOOK_SECRET,
+    })
+  })
+
+  // --- lapsed-backup sweep (add-billing, task 2.6): daily. Stamps
+  //     `backup_lapsed_at` at the ended period, warns 7 days before the 90-day
+  //     deletion and deletes the stored backups after it (design decision 7).
+  //     Emails go directly through the Mailer; failures never shift the
+  //     deletion deadline.
+  const backupLapseWorkId = await boss.work(QUEUES.backupLapse, { batchSize: 1 }, async (jobs) => {
+    for (const job of jobs) {
+      const parsed = backupLapseJobSchema.safeParse(job.data)
+      if (!parsed.success) throw new Error(`invalid ${QUEUES.backupLapse} payload: ${parsed.error.message}`)
+      await runBackupLapse(
+        {
+          db: deps.db,
+          mailer: deps.mailer,
+          webOrigin: deps.env.WEB_ORIGIN ?? deps.env.BASE_URL,
+          log,
+        },
+        {},
+      )
+    }
+  })
+
   // --- crons ----------------------------------------------------------------
   await boss.schedule(QUEUES.missedRunDetection, deps.env.JOBS_MISSED_RUN_CRON, { kind: 'sweep' }, { key: 'detector' })
   await boss.schedule(QUEUES.reconciliation, deps.env.JOBS_RECONCILIATION_CRON, { kind: 'reconcile' }, { key: 'reconcile' })
@@ -142,6 +207,9 @@ export async function startWorkers(boss: PgBoss, deps: WorkersDeps): Promise<Wor
   await boss.schedule(QUEUES.retention, deps.env.JOBS_RETENTION_CRON, { kind: 'sweep' }, { key: 'retention' })
   await boss.schedule(QUEUES.offlineAlert, deps.env.JOBS_OFFLINE_ALERT_CRON, { kind: 'sweep' }, { key: 'offline-alert' })
   await boss.schedule(QUEUES.attachmentCleanup, deps.env.JOBS_ATTACHMENT_CLEANUP_CRON, { kind: 'sweep' }, { key: 'attachment-cleanup' })
+  await boss.schedule(QUEUES.changeLinesCleanup, deps.env.JOBS_CHANGE_LINES_CLEANUP_CRON, { kind: 'sweep' }, { key: 'change-lines-cleanup' })
+  await boss.schedule(QUEUES.billingReconcile, deps.env.JOBS_BILLING_RECONCILE_CRON, { kind: 'sweep' }, { key: 'billing-reconcile' })
+  await boss.schedule(QUEUES.backupLapse, deps.env.JOBS_BACKUP_LAPSE_CRON, { kind: 'sweep' }, { key: 'backup-lapse' })
 
   return {
     async stop() {
@@ -151,6 +219,9 @@ export async function startWorkers(boss: PgBoss, deps: WorkersDeps): Promise<Wor
       await boss.offWork(QUEUES.offlineAlert, { id: offlineAlertWorkId })
       await boss.offWork(QUEUES.accountDeletion, { id: accountDeletionWorkId })
       await boss.offWork(QUEUES.attachmentCleanup, { id: attachmentCleanupWorkId })
+      await boss.offWork(QUEUES.changeLinesCleanup, { id: changeLinesCleanupWorkId })
+      await boss.offWork(QUEUES.billingReconcile, { id: billingReconcileWorkId })
+      await boss.offWork(QUEUES.backupLapse, { id: backupLapseWorkId })
     },
   }
 }

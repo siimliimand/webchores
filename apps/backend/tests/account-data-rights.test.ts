@@ -748,7 +748,7 @@ describe.skipIf(!hasTestDatabase)('account data rights', () => {
     }
 
     const result = await runAccountDeletion(
-      { db: db.db, boss: stubBoss, log: () => {} },
+      { db: db.db, boss: stubBoss, cancelAtProvider: async () => {}, log: () => {} },
       { accountId: account1.userId, requestedVia: 'self' },
       { revokedTokenDays: 90 },
     )
@@ -813,7 +813,7 @@ describe.skipIf(!hasTestDatabase)('account data rights', () => {
 
   it('runAccountDeletion is idempotent when the user row is already gone', async () => {
     const result = await runAccountDeletion(
-      { db: db.db, boss: null, log: () => {} },
+      { db: db.db, boss: null, cancelAtProvider: async () => {}, log: () => {} },
       { accountId: 'no-such-user-id', requestedVia: 'operator' },
     )
     expect(result.userFound).toBe(false)

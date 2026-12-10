@@ -1,6 +1,5 @@
 import { describe, expect, test } from 'vitest'
 import type { WorkflowDocument } from '@bwa/workflow-schema'
-import { SUPPORTED_STEP_TYPES_V1 } from './precheck'
 import {
   FAILURE_CODES,
   advance,
@@ -8,8 +7,9 @@ import {
   implementedStepTypes,
   registerExecutor,
   startRun,
+  unregisterExecutor,
 } from './machine'
-import { DUE_TIME, LIST_URL, SITE, makeAdapter, makeDoc, makeState } from './testSupport'
+import { DUE_TIME, LIST_URL, SITE, makeAdapter, makeDoc, makeState, makeWatchDoc } from './testSupport'
 import type { RunState } from './runState'
 import type { PageAdapterCapabilities } from './adapter'
 import { expectJsonRoundTrip } from './testSupport'
@@ -325,30 +325,27 @@ describe('pre-run gates through startRun', () => {
   })
 
   test('a step type this build does not implement is refused, naming the step', async () => {
-    // `compare` is the SOLE refused type now: schema-valid, but rejected by
-    // the one validator outright (STEP_TYPE_REJECTED, task 3.8). Every other
-    // v1 type has an executor since task 7.7, so the startRun refusal for an
-    // unimplemented type is pinned through compare — the refusal names the
-    // offending step and nothing is opened.
-    expect(SUPPORTED_STEP_TYPES_V1).not.toContain('compare')
-    expect(implementedStepTypes()).not.toContain('compare')
-    const base = makeDoc()
-    const doc: WorkflowDocument = {
-      ...base,
-      steps: [
-        {
-          id: 'pull',
-          type: 'compare',
-        },
-      ],
-    }
+    // The interpreter implements every v1 type (compare included since
+    // add-watch-workflows), so the startRun refusal for an unimplemented
+    // type is pinned by UNREGISTERING the compare executor — an older build
+    // meeting a newer watch document must refuse it before the first step,
+    // naming the offending step and opening nothing.
     const { adapter } = makeAdapter([PORTAL_PAGE])
-    const state = await startRun(doc, OK_INPUTS, makeState(), opts(adapter))
-    expect(state.status).toBe('failed-and-notified')
-    expect(state.failure?.code).toBe('STEP_TYPE_REJECTED')
-    expect(state.failure?.message).toContain('"pull"')
-    expect(adapter.openedUrls).toEqual([])
-    expect(state.log).toEqual([])
+    const doc = makeWatchDoc()
+    const saved = getExecutor('compare')
+    unregisterExecutor('compare')
+    try {
+      expect(implementedStepTypes()).not.toContain('compare')
+      const state = await startRun(doc, {}, makeState({ workflowId: doc.id }), opts(adapter))
+      expect(state.status).toBe('failed-and-notified')
+      expect(state.failure?.code).toBe('STEP_TYPE_REJECTED')
+      expect(state.failure?.message).toContain('"check_updates"')
+      expect(adapter.openedUrls).toEqual([])
+      expect(state.log).toEqual([])
+    } finally {
+      if (saved !== undefined) registerExecutor('compare', saved)
+    }
+    expect(implementedStepTypes()).toContain('compare')
   })
 
   test('an adapter breaking the port contract is refused', async () => {
@@ -536,9 +533,9 @@ describe('transform failures', () => {
 })
 
 describe('executor registry (extension point)', () => {
-  test('the bundled executors of tasks 3.5–3.7 + 7 are registered', () => {
-    // 15 of the 16-step vocabulary execute (save_page since task 7.7);
-    // `compare` is refused by design and stays unregistered.
+  test('the bundled executors of tasks 3.5–3.7 + 7 + watch are registered', () => {
+    // All 16 step types of the vocabulary execute (compare since
+    // add-watch-workflows task 2.2).
     const registered = implementedStepTypes()
     for (const type of [
       'navigate',
@@ -556,10 +553,10 @@ describe('executor registry (extension point)', () => {
       'wait_for',
       'download',
       'save_page',
+      'compare',
     ]) {
       expect(registered, type).toContain(type)
     }
-    expect(registered).not.toContain('compare')
   })
 
   test('executors register by step type and prechecks follow', async () => {

@@ -37,3 +37,24 @@ export const DEFAULT_BACKEND_URL =
 export function resolveBackendUrl(backendUrl: string | undefined): string {
   return backendUrl ?? DEFAULT_BACKEND_URL
 }
+
+/**
+ * The WEB app's Billing page for the upgrade links (add-billing tasks
+ * 4.1/4.2). Decision 15 of the deployment design: ONE origin serves the API
+ * and the web app, so the billing page is DERIVED from the same
+ * `resolveBackendUrl` resolution the fetches use — origin + `/billing`. No
+ * second origin constant exists to drift apart; a deployment that ever
+ * splits the two would add an explicit build-time constant here following
+ * the `__BWA_DEFAULT_BACKEND_URL__` pattern. Null when the URL cannot be
+ * parsed or is not http(s): the panel then renders the upgrade message
+ * WITHOUT a link (honest absence — never a broken link).
+ */
+export function resolveWebBillingUrl(backendUrl: string | undefined): string | null {
+  let url: URL
+  try {
+    url = new URL(resolveBackendUrl(backendUrl))
+  } catch {
+    return null
+  }
+  return url.protocol === 'https:' || url.protocol === 'http:' ? `${url.origin}/billing` : null
+}

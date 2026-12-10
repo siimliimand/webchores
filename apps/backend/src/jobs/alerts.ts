@@ -32,6 +32,11 @@
  *                             monitor is broken" is exactly the silent
  *                             failure the baseline forbids, so this alert
  *                             fires instead.
+ * - 'billing-reconcile-failed' the daily billing reconciliation (add-billing
+ *                             task 2.3) could not fetch or apply provider
+ *                             subscription state for a stale account — the
+ *                             webhook outage backstop (design risk 3) is
+ *                             itself failing.
  */
 export interface JobAlert {
   kind:
@@ -41,6 +46,7 @@ export interface JobAlert {
     | 'missing-schedule-alarm'
     | 'unexpected-schedule'
     | 'self-check-failed'
+    | 'billing-reconcile-failed'
   /** One-line human summary (goes to the log / webhook subject). */
   message: string
   /** Identifiers for drill-down: expectedRunId, workflowName, dedupeKey, … */
