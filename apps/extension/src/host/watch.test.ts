@@ -22,7 +22,12 @@
 
 import { describe, expect, test } from 'vitest'
 import { FAILURE_CODES, type FakePageScript } from '@bwa/interpreter'
-import { compareFingerprint, validateWorkflow, workflowDocumentSchema, type WorkflowDocument } from '@bwa/workflow-schema'
+import {
+  compareFingerprint,
+  validateWorkflow,
+  workflowDocumentSchema,
+  type WorkflowDocument,
+} from '@bwa/workflow-schema'
 import {
   isRunResultOutboxEntry,
   loadActiveRun,
@@ -90,12 +95,20 @@ function makeWatchDoc(
     inputs: {},
     ...(opts.onFailure !== undefined ? { onFailure: opts.onFailure } : {}),
     steps: [
-      { id: 'go', type: 'navigate', url: NOTICE_URL, expect: { textVisible: 'Notices', timeoutMs: 5000 } },
+      {
+        id: 'go',
+        type: 'navigate',
+        url: NOTICE_URL,
+        expect: { textVisible: 'Notices', timeoutMs: 5000 },
+      },
       {
         id: 'rows',
         type: 'extract',
         set: 'rows_var',
-        target: { locators: ['css=ul.notices li'], within: { role: 'list', containsText: 'Notices' } },
+        target: {
+          locators: ['css=ul.notices li'],
+          within: { role: 'list', containsText: 'Notices' },
+        },
         expect: { elementPresent: 'css=ul.notices li', timeoutMs: 5000 },
       },
       {
@@ -109,14 +122,22 @@ function makeWatchDoc(
   }
   const validation = validateWorkflow(raw)
   if (!validation.ok) {
-    throw new Error(`watch fixture doc must validate: ${validation.errors.map((issue) => `${issue.code} at ${issue.path}: ${issue.message}`).join('; ')}`)
+    throw new Error(
+      `watch fixture doc must validate: ${validation.errors.map((issue) => `${issue.code} at ${issue.path}: ${issue.message}`).join('; ')}`,
+    )
   }
   return workflowDocumentSchema.parse(raw)
 }
 
 /** The email output step declaring includeChanges (the change-lines variant). */
 function notifyStep(): Record<string, unknown> {
-  return { id: 'notify', type: 'output', kind: 'email_notice', subject: 'Notices', includeChanges: true }
+  return {
+    id: 'notify',
+    type: 'output',
+    kind: 'email_notice',
+    subject: 'Notices',
+    includeChanges: true,
+  }
 }
 
 /** The fingerprint the store must hold for a check to be a normal compare. */
@@ -179,7 +200,9 @@ describe('the seen-items commit (tasks 3.1/3.5, design decision 2)', () => {
     expect(entry.lastCheckAt).toBeDefined()
 
     // ONE multi-key write carried the history record AND the watch store.
-    const commitWrites = h.driver.setManyCalls.filter((keys) => keys.includes('runHistory') && keys.includes('watchItems'))
+    const commitWrites = h.driver.setManyCalls.filter(
+      (keys) => keys.includes('runHistory') && keys.includes('watchItems'),
+    )
     expect(commitWrites).toHaveLength(1)
 
     // The outbox entry: a baseline check sends baselineSavedCount, changeCount 0.
@@ -193,7 +216,11 @@ describe('the seen-items commit (tasks 3.1/3.5, design decision 2)', () => {
     const h = await watchHarness({ pages: [noticesPage(['Water outage on Monday'])] })
     const vaultPage = h.pages[0]
     if (vaultPage !== undefined) (vaultPage.elements ??= []).push({ text: 'Vault' })
-    await h.activate(makeWatchDoc({ extraSteps: [{ id: 'after', type: 'assert', expect: { textVisible: 'Vault' } }] }))
+    await h.activate(
+      makeWatchDoc({
+        extraSteps: [{ id: 'after', type: 'assert', expect: { textVisible: 'Vault' } }],
+      }),
+    )
 
     // Run 1 SUCCEEDS and commits the baseline ('Water outage on Monday').
     const started = await h.host.runOnDemand(WATCH_WF)
@@ -257,7 +284,9 @@ describe('the seen-items commit (tasks 3.1/3.5, design decision 2)', () => {
     // The restarted run re-compared, succeeded, committed — exactly once.
     const entry = await loadWatchEntry(WATCH_WF)
     expect(entry.keys).toHaveLength(2)
-    const commitWrites = revived.driver.setManyCalls.filter((keys) => keys.includes('runHistory') && keys.includes('watchItems'))
+    const commitWrites = revived.driver.setManyCalls.filter(
+      (keys) => keys.includes('runHistory') && keys.includes('watchItems'),
+    )
     expect(commitWrites).toHaveLength(1)
     expect((await loadRunHistory()).find((record) => record.runId === dying?.runId)?.state.status).toBe('succeeded')
 
@@ -357,7 +386,9 @@ describe('the key cap evicts stale keys, never present ones (task 3.5, decision 
     await h.activate(doc)
     // Seed a FULL store of stale keys under the doc's fingerprint (so the
     // check is a normal compare, not a baseline) with an empty saved copy.
-    const stale = Array.from({ length: MAX_WATCH_KEYS }, (_, index) => `stale-${String(index).padStart(4, '0')}`.padEnd(64, '0'))
+    const stale = Array.from({ length: MAX_WATCH_KEYS }, (_, index) =>
+      `stale-${String(index).padStart(4, '0')}`.padEnd(64, '0'),
+    )
     await saveWatchEntry(WATCH_WF, { fingerprint: fingerprintOf(doc), keys: stale, savedCopy: [] })
 
     await h.host.runOnDemand(WATCH_WF)
@@ -388,7 +419,9 @@ describe('the key cap evicts stale keys, never present ones (task 3.5, decision 
     const [keyA, keyB, keyC] = committed.keys
 
     // Overfill with stale keys so the union exceeds the cap.
-    const stale = Array.from({ length: MAX_WATCH_KEYS }, (_, index) => `old-${String(index).padStart(4, '0')}`.padEnd(64, '0'))
+    const stale = Array.from({ length: MAX_WATCH_KEYS }, (_, index) =>
+      `old-${String(index).padStart(4, '0')}`.padEnd(64, '0'),
+    )
     await saveWatchEntry(WATCH_WF, { ...committed, keys: [...committed.keys, ...stale] })
 
     // A check that REMOVES B and C (only A is still on the page): the commit
@@ -412,8 +445,8 @@ describe('the key cap evicts stale keys, never present ones (task 3.5, decision 
 /* Broken page pauses the schedule (design decision 5)                 */
 /* ------------------------------------------------------------------ */
 
-describe('a broken page pauses the schedule whatever the failure policy says (task 3.5, decision 5)', () => {
-  test('container gone with onFailure.then: stop — the run fails broken-page and the schedule pauses', async () => {
+describe('a broken page pauses the schedule whatever the failure policy says (task 3.5, decision 5 + add-repair-flow task 1.3)', () => {
+  test('container gone with onFailure.then: stop — the run WAITS page-changed (list-missing) and the schedule pauses', async () => {
     const h = await watchHarness({ pages: [noticesPage([], false)] }) // the board container is GONE
     const doc = makeWatchDoc({ onFailure: { retry: 0, then: 'stop' } })
     await h.activate(doc)
@@ -423,10 +456,17 @@ describe('a broken page pauses the schedule whatever the failure policy says (ta
     await h.host.runOnDemand(WATCH_WF)
     await driveToCompletion(h, 2)
 
-    const failed = (await loadRunHistory()).at(-1)?.state
-    expect(failed?.status).toBe('failed-and-notified')
-    expect(failed?.failure?.code).toBe(FAILURE_CODES.BROKEN_PAGE)
-    expect(failed?.pauseSchedule).toBe(true)
+    // add-repair-flow (task 1.3): the broken Watch page is the page having
+    // changed — the run WAITS for repair (ask-human, reason page-changed,
+    // failure.pageChanged 'list-missing') instead of failing-and-notified.
+    const waited = (await loadRunHistory()).at(-1)?.state
+    expect(waited?.status).toBe('ask-human')
+    expect(waited?.waiting?.reason).toBe('page-changed')
+    expect(waited?.failure?.code).toBe(FAILURE_CODES.BROKEN_PAGE)
+    expect(waited?.failure?.pageChanged).toBe('list-missing')
+    // Decision 5's forced pause carries from the old FAIL path onto the
+    // WAIT path: the interpreter flags it, the host pauses the schedule.
+    expect(waited?.pauseSchedule).toBe(true)
     expect((await loadSchedules())[WATCH_WF]?.paused).toBe(true)
     // The seen store is untouched (a broken page is never "no changes").
     expect((await loadWatchEntry(WATCH_WF)).fingerprint).toBeNull()
@@ -441,7 +481,11 @@ describe('the notice decision (task 3.5, decision 8)', () => {
   test('changes notify even at level 3 (quiet); baseline and no-change respect the level', async () => {
     const h = await watchHarness({ pages: [noticesPage(TWO_ITEMS)] })
     await h.activate(makeWatchDoc())
-    await saveAutonomyState(WATCH_WF, { level: 3, cleanStreak: 0, since: h.clock.now().toISOString() })
+    await saveAutonomyState(WATCH_WF, {
+      level: 3,
+      cleanStreak: 0,
+      since: h.clock.now().toISOString(),
+    })
 
     // 1st check: baseline → the level decides → level 3 is quiet.
     await h.host.runOnDemand(WATCH_WF)

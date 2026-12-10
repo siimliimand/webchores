@@ -22,11 +22,22 @@ export {
   buildSelfTestFeedback,
   createAttemptBudget,
   DAY_MS,
+  formatIssue,
   type AttemptBudget,
   type AttemptBudgetOptions,
   type DraftingTurn,
   type ProcessAnswerResult,
   type SelfTestFailureReport,
 } from './turn'
+export {
+  MAX_REPAIR_SNAPSHOT_BYTES,
+  buildRepairTurns,
+  checkRepairAnswer,
+  canSelfApply,
+  type CanSelfApplyParams,
+  type RepairAnswerCheck,
+  type RepairLivePage,
+  type RepairRequestInput,
+} from './repair'
 export { ScriptedDraftingProvider, type DraftingProvider, type ScriptedAnswer } from './provider'
 export { TESTED_ANTHROPIC_MODELS, TESTED_GOOGLE_MODELS, isTestedModel, type DraftingProviderId } from './models'

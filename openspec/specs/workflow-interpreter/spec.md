@@ -178,6 +178,20 @@ When the step named by `cases.item`, or its container scope, finds nothing, the 
 - **WHEN** a step that is not the item step finds nothing and `nothingFound` is `succeed_empty`
 - **THEN** the step fails as before
 
+### Requirement: Page-changed failures are classified
+
+The interpreter MUST mark a failed step as page-changed, with kind not-found, ambiguous or list-missing, when its target is not found, its target is ambiguous, or a Watch list is missing. It MUST NOT call any AI or change the document while doing so.
+
+#### Scenario: Ambiguous target
+
+- **WHEN** a download locator matches three links
+- **THEN** the step result is page-changed with kind ambiguous, and nothing is downloaded
+
+#### Scenario: Assertion fails
+
+- **WHEN** a step's target is found but its expected text never appears
+- **THEN** the step result is an ordinary failure, not page-changed
+
 ### Requirement: The workflow failure policy is applied
 
 After a step's `onFail` and the workflow's retries are exhausted, the run MUST end as `failed-and-notified`. With `onFailure.then: pause_and_notify` the workflow's schedule MUST also be paused until the user resumes it; with `stop` or no value the schedule MUST continue.

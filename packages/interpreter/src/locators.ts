@@ -245,12 +245,58 @@ function implicitRole(el: Element): string | null {
   }
 }
 
-/** The explicit role attribute's first token, or the implicit role. */
-function roleOf(el: Element): string | null {
+/**
+ * The explicit role attribute's first token, or the implicit role — the
+ * element's COMPUTED role in this library's documented table (add-repair-flow
+ * task 1.1: exported under the `computedRole` name so the real page adapter
+ * can fill `ReadResult.matchedRole` from the matched element — the same
+ * semantics `apps/extension/src/recorder/a11y.ts` records with, so a
+ * recorded role/name and a run-log role/name can never drift). Null when the
+ * element carries no role in this table.
+ */
+export function computedRole(el: Element): string | null {
   const explicit = el.getAttribute('role')
   if (explicit !== null && explicit.trim() !== '') return explicit.trim().split(/\s+/)[0] ?? null
   return implicitRole(el)
 }
+
+/**
+ * The roles whose accessible name may ride the run log as `matchedName`
+ * (add-repair-flow task 1.1's privacy fix — regression 2). The pair travels
+ * the step log AND the backend wire (`lib/backend.ts` `toWireLogEntry`), and
+ * the step log must never carry page content. An accessible name is short
+ * label text for CONTROLS — but a matched table ROW, list item, cell, table
+ * or document names as its WHOLE text ("Notice #1Scheduled maintenance"),
+ * which IS page content. So the name is logged only for these control-ish
+ * roles — exactly what the repair gate compares (role+name of click targets,
+ * add-repair-flow task 2.2) — while `matchedRole` stays for ALL elements (a
+ * role string alone is not page content). The interpreter and the real page
+ * side (`apps/extension/src/content/inpageCore.ts`) and the fake adapter
+ * (`fakeAdapter.ts`) share this ONE set so package tests model reality.
+ */
+export const MATCHED_NAME_ROLES: ReadonlySet<string> = new Set([
+  'button',
+  'link',
+  'tab',
+  'menuitem',
+  'menuitemcheckbox',
+  'menuitemradio',
+  'checkbox',
+  'radio',
+  'switch',
+  'option',
+  'textbox',
+  'searchbox',
+  'combobox',
+  'treeitem',
+])
+
+/**
+ * The length cap a logged accessible name may ride with (see
+ * `MATCHED_NAME_ROLES`): controls have short names; a runaway aria-label
+ * must not ride the wire either.
+ */
+export const MATCHED_NAME_MAX_LENGTH = 120
 
 /**
  * The accessible name, in contractual order (see the module docs). Empty
@@ -339,7 +385,7 @@ function resolveRole(locator: string, root: ParentNode, opts: LocatorOptions): E
   const wantedName = match[2] !== undefined ? norm(unquote(match[2])) : null
   const out: Element[] = []
   for (const el of deepQueryAll(root, '*')) {
-    if (roleOf(el) !== wanted) continue
+    if (computedRole(el) !== wanted) continue
     if (wantedName !== null && accessibleName(el, root) !== wantedName) continue
     if (!isElementVisible(el, opts)) continue
     out.push(el)
@@ -492,7 +538,7 @@ export function resolveWithin(within: WithinScope, root: ParentNode, opts: Locat
   const wanted = norm(within.containsText)
   const candidates: Element[] = []
   for (const el of deepQueryAll(root, '*')) {
-    if (roleOf(el) !== within.role) continue
+    if (computedRole(el) !== within.role) continue
     if (!norm(el.textContent).includes(wanted)) continue
     if (!isElementVisible(el, opts)) continue
     candidates.push(el)

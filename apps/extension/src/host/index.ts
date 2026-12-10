@@ -9,7 +9,7 @@
  */
 
 export { createHost } from './runner'
-export type { Host, HostDeps, MaybeStartReason, OnDemandResult, AlarmsDep, PermissionsDep, WindowsDep, TabsDep } from './types'
+export type { Host, HostDeps, MaybeStartReason, OnDemandResult, RepairRestartResult, AlarmsDep, PermissionsDep, WindowsDep, TabsDep } from './types'
 export { createNullAdapter } from './nullAdapter'
 export { createWindowManager, type AutomationWindowManager, type RegisteredTab, type PersistedWindow } from './windowManager'
 export { stepAlarmName, parseStepAlarmName, armStepDeadline, clearStepDeadline, WATCHDOG_MARGIN_MS } from './watchdog'
@@ -22,6 +22,8 @@ export { engageKillSwitchFlow, releaseKillSwitchFlow } from './killSwitch'
 export {
   createScheduler,
   pauseWorkflowScheduleNow,
+  pauseForRepairExhausted,
+  rearmScheduleAlarmFromStores,
   workflowAlarmName,
   parseWorkflowAlarmName,
   ALARM_EARLY_SKEW_MS,

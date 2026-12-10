@@ -17,12 +17,19 @@ export {
 } from './notices.js'
 export { signinPage, type SigninPageOptions } from './signin.js'
 export {
+  DRIFTED_BUTTON_CLASS,
+  DRIFTED_BUTTON_ID,
+  DRIFTED_BUTTON_LABEL,
+  DRIFTED_ROW_CELL_CLASS,
   STATEMENT_MONTHS,
   STATEMENT_YEAR,
+  STATEMENTS_DRIFTS,
   statementFileName,
   statementPdfTitle,
   statementsPage,
+  parseStatementsDrifts,
   type StatementMonth,
+  type StatementsDrift,
   type StatementsPageOptions,
 } from './statements.js'
 export { trustedPage } from './trusted.js'

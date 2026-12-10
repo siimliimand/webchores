@@ -92,8 +92,11 @@ export function processAnswer(state: readonly DraftingTurn[], answerText: string
   return { kind: 'draft_invalid', feedbackTurn: { role: 'user', content } }
 }
 
-/** Formats one validation issue with its code, path and (when present) step id, verbatim. */
-function formatIssue(issue: ValidationIssue): string {
+/**
+ * Formats one validation issue with its code, path and (when present) step id, verbatim.
+ * Exported for `repair.ts`, which quotes the same verbatim list in its reason.
+ */
+export function formatIssue(issue: ValidationIssue): string {
   const at = `[${issue.code}] at ${issue.path}`
   const step = issue.stepId !== undefined ? ` (step "${issue.stepId}")` : ''
   return `${at}${step}: ${issue.message}`

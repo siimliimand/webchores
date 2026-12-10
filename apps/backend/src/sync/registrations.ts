@@ -4,6 +4,7 @@ import type { Db } from '../db/client.js'
 import { expectedRuns, scheduleRegistrations, workflows } from '../db/schema.js'
 import { httpError } from '../routes/helpers.js'
 import type { SyncSchedulesBody } from '../routes/schemas.js'
+import { writeAuditEntries, type WorkflowAuditEntry } from './audit.js'
 
 /**
  * Device schedule registration (task 9.5) — POST /api/v1/sync/schedules.
@@ -185,6 +186,9 @@ export async function replaceDeviceRegistrations(
 
   await db.transaction(async (tx) => {
     const payloadClientIds = new Set<string>()
+    // Audit entries accumulated across the payload (task 1.1) and written in
+    // THIS transaction before it commits.
+    const auditEntries: WorkflowAuditEntry[] = []
 
     for (const schedule of validated) {
       payloadClientIds.add(schedule.workflowClientId)
@@ -257,6 +261,20 @@ export async function replaceDeviceRegistrations(
               isNull(expectedRuns.withdrawnAt),
             ),
           )
+        // Audit (task 1.1): ONE schedule-moved entry naming BOTH devices —
+        // the new owner is the actor, the former owner rides in `detail`
+        // (device-sync spec "Schedule moves to a second device"). Not
+        // written for entries dropped as stale (below) — those moved
+        // nothing.
+        auditEntries.push({
+          accountId: opts.accountId,
+          workflowId,
+          event: 'schedule-moved',
+          version: schedule.workflowVersion,
+          actorKind: 'device',
+          actorId: opts.deviceId,
+          detail: { fromDeviceId: currentOwner!.deviceId, toDeviceId: opts.deviceId },
+        })
       }
 
       const [registration] = await tx
@@ -355,6 +373,9 @@ export async function replaceDeviceRegistrations(
         .set({ withdrawnReason: 'device' })
         .where(inArray(scheduleRegistrations.id, acknowledgedIds))
     }
+
+    // The audit entries join the same transaction (task 1.1).
+    await writeAuditEntries(tx, auditEntries, now)
   })
 
   // Post-processing pending list: entries dropped as stale keep their

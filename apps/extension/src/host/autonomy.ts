@@ -374,6 +374,20 @@ export function applyFlagDemotion(
 }
 
 /**
+ * A SELF-APPLIED repair arrives (add-repair-flow task 3.2, design decision
+ * "a self-applied repair MUST lower the autonomy level by one"): one rung
+ * down with the DISTINCT reason `repair-self-applied`, so the history log
+ * explains the drop as the workflow healing itself (and the design risk
+ * note's intent — "a healed workflow should be watched again for a run or
+ * two"). ALWAYS recorded as a history event, like flags: even a no-op
+ * demotion at level 0 documents that the repair applied itself on this
+ * device.
+ */
+export function applyRepairDemotion(state: AutonomyState, now: string): AutonomyResult {
+  return demotionOutcome(state, 'demote', 'repair-self-applied', now, true)
+}
+
+/**
  * The approval rules (design decisions 1–2, task 3 of the deliverables):
  * - a workflow's FIRST approval starts it at level 0 (event kind `reset`);
  * - approving a version DIFFERENT from the active one drops one rung

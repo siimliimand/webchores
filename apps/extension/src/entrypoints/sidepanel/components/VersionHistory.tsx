@@ -66,6 +66,7 @@ const CHANGE_LOG_LABELS: Record<WorkflowRecord['changeLog'][number]['kind'], str
   scheduled: 'Scheduled',
   unscheduled: 'Schedule removed',
   restored: 'Restored',
+  repair: 'Repaired',
 }
 
 export function VersionHistory({ record, now, onRestore, onDone, autonomyHistory }: VersionHistoryProps) {

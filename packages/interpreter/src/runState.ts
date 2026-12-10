@@ -113,8 +113,17 @@ export function isWaiting(status: RunStatus): status is WaitingRunStatus {
   return (WAITING_RUN_STATUSES as readonly string[]).includes(status)
 }
 
-/** Why a run is waiting; the machine records it alongside the status. */
-export type WaitingReason = 'captcha' | 'sign-in' | 'question'
+/**
+ * Why a run is waiting; the machine records it alongside the status.
+ *
+ * add-repair-flow (task 1.2): `page-changed` joins the vocabulary — the run
+ * did not fail-and-notify; it WAITS for a repair offer (the side panel's
+ * repair flow works on the kept-open automation tab and the failure-time
+ * snapshot). The failure itself rides `RunState.failure` with
+ * `failure.pageChanged` naming the kind (not-found / ambiguous /
+ * list-missing).
+ */
+export type WaitingReason = 'captcha' | 'sign-in' | 'question' | 'page-changed'
 
 /**
  * One active `loop` iteration (tasks 3.6). The state model is a flat
@@ -210,17 +219,27 @@ export interface StepLogEntry {
   type: string
   status: 'passed' | 'failed' | 'warned' | 'skipped'
   /**
-   * add-readiness-check (task 2.2, design decision 2): set ONLY on the item
-   * step's `nothingFound: "succeed_empty"` pass — the step found nothing, the
-   * run still ends `succeeded` ("Nothing to fetch this time"), no file is
-   * saved and the idempotency key is NOT recorded. Absent on every other
-   * entry. The backend wire schema accepts the field (step-log validation,
-   * `routes/schemas.ts`); notice composers key the "Nothing to fetch this
-   * time" wording off it (the pinned note rides the entry's warnings too).
+   * add-readiness-check (task 2.2, design decision 2): `nothing-found` is
+   * set ONLY on the item step's `nothingFound: "succeed_empty"` pass — the
+   * step found nothing, the run still ends `succeeded` ("Nothing to fetch
+   * this time"), no file is saved and the idempotency key is NOT recorded.
+   * add-repair-flow (task 1.2): `page-changed` is set on a step entry whose
+   * failure was classified repairable (locator miss / ambiguity / missing
+   * Watch list) — the run WAITS for repair. The backend wire schema accepts
+   * any non-empty string (`routes/schemas.ts`); notice composers key the
+   * "Nothing to fetch this time" wording off the nothing-found value.
    */
-  outcome?: 'nothing-found'
+  outcome?: 'nothing-found' | 'page-changed'
   /** The locator that matched, for ranked-locator logging (task 3.4). */
   locatorMatched?: string
+  /**
+   * The matched element's computed role and accessible name — semantic
+   * identity only, never page content (same privacy discipline as
+   * locatorMatched); repair self-apply compares these (add-repair-flow
+   * task 1.1). Set together, only when the adapter reported both.
+   */
+  matchedRole?: string
+  matchedName?: string
   checkResults?: CheckResult[]
   /** Warnings such as a fallback locator matching (never page content). */
   warnings?: string[]
@@ -259,8 +278,16 @@ export interface RunState {
    */
   startedAtDueRef: string
   log: StepLogEntry[]
-  /** Set only on `failed-and-notified`. */
-  failure?: { code: string; stepId?: string; message: string }
+  /**
+   * The failure context. Set on `failed-and-notified` — and SINCE
+   * add-repair-flow (task 1.2) also on a `page-changed` WAIT, where
+   * `pageChanged` names the repairable kind (`not-found` / `ambiguous` /
+   * `list-missing`) so the host and the side panel know what to offer.
+   * Device-side only: the wire mapping (`buildRunResultEntry` /
+   * `toRunResultWireEntry`) never serializes `failure`, so the field cannot
+   * leak page semantics to the backend.
+   */
+  failure?: { code: string; stepId?: string; message: string; pageChanged?: 'not-found' | 'ambiguous' | 'list-missing' }
   /** Set only on waiting statuses. `message` carries the question or failure context (never page content). */
   waiting?: { reason: WaitingReason; stepId: string; sinceIso: string; message?: string; severalAsk?: true }
   /** Set only on `skipped-superseded`: the occurrence that superseded this one. */

@@ -876,6 +876,121 @@ describe('test-case gate replays (add-ratings-and-autonomy task 3.3)', () => {
     expect(await loadTestCasesFor(CASE_WF)).toHaveLength(1)
   })
 
+  test('a gate replay whose TARGET locator misses ends failed-and-notified — never the repair wait (regression-1 fix)', async () => {
+    // The navigate succeeds; the assert's target matches nothing — a
+    // page-changed-classified miss (add-repair-flow task 1.2 would WAIT as
+    // ask-human/page-changed, pending the verdict forever). The diagnostic
+    // replay must take the OLD failed-and-notified path so the verdict lands
+    // and the approval screen's Approve button unlocks/blocks honestly.
+    const doc = makeDoc({
+      id: CASE_WF,
+      schema: '1.0',
+      version: 2,
+      name: 'Case v2 miss',
+      kind: 'fetch',
+      permissions: { domains: [portalDomain()], writes: false },
+      inputs: {},
+      steps: [
+        {
+          id: 'v2nav',
+          type: 'navigate',
+          url: `https://${portalDomain()}/statements`,
+          expect: { textVisible: 'Statements' },
+          onFail: 'stop',
+        },
+        { id: 'v2miss', type: 'assert', target: { locators: ['css=.row-gone'] }, expect: { elementPresent: 'css=.row-gone', timeoutMs: 5000 } },
+      ],
+    })
+    await h.activate(makeFetchDoc(CASE_WF))
+    await importWorkflow(doc)
+    await setActiveVersion(CASE_WF, 1)
+    await saveTestCase(makeGateCase())
+
+    await h.host.enqueue(caseReplayEntry(doc, 'run-old:failed-run', 'run-gate-miss'))
+    // Step 1 (the navigate) finished inside startRun; drive the miss step.
+    await h.host.advanceActive({ type: 'step-completed' })
+
+    const record = (await loadRunHistory()).at(-1)
+    expect(record?.state.status).toBe('failed-and-notified')
+    expect(record?.state.waiting).toBeUndefined()
+    expect(record?.state.failure?.code).toBe('LOCATOR_MISS')
+    expect(record?.state.failure?.stepId).toBe('v2miss')
+    expect(record?.state.failure?.pageChanged).toBeUndefined()
+    // The verdict LANDED (the point of the fix): the case caches FAIL.
+    const cached = await loadCaseReplayResult(2, 'run-old:failed-run')
+    expect(cached?.status).toBe('fail')
+    expect(cached?.detail).toContain('"v2miss"')
+  })
+
+  test('a SELF-TEST run whose target locator misses fails-and-notifies too (regression-1 fix)', async () => {
+    // The selfTest marker takes the same diagnostic predicate as replays:
+    // the drafting self-test must produce its honest failing report, not
+    // park in the repair wait.
+    const doc = makeDoc({
+      id: 'wf_selftest_miss',
+      schema: '1.0',
+      version: 1,
+      name: 'Self-test miss',
+      kind: 'fetch',
+      permissions: { domains: [portalDomain()], writes: false },
+      inputs: {},
+      steps: [
+        {
+          id: 's1',
+          type: 'navigate',
+          url: `https://${portalDomain()}/statements`,
+          expect: { textVisible: 'Statements' },
+          onFail: 'stop',
+        },
+        { id: 's2miss', type: 'assert', target: { locators: ['css=.row-gone'] }, expect: { elementPresent: 'css=.row-gone', timeoutMs: 5000 } },
+      ],
+    })
+    await h.activate(doc)
+
+    await h.host.enqueue({ ...h.entryFor(doc, 'run-st-miss'), selfTest: { version: 1 } })
+    // Step 1 (the navigate) finished inside startRun; drive the miss step.
+    await h.host.advanceActive({ type: 'step-completed' })
+
+    const record = (await loadRunHistory()).at(-1)
+    expect(record?.state.status).toBe('failed-and-notified')
+    expect(record?.state.waiting).toBeUndefined()
+    expect(record?.state.failure?.code).toBe('LOCATOR_MISS')
+    expect(record?.state.failure?.pageChanged).toBeUndefined()
+    expect(record?.state.selfTest).toEqual({ version: 1 })
+  })
+
+  test('an ordinary (non-diagnostic) run with the same miss still WAITS page-changed — the fix changed diagnostics only', async () => {
+    const doc = makeDoc({
+      id: 'wf_ordinary_miss',
+      schema: '1.0',
+      version: 1,
+      name: 'Ordinary miss',
+      kind: 'fetch',
+      permissions: { domains: [portalDomain()], writes: false },
+      inputs: {},
+      steps: [
+        {
+          id: 's1',
+          type: 'navigate',
+          url: `https://${portalDomain()}/statements`,
+          expect: { textVisible: 'Statements' },
+          onFail: 'stop',
+        },
+        { id: 's2miss', type: 'assert', target: { locators: ['css=.row-gone'] }, expect: { elementPresent: 'css=.row-gone', timeoutMs: 5000 } },
+      ],
+    })
+    await h.activate(doc)
+
+    await h.host.enqueue(h.entryFor(doc, 'run-ordinary-miss'))
+    // Step 1 (the navigate) finished inside startRun; drive the miss step.
+    await h.host.advanceActive({ type: 'step-completed' })
+
+    const record = (await loadRunHistory()).at(-1)
+    expect(record?.state.status).toBe('ask-human')
+    expect(record?.state.waiting?.reason).toBe('page-changed')
+    expect(record?.state.failure?.pageChanged).toBe('not-found')
+  })
+
   test('an existing succeeded key does not skip the gate replay (diagnostics bypass the duplicate gate)', async () => {
     const doc = makeDoc({
       id: CASE_WF,

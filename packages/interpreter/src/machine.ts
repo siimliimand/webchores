@@ -48,15 +48,37 @@
  * (`stop`/absent leave it unset; watchdog, refusals and interruptions are
  * not step failures and never set it).
  *
- * add-watch-workflows (design decision 5) carves ONE exception: a BROKEN
- * PAGE in a watch workflow — the compare's source extract loses its
- * container, or the watched list is empty without `allowEmpty` (the compare
- * re-reads the list and enforces the same gate) — ends the run immediately
- * with `BROKEN_PAGE`: no retry, no `onFail` detour, `pauseSchedule: true`
- * whatever the failure policy says (the baseline requires "pause for
- * repair"). The compare's own result rides the run state (`watchCommit`)
- * and the HOST commits it to the seen-items store only when the run ends
- * `succeeded` — a failed run leaves the store untouched (design decision 2).
+ * add-watch-workflows (design decision 5, as reshaped by add-repair-flow
+ * task 1.2) carves ONE exception: a BROKEN PAGE in a watch workflow — the
+ * compare's source extract loses its container, or the watched list is empty
+ * without `allowEmpty` (the compare re-reads the list and enforces the same
+ * gate) — no longer ends the run: like every page-changed failure it WAITS
+ * for repair (`ask-human`, reason `page-changed`), with no retry and no
+ * `onFail` detour, and `pauseSchedule: true` whatever the failure policy
+ * says (the baseline requires "pause for repair" — the host pauses through
+ * the same path the old FAIL used). The compare's own result rides the run
+ * state (`watchCommit`) and the HOST commits it to the seen-items store only
+ * when the run ends `succeeded` — a failed, stopped or interrupted run leaves
+ * the store untouched (design decision 2).
+ *
+ * add-repair-flow (task 1.2): PAGE-CHANGED failures wait for repair instead
+ * of failing-and-notifying. The classification lives on the failed
+ * `StepOutcome` (`pageChanged: 'not-found' | 'ambiguous' | 'list-missing'`,
+ * set at the outcome-production sites: resolveTarget for locator misses and
+ * ambiguities, `brokenPageOutcome` for a Watch list) and the failure
+ * pipeline — AFTER the retry policy is spent, and after the item step's
+ * standing answers had their interception chance — turns a classified
+ * outcome into `waitForUser(state, 'page-changed', …)`. The wait precedes
+ * the `onFail`/`onFailure.then` policies (a repair offer replaces the
+ * failure notice), carries the failure context on `state.failure`
+ * (`failure.pageChanged` names the kind; device-side only), and forces
+ * `pauseSchedule` for `list-missing`. Everything else — expect mismatches,
+ * the sign-in probe's BROKEN_PAGE report (NO marker), file-type checks,
+ * server errors, refusals — stays unclassified and fails exactly as before.
+ * EXCEPTION (regression-1 fix): DIAGNOSTIC runs (`opts.diagnostic` — the
+ * extension's replays, self-tests and trials deliberately run a broken
+ * version to produce a failing verdict) never wait; their classified
+ * failures take the old failed-and-notified path.
  *
  * Target uniqueness (tasks 2.1–2.3, design decisions 1–3): a locator that
  * matches several visible elements ends uniqueness-bound steps with
@@ -196,8 +218,18 @@ export interface StepLogger {
   check(result: CheckResult): void
   warn(message: string): void
   note(message: string): void
-  /** Record which locator matched (ranked-locator logging, task 3.4). */
-  matchedLocator(locator: string): void
+  /**
+   * Record which locator matched (ranked-locator logging, task 3.4).
+   * add-repair-flow (task 1.1): the adapter MAY also hand over the matched
+   * element's computed role and accessible name (semantic identity only,
+   * never page content) — the run log records both so the repair flow's
+   * self-apply can compare them. Additive second parameter: existing
+   * callers passing only the locator keep compiling. Regression-2 fix: the
+   * two fields are independent — a matched row carries its role but no
+   * accessible name (the name would be the whole row text: page content),
+   * so either half may arrive alone.
+   */
+  matchedLocator(locator: string, matched?: { role?: string; name?: string }): void
 }
 
 /**
@@ -249,6 +281,21 @@ export type StepOutcome =
        * policy says (the baseline requires "pause for repair").
        */
       brokenPage?: true
+      /**
+       * add-repair-flow (task 1.2): the failure is REPAIRABLE because the
+       * page changed — `not-found` (no locator / scope container found),
+       * `ambiguous` (several candidates), `list-missing` (a Watch list's
+       * container gone or empty without allowEmpty; always with
+       * `brokenPage: true`). The failure pipeline turns a classified
+       * outcome into an `ask-human` wait with reason `page-changed`
+       * instead of ending the run. Everything else (expect mismatches, the
+       * sign-in probe's BROKEN_PAGE — which carries NO marker — file
+       * checks, refusals) stays unclassified and fails exactly as before.
+       * Classification lives at the outcome-production sites (resolveTarget,
+       * `brokenPageOutcome`, the compare executor) — one place per producer,
+       * so the failure pipeline only reads the marker.
+       */
+      pageChanged?: 'not-found' | 'ambiguous' | 'list-missing'
     }
   | { kind: 'jump'; stepId: string; setVars?: Record<string, string>; loop?: LoopFrame | null }
   | {
@@ -706,6 +753,9 @@ async function resolveTarget(ctx: StepContext, session: PageSession): Promise<Ta
         outcome: {
           kind: 'failed',
           code: FAILURE_CODES.AMBIGUOUS_MATCH,
+          // add-repair-flow (task 1.2): an ambiguity is the page having
+          // changed — repairable (classification site: the producer).
+          pageChanged: 'ambiguous',
           message: `Step "${step.id}" ${scopeDesc} matches ${read.scope.count} visible containers; the step ends instead of guessing which one.`,
         },
       }
@@ -728,6 +778,9 @@ async function resolveTarget(ctx: StepContext, session: PageSession): Promise<Ta
       outcome: {
         kind: 'failed',
         code: FAILURE_CODES.LOCATOR_MISS,
+        // add-repair-flow (task 1.2): the scope's container is gone from the
+        // page — repairable (classification site: the producer).
+        pageChanged: 'not-found',
         message: `Step "${step.id}" ${scopeDesc} matches no visible container; the run stops for repair instead of guessing.`,
       },
     }
@@ -750,6 +803,11 @@ async function resolveTarget(ctx: StepContext, session: PageSession): Promise<Ta
         outcome: {
           kind: 'failed',
           code: FAILURE_CODES.AMBIGUOUS_MATCH,
+          // add-repair-flow (task 1.2): an ambiguity is the page having
+          // changed — repairable (classification site: the producer). The
+          // item step's `several: "ask"` interception above already
+          // replaced this outcome when declared.
+          pageChanged: 'ambiguous',
           message: `Step "${step.id}" locator "${locator}" matches ${matchCount} visible elements; the step ends instead of guessing which one, and later locators are not tried.`,
         },
       }
@@ -792,11 +850,27 @@ async function resolveTarget(ctx: StepContext, session: PageSession): Promise<Ta
       outcome: {
         kind: 'failed',
         code: FAILURE_CODES.LOCATOR_MISS,
+        // add-repair-flow (task 1.2): no locator matched — the page changed
+        // under the workflow (classification site: the producer). The item
+        // step's standing answers above already replaced this outcome when
+        // declared.
+        pageChanged: 'not-found',
         message: `Step "${step.id}" matched none of its ${step.target.locators.length} locators (${step.target.locators.join(', ')}); the run stops for repair instead of guessing.`,
       },
     }
   }
-  if (read.matchedLocator !== null) ctx.logger.matchedLocator(read.matchedLocator)
+  // add-repair-flow (task 1.1): the matched element's semantic identity
+  // rides the log (role + accessible name, never page content) so the
+  // repair flow's self-apply can compare old target to new.
+  // Regression-2 fix: the halves pass through INDEPENDENTLY — the adapter
+  // reports a row's role without an accessible name (the name would be the
+  // whole row text), and the log records exactly what arrived.
+  if (read.matchedLocator !== null) {
+    ctx.logger.matchedLocator(read.matchedLocator, {
+      ...(read.matchedRole !== undefined ? { role: read.matchedRole } : {}),
+      ...(read.matchedName !== undefined ? { name: read.matchedName } : {}),
+    })
+  }
   if ((read.locatorIndex ?? 0) > 0 && read.matchedLocator !== null) {
     ctx.logger.warn(
       `fallback locator "${read.matchedLocator}" matched (position ${read.locatorIndex} of ${step.target.locators.length}); the primary locators no longer match.`,
@@ -1468,9 +1542,18 @@ export interface WatchChanges {
   removed: CompareItem[]
 }
 
-/** The broken-page failure outcome (decision 5): ends the run, pauses the schedule. */
+/**
+ * The broken-page failure outcome (decision 5): ends the run, pauses the
+ * schedule. add-repair-flow (task 1.2): a broken Watch page IS the page
+ * having changed — every outcome through this helper carries the
+ * `pageChanged: 'list-missing'` classification, so the failure pipeline
+ * waits for repair instead of failing (the forced schedule pause carries
+ * over to the wait). Producers that must NOT be repairable (the sign-in
+ * probe's broken-page report) build their outcome inline WITHOUT this
+ * helper — the missing marker is what keeps them unclassified.
+ */
 function brokenPageOutcome(stepId: string, message: string): StepOutcome {
-  return { kind: 'failed', code: FAILURE_CODES.BROKEN_PAGE, message, brokenPage: true }
+  return { kind: 'failed', code: FAILURE_CODES.BROKEN_PAGE, message, brokenPage: true, pageChanged: 'list-missing' }
 }
 
 async function compareExecutor(ctx: StepContext): Promise<StepOutcome> {
@@ -1525,6 +1608,9 @@ async function compareExecutor(ctx: StepContext): Promise<StepOutcome> {
       return {
         kind: 'failed',
         code: FAILURE_CODES.AMBIGUOUS_MATCH,
+        // add-repair-flow (task 1.2): an ambiguity is the page having
+        // changed — repairable (classification site: the producer).
+        pageChanged: 'ambiguous',
         message: `Step "${step.id}" ${scopeDesc} matches ${read.scope.count} visible containers; the step ends instead of guessing which one.`,
       }
     }
@@ -1895,6 +1981,19 @@ registerExecutor('ask_human', askHumanExecutor)
 export interface MachineOptions {
   /** Injected clock — the engine has no time source of its own. */
   now: () => Date
+  /**
+   * add-repair-flow fix (regression 1): true on DIAGNOSTIC runs — the
+   * extension's recording/case-gate replays, drafting self-tests and
+   * readiness trials. Those runs deliberately execute a BROKEN version to
+   * produce a failing verdict, so a page-changed-classified failure there
+   * must take the OLD pipeline path exactly (applyFailure →
+   * failed-and-notified per onFailure; `brokenPage` → the immediate
+   * failRun-with-pause) and NEVER the repair wait — a diagnostic run waiting
+   * as `ask-human`/`page-changed` would pend its verdict forever (a gate
+   * replay's verdict, a self-test's report) and pin the approval screen's
+   * Approve button shut. Absent/false: the repair wait applies as usual.
+   */
+  diagnostic?: boolean
 }
 
 function assertTransition(from: RunState['status'], to: RunState['status'], what: string): void {
@@ -2095,6 +2194,8 @@ class LoggerRecorder implements StepLogger {
   readonly warnings: string[] = []
   readonly notes: string[] = []
   locator: string | undefined
+  /** add-repair-flow (task 1.1): the matched element's semantic identity, when reported. Regression-2 fix: each half independent. */
+  matched: { role?: string; name?: string } | undefined
   check(result: CheckResult): void {
     this.checks.push(result)
   }
@@ -2104,8 +2205,37 @@ class LoggerRecorder implements StepLogger {
   note(message: string): void {
     this.notes.push(message)
   }
-  matchedLocator(locator: string): void {
+  matchedLocator(locator: string, matched?: { role?: string; name?: string }): void {
     this.locator = locator
+    this.matched = matched
+  }
+}
+
+/**
+ * add-repair-flow (task 1.2): the page-changed WAIT — a classified failure
+ * pauses the run `ask-human` with reason `page-changed` instead of ending it
+ * failed-and-notified, so the side panel can offer a repair on the kept-open
+ * automation tab. Takes precedence over the step's `onFail` and the
+ * workflow's `onFailure.then` policies (a not-found beats a
+ * pause_and_notify failure policy — the repair offer REPLACES the failure
+ * notice). The failure context rides the WAITING state's `failure` with
+ * `pageChanged` naming the kind — device-side only (the wire mapping never
+ * serializes `failure`), so the host and panel know what to offer.
+ * `list-missing` keeps decision 5's forced schedule pause ON THE WAIT (the
+ * watch baseline requires "pause for repair"; the host pauses through the
+ * same path a broken-page FAIL used).
+ */
+function waitForPageChangedRepair(
+  state: RunState,
+  stepId: string,
+  outcome: { code: string; message: string; pageChanged: 'not-found' | 'ambiguous' | 'list-missing' },
+  now: () => Date,
+): RunState {
+  const waited = waitForUser(state, 'page-changed', stepId, now, outcome.message)
+  return {
+    ...waited,
+    failure: { code: outcome.code, stepId, message: outcome.message, pageChanged: outcome.pageChanged },
+    ...(outcome.pageChanged === 'list-missing' ? { pauseSchedule: true as const } : {}),
   }
 }
 
@@ -2122,7 +2252,13 @@ const MAX_CONSECUTIVE_JUMPS = 1000
  * `opts.continueAfterAsk` re-enters a step whose `several: "ask"` pause the
  * user answered (task 2.3).
  */
-async function runCurrentStep(state: RunState, doc: WorkflowDocument, adapter: PageAdapter, now: () => Date, opts?: { continueAfterAsk?: boolean }): Promise<RunState> {
+async function runCurrentStep(
+  state: RunState,
+  doc: WorkflowDocument,
+  adapter: PageAdapter,
+  now: () => Date,
+  opts?: { continueAfterAsk?: boolean; diagnostic?: boolean },
+): Promise<RunState> {
   const step = currentStep(doc, state)
   if (step === undefined) {
     // Steps exhausted without the eager flip (host kept driving); the run
@@ -2181,6 +2317,13 @@ async function runCurrentStep(state: RunState, doc: WorkflowDocument, adapter: P
     endedAt,
   }
   if (logger.locator !== undefined) entry.locatorMatched = logger.locator
+  // add-repair-flow (task 1.1): the matched element's role + accessible name
+  // ride the entry next to the locator string — semantic identity only,
+  // never page content (the repair flow's self-apply compares them).
+  // Regression-2 fix: the halves are independent — a matched row logs its
+  // role (`row`) and NO name; a control logs both.
+  if (logger.matched?.role !== undefined) entry.matchedRole = logger.matched.role
+  if (logger.matched?.name !== undefined) entry.matchedName = logger.matched.name
   if (logger.checks.length > 0) entry.checkResults = logger.checks
   if (logger.warnings.length > 0) {
     entry.warnings = logger.warnings
@@ -2311,18 +2454,58 @@ async function runCurrentStep(state: RunState, doc: WorkflowDocument, adapter: P
   }
 
   entry.status = 'failed'
+  // add-repair-flow (task 1.2): a classified failure marks its step-log
+  // entry `outcome: 'page-changed'` (the free-string field the backend
+  // schema already accepts, same discipline as `outcome: 'nothing-found'`).
+  // `status` stays 'failed' and the message rides state.failure /
+  // waiting.message exactly like any failure — no page content in the entry.
+  // Diagnostic runs (regression-1 fix) keep the marker too: the classification
+  // field describes the step outcome, and the run below simply does not WAIT
+  // on it — the minimal change that leaves non-diagnostic logs untouched.
+  if (outcome.kind === 'failed' && outcome.pageChanged !== undefined) entry.outcome = 'page-changed'
   const failedState: RunState = { ...state, log: [...state.log, entry] }
   // add-watch-workflows (design decision 5): a BROKEN PAGE ends the run
   // HERE — no retry (the page will not fix itself inside this run), no
   // `onFail` detour (a missing list must not raise a sign-in request or a
   // question), and the schedule pauses whatever the workflow's
   // `onFailure.then` says, because the baseline requires "pause for repair".
-  if (outcome.kind === 'failed' && outcome.brokenPage === true) {
+  // DEFENSIVE (add-repair-flow task 1.2): every real broken-page outcome now
+  // carries `pageChanged: 'list-missing'` and takes the WAIT branch below;
+  // this branch stays for any `brokenPage` outcome that ever arrives
+  // UNclassified, so the forced pause can never regress to a plain failRun.
+  // Diagnostic runs (regression-1 fix) take THIS old path even when the
+  // outcome arrives classified — a deliberately broken replay must end
+  // failed-with-paused-schedule, never wait for a repair nobody will run.
+  if (
+    outcome.kind === 'failed' &&
+    outcome.brokenPage === true &&
+    (outcome.pageChanged === undefined || opts?.diagnostic === true)
+  ) {
     return failRun(failedState, { code: outcome.code, stepId: step.id, message: outcome.message }, { pauseSchedule: true })
   }
   if (retryEligible(failedState, doc, outcome.code)) {
     const attempts = (failedState.stepRetry?.stepId === step.id ? failedState.stepRetry.attempt : 0) + 1
-    return runCurrentStep({ ...failedState, stepRetry: { stepId: step.id, attempt: attempts } }, doc, adapter, now)
+    return runCurrentStep({ ...failedState, stepRetry: { stepId: step.id, attempt: attempts } }, doc, adapter, now, {
+      diagnostic: opts?.diagnostic,
+    })
+  }
+  // add-repair-flow (task 1.2): retries are spent — a page-changed failure
+  // WAITS for repair (reason `page-changed`) instead of failing the run.
+  // The standing-answer interceptions already replaced the outcome before
+  // this point (succeed_empty / several-ask), so they keep intercepting
+  // first; every unclassified failure (expect mismatch, the sign-in probe's
+  // BROKEN_PAGE report, file checks, refusals) continues through
+  // `applyFailure` unchanged.
+  // Regression-1 fix: a DIAGNOSTIC run (a replay / self-test deliberately
+  // running a broken version to produce a failing verdict) never waits —
+  // its classified failure falls through to `applyFailure`, the exact
+  // pre-task-1.2 path (failed-and-notified per onFailure).
+  const classified =
+    outcome.kind === 'failed' && outcome.pageChanged !== undefined && opts?.diagnostic !== true
+      ? { code: outcome.code, message: outcome.message, pageChanged: outcome.pageChanged }
+      : null
+  if (classified !== null) {
+    return waitForPageChangedRepair(failedState, step.id, classified, now)
   }
   return await applyFailure(failedState, doc, outcome, now, ctx)
 }
@@ -2417,7 +2600,7 @@ export async function startRun(
     // anything left over from an abandoned pass must not be committed.
     watchCommit: undefined,
   }
-  return runCurrentStep(started, doc, opts.adapter, now)
+  return runCurrentStep(started, doc, opts.adapter, now, { diagnostic: opts.diagnostic })
 }
 
 /**
@@ -2462,6 +2645,7 @@ export async function advance(
         // user's continue mode (add-readiness-check task 2.3).
         return runCurrentStep({ ...state, status: 'running', waiting: undefined }, doc, adapter, now, {
           continueAfterAsk: state.waiting?.severalAsk === true,
+          diagnostic: opts.diagnostic,
         })
       }
       // tab-gone / chrome-restart: restart from step 1, at most twice; the
@@ -2501,13 +2685,14 @@ export async function advance(
       // on THAT element instead of refusing the same ambiguity again.
       return runCurrentStep({ ...state, status: 'running', waiting: undefined }, doc, adapter, now, {
         continueAfterAsk: state.waiting?.severalAsk === true,
+        diagnostic: opts.diagnostic,
       })
     }
     case 'step-completed': {
       if (state.status !== 'running') {
         throw new Error(`step-completed expects a running run, got "${state.status}".`)
       }
-      return runCurrentStep(state, doc, adapter, now)
+      return runCurrentStep(state, doc, adapter, now, { diagnostic: opts.diagnostic })
     }
   }
 }

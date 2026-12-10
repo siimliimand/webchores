@@ -70,6 +70,7 @@ import type {
   WaitCheck,
   WaitOutcome,
 } from './adapter'
+import { MATCHED_NAME_MAX_LENGTH, MATCHED_NAME_ROLES } from './locators'
 import type { Within } from '@bwa/workflow-schema'
 
 /** Injectable clock: the engine sees only `now()`. */
@@ -149,6 +150,19 @@ export interface FakeElement {
    * scope's (engine-interpolated) `containsText` is a container candidate.
    */
   role?: string
+  /**
+   * add-repair-flow (task 1.1): the element's accessible name, reported
+   * with `role` as `ReadResult.matchedRole`/`matchedName` — the semantic
+   * identity the run log records (never page content). When absent, the
+   * read derives BOTH from the matched locator's `role=…[name="…"]`
+   * pattern, so fixture pages that declare role+name locators produce
+   * role/name log entries without scripting changes. Regression-2 fix: the
+   * NAME is reported only for control-ish roles (`MATCHED_NAME_ROLES`,
+   * capped at `MATCHED_NAME_MAX_LENGTH`) — a row/list names as its whole
+   * text, which is page content the step log must never carry — while the
+   * role always rides.
+   */
+  name?: string
   /**
    * The `id` of the container element this element sits inside. When a
    * target declares `within`, only elements inside the ONE resolved
@@ -339,6 +353,33 @@ class FakePageSession implements PageSession {
     return { ok: true, scopedId: container.id }
   }
 
+  /**
+   * add-repair-flow (task 1.1): the matched element's role + accessible
+   * name for the run log — `el.role`/`el.name` when scripted, else derived
+   * from the matched locator's `role=…[name="…"]` pattern (so existing
+   * fixture pages produce role/name entries without edits). Regression-2
+   * fix (the task's privacy rule, shared with the real in-page side via
+   * `MATCHED_NAME_ROLES`): the NAME rides ONLY for control-ish roles and
+   * capped at `MATCHED_NAME_MAX_LENGTH` — a matched row/list/cell names as
+   * its whole text, which is page content the step log must never carry —
+   * while the ROLE rides for every element that has one. Undefined only
+   * when the element has no role at all (non-role sources).
+   */
+  private static matchedIdentity(el: FakeElement, locator: string): { role: string; name?: string } | undefined {
+    let role = el.role
+    let rawName = el.name
+    if (role === undefined && rawName === undefined) {
+      const match = /^role=([a-z]+)(?:\[name=([^\]]*)\])?$/.exec(locator)
+      if (match === null) return undefined
+      role = match[1] ?? ''
+      rawName = (match[2] ?? '').replace(/^"(.*)"$/, '$1').replace(/\s+/g, ' ').trim()
+    }
+    if (role === undefined || role === '') return undefined
+    const name =
+      rawName !== undefined && rawName !== '' && MATCHED_NAME_ROLES.has(role) ? rawName.slice(0, MATCHED_NAME_MAX_LENGTH) : undefined
+    return { role, ...(name !== undefined ? { name } : {}) }
+  }
+
   async read(target: { locators: string[]; within?: Within }): Promise<ReadResult> {
     await this.adapter.gate('read', this.state.script)
     const present = this.presentElements()
@@ -362,6 +403,7 @@ class FakePageSession implements PageSession {
       if (answering.length === 0) continue
       const element = answering[0]
       if (element === undefined) continue
+      const identity = FakePageSession.matchedIdentity(element, locator)
       return {
         matched: true,
         locatorIndex: index,
@@ -370,6 +412,8 @@ class FakePageSession implements PageSession {
         tag: element.tag,
         fieldValue: element.fieldValue,
         matchCount: answering.length,
+        ...(identity?.role !== undefined ? { matchedRole: identity.role } : {}),
+        ...(identity?.name !== undefined ? { matchedName: identity.name } : {}),
       }
     }
     return miss
@@ -494,6 +538,23 @@ class FakePageSession implements PageSession {
         bytes: 1024,
       },
     }
+  }
+
+  /**
+   * add-repair-flow (task 1.3): the failure-time repair snapshot's raw
+   * material — the page's visible text, built from the present elements
+   * (the same content `waitFor`'s checks see). Deliberately UNMASKED: the
+   * masking is the host's move (the recorder's mapping), the adapter only
+   * reports the page. An empty page yields empty text (never null — the
+   * url still rides).
+   */
+  async capturePageText(): Promise<{ url: string; text: string } | null> {
+    const present = this.presentElements()
+    const parts = present
+      .map((el) => el.text ?? '')
+      .filter((text) => text !== '')
+      .map((text) => text.replace(/\s+/g, ' ').trim())
+    return { url: this.state.url, text: parts.join('\n') }
   }
 
   async close(): Promise<void> {

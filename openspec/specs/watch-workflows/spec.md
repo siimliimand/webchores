@@ -90,7 +90,7 @@ A Watch workflow MUST report items that disappeared since the saved copy only wh
 
 ### Requirement: A broken page pauses the schedule
 
-A check that cannot find the list's container, or finds an empty list without `allowEmpty`, MUST end `failed-and-notified` with the reason `broken-page` and MUST pause the workflow's schedule until the user resumes it, whatever its failure policy says.
+A check that cannot find the list's container, or finds an empty list without `allowEmpty`, MUST pause the run as `ask-human` waiting for repair with the reason `page-changed` (kind `list-missing`) instead of ending `failed-and-notified`, and MUST pause the workflow's schedule until a repaired version is active or the user resumes it, whatever its failure policy says.
 
 #### Scenario: Empty inbox allowed
 
@@ -100,4 +100,13 @@ A check that cannot find the list's container, or finds an empty list without `a
 #### Scenario: Container gone
 
 - **WHEN** a workflow with `onFailure.then: stop` cannot find the list's container
-- **THEN** the run fails as `broken-page` and no further check runs until the user resumes the schedule
+- **THEN** the run waits for repair as `page-changed` and no further check runs until the user resumes the schedule
+
+### Requirement: A broken Watch page offers repair
+
+When a Watch check cannot find its list, the side panel MUST offer a repair alongside the existing broken-page report, and the schedule MUST stay paused until a repaired version is active or the user resumes it.
+
+#### Scenario: List container renamed
+
+- **WHEN** a Watch check reports a broken page and the user accepts a repaired draft
+- **THEN** the schedule resumes with the new version and the seen-items list is kept

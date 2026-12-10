@@ -25,9 +25,11 @@ _Only the ongoing column feeds the pricing gate; setup is the baseline phase 3 i
 
 ## Repairs per workflow per month
 
-| Group | Repairs | Workflow months | Rate |
-| ----- | ------- | --------------- | ---- |
-| $15   | 2       | 9               | 0.22 |
+| Group | Repairs | Self-applied | Approved | Workflow months | Rate |
+| ----- | ------- | ------------ | -------- | --------------- | ---- |
+| $15   | 2       | 1            | 1        | 9               | 0.22 |
+
+_The total is unchanged and stays authoritative (definition untouched: approved versions after the workflow's first approval and after the pilot start); self-applied / approved split it by version provenance (`repair` with `autoApplied`), and versions with unknown provenance are listed rather than guessed._
 
 _Feeds the phase 4 self-service repair priority._
 

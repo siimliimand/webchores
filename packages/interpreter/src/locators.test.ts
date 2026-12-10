@@ -7,7 +7,7 @@
  */
 import { describe, expect, test } from 'vitest'
 import { JSDOM } from 'jsdom'
-import { accessibleName, deepQueryAll, isElementVisible, resolveLocator, resolveWithin } from './locators'
+import { accessibleName, computedRole, deepQueryAll, isElementVisible, resolveLocator, resolveWithin } from './locators'
 
 function dom(html: string): { root: ParentNode; win: Window } {
   const jsdom = new JSDOM(`<!doctype html><html><body>${html}</body></html>`)
@@ -28,6 +28,18 @@ describe('role= locators', () => {
     expect(match?.matchedVia).toBe('role=button[name="Save report"]')
     // A different name does not match.
     expect(resolveLocator('role=button[name="Delete"]', d.root)).toBeNull()
+  })
+
+  test('computedRole exposes the resolver\'s role table (add-repair-flow task 1.1)', () => {
+    // The explicit role attribute's first token wins…
+    const d = dom('<div role="button link">Dual</div><button>Go</button><a href="/x">Next</a><p>Plain</p>')
+    expect(computedRole(el(d, '[role]'))).toBe('button')
+    // …else the implicit table, the same one role= resolution matches with —
+    // so a recorded/run role and a role= locator can never drift.
+    expect(computedRole(el(d, 'button'))).toBe('button')
+    expect(computedRole(el(d, 'a'))).toBe('link')
+    // An element outside the table has no role (the log omits the field).
+    expect(computedRole(el(d, 'p'))).toBeNull()
   })
 
   test('matches the implicit roles of common elements', () => {

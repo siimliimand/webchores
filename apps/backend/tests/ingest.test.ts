@@ -46,7 +46,12 @@ async function seedExpectedRun(
     .returning({ id: workflows.id })
   const [registration] = await db.db
     .insert(scheduleRegistrations)
-    .values({ deviceId, workflowId: workflow!.id, trigger: { type: 'schedule', cron: '0 9 1 * *', timezone: 'UTC' }, workflowVersion: 1 })
+    .values({
+      deviceId,
+      workflowId: workflow!.id,
+      trigger: { type: 'schedule', cron: '0 9 1 * *', timezone: 'UTC' },
+      workflowVersion: 1,
+    })
     .returning({ id: scheduleRegistrations.id })
   await db.db.insert(expectedRuns).values({
     scheduleRegistrationId: registration!.id,
@@ -92,7 +97,16 @@ describe.skipIf(!hasTestDatabase)('ingest route (device auth, jobs off)', () => 
             runId: 'run-A',
             scheduledDueTime: DUE,
             noticeWanted: true,
-            log: [stepLog({ stepId: 's1' }), stepLog({ stepId: 's2', type: 'click', status: 'failed', checks: [{ name: 'element-present', passed: false }], error: 'not visible' })],
+            log: [
+              stepLog({ stepId: 's1' }),
+              stepLog({
+                stepId: 's2',
+                type: 'click',
+                status: 'failed',
+                checks: [{ name: 'element-present', passed: false }],
+                error: 'not visible',
+              }),
+            ],
           }),
         ],
       },
@@ -129,8 +143,17 @@ describe.skipIf(!hasTestDatabase)('ingest route (device auth, jobs off)', () => 
             runId: 'run-warn',
             scheduledDueTime: DUE,
             log: [
-              stepLog({ stepId: 's1', type: 'click', status: 'warned', warnings: ['fallback locator "css=a.next" matched at position 2 of 2'] }),
-              stepLog({ stepId: 's2', type: 'assert', checks: [{ name: 'text-visible', passed: true, expected: 'Done' }] }),
+              stepLog({
+                stepId: 's1',
+                type: 'click',
+                status: 'warned',
+                warnings: ['fallback locator "css=a.next" matched at position 2 of 2'],
+              }),
+              stepLog({
+                stepId: 's2',
+                type: 'assert',
+                checks: [{ name: 'text-visible', passed: true, expected: 'Done' }],
+              }),
             ],
           }),
         ],
@@ -197,7 +220,12 @@ describe.skipIf(!hasTestDatabase)('ingest route (device auth, jobs off)', () => 
       .returning({ id: workflows.id })
     const [registration] = await db.db
       .insert(scheduleRegistrations)
-      .values({ deviceId: deviceA.deviceId, workflowId: workflow!.id, trigger: { type: 'schedule', cron: '0 9 1 * *', timezone: 'UTC' }, workflowVersion: 1 })
+      .values({
+        deviceId: deviceA.deviceId,
+        workflowId: workflow!.id,
+        trigger: { type: 'schedule', cron: '0 9 1 * *', timezone: 'UTC' },
+        workflowVersion: 1,
+      })
       .returning({ id: scheduleRegistrations.id })
     const ownIdentity = occurrenceIdentity('wf-own', DUE)
     const [expected] = await db.db
@@ -216,7 +244,16 @@ describe.skipIf(!hasTestDatabase)('ingest route (device auth, jobs off)', () => 
       method: 'POST',
       url: INGEST,
       headers: withBearer(deviceA.token),
-      payload: { entries: [runResultEntry({ runId: 'run-own', workflowClientId: 'wf-own', workflowName: 'Own workflow', scheduledDueTime: DUE })] },
+      payload: {
+        entries: [
+          runResultEntry({
+            runId: 'run-own',
+            workflowClientId: 'wf-own',
+            workflowName: 'Own workflow',
+            scheduledDueTime: DUE,
+          }),
+        ],
+      },
     })
     expect(res.statusCode).toBe(200)
 
@@ -278,14 +315,112 @@ describe.skipIf(!hasTestDatabase)('ingest route (device auth, jobs off)', () => 
     expect(logs.every((log) => log.stepId !== 'x-none')).toBe(true)
   })
 
+  it('a page-changed repair wait (ask-human + outcome on the log entry) validates and ingests like any waiting run (add-repair-flow tasks 1.1–1.3)', async () => {
+    // The device pauses a run `ask-human` with reason `page-changed` and
+    // delivers the waiting result: finishedAt null, and the failed step's
+    // log entry carrying the free-string `outcome: 'page-changed'` (the
+    // waiting reason is a NEW value on the EXISTING field) plus the matched
+    // element's semantic identity (`matchedRole`/`matchedName`, task 1.1 —
+    // semantic identity only, never page content). Both fields are additive
+    // and nullable/optional: the entry must VALIDATE (no 400) and the run
+    // row must land as a waiting run (last-write-wins: the later terminal
+    // entry wins, exactly like the sign-in waiting entry above).
+    const waiting = runResultEntry({
+      id: 'outbox-repair-1',
+      runId: 'run-repair',
+      workflowClientId: 'wf-repair',
+      workflowName: 'Repair workflow',
+      status: 'ask-human',
+      scheduledDueTime: null,
+      triggerKind: 'on-demand',
+      noticeWanted: false,
+      finishedAt: null,
+      log: [
+        stepLog({
+          stepId: 's2',
+          type: 'click',
+          status: 'failed',
+          locatorMatched: null,
+          matchedRole: 'button',
+          matchedName: 'Export',
+          outcome: 'page-changed',
+        }),
+      ],
+    })
+    const res = await app.app.inject({
+      method: 'POST',
+      url: INGEST,
+      headers: withBearer(deviceA.token),
+      payload: { entries: [waiting] },
+    })
+    expect(res.statusCode).toBe(200)
+    expect(res.json()).toEqual({ accepted: 1 })
+
+    const runRows = await db.db.select().from(runs).where(eq(runs.clientRunId, 'run-repair'))
+    expect(runRows).toHaveLength(1)
+    const run = runRows[0]!
+    expect(run.status).toBe('ask-human')
+    expect(run.finishedAt).toBeNull() // still waiting for the repair flow
+    expect(run.occurrenceIdentity).toBeNull() // on-demand → no identity
+
+    // The step log row keeps the frozen column set (no page content): the
+    // new identity/outcome fields validate at the boundary and are simply
+    // not persisted columns (the same as `outcome: 'nothing-found'` today).
+    const logs = await db.db.select().from(stepLogs).where(eq(stepLogs.runId, run.id))
+    expect(logs).toHaveLength(1)
+    expect(logs[0]!.stepId).toBe('s2')
+    expect(logs[0]!.status).toBe('failed')
+    expect(logs[0]!.locatorMatched).toBeNull()
+
+    // StrictObject still holds: an UNKNOWN field on the log entry is a 400.
+    const leak = await app.app.inject({
+      method: 'POST',
+      url: INGEST,
+      headers: withBearer(deviceA.token),
+      payload: {
+        entries: [
+          {
+            ...runResultEntry({
+              id: 'outbox-repair-2',
+              runId: 'run-repair-leak',
+              status: 'ask-human',
+              finishedAt: null,
+              scheduledDueTime: null,
+              triggerKind: 'on-demand',
+            }),
+            log: [
+              {
+                ...stepLog({ stepId: 's2', matchedRole: 'button', matchedName: 'Export' }),
+                snapshotText: 'SECRET page content',
+              } as unknown as ReturnType<typeof stepLog>,
+            ],
+          },
+        ],
+      },
+    })
+    expect(leak.statusCode).toBe(400)
+    expect(leak.json().error).toBe('validation-error')
+  })
+
   it('a device-returns expired-missed settles an awaiting-device run to received (no notice)', async () => {
-    const seeded = await seedExpectedRun(db, { email: 'route-await@example.com', clientId: 'wf-await', state: 'awaiting-device' })
+    const seeded = await seedExpectedRun(db, {
+      email: 'route-await@example.com',
+      clientId: 'wf-await',
+      state: 'awaiting-device',
+    })
     const applied = await applyIngestEntries(
       { db: db.db, boss: null },
       { id: seeded.deviceId, accountId: seeded.accountId, name: 'Browser extension' },
       {
         entries: [
-          runResultEntry({ runId: 'run-await', workflowClientId: 'wf-await', workflowName: 'Await workflow', status: 'expired-missed', scheduledDueTime: DUE, noticeWanted: true }),
+          runResultEntry({
+            runId: 'run-await',
+            workflowClientId: 'wf-await',
+            workflowName: 'Await workflow',
+            status: 'expired-missed',
+            scheduledDueTime: DUE,
+            noticeWanted: true,
+          }),
         ],
       },
     )
@@ -301,7 +436,11 @@ describe.skipIf(!hasTestDatabase)('ingest route (device auth, jobs off)', () => 
   })
 
   it('late result after a missed-run notice → received-after-notice, real outcome stored', async () => {
-    const seeded = await seedExpectedRun(db, { email: 'route-late@example.com', clientId: 'wf-late', state: 'missed-notice-sent' })
+    const seeded = await seedExpectedRun(db, {
+      email: 'route-late@example.com',
+      clientId: 'wf-late',
+      state: 'missed-notice-sent',
+    })
     // Drive the seeded device directly (it has no bearer token; route-level
     // matching is proven by the test above).
     const applied = await applyIngestEntries(
@@ -309,7 +448,14 @@ describe.skipIf(!hasTestDatabase)('ingest route (device auth, jobs off)', () => 
       { id: seeded.deviceId, accountId: seeded.accountId, name: 'Browser extension' },
       {
         entries: [
-          runResultEntry({ runId: 'run-late', workflowClientId: 'wf-late', workflowName: 'Late workflow', status: 'failed-and-notified', scheduledDueTime: DUE, noticeWanted: true }),
+          runResultEntry({
+            runId: 'run-late',
+            workflowClientId: 'wf-late',
+            workflowName: 'Late workflow',
+            status: 'failed-and-notified',
+            scheduledDueTime: DUE,
+            noticeWanted: true,
+          }),
         ],
       },
     )
@@ -330,7 +476,17 @@ describe.skipIf(!hasTestDatabase)('ingest route (device auth, jobs off)', () => 
       method: 'POST',
       url: INGEST,
       headers: withBearer(deviceA.token),
-      payload: { entries: [runResultEntry({ id: 'outbox-od', runId: 'run-od', workflowClientId: 'wf-od', scheduledDueTime: null, triggerKind: 'on-demand' })] },
+      payload: {
+        entries: [
+          runResultEntry({
+            id: 'outbox-od',
+            runId: 'run-od',
+            workflowClientId: 'wf-od',
+            scheduledDueTime: null,
+            triggerKind: 'on-demand',
+          }),
+        ],
+      },
     })
     expect(res.statusCode).toBe(200)
     const [run] = await db.db.select().from(runs).where(eq(runs.clientRunId, 'run-od'))
@@ -347,11 +503,20 @@ describe.skipIf(!hasTestDatabase)('ingest route (device auth, jobs off)', () => 
     // so the route-ingesting device must own the expected run.
     const [workflow] = await db.db
       .insert(workflows)
-      .values({ accountId: accountA.userId, clientId: 'wf-superseded', name: 'Superseded workflow' })
+      .values({
+        accountId: accountA.userId,
+        clientId: 'wf-superseded',
+        name: 'Superseded workflow',
+      })
       .returning({ id: workflows.id })
     const [registration] = await db.db
       .insert(scheduleRegistrations)
-      .values({ deviceId: deviceA.deviceId, workflowId: workflow!.id, trigger: { type: 'schedule', cron: '0 9 1 * *', timezone: 'UTC' }, workflowVersion: 1 })
+      .values({
+        deviceId: deviceA.deviceId,
+        workflowId: workflow!.id,
+        trigger: { type: 'schedule', cron: '0 9 1 * *', timezone: 'UTC' },
+        workflowVersion: 1,
+      })
       .returning({ id: scheduleRegistrations.id })
     const supersededIdentity = identityFor('wf-superseded')
     await db.db.insert(expectedRuns).values({
@@ -376,7 +541,10 @@ describe.skipIf(!hasTestDatabase)('ingest route (device auth, jobs off)', () => 
             status: 'skipped-superseded',
             scheduledDueTime: DUE,
             // The wire contract: the occurrence that superseded this one.
-            supersededBy: { id: 'wf-superseded|2026-12-08T08:00Z', dueTimeIso: '2026-12-08T08:00:00.000Z' },
+            supersededBy: {
+              id: 'wf-superseded|2026-12-08T08:00Z',
+              dueTimeIso: '2026-12-08T08:00:00.000Z',
+            },
           }),
         ],
       },
@@ -385,7 +553,10 @@ describe.skipIf(!hasTestDatabase)('ingest route (device auth, jobs off)', () => 
 
     const [run] = await db.db.select().from(runs).where(eq(runs.clientRunId, 'run-superseded'))
     expect(run!.status).toBe('skipped-superseded')
-    expect(run!.supersededBy).toEqual({ id: 'wf-superseded|2026-12-08T08:00Z', dueTimeIso: '2026-12-08T08:00:00.000Z' })
+    expect(run!.supersededBy).toEqual({
+      id: 'wf-superseded|2026-12-08T08:00Z',
+      dueTimeIso: '2026-12-08T08:00:00.000Z',
+    })
     // Expected-run matching treats it as any terminal arrival.
     const [expectedRow] = await db.db.select().from(expectedRuns).where(eq(expectedRuns.identity, supersededIdentity))
     expect(expectedRow!.state).toBe('received')
@@ -398,7 +569,12 @@ describe.skipIf(!hasTestDatabase)('ingest route (device auth, jobs off)', () => 
       url: INGEST,
       headers: withBearer(deviceA.token),
       payload: {
-        entries: [{ ...runResultEntry({ runId: 'run-sb-1' }), supersededBy: { id: 'occ-1', dueTimeIso: '2026-12-08T08:00:00.000Z' } }],
+        entries: [
+          {
+            ...runResultEntry({ runId: 'run-sb-1' }),
+            supersededBy: { id: 'occ-1', dueTimeIso: '2026-12-08T08:00:00.000Z' },
+          },
+        ],
       },
     })
     expect(wrongStatus.statusCode).toBe(400)
@@ -409,7 +585,12 @@ describe.skipIf(!hasTestDatabase)('ingest route (device auth, jobs off)', () => 
       url: INGEST,
       headers: withBearer(deviceA.token),
       payload: {
-        entries: [{ ...runResultEntry({ runId: 'run-sb-2', status: 'skipped-superseded' }), supersededBy: { id: 'occ-2' } }],
+        entries: [
+          {
+            ...runResultEntry({ runId: 'run-sb-2', status: 'skipped-superseded' }),
+            supersededBy: { id: 'occ-2' },
+          },
+        ],
       },
     })
     expect(malformed.statusCode).toBe(400)
@@ -419,7 +600,12 @@ describe.skipIf(!hasTestDatabase)('ingest route (device auth, jobs off)', () => 
       url: INGEST,
       headers: withBearer(deviceA.token),
       payload: {
-        entries: [{ ...runResultEntry({ runId: 'run-sb-3', status: 'skipped-superseded' }), supersededBy: { id: '', dueTimeIso: '2026-12-08T08:00:00.000Z' } }],
+        entries: [
+          {
+            ...runResultEntry({ runId: 'run-sb-3', status: 'skipped-superseded' }),
+            supersededBy: { id: '', dueTimeIso: '2026-12-08T08:00:00.000Z' },
+          },
+        ],
       },
     })
     expect(emptyId.statusCode).toBe(400)
@@ -430,7 +616,12 @@ describe.skipIf(!hasTestDatabase)('ingest route (device auth, jobs off)', () => 
     // the leak attempt rides in as an extra key on an otherwise valid entry.
     const leakAttempt = {
       ...runResultEntry({ log: [stepLog()] }),
-      log: [{ ...stepLog(), html: '<html><body>secret page text</body></html>' } as unknown as ReturnType<typeof stepLog>],
+      log: [
+        {
+          ...stepLog(),
+          html: '<html><body>secret page text</body></html>',
+        } as unknown as ReturnType<typeof stepLog>,
+      ],
     }
     const leak = await app.app.inject({
       method: 'POST',
@@ -449,16 +640,30 @@ describe.skipIf(!hasTestDatabase)('ingest route (device auth, jobs off)', () => 
     })
     expect(extraTopLevel.statusCode).toBe(400)
 
-    const unauthed = await app.app.inject({ method: 'POST', url: INGEST, payload: { entries: [] } })
+    const unauthed = await app.app.inject({
+      method: 'POST',
+      url: INGEST,
+      payload: { entries: [] },
+    })
     expect(unauthed.statusCode).toBe(401)
   })
 
   it('re-delivery is idempotent at the DB level: double ingest, one run, one log set, one state flip', async () => {
-    const seeded = await seedExpectedRun(db, { email: 'route-retry@example.com', clientId: 'wf-retry' })
+    const seeded = await seedExpectedRun(db, {
+      email: 'route-retry@example.com',
+      clientId: 'wf-retry',
+    })
     const deps = { db: db.db, boss: null }
     const batch: IngestBody = {
       entries: [
-        runResultEntry({ id: 'outbox-r', runId: 'run-retry', workflowClientId: 'wf-retry', workflowName: 'Retry workflow', scheduledDueTime: DUE, noticeWanted: true }),
+        runResultEntry({
+          id: 'outbox-r',
+          runId: 'run-retry',
+          workflowClientId: 'wf-retry',
+          workflowName: 'Retry workflow',
+          scheduledDueTime: DUE,
+          noticeWanted: true,
+        }),
         signInEmailEntry({ id: 'outbox-si', sites: ['https://bank.example'], reason: 'run' }),
       ],
     }
@@ -481,7 +686,9 @@ describe.skipIf(!hasTestDatabase)('ingest route (device auth, jobs off)', () => 
       method: 'POST',
       url: INGEST,
       headers: withBearer(deviceB.token),
-      payload: { entries: [runResultEntry({ runId: 'run-B', workflowClientId: 'wf-1', workflowName: 'B workflow' })] },
+      payload: {
+        entries: [runResultEntry({ runId: 'run-B', workflowClientId: 'wf-1', workflowName: 'B workflow' })],
+      },
     })
     expect(res.statusCode).toBe(200)
 
@@ -519,19 +726,75 @@ describe.skipIf(!hasTestDatabase)('ingest email job seam (direct boss, no worker
   })
 
   async function queuedJobs(): Promise<Array<{ key: string | null; data: Record<string, unknown> }>> {
-    const found = await jobs.boss.findJobs<{ dedupeKey?: string; kind?: string; runId?: string; sites?: string[]; extId?: string; accountId?: string }>(QUEUES.email, {})
-    return found.map((job) => ({ key: (job as unknown as { singletonKey?: string }).singletonKey ?? null, data: job.data as Record<string, unknown> }))
+    const found = await jobs.boss.findJobs<{
+      dedupeKey?: string
+      kind?: string
+      runId?: string
+      sites?: string[]
+      extId?: string
+      accountId?: string
+    }>(QUEUES.email, {})
+    return found.map((job) => ({
+      key: (job as unknown as { singletonKey?: string }).singletonKey ?? null,
+      data: job.data as Record<string, unknown>,
+    }))
   }
 
   it('enqueues the pinned payloads: kinds, runId, sites, extId and dedupeKeys', async () => {
     await applyIngestEntries({ db: db.db, boss: jobs.boss }, device, {
       entries: [
-        runResultEntry({ id: 'j1', runId: 'run-notice-me', workflowClientId: 'wf-j', workflowName: 'J', status: 'succeeded', scheduledDueTime: null, triggerKind: 'on-demand', noticeWanted: true }),
-        runResultEntry({ id: 'j2', runId: 'run-failed', workflowClientId: 'wf-j', workflowName: 'J', status: 'failed-and-notified', scheduledDueTime: null, triggerKind: 'on-demand', noticeWanted: true }),
-        runResultEntry({ id: 'j3', runId: 'run-silent', workflowClientId: 'wf-j', workflowName: 'J', status: 'succeeded', scheduledDueTime: null, triggerKind: 'on-demand', noticeWanted: false }),
-        runResultEntry({ id: 'j4', runId: 'run-waiting', workflowClientId: 'wf-j', workflowName: 'J', status: 'sign-in-requested', scheduledDueTime: null, triggerKind: 'on-demand', finishedAt: null, noticeWanted: true }),
-        signInEmailEntry({ id: 'entry-si', sites: ['https://bank.example'], reason: 'run', extId: 'ext-abc123' }),
-        signInEmailEntry({ id: 'entry-grouped', sites: ['https://news.example'], reason: 'early-check' }),
+        runResultEntry({
+          id: 'j1',
+          runId: 'run-notice-me',
+          workflowClientId: 'wf-j',
+          workflowName: 'J',
+          status: 'succeeded',
+          scheduledDueTime: null,
+          triggerKind: 'on-demand',
+          noticeWanted: true,
+        }),
+        runResultEntry({
+          id: 'j2',
+          runId: 'run-failed',
+          workflowClientId: 'wf-j',
+          workflowName: 'J',
+          status: 'failed-and-notified',
+          scheduledDueTime: null,
+          triggerKind: 'on-demand',
+          noticeWanted: true,
+        }),
+        runResultEntry({
+          id: 'j3',
+          runId: 'run-silent',
+          workflowClientId: 'wf-j',
+          workflowName: 'J',
+          status: 'succeeded',
+          scheduledDueTime: null,
+          triggerKind: 'on-demand',
+          noticeWanted: false,
+        }),
+        runResultEntry({
+          id: 'j4',
+          runId: 'run-waiting',
+          workflowClientId: 'wf-j',
+          workflowName: 'J',
+          status: 'sign-in-requested',
+          scheduledDueTime: null,
+          triggerKind: 'on-demand',
+          finishedAt: null,
+          noticeWanted: true,
+        }),
+        signInEmailEntry({
+          id: 'entry-si',
+          sites: ['https://bank.example'],
+          reason: 'run',
+          extId: 'ext-abc123',
+        }),
+        signInEmailEntry({
+          id: 'entry-grouped',
+          sites: ['https://news.example'],
+          reason: 'early-check',
+        }),
         signInEmailEntry({ id: 'entry-empty', sites: [], reason: 'run' }),
       ],
     })
@@ -541,10 +804,18 @@ describe.skipIf(!hasTestDatabase)('ingest email job seam (direct boss, no worker
 
     // Terminal + noticeWanted → 'run-notice' with the STORED run uuid.
     const [noticeRun] = await db.db.select().from(runs).where(eq(runs.clientRunId, 'run-notice-me'))
-    expect(byKey.get(`notice:${noticeRun!.id}`)).toMatchObject({ kind: 'run-notice', accountId: device.accountId, runId: noticeRun!.id })
+    expect(byKey.get(`notice:${noticeRun!.id}`)).toMatchObject({
+      kind: 'run-notice',
+      accountId: device.accountId,
+      runId: noticeRun!.id,
+    })
     // failed-and-notified → 'failure'.
     const [failedRun] = await db.db.select().from(runs).where(eq(runs.clientRunId, 'run-failed'))
-    expect(byKey.get(`notice:${failedRun!.id}`)).toMatchObject({ kind: 'failure', accountId: device.accountId, runId: failedRun!.id })
+    expect(byKey.get(`notice:${failedRun!.id}`)).toMatchObject({
+      kind: 'failure',
+      accountId: device.accountId,
+      runId: failedRun!.id,
+    })
     // noticeWanted=false → none; waiting status → none.
     const [silentRun] = await db.db.select().from(runs).where(eq(runs.clientRunId, 'run-silent'))
     expect(byKey.get(`notice:${silentRun!.id}`)).toBeUndefined()
@@ -560,7 +831,10 @@ describe.skipIf(!hasTestDatabase)('ingest email job seam (direct boss, no worker
       extId: 'ext-abc123',
       dedupeKey: 'signin-email:entry-si',
     })
-    expect(byKey.get('signin-email:entry-grouped')).toMatchObject({ kind: 'grouped-sign-in', sites: ['https://news.example'] })
+    expect(byKey.get('signin-email:entry-grouped')).toMatchObject({
+      kind: 'grouped-sign-in',
+      sites: ['https://news.example'],
+    })
     // Empty sites → no job (the worker would reject it).
     expect(byKey.get('signin-email:entry-empty')).toBeUndefined()
     expect(jobList).toHaveLength(4)
@@ -577,7 +851,12 @@ describe.skipIf(!hasTestDatabase)('ingest email job seam (direct boss, no worker
       .returning({ id: workflows.id })
     const [registration] = await db.db
       .insert(scheduleRegistrations)
-      .values({ deviceId, workflowId: workflow!.id, trigger: { type: 'schedule', cron: '0 9 1 * *', timezone: 'UTC' }, workflowVersion: 1 })
+      .values({
+        deviceId,
+        workflowId: workflow!.id,
+        trigger: { type: 'schedule', cron: '0 9 1 * *', timezone: 'UTC' },
+        workflowVersion: 1,
+      })
       .returning({ id: scheduleRegistrations.id })
     await db.db.insert(expectedRuns).values({
       scheduleRegistrationId: registration!.id,
@@ -590,25 +869,51 @@ describe.skipIf(!hasTestDatabase)('ingest email job seam (direct boss, no worker
     })
 
     // The queue already carries jobs from the test above — count relatively.
-    const noticesBefore = (await queuedJobs()).filter((job) => job.data.kind === 'run-notice' || job.data.kind === 'failure').length
+    const noticesBefore = (await queuedJobs()).filter(
+      (job) => job.data.kind === 'run-notice' || job.data.kind === 'failure',
+    ).length
 
-    await applyIngestEntries({ db: db.db, boss: jobs.boss }, { id: deviceId, accountId, name: 'Browser extension' }, {
-      entries: [
-        runResultEntry({ id: 'outbox-await', runId: 'run-await-seam', workflowClientId: 'wf-await-seam', workflowName: 'Await seam workflow', status: 'expired-missed', scheduledDueTime: DUE, noticeWanted: true }),
-      ],
-    })
+    await applyIngestEntries(
+      { db: db.db, boss: jobs.boss },
+      { id: deviceId, accountId, name: 'Browser extension' },
+      {
+        entries: [
+          runResultEntry({
+            id: 'outbox-await',
+            runId: 'run-await-seam',
+            workflowClientId: 'wf-await-seam',
+            workflowName: 'Await seam workflow',
+            status: 'expired-missed',
+            scheduledDueTime: DUE,
+            noticeWanted: true,
+          }),
+        ],
+      },
+    )
 
     // The settle happened…
     const [expectedRow] = await db.db.select().from(expectedRuns).where(eq(expectedRuns.identity, occurrenceIdentity('wf-await-seam', DUE)))
     expect(expectedRow!.state).toBe('received')
     // …and NOTHING was enqueued: no notice was ever sent for an awaiting run.
     const jobList = await queuedJobs()
-    expect(jobList.filter((job) => job.data.kind === 'run-notice' || job.data.kind === 'failure')).toHaveLength(noticesBefore)
+    expect(jobList.filter((job) => job.data.kind === 'run-notice' || job.data.kind === 'failure')).toHaveLength(
+      noticesBefore,
+    )
   })
 
   it('re-delivery enqueues nothing new while jobs are queued or the notice marker is set', async () => {
     await applyIngestEntries({ db: db.db, boss: jobs.boss }, device, {
-      entries: [runResultEntry({ id: 'r1', runId: 'run-requeue', workflowClientId: 'wf-rq', workflowName: 'RQ', scheduledDueTime: null, triggerKind: 'on-demand', noticeWanted: true })],
+      entries: [
+        runResultEntry({
+          id: 'r1',
+          runId: 'run-requeue',
+          workflowClientId: 'wf-rq',
+          workflowName: 'RQ',
+          scheduledDueTime: null,
+          triggerKind: 'on-demand',
+          noticeWanted: true,
+        }),
+      ],
     })
     const [runRow] = await db.db.select().from(runs).where(eq(runs.clientRunId, 'run-requeue'))
     const noticeKey = `notice:${runRow!.id}`
@@ -618,7 +923,17 @@ describe.skipIf(!hasTestDatabase)('ingest email job seam (direct boss, no worker
 
     // Same batch again while the first job is still queued → still ONE job.
     await applyIngestEntries({ db: db.db, boss: jobs.boss }, device, {
-      entries: [runResultEntry({ id: 'r1', runId: 'run-requeue', workflowClientId: 'wf-rq', workflowName: 'RQ', scheduledDueTime: null, triggerKind: 'on-demand', noticeWanted: true })],
+      entries: [
+        runResultEntry({
+          id: 'r1',
+          runId: 'run-requeue',
+          workflowClientId: 'wf-rq',
+          workflowName: 'RQ',
+          scheduledDueTime: null,
+          triggerKind: 'on-demand',
+          noticeWanted: true,
+        }),
+      ],
     })
     expect(await countNoticeJobs()).toBe(1)
 
@@ -626,7 +941,17 @@ describe.skipIf(!hasTestDatabase)('ingest email job seam (direct boss, no worker
     // the email worker owns this write): re-delivery must enqueue nothing.
     await db.db.update(runs).set({ noticeSentAt: new Date() }).where(eq(runs.id, runRow!.id))
     await applyIngestEntries({ db: db.db, boss: jobs.boss }, device, {
-      entries: [runResultEntry({ id: 'r1', runId: 'run-requeue', workflowClientId: 'wf-rq', workflowName: 'RQ', scheduledDueTime: null, triggerKind: 'on-demand', noticeWanted: true })],
+      entries: [
+        runResultEntry({
+          id: 'r1',
+          runId: 'run-requeue',
+          workflowClientId: 'wf-rq',
+          workflowName: 'RQ',
+          scheduledDueTime: null,
+          triggerKind: 'on-demand',
+          noticeWanted: true,
+        }),
+      ],
     })
     expect(await countNoticeJobs()).toBe(1)
   })

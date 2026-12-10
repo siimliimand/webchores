@@ -241,7 +241,7 @@ describe('several: ask pauses and continues on the user\u2019s element (task 2.3
 /* ------------------------------------------------------------------ */
 
 describe('other steps keep their failure behaviour (spec scenario)', () => {
-  test('a non-item step finding nothing still fails with LOCATOR_MISS under succeed_empty', async () => {
+  test('a non-item step finding nothing waits page-changed under succeed_empty (no success path)', async () => {
     const doc = makeDoc(
       [
         { id: 'go', type: 'navigate', url: LIST_URL, expect: { textVisible: 'Statements', timeoutMs: 5000 } },
@@ -254,14 +254,18 @@ describe('other steps keep their failure behaviour (spec scenario)', () => {
     const { adapter, hooks } = hookedAdapter([tablePage()])
     const state = await runAll(makeState(), doc, adapter, { ...OK_INPUTS, month_label: 'October 2026' })
 
-    expect(state.status).toBe('failed-and-notified')
+    // add-repair-flow (task 1.2): the standing answer did NOT apply to a
+    // non-item step — the miss waits for repair instead (never succeed_empty).
+    expect(state.status).toBe('ask-human')
+    expect(state.waiting?.reason).toBe('page-changed')
     expect(state.failure?.code).toBe(FAILURE_CODES.LOCATOR_MISS)
+    expect(state.failure?.pageChanged).toBe('not-found')
     expect(state.failure?.stepId).toBe('peek')
     // The success-with-note path never applied.
     expect(state.nothingFound).toBeUndefined()
     const entry = state.log.find((e) => e.stepId === 'peek')
     expect(entry?.status).toBe('failed')
-    expect(entry?.outcome).toBeUndefined()
+    expect(entry?.outcome).toBe('page-changed')
     // The run never reached the item step: nothing armed, nothing delivered.
     expect(hooks.armedMethods).toEqual([])
   })
@@ -272,35 +276,44 @@ describe('other steps keep their failure behaviour (spec scenario)', () => {
 /* ------------------------------------------------------------------ */
 
 describe('stop (and undeclared answers) keep the baseline failures', () => {
-  test('several: "stop" ends with AMBIGUOUS_MATCH naming the count', async () => {
+  test('several: "stop" keeps the AMBIGUOUS_MATCH baseline — which now waits page-changed', async () => {
     const doc = itemDoc({ item: 'pull', nothingFound: 'succeed_empty', several: 'stop' })
     const { adapter } = hookedAdapter([tablePage()])
     const state = await runAll(makeState(), doc, adapter, { ...OK_INPUTS, month_label: 'October 2026' })
 
-    expect(state.status).toBe('failed-and-notified')
+    // add-repair-flow (task 1.2): `several: "stop"` does not REPLACE the
+    // ambiguity (no ask interception) — but the baseline failure itself is
+    // now the page-changed wait, not failed-and-notified.
+    expect(state.status).toBe('ask-human')
+    expect(state.waiting?.reason).toBe('page-changed')
     expect(state.failure?.code).toBe(FAILURE_CODES.AMBIGUOUS_MATCH)
+    expect(state.failure?.pageChanged).toBe('ambiguous')
     expect(state.failure?.stepId).toBe('pull')
     expect(state.failure?.message).toContain('3 visible elements')
     expect(state.nothingFound).toBeUndefined()
     const entry = state.log.find((e) => e.stepId === 'pull')
     expect(entry?.status).toBe('failed')
-    expect(entry?.outcome).toBeUndefined()
+    expect(entry?.outcome).toBe('page-changed')
   })
 
-  test('nothingFound: "stop" ends with the baseline LOCATOR_MISS naming the scope', async () => {
+  test('nothingFound: "stop" keeps the baseline LOCATOR_MISS — which now waits page-changed', async () => {
     const doc = itemDoc({ item: 'pull', nothingFound: 'stop', several: 'stop' }, { scoped: true })
     const { adapter } = hookedAdapter([tablePage()])
     const state = await runAll(makeState(), doc, adapter, { ...OK_INPUTS, month_label: 'September 2099' })
 
-    expect(state.status).toBe('failed-and-notified')
+    // add-repair-flow (task 1.2): `nothingFound: "stop"` does not REPLACE
+    // the miss — the baseline failure is now the page-changed wait.
+    expect(state.status).toBe('ask-human')
+    expect(state.waiting?.reason).toBe('page-changed')
     expect(state.failure?.code).toBe(FAILURE_CODES.LOCATOR_MISS)
+    expect(state.failure?.pageChanged).toBe('not-found')
     expect(state.failure?.stepId).toBe('pull')
     expect(state.failure?.message).toContain('within scope')
     expect(state.failure?.message).toContain('September 2099')
     expect(state.nothingFound).toBeUndefined()
     const entry = state.log.find((e) => e.stepId === 'pull')
     expect(entry?.status).toBe('failed')
-    expect(entry?.outcome).toBeUndefined()
+    expect(entry?.outcome).toBe('page-changed')
   })
 })
 

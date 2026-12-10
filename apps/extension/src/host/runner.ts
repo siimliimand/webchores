@@ -31,7 +31,13 @@ import {
   type RunState,
   type StepLogEntry,
 } from '@bwa/interpreter'
-import { defaultTimeoutMs, lateWindowEnd, resolveInputs, type WorkflowDocument, type WorkflowStep } from '@bwa/workflow-schema'
+import {
+  defaultTimeoutMs,
+  lateWindowEnd,
+  resolveInputs,
+  type WorkflowDocument,
+  type WorkflowStep,
+} from '@bwa/workflow-schema'
 import { applyBadge, deriveBadge } from '../lib/badge'
 import { computeApprovalRequest } from '../lib/approval'
 import {
@@ -44,6 +50,7 @@ import {
   loadKillSwitch,
   loadRunHistory,
   loadRunQueue,
+  loadSchedules,
   loadSignInRequests,
   loadSignInResolvedSites,
   loadStoredAttachments,
@@ -54,32 +61,64 @@ import {
   removeSignInResolvedSites,
   removeWaitingRun,
   setActiveRun,
+  setSchedulePaused,
   type QueueEntry,
 } from '../lib/stores'
 import { runtimeId } from '../lib/runtime'
 import { newRunId } from './ids'
 import { createKeepAwake, type KeepAwake } from './keepAwake'
 import { engageKillSwitchFlow, releaseKillSwitchFlow } from './killSwitch'
-import { describeMissingPermission, makeQueueEntry, originToDomain, queuedRunState, resolveIdempotencyKey, runDueInstant } from './queue'
+import {
+  describeMissingPermission,
+  makeQueueEntry,
+  originToDomain,
+  queuedRunState,
+  resolveIdempotencyKey,
+  runDueInstant,
+} from './queue'
 import { loadReplayDoc } from './replay'
 import { recordSelfTestOutcome } from './selfTest'
 import { recordTrialOutcome } from './trialRuns'
 import { recordRunOutcome } from './reporting'
 import { recoverRunsFlow } from './resume'
+import { capSnapshot, maskPageText, removeRepairSnapshot, saveRepairSnapshot } from '../repair/snapshots'
+import { loadRepairRunContext, loadRepairFixed, removeRepairRunContext, saveRepairRunContext } from '../repair/runs'
+import { recordRepairFailure } from '../repair/chronic'
+import { pauseForRepairExhausted, pauseWorkflowScheduleNow, rearmScheduleAlarmFromStores } from './scheduler'
 import { isSiteAtCap, primarySiteOf, SITE_CAP_WINDOW_MS, SITE_RUNS_PER_HOUR } from './siteCap'
-import {
-  armSignInExpiry,
-  clearSignInExpiry,
-  createSignInManager,
-  scheduleGroupedEmailSoon,
-  siteKeyFor,
-} from './signIn'
+import { armSignInExpiry, clearSignInExpiry, createSignInManager, scheduleGroupedEmailSoon, siteKeyFor } from './signIn'
 import { buildStatusSnapshot } from './status'
-import { pauseWorkflowScheduleNow } from './scheduler'
-import type { Host, HostDeps, MaybeStartReason, OnDemandResult } from './types'
+import type { Host, HostDeps, MaybeStartReason, OnDemandResult, RepairRestartResult } from './types'
 import { clearStepDeadline, armStepDeadline, parseStepAlarmName } from './watchdog'
 import { recordCaseReplayOutcome } from './versionGate'
 import { createWindowManager, type AutomationWindowManager } from './windowManager'
+
+/**
+ * The diagnostic markers as BOTH the queue entry and the persisted run state
+ * carry them (the additive module augmentations in host/replay.ts,
+ * host/selfTest.ts and host/trialRuns.ts).
+ */
+interface DiagnosticMarkers {
+  replay?: true
+  selfTest?: { version: number }
+  trial?: { version: number }
+}
+
+/**
+ * add-repair-flow (regression-1 fix): a DIAGNOSTIC run — a recording/case
+ * replay, a drafting self-test, a readiness trial — deliberately executes a
+ * possibly-BROKEN version to produce a failing verdict, so it must never
+ * enter the interpreter's page-changed repair WAIT (`ask-human`, reason
+ * `page-changed`): the verdict would stay pending forever (a gate replay's
+ * verdict, a self-test's report, a trial's evidence) and the approval
+ * screen's Approve button would stay disabled. The flag threads into
+ * `startRun`/`advance` (`MachineOptions.diagnostic`) and the failure
+ * pipeline takes the OLD path — failed-and-notified per onFailure,
+ * broken pages pause the schedule — exactly as before task 1.2.
+ */
+function isDiagnosticRun(source: DiagnosticMarkers): boolean {
+  return source.replay === true || source.selfTest !== undefined || source.trial !== undefined
+}
 
 /** Pre-start failures that dequeue the entry and let the next one try. */
 const PRE_START_FAILURE = {
@@ -112,7 +151,11 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
    * The sign-in request lifecycle (task 6.2/6.4). Stateless over the stores
    * (a second instance in the scheduler shares the same locked keys).
    */
-  const signIn = createSignInManager({ now: deps.now, onChanged: () => recomputeBadge(), extId: runtimeId() })
+  const signIn = createSignInManager({
+    now: deps.now,
+    onChanged: () => recomputeBadge(),
+    extId: runtimeId(),
+  })
 
   /**
    * Runs resumed at least once since their last terminal state: when such a
@@ -174,7 +217,9 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
    * bare workflow id too — the recovery slice (`RecoverHost`) still declares
    * the legacy string signature.
    */
-  async function loadRunDoc(run: Pick<RunState, 'workflowId' | 'replay' | 'caseReplay'> | string): Promise<WorkflowDocument | undefined> {
+  async function loadRunDoc(
+    run: Pick<RunState, 'workflowId' | 'replay' | 'caseReplay'> | string,
+  ): Promise<WorkflowDocument | undefined> {
     const ref = typeof run === 'string' ? { workflowId: run } : run
     if (ref.replay === true && ref.caseReplay !== undefined) return loadDocFor(ref.workflowId, ref.caseReplay.version)
     if (ref.replay === true) return loadReplayDoc(ref.workflowId, deps.recordings, deps.mappingEntries)
@@ -256,7 +301,14 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
    */
   function stoppedByUserEntry(stepId: string): StepLogEntry {
     const iso = deps.now().toISOString()
-    return { stepId, type: 'stop', status: 'skipped', startedAt: iso, endedAt: iso, warnings: ['stopped by user'] }
+    return {
+      stepId,
+      type: 'stop',
+      status: 'skipped',
+      startedAt: iso,
+      endedAt: iso,
+      warnings: ['stopped by user'],
+    }
   }
 
   async function recomputeBadge(): Promise<void> {
@@ -289,13 +341,22 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
    * responds or stops it. (The former flat 2-day static fallback expired the
    * wait behind the user's back — defect 5 of fix-offline-and-recorder-review.)
    */
-  function signInExpiryWhen(run: Pick<RunState, 'workflowId' | 'occurrence'>, doc: WorkflowDocument | undefined, due: Date): number | null {
+  function signInExpiryWhen(
+    run: Pick<RunState, 'workflowId' | 'occurrence'>,
+    doc: WorkflowDocument | undefined,
+    due: Date,
+  ): number | null {
     const trigger = doc?.trigger
     if (run.occurrence !== null && trigger !== undefined) {
       return lateWindowEnd(
         // `localDueIso` is unused by the window computation (it reads the
         // workflow id + due instant only) and is not persisted on the run.
-        { workflowId: run.workflowId, dueTime: due, dueTimeIso: run.occurrence.dueTimeIso, localDueIso: '' },
+        {
+          workflowId: run.workflowId,
+          dueTime: due,
+          dueTimeIso: run.occurrence.dueTimeIso,
+          localDueIso: '',
+        },
         trigger,
       ).getTime()
     }
@@ -313,7 +374,9 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
    */
   async function rearmWaitingExpiryAlarms(): Promise<void> {
     for (const run of await loadWaitingRuns()) {
-      if (run.status !== 'sign-in-requested') continue
+      // add-repair-flow (task 1.3): a page-changed repair wait expires on
+      // the SAME late-window alarm a sign-in wait uses.
+      if (run.status !== 'sign-in-requested' && run.waiting?.reason !== 'page-changed') continue
       const due = runDueInstant(run)
       if (due === null) continue
       const doc = await loadRunDoc(run)
@@ -328,7 +391,12 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
   /* ---------------------------------------------------------------- */
 
   function sameProgress(a: RunState, b: RunState): boolean {
-    return a.status === b.status && a.stepIndex === b.stepIndex && a.log.length === b.log.length && a.restartCount === b.restartCount
+    return (
+      a.status === b.status &&
+      a.stepIndex === b.stepIndex &&
+      a.log.length === b.log.length &&
+      a.restartCount === b.restartCount
+    )
   }
 
   /**
@@ -357,7 +425,12 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
     if (next.selfTest === undefined && next.trial === undefined) return
     if (doc === undefined) return
     const files = await loadStoredAttachments(next.runId)
-    await recordSelfTestOutcome(next, doc, { recordings: deps.recordings, mappingEntries: deps.mappingEntries, now: deps.now() }, files)
+    await recordSelfTestOutcome(
+      next,
+      doc,
+      { recordings: deps.recordings, mappingEntries: deps.mappingEntries, now: deps.now() },
+      files,
+    )
     await recordTrialOutcome(next, doc, deps.now(), files)
   }
 
@@ -399,6 +472,71 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
   }
 
   /**
+   * add-repair-flow (task 1.3): the failure-time repair snapshot — captured
+   * from the run's STILL-OPEN automation tab when the run enters the
+   * page-changed wait. Best-effort by contract: the capture goes through the
+   * adapter's optional `capturePageText` (the real session serializes the
+   * page with the save-page text serializer; the fake reports its elements),
+   * the text is masked with the RECORDER's mapping (the device-only
+   * placeholder→value store — no second masker), capped at 60 KB UTF-8 and
+   * stored device-side. ANY failure here must never break entering the
+   * waiting state — the repair session falls back to the live tab.
+   */
+  async function captureRepairSnapshotBestEffort(state: RunState): Promise<void> {
+    const failure = state.failure
+    if (failure?.pageChanged === undefined) return
+    try {
+      const session = await deps.adapter.currentSession()
+      const capture = session?.capturePageText !== undefined ? await session.capturePageText() : null
+      if (capture === null) {
+        console.warn(
+          `[bwa] no repair snapshot captured for run ${state.runId}: the adapter exposes no page-text capture`,
+        )
+        return
+      }
+      const entries = deps.mappingEntries !== undefined ? await deps.mappingEntries(state.workflowId) : {}
+      const masked = maskPageText(capture.text, entries)
+      await saveRepairSnapshot(state.runId, {
+        workflowId: state.workflowId,
+        // `waitForUser` always pins the paused step; the failure names it too.
+        stepId: state.waiting?.stepId ?? failure.stepId ?? '',
+        kind: failure.pageChanged,
+        url: capture.url,
+        snapshot: capSnapshot(masked),
+        capturedAt: deps.now().toISOString(),
+      })
+    } catch (error) {
+      console.warn(`[bwa] the repair snapshot capture failed for run ${state.runId} (best effort)`, error)
+    }
+  }
+
+  /**
+   * add-repair-flow (task 3.4a, design decision 8): a repair FAILED when a
+   * run of a REPAIR-provenance active version fails page-changed at the
+   * SAME step the last accepted repair fixed. Loads the record, checks the
+   * active version's provenance + the `repairFixed` record's step, and
+   * counts through `recordRepairFailure` (both increments are change-logged;
+   * the SECOND pauses the schedule repair-exhausted). Never throws into the
+   * wait path — the caller guards.
+   */
+  async function countChronicRepairFailure(state: RunState): Promise<void> {
+    const stepId = state.waiting?.stepId ?? state.failure?.stepId
+    if (stepId === undefined || stepId === '') return
+    const record = await loadWorkflowRecord(state.workflowId)
+    const activeVersion = record?.activeVersion
+    if (record === undefined || activeVersion === undefined) return
+    if (record.versions[activeVersion]?.provenance?.source !== 'repair') return
+    const fixed = await loadRepairFixed(state.workflowId)
+    if (fixed === undefined || fixed.stepId !== stepId) return
+    await recordRepairFailure(state.workflowId, {
+      now: deps.now(),
+      detail: `the repaired version ${activeVersion} failed page-changed at step "${stepId}" again (run ${state.runId})`,
+      pause: (workflowId) => pauseForRepairExhausted(workflowId, deps.alarms, deps.now()),
+      ...(deps.onSchedulesChanged !== undefined ? { onSchedulesChanged: deps.onSchedulesChanged } : {}),
+    })
+  }
+
+  /**
    * Waiting: the run releases the slot but KEEPS its tab (registry entry
    * stays). Waiting runs do not keep the machine awake — the keep-awake
    * releases with the slot; the resumed run re-acquires it.
@@ -409,6 +547,16 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
    * resume path clears the alarm, and a wait re-arms it. An occurrence-less
    * (on-demand) wait arms NOTHING: with no occurrence there is no window,
    * and the run waits until the user responds or stops it.
+   *
+   * add-repair-flow (task 1.3): a page-changed wait keeps the SAME tab
+   * discipline but never touches the sign-in flow — no settle adoption is
+   * needed (the failing step's tab is already registered), no request is
+   * raised and no sign-in site is observed. It arms the SAME late-window
+   * expiry (occurrence-bearing waits only), captures the failure-time
+   * masked snapshot for the repair flow, and pauses the schedule when the
+   * interpreter flagged it (`pauseSchedule: true` — the list-missing rule
+   * carried from the old broken-page FAIL path) through the same notice
+   * path `finalizeTerminal` uses.
    */
   async function finalizeWaiting(next: RunState, doc: WorkflowDocument | undefined): Promise<void> {
     await addWaitingRun(next)
@@ -429,10 +577,52 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
         // service-worker restarts too, the flag rides the stored entry.
         notify: next.resumedOnce !== true,
       })
+    }
+    if (next.waiting?.reason === 'sign-in' || next.waiting?.reason === 'page-changed') {
+      // The shared late-window arming (task 6.4 + add-repair-flow task 1.3):
+      // the deadline is the occurrence's window end; an occurrence-less
+      // (on-demand) wait arms NOTHING and ends only by user action.
       const due = runDueInstant(next)
-      if (due !== null) {
+      if (due !== null && doc !== undefined) {
         const expiryMs = signInExpiryWhen(next, doc, due)
         if (expiryMs !== null) armSignInExpiry(deps.alarms, next.runId, expiryMs)
+      }
+    }
+    if (next.waiting?.reason === 'page-changed') {
+      await captureRepairSnapshotBestEffort(next)
+      // add-repair-flow (task 3.2): the RESTART context — the queue-entry
+      // facts (occurrence, inputs, trigger, version) an accepted repair
+      // needs to start the SAME occurrence again from step one. Removed
+      // with the wait (expiry / user stop / resume / restart).
+      if (doc !== undefined) {
+        await saveRepairRunContext({
+          runId: next.runId,
+          workflowId: next.workflowId,
+          stepId: next.waiting.stepId,
+          kind: next.failure?.pageChanged ?? 'not-found',
+          occurrence: next.occurrence,
+          resolvedInputs: next.resolvedInputs,
+          trigger: next.trigger,
+          versionAtFailure: doc.version,
+        })
+      }
+      // add-repair-flow (task 3.4a, design decision 8): a page-changed
+      // failure ON A REPAIRED VERSION at the SAME step the last accepted
+      // repair fixed counts a chronic failure; the second one pauses the
+      // schedule (repair-exhausted). Guarded: a counter failure must never
+      // break entering the wait.
+      try {
+        await countChronicRepairFailure(next)
+      } catch (error) {
+        console.warn(`[bwa] the chronic repair-failure count failed for run ${next.runId}`, error)
+      }
+      if (next.pauseSchedule === true) {
+        // The watch baseline's "pause for repair" (decision 5), carried onto
+        // the WAIT path: no further occurrences until the user resumes —
+        // the same pause + standard device notice a broken-page FAIL used.
+        // An accepted repair may auto-resume THIS pause (task 3.2).
+        const paused = await pauseWorkflowScheduleNow(next.workflowId, deps.alarms, deps.now())
+        if (paused) deps.onSchedulesChanged?.()
       }
     }
     await setActiveRun(null)
@@ -498,7 +688,12 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
   /* ---------------------------------------------------------------- */
 
   /** A pre-start failure: terminal state recorded, entry dequeued, next entry tried. */
-  async function rejectEntry(entry: QueueEntry, status: RunState['status'], failure: RunState['failure'], doc?: WorkflowDocument): Promise<void> {
+  async function rejectEntry(
+    entry: QueueEntry,
+    status: RunState['status'],
+    failure: RunState['failure'],
+    doc?: WorkflowDocument,
+  ): Promise<void> {
     const state = queuedRunState(entry)
     const rejected: RunState = {
       ...state,
@@ -510,7 +705,9 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
   }
 
   /** The pre-run permission gate (decision 8): check only, NEVER prompt. */
-  async function firstMissingPermission(doc: WorkflowDocument): Promise<{ kind: 'origin'; domain: string } | { kind: 'permission'; name: string } | null> {
+  async function firstMissingPermission(
+    doc: WorkflowDocument,
+  ): Promise<{ kind: 'origin'; domain: string } | { kind: 'permission'; name: string } | null> {
     const request = computeApprovalRequest(doc)
     if (request.origins.length > 0 && !(await deps.permissions.contains({ origins: request.origins }))) {
       for (const origin of request.origins) {
@@ -574,20 +771,30 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
     //    the doc DECLARE anything other than read-only" — that also covers a
     //    future widening of the field.)
     if (entry.caseReplay !== undefined && doc.permissions.writes !== false) {
-      await rejectEntry(entry, 'failed-and-notified', {
-        code: PRE_START_FAILURE.CASE_REPLAY_WRITES_DOC,
-        message: `Workflow "${entry.workflowId}" version ${entry.caseReplay.version} declares write access; the test-case gate replays read-only versions only.`,
-      }, doc)
+      await rejectEntry(
+        entry,
+        'failed-and-notified',
+        {
+          code: PRE_START_FAILURE.CASE_REPLAY_WRITES_DOC,
+          message: `Workflow "${entry.workflowId}" version ${entry.caseReplay.version} declares write access; the test-case gate replays read-only versions only.`,
+        },
+        doc,
+      )
       return false
     }
 
     // 1. Permission gate — missing access fails-and-notifies NAMING it.
     const missing = await firstMissingPermission(doc)
     if (missing !== null) {
-      await rejectEntry(entry, 'failed-and-notified', {
-        code: PRE_START_FAILURE.PERMISSION_MISSING,
-        message: describeMissingPermission(missing),
-      }, doc)
+      await rejectEntry(
+        entry,
+        'failed-and-notified',
+        {
+          code: PRE_START_FAILURE.PERMISSION_MISSING,
+          message: describeMissingPermission(missing),
+        },
+        doc,
+      )
       return false
     }
 
@@ -603,7 +810,12 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
     //    replay as a duplicate and the case could never be answered.
     const key = resolveIdempotencyKey(doc, entry.resolvedInputs)
     if (key.kind === 'error') {
-      await rejectEntry(entry, 'failed-and-notified', { code: PRE_START_FAILURE.IDEMPOTENCY_KEY, message: key.message }, doc)
+      await rejectEntry(
+        entry,
+        'failed-and-notified',
+        { code: PRE_START_FAILURE.IDEMPOTENCY_KEY, message: key.message },
+        doc,
+      )
       return false
     }
     const isConfirmedRerun = entry.rerun === true && entry.trigger === 'on-demand'
@@ -622,20 +834,20 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
     })
     if (gate.kind === 'refused') {
       const first = gate.refusals[0]
-      await rejectEntry(entry, 'failed-and-notified', {
-        code: first?.code ?? 'STEP_FAILED',
-        ...(first?.stepId !== undefined ? { stepId: first.stepId } : {}),
-        message: `The run is refused before its first step: ${gate.refusals.map((refusal) => refusal.message).join(' ')}`,
-      }, doc)
+      await rejectEntry(
+        entry,
+        'failed-and-notified',
+        {
+          code: first?.code ?? 'STEP_FAILED',
+          ...(first?.stepId !== undefined ? { stepId: first.stepId } : {}),
+          message: `The run is refused before its first step: ${gate.refusals.map((refusal) => refusal.message).join(' ')}`,
+        },
+        doc,
+      )
       return false
     }
     if (gate.kind === 'skipped-duplicate') {
-      await rejectEntry(
-        entry,
-        'skipped-duplicate',
-        undefined,
-        doc,
-      )
+      await rejectEntry(entry, 'skipped-duplicate', undefined, doc)
       return false
     }
 
@@ -658,7 +870,11 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
     // under that (workflow, version) pair.
     const startState =
       entry.replay === true
-        ? { ...state, replay: true as const, ...(entry.caseReplay !== undefined ? { caseReplay: entry.caseReplay } : {}) }
+        ? {
+            ...state,
+            replay: true as const,
+            ...(entry.caseReplay !== undefined ? { caseReplay: entry.caseReplay } : {}),
+          }
         : entry.selfTest !== undefined
           ? { ...state, selfTest: entry.selfTest }
           : entry.trial !== undefined
@@ -671,6 +887,11 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
       now: deps.now,
       succeededKeys: effectiveKeys,
       idempotencyKey,
+      // Regression-1 fix: diagnostic entries (replay / case-replay / self-test
+      // / trial) must never enter the page-changed repair wait — see
+      // `isDiagnosticRun`. The markers ride `startState`, so the predicate
+      // reads the same shape the resume path (`advanceActive`) will.
+      diagnostic: isDiagnosticRun(startState),
     })
     const outcome = await applyStartResult(next, doc)
     return outcome === 'occupied'
@@ -722,7 +943,14 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
       if (site !== null && cappedSites.has(site)) continue
       if (
         site !== null &&
-        isSiteAtCap({ site, history, siteByWorkflow: sites, now: deps.now(), cap: SITE_RUNS_PER_HOUR, windowMs: SITE_CAP_WINDOW_MS })
+        isSiteAtCap({
+          site,
+          history,
+          siteByWorkflow: sites,
+          now: deps.now(),
+          cap: SITE_RUNS_PER_HOUR,
+          windowMs: SITE_CAP_WINDOW_MS,
+        })
       ) {
         cappedSites.add(site)
         continue
@@ -787,6 +1015,107 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
     return false
   }
 
+  /* ---------------------------------------------------------------- */
+  /* The accepted-repair restart (add-repair-flow task 3.2)            */
+  /* ---------------------------------------------------------------- */
+
+  /**
+   * RESTART, NOT RESUME (design decision 2): an accepted repair (applied
+   * itself, or approved as a draft) starts the SAME occurrence again from
+   * its first step with the NEW active version and the SAME inputs.
+   *
+   * The queue seam is the ordinary one (`enqueueRun` + `maybeStartNext`) —
+   * the restarted entry is indistinguishable from a scheduler-enqueued one:
+   * a FRESH runId (the original never reached a terminal state, so the
+   * backend's last-write-wins per (device, runId) keeps its waiting record
+   * and the new run reports its own), the carried-over occurrence +
+   * resolvedInputs + trigger, and `version` = the CURRENT active version.
+   *
+   * IDEMPOTENCY READING (verified, design decision 2's "the idempotency key
+   * … unchanged"): succeeded keys are recorded ONLY by a terminal
+   * `succeeded` finalization (`finalizeTerminal`, skipped for
+   * nothing-found/replay runs) — a run that stopped at the page-changed
+   * wait never recorded one, so the restart cannot trip its OWN key. If an
+   * EARLIER success recorded the same key (a key that does not vary by
+   * inputs), the restart is recorded `skipped-duplicate` honestly — the
+   * exact semantics any run of that workflow gets.
+   *
+   * Schedule: a pause whose reason is the page-changed rule resumes (flag
+   * cleared, `enabledAt` re-set, alarm re-armed from the stores, the
+   * registration push follows); a `pausedReason: 'repair-exhausted'` pause
+   * NEVER does (task 3.4 — the user records the job again). Seen items are
+   * untouched by design (watch commits happen only on success).
+   *
+   * Autonomy: the waiting transition already demoted (ask-human); the
+   * restart runs like any run — no extra demotion here (the self-apply's
+   * own demotion happened in the repair service).
+   */
+  async function restartRepairById(runId: string): Promise<RepairRestartResult> {
+    if (await isHeld()) return { ok: false, error: 'The device is on hold (kill switch) — release it to restart the run.' }
+    if ((await loadActiveRun()) !== null) return { ok: false, error: 'Another run is active — the restart was not started; try again when the device is free.' }
+    const run = await loadWaitingRuns().then((runs) => runs.find((candidate) => candidate.runId === runId))
+    if (run === undefined) return { ok: false, error: 'The run is not waiting anymore — nothing to restart.' }
+    if (run.waiting?.reason !== 'page-changed') {
+      // The restart seam belongs to the repair flow: a sign-in wait resumes
+      // through resumeWaiting instead.
+      return { ok: false, error: 'Only a page-changed wait restarts after a repair.' }
+    }
+    // The context is the restart's source of truth (written at wait time);
+    // a pre-context run (older build) falls back to the waiting state's own
+    // queue facts.
+    const context = (await loadRepairRunContext(runId)) ?? {
+      runId,
+      workflowId: run.workflowId,
+      stepId: run.waiting?.stepId ?? '',
+      kind: run.failure?.pageChanged ?? 'not-found',
+      occurrence: run.occurrence,
+      resolvedInputs: run.resolvedInputs,
+      trigger: run.trigger,
+      versionAtFailure: 0,
+    }
+    const record = await loadWorkflowRecord(context.workflowId)
+    const version = record?.activeVersion
+    if (record === undefined || version === undefined) {
+      return { ok: false, error: `Workflow "${context.workflowId}" has no active version — the restart cannot run the repair.` }
+    }
+    // Re-check after the async loads: another trigger may have started a
+    // run meanwhile (the same guard resumeWaitingById applies).
+    if ((await loadActiveRun()) !== null) {
+      return { ok: false, error: 'Another run is active — the restart was not started; try again when the device is free.' }
+    }
+    await removeWaitingRun(runId)
+    await clearSignInExpiry(deps.alarms, runId) // the late-window alarm dies with the wait
+    await removeRepairSnapshot(runId)
+    await removeRepairRunContext(runId)
+    waveTouched.delete(runId)
+    // The old tab belongs to the ended run; the restart opens its own.
+    await automation.closeRunTab(runId)
+    await signIn.detachRun(runId)
+
+    // The page-changed pause (list-missing) resumes with the restart; the
+    // repair-exhausted pause does NOT (task 3.4).
+    const schedule = (await loadSchedules())[context.workflowId]
+    if (schedule?.paused === true && schedule.pausedReason !== 'repair-exhausted') {
+      await setSchedulePaused(context.workflowId, false, { enabledAt: deps.now().toISOString() })
+      await rearmScheduleAlarmFromStores(context.workflowId, deps.alarms, deps.now())
+      deps.onSchedulesChanged?.()
+    }
+
+    const entry = makeQueueEntry({
+      runId: newRunId(deps.now()),
+      workflowId: context.workflowId,
+      version,
+      occurrence: context.occurrence,
+      trigger: context.trigger,
+      resolvedInputs: context.resolvedInputs,
+      now: deps.now(),
+    })
+    await enqueueRun(entry)
+    await recomputeBadge()
+    await maybeStartNext('enqueued')
+    return { ok: true, runId: entry.runId }
+  }
+
   async function maybeStartNext(reason: MaybeStartReason): Promise<void> {
     void reason // rides along for logs/debugging; behaviour is identical for every trigger
     if (starting) return // a concurrent trigger is already draining
@@ -840,7 +1169,13 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
 
     let next: RunState
     try {
-      next = await advance(stored, doc, deps.adapter, event, { now: deps.now })
+      next = await advance(stored, doc, deps.adapter, event, {
+        now: deps.now,
+        // Regression-1 fix: a diagnostic run that RESUMES (worker restart
+        // mid-replay) keeps taking the old failure path — the markers ride
+        // the persisted state the same way they rode the queue entry.
+        diagnostic: isDiagnosticRun(stored),
+      })
     } catch (error) {
       // The machine throws on events that make no sense for the status —
       // that is a host bug; report loudly instead of corrupting state.
@@ -860,7 +1195,10 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
     ) {
       next = {
         ...next,
-        failure: { ...next.failure, message: `${next.failure.message} The final interruption reason: ${event.reason}.` },
+        failure: {
+          ...next.failure,
+          message: `${next.failure.message} The final interruption reason: ${event.reason}.`,
+        },
       }
     }
 
@@ -907,6 +1245,11 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
     // The late-window expiry is disarmed the moment the run leaves the
     // waiting set; if it waits again the waiting path re-arms it (6.4).
     await clearSignInExpiry(deps.alarms, runId)
+    // add-repair-flow (tasks 1.3 + 3.2): a resumed repair wait consumes its
+    // failure-time snapshot AND restart context — a fresh attempt sees the
+    // LIVE page, and a re-wait captures/writes both again. No-ops otherwise.
+    await removeRepairSnapshot(runId)
+    await removeRepairRunContext(runId)
     // Resuming IS the sign-in observation when the resume came from the user
     // (the panel's answer): the site's request resolves and the site enters
     // the resume tail, so sibling waiting runs of the site follow. The
@@ -940,6 +1283,10 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
   async function finalizeStoppedWaiting(run: RunState): Promise<void> {
     if (!canTransition(run.status, 'stopped-by-user')) return // never, but stay honest
     await clearSignInExpiry(deps.alarms, run.runId) // the late-window alarm dies with the wait
+    // add-repair-flow (tasks 1.3 + 3.2): a stopped repair run's snapshot
+    // and restart context die with it (no-ops for the other waiting kinds).
+    await removeRepairSnapshot(run.runId)
+    await removeRepairRunContext(run.runId)
     waveTouched.delete(run.runId) // it can never resume again
     const stopped: RunState = {
       ...run,
@@ -1103,6 +1450,11 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
       return resumeWaitingById(runId)
     },
 
+    /** add-repair-flow (task 3.2): the accepted repair's restart — see restartRepairById. */
+    async restartRepair(runId: string): Promise<RepairRestartResult> {
+      return restartRepairById(runId)
+    },
+
     /** add-waiting-run-stop: the panel's per-run Stop (waiting, queued and held runs). */
     async stopRun(runId: string): Promise<boolean> {
       return stopRunById(runId)
@@ -1120,7 +1472,9 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
       // Task 9.13/B2: the recovery's interruption reason is threaded through
       // — browser startup recovers with `chrome-restart`, other paths keep
       // `tab-gone` — so the failure report names what actually happened.
-      const resumed = await recoverRunsFlow(internals, { interruptionReason: opts?.interruptionReason ?? 'tab-gone' })
+      const resumed = await recoverRunsFlow(internals, {
+        interruptionReason: opts?.interruptionReason ?? 'tab-gone',
+      })
       // Task 6.4: alarms are wiped when the extension updates — re-arm every
       // waiting sign-in run's late-window expiry from the persisted waiting
       // runs + their occurrence due times (idempotent, like rebuildSchedules).
@@ -1145,21 +1499,29 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
     },
 
     /**
-     * Task 6.4: a sign-in wait whose late-run window ended. The transition
-     * to `expired-missed` happens OUTSIDE the machine slot — the same
-     * canTransition-legal shape the scheduler's catch-up uses — and is
-     * recorded to history + outbox with the occurrence identity. Stale
-     * alarms (run resumed or finished meanwhile) are no-ops.
+     * Task 6.4 + add-repair-flow (task 1.3): a waiting run's late-window
+     * expiry — a sign-in wait OR a page-changed repair wait (the SAME alarm
+     * name arms both). The transition to `expired-missed` happens OUTSIDE
+     * the machine slot — the same canTransition-legal shape the scheduler's
+     * catch-up uses — and is recorded to history + outbox with the
+     * occurrence identity. Stale alarms (run resumed or finished meanwhile)
+     * are no-ops. The expired repair wait's tab closes AND its failure-time
+     * snapshot is removed with it.
      */
     async handleSignInExpiry(runId: string): Promise<void> {
       await clearSignInExpiry(deps.alarms, runId) // defensive; the firing alarm may linger
       const waiting = await loadWaitingRuns()
       const run = waiting.find((candidate) => candidate.runId === runId)
       if (run === undefined) return // resumed/finished/expired meanwhile
-      if (run.status !== 'sign-in-requested') return // an ask-human re-wait is not a sign-in expiry
+      const isSignInWait = run.status === 'sign-in-requested'
+      const isRepairWait = run.status === 'ask-human' && run.waiting?.reason === 'page-changed'
+      if (!isSignInWait && !isRepairWait) return // an ask-human question/re-wait is not this expiry
       if (!canTransition(run.status, 'expired-missed')) return // never, but stay honest
       const expired: RunState = { ...run, status: 'expired-missed', waiting: undefined }
       await removeWaitingRun(runId)
+      // The snapshot + restart context die with the run (no-ops for sign-in waits).
+      await removeRepairSnapshot(runId)
+      await removeRepairRunContext(runId)
       await recordOutcome(clearResumedOnce(expired))
       waveTouched.delete(runId)
       // Close the tab + forget the registry entry in ONE step (closeRunTab

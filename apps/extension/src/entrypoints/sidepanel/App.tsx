@@ -76,6 +76,7 @@ import { ReadinessView } from './components/ReadinessView'
 import { RecordSection } from './components/RecordSection'
 import { RecordingsSection } from './components/RecordingsSection'
 import { RecordingReview } from './components/RecordingReview'
+import { RepairView } from './components/RepairView'
 import { ReplayReport } from './components/ReplayReport'
 import { SignInRequestsSection } from './components/SignInRequestsSection'
 import { StatusSections } from './components/StatusSections'
@@ -137,6 +138,11 @@ type Screen =
   // "Draft with AI" action; the view hands a valid draft back through
   // onDraftValid → the approval screen, like the recorder draft flow.
   | { kind: 'drafting'; workflowId: string }
+  // add-repair-flow (task 3.5): opened from a page-changed wait's Repair
+  // action in StatusSections; the view targets one waiting run (the repair
+  // session is keyed by its runId) and hands a proposal back through
+  // onDraftValid → the approval screen (the version is already stored).
+  | { kind: 'repair'; workflowId: string; runId: string }
   | { kind: 'inspect'; workflowId: string }
   | { kind: 'replay-report'; workflowId: string; runId: string }
   // add-onboarding (tasks 2.1/2.4): the first-run guide as a screen —
@@ -694,6 +700,29 @@ export function App() {
       </main>
     )
   }
+  // add-repair-flow (task 3.5): opened from a page-changed wait's Repair
+  // action. STORE_THIN: repair folds with the drafting routes (the
+  // background answers the honest unavailable error), and the entry point —
+  // the Repair action — is not wired in that build (see StatusSections
+  // below), so the same fold drops this view's import from the bundle. The
+  // approval hand-off is the drafting routing verbatim: the proposal version
+  // is ALREADY imported (repair provenance), so approving is just the screen
+  // switch, and the background's approve-version hook restarts the run.
+  if (screen.kind === 'repair') {
+    return (
+      <main className="panel">
+        {STORE_THIN ? null : (
+          <RepairView
+            workflowId={screen.workflowId}
+            runId={screen.runId}
+            onDone={backToStatus}
+            onDraftValid={(workflowId, version) => void handleDraftingDraftValid(workflowId, version)}
+            plan={planState}
+          />
+        )}
+      </main>
+    )
+  }
   if (screen.kind === 'replay-report') {
     return (
       <main className="panel">
@@ -851,6 +880,11 @@ export function App() {
             onEngageHold={() => void handleEngageHold()}
             onStopRun={(runId) => void handleStopRun(runId)}
             onFlagRun={handleFlagRun}
+            // add-repair-flow (task 3.5): the page-changed wait's Repair
+            // action opens the repair screen. STORE_THIN: unwired — the
+            // repair routes fold with drafting, so the button hides and the
+            // row keeps only its Stop action.
+            onRepair={STORE_THIN ? undefined : (workflowId, runId) => setScreen({ kind: 'repair', workflowId, runId })}
           />
         </>
       )}

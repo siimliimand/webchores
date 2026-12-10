@@ -50,7 +50,11 @@ export async function pairDevice(app: TestApp, account: Account): Promise<{ toke
   })
   expect(issued.statusCode).toBe(200)
   const { code } = issued.json() as { code: string }
-  const pair = await app.app.inject({ method: 'POST', url: '/api/v1/devices/pair', payload: { code } })
+  const pair = await app.app.inject({
+    method: 'POST',
+    url: '/api/v1/devices/pair',
+    payload: { code },
+  })
   expect(pair.statusCode).toBe(200)
   const body = pair.json() as { deviceToken: string; deviceId: string }
   return { token: body.deviceToken, deviceId: body.deviceId }
@@ -81,6 +85,11 @@ export interface StepLogFactoryInput {
   startedAt?: string
   finishedAt?: string | null
   locatorMatched?: string | null
+  /** add-repair-flow (task 1.1): the matched element's semantic identity, nullable. */
+  matchedRole?: string | null
+  matchedName?: string | null
+  /** add-repair-flow (task 1.2): the free-string step outcome ('nothing-found' | 'page-changed'). */
+  outcome?: string
   checks?: Array<{ name: string; passed: boolean; expected?: string }>
   /** Doc-derived warnings (fallback locators, retries) — never page content. */
   warnings?: string[]
@@ -94,6 +103,9 @@ export function stepLog(input: StepLogFactoryInput = {}): {
   startedAt: string
   finishedAt: string | null
   locatorMatched: string | null
+  matchedRole?: string | null
+  matchedName?: string | null
+  outcome?: string
   checks: Array<{ name: string; passed: boolean; expected?: string }>
   warnings?: string[]
   error?: string
@@ -105,6 +117,9 @@ export function stepLog(input: StepLogFactoryInput = {}): {
     startedAt: input.startedAt ?? '2026-11-26T09:00:00.000Z',
     finishedAt: input.finishedAt === undefined ? '2026-11-26T09:00:02.000Z' : input.finishedAt,
     locatorMatched: input.locatorMatched ?? null,
+    ...(input.matchedRole !== undefined ? { matchedRole: input.matchedRole } : {}),
+    ...(input.matchedName !== undefined ? { matchedName: input.matchedName } : {}),
+    ...(input.outcome !== undefined ? { outcome: input.outcome } : {}),
     checks: input.checks ?? [{ name: 'expected-page', passed: true, expected: 'Statements' }],
     ...(input.warnings !== undefined ? { warnings: input.warnings } : {}),
     ...(input.error !== undefined ? { error: input.error } : {}),
@@ -116,7 +131,15 @@ export interface RunResultFactoryInput {
   runId?: string
   workflowClientId?: string
   workflowName?: string
-  status?: 'succeeded' | 'failed-and-notified' | 'expired-missed' | 'skipped-duplicate' | 'skipped-superseded' | 'stopped-by-user' | 'sign-in-requested' | 'ask-human'
+  status?:
+    | 'succeeded'
+    | 'failed-and-notified'
+    | 'expired-missed'
+    | 'skipped-duplicate'
+    | 'skipped-superseded'
+    | 'stopped-by-user'
+    | 'sign-in-requested'
+    | 'ask-human'
   /** Only with status 'skipped-superseded' (pinned wire contract). */
   supersededBy?: { id: string; dueTimeIso: string }
   startedAt?: string

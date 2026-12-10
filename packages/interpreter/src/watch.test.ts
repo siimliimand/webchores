@@ -9,8 +9,9 @@
  *   compute-don't-write rule (design decision 2: the run state's
  *   `watchCommit` is the payload the host commits on success).
  * - task 2.3 — the broken-page branches: container missing, empty list
- *   without `allowEmpty` (each ending `failed-and-notified` with
- *   BROKEN_PAGE and `pauseSchedule: true`, whatever the failure policy
+ *   without `allowEmpty` (each WAITS `ask-human` with reason `page-changed`
+ *   since add-repair-flow task 1.2 — BROKEN_PAGE classified
+ *   `list-missing`, `pauseSchedule: true` whatever the failure policy
  *   says), an empty list WITH `allowEmpty` succeeding, and the runtime
  *   key-field check.
  */
@@ -330,47 +331,58 @@ describe('classification (design decision 1)', () => {
 // Task 2.3: broken page (design decision 5)
 // ---------------------------------------------------------------------------
 
-describe('broken page (design decision 5)', () => {
-  test('a missing container fails with BROKEN_PAGE, no retry, pausing the schedule whatever the policy says', async () => {
+describe('broken page waits for repair (design decision 5 + add-repair-flow task 1.2)', () => {
+  test('a missing container waits page-changed (list-missing), no retry, pausing the schedule whatever the policy says', async () => {
     const doc = makeWatchDoc(undefined, { onFailure: { retry: 2, then: 'stop' } })
     // The board TEXT is there, but the list CONTAINER (role "list") is
     // gone — the source extract cannot find its scope's container.
     const { adapter } = makeAdapter([{ urlPrefix: SITE_PREFIX, elements: [{ text: 'Notices board' }] }])
     const state = await runAll(watchState(), doc, adapter)
 
-    expect(state.status).toBe('failed-and-notified')
+    // add-repair-flow (task 1.2): the broken Watch page is the page having
+    // changed — the run WAITS for repair instead of failing-and-notifying.
+    expect(state.status).toBe('ask-human')
+    expect(state.waiting?.reason).toBe('page-changed')
     expect(state.failure?.code).toBe(FAILURE_CODES.BROKEN_PAGE)
+    expect(state.failure?.pageChanged).toBe('list-missing')
     expect(state.failure?.stepId).toBe('rows')
     expect(state.failure?.message).toContain('watched list')
     expect(state.failure?.message).toContain('check_updates')
     // No retry despite onFailure.retry: 2 — ONE entry for the extract.
     expect(state.log.filter((e) => e.stepId === 'rows')).toHaveLength(1)
-    // The schedule pauses regardless of onFailure.then: "stop".
+    // The schedule pauses regardless of onFailure.then: "stop" — the forced
+    // pause carries from the old FAIL path onto the WAIT path.
     expect(state.pauseSchedule).toBe(true)
     expect(state.watchCommit).toBeUndefined()
   })
 
-  test('broken-page ignores onFail: request_sign_in — no sign-in request for a missing list', async () => {
+  test('broken-page ignores onFail: request_sign_in — a missing list waits for repair, never a sign-in request', async () => {
     const doc = makeWatchDoc(undefined, {}, { onFail: 'request_sign_in' })
     const { adapter } = makeAdapter([{ urlPrefix: SITE_PREFIX, elements: [{ text: 'Notices board' }] }])
     adapter.armSignInSignal('sign-in form present') // even WITH a form: the list is gone
     const state = await runAll(watchState(), doc, adapter)
-    expect(state.status).toBe('failed-and-notified')
+    // add-repair-flow (task 1.2): the page-changed wait, not a sign-in wait.
+    expect(state.status).toBe('ask-human')
+    expect(state.waiting?.reason).toBe('page-changed')
     expect(state.failure?.code).toBe(FAILURE_CODES.BROKEN_PAGE)
+    expect(state.failure?.pageChanged).toBe('list-missing')
     expect(state.pauseSchedule).toBe(true)
   })
 
-  test('an empty list without allowEmpty is a broken page and pauses', async () => {
+  test('an empty list without allowEmpty is a broken page and waits page-changed, pausing the schedule', async () => {
     const doc = makeWatchDoc()
     const { adapter } = makeAdapter([noticesPage([])]) // container found, zero rows
     const state = await runAll(watchState(), doc, adapter)
-    expect(state.status).toBe('failed-and-notified')
+    expect(state.status).toBe('ask-human')
+    expect(state.waiting?.reason).toBe('page-changed')
     expect(state.failure?.code).toBe(FAILURE_CODES.BROKEN_PAGE)
+    expect(state.failure?.pageChanged).toBe('list-missing')
     expect(state.failure?.stepId).toBe('rows')
     expect(state.failure?.message).toContain('empty list')
     expect(state.pauseSchedule).toBe(true)
     const entry = state.log.find((e) => e.stepId === 'rows')
     expect(entry?.status).toBe('failed')
+    expect(entry?.outcome).toBe('page-changed')
   })
 
   test('an empty list WITH allowEmpty succeeds with no changes', async () => {
@@ -405,7 +417,7 @@ describe('broken page (design decision 5)', () => {
     expect(changesOf(emptiedState)).toEqual({ baseline: false, added: [], removed: [] })
   })
 
-  test('an ambiguous container is AMBIGUOUS_MATCH (structural), not a broken page', async () => {
+  test('an ambiguous container is AMBIGUOUS_MATCH (structural) — and now waits page-changed', async () => {
     const doc = makeWatchDoc()
     const doubled: FakePageScript = {
       urlPrefix: SITE_PREFIX,
@@ -417,12 +429,17 @@ describe('broken page (design decision 5)', () => {
     }
     const { adapter } = makeAdapter([doubled])
     const state = await runAll(watchState(), doc, adapter)
-    expect(state.status).toBe('failed-and-notified')
+    // add-repair-flow (task 1.2): an ambiguity is repairable — the compare
+    // step's scope ambiguity waits for repair (no forced pause: only
+    // list-missing carries decision 5's flag).
+    expect(state.status).toBe('ask-human')
+    expect(state.waiting?.reason).toBe('page-changed')
     expect(state.failure?.code).toBe(FAILURE_CODES.AMBIGUOUS_MATCH)
+    expect(state.failure?.pageChanged).toBe('ambiguous')
     expect(state.pauseSchedule).toBeUndefined()
   })
 
-  test('the compare re-reads the page: a list that vanished between the extract and the compare is still a broken page', async () => {
+  test('the compare re-reads the page: a list that vanished between the extract and the compare waits for repair', async () => {
     // The compare executor re-reads the watched list through the same
     // scoped target; its own gate catches a page that broke mid-run.
     const doc = makeWatchDoc()
@@ -440,8 +457,11 @@ describe('broken page (design decision 5)', () => {
         script.elements = []
       }
     }
-    expect(current.status).toBe('failed-and-notified')
+    // add-repair-flow (task 1.2): the vanished list waits for repair.
+    expect(current.status).toBe('ask-human')
+    expect(current.waiting?.reason).toBe('page-changed')
     expect(current.failure?.code).toBe(FAILURE_CODES.BROKEN_PAGE)
+    expect(current.failure?.pageChanged).toBe('list-missing')
     expect(current.failure?.stepId).toBe('check_updates')
     expect(current.failure?.message).toContain('matches no visible container')
     expect(current.pauseSchedule).toBe(true)
@@ -490,7 +510,11 @@ describe('the seen store is only read (design decision 2)', () => {
     adapter.seenItems = store
     const state = await runAll(watchState(), doc, adapter)
 
-    expect(state.status).toBe('failed-and-notified')
+    // add-repair-flow (task 1.2): the later step's target miss (css=#gone)
+    // now WAITS page-changed instead of failing — a waiting run is equally
+    // not `succeeded`, which is what the store-untouched guarantee needs.
+    expect(state.status).toBe('ask-human')
+    expect(state.waiting?.reason).toBe('page-changed')
     // The compare PASSED (its result rides the state)…
     expect(state.watchCommit).toBeDefined()
     expect(state.watchCommit?.baseline).toBe(true)

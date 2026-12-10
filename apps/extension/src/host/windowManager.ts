@@ -53,6 +53,12 @@ export interface AutomationWindowManager {
   /** The run ids whose registered tab is this one (sign-in observation, task 6.4). */
   runIdsForTab(tabId: number): Promise<string[]>
   /**
+   * The registered tab's id for a run, or null when unregistered/dead
+   * (add-repair-flow task 3.3: the hand-over capture arms + focuses THE
+   * run's tab — the reverse of `runIdsForTab`).
+   */
+  tabIdForRun(runId: string): Promise<number | null>
+  /**
    * Close a run's registered tab and forget the entry (task 6.4: a waiting
    * run whose late window expired). Needs `deps.tabs.remove`; without it the
    * entry is forgotten but the tab stays open (the host reports that).
@@ -189,6 +195,20 @@ export function createWindowManager(deps: WindowManagerDeps): AutomationWindowMa
     return ids
   }
 
+  /** add-repair-flow (task 3.3): the run's registered tab, verified alive (null when not). */
+  async function tabIdForRun(runId: string): Promise<number | null> {
+    const registry = await loadRegistry()
+    const entry = registry.find((candidate) => candidate.runId === runId)
+    if (entry === undefined) return null
+    try {
+      const tab = await deps.tabs.get(entry.tabId)
+      await deps.windows.get(tab.windowId)
+      return entry.tabId
+    } catch {
+      return null // the tab or its window is gone
+    }
+  }
+
   async function closeRunTab(runId: string): Promise<boolean> {
     const registry = await loadRegistry()
     const entries = registry.filter((entry) => entry.runId === runId)
@@ -211,5 +231,5 @@ export function createWindowManager(deps: WindowManagerDeps): AutomationWindowMa
     return true
   }
 
-  return { ensureAutomationWindow, openTab, tabAlive, forgetRun, removeTab, raiseWindow, runIdsForTab, closeRunTab }
+  return { ensureAutomationWindow, openTab, tabAlive, forgetRun, removeTab, raiseWindow, runIdsForTab, tabIdForRun, closeRunTab }
 }

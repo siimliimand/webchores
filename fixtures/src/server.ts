@@ -17,11 +17,13 @@ import {
   downloadFormPage,
   noticesPage,
   parseNoticesCount,
+  parseStatementsDrifts,
   signinPage,
   statementFileName,
   statementPdfTitle,
   statementsPage,
   trustedPage,
+  type StatementsDrift,
 } from './pages/index.js'
 import { createSessionStore, type SessionStore } from './sessions.js'
 
@@ -155,12 +157,32 @@ export function createApp(options: CreateAppOptions = {}): Express {
       res.redirect(`${req.baseUrl}/signin`)
     })
 
+    /**
+     * The statements page, plus the repair-flow variants (add-repair-flow
+     * task 4.1): `?drift=` takes a comma-separated list of targeted mutations
+     * (`class`, `button`, `rows` — one per repair path) applied to an
+     * otherwise untouched page, so an e2e test records a workflow on plain
+     * `/statements` and re-points it at the changed copy with only the
+     * intended mutation. The list is composable (`?drift=class,button,rows`);
+     * anything unparseable is a 400 so a typo fails loudly instead of serving
+     * the unmutated page. See src/pages/statements.ts for the per-variant
+     * contract. The variants work under both mounts (under `/drift` the
+     * generic drift rewrite stacks on top).
+     */
     router.get('/statements', requireSession, (req, res) => {
+      const rawDrift = req.query.drift
+      const drifts: StatementsDrift[] | null =
+        rawDrift === undefined ? [] : parseStatementsDrifts(rawDrift)
+      if (drifts === null) {
+        res.status(400).send('Invalid drift parameter')
+        return
+      }
       sendPage(
         res,
         statementsPage({
           base: req.baseUrl,
           username: String(res.locals.username ?? ''),
+          drift: drifts,
         }),
       )
     })

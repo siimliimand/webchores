@@ -312,13 +312,17 @@ describe('download executor: refusals', () => {
     expect(hooks.armedMethods).toEqual([]) // refused before the arm
   })
 
-  test('a target matching nothing fails with LOCATOR_MISS before arming', async () => {
+  test('a target matching nothing waits page-changed before arming', async () => {
     const hooks = fakeHooks(FETCH_OK, { requiresClick: false })
     const { adapter } = makeAdapterWithHooks(hooks, [NO_LINK_PAGE])
     const state = await startDownloadRun(makeDownloadDoc(), adapter)
 
-    expect(state.status).toBe('failed-and-notified')
+    // add-repair-flow (task 1.2): the target miss is the page having changed
+    // — the run waits for repair; nothing was armed.
+    expect(state.status).toBe('ask-human')
+    expect(state.waiting?.reason).toBe('page-changed')
     expect(state.failure?.code).toBe(FAILURE_CODES.LOCATOR_MISS)
+    expect(state.failure?.pageChanged).toBe('not-found')
     expect(hooks.armedMethods).toEqual([])
   })
 })

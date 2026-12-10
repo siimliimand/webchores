@@ -70,6 +70,7 @@ import { containsWithRecordedApprovals } from '../lib/e2eGrant'
 import { isExternalToBackground, isPanelToBackground, computeRatingRequest, type BackgroundToExternal, type BackgroundToPanel, type DeliveryStatusReply, type DraftingFlowReply, type OperationResult, type PanelToBackground, type RestoreResultReply, type StatusSnapshot } from '../lib/protocol'
 import type { Scheduler } from '../host/scheduler'
 import { validateWorkflow } from '@bwa/workflow-schema'
+import type { RepairFlowReply, RepairHandoverReply } from '../lib/protocol'
 import { createDelivery, OUTBOX_FLUSH_ALARM, OUTBOX_FLUSH_DEBOUNCE_ALARM, type Delivery, type FlushOutcome } from '../host/delivery'
 import {
   createScheduleSync,
@@ -119,6 +120,7 @@ import {
   loadRunHistory,
   loadSchedules,
   loadSettings,
+  loadWaitingRuns,
   markAwaySummarySeen,
   saveNoticePref,
   setEffectConfirmations,
@@ -131,6 +133,11 @@ import {
 // add-ratings-and-autonomy) — kept as a separate import so the churn in
 // the blocks above stays untouched (the drafting-imports precedent).
 import { loadAutonomyEvents, loadRatingsFor, loadTestCasesFor, loadCaseReplayResults } from '../lib/stores'
+// Repair service (add-repair-flow tasks 3.1–3.4): the session flow, the
+// version-gate replay seam and the chronic pause — the STORE_THIN fold
+// mirrors the recorder's (repair depends on the drafting routes).
+import { createRepairService, type RepairFlowResult, type RepairOutcome, type RepairHandoverOutcome, type RepairApplyResult, type RepairService } from '../repair/session'
+import { pauseForRepairExhausted } from '../host/scheduler'
 
 declare const OFFSCREEN_HOST: boolean
 declare const E2E_AUTO_GRANT: boolean
@@ -538,7 +545,11 @@ async function attachAutonomyStatus(snapshot: StatusSnapshot): Promise<StatusSna
   return { ...snapshot, workflows }
 }
 
-async function approveVersion(raw: Extract<PanelToBackground, { type: 'approve-version' }>): Promise<BackgroundToPanel> {
+async function approveVersion(
+  raw: Extract<PanelToBackground, { type: 'approve-version' }>,
+  host: Host,
+  repair: RepairService | null,
+): Promise<BackgroundToPanel> {
   // The PERMISSION REQUEST ITSELF happened in the side panel's approve click
   // (browser.permissions.request needs the user gesture, decision 8) — the
   // panel sends this message only after the request resolved. Here the grant
@@ -579,6 +590,21 @@ async function approveVersion(raw: Extract<PanelToBackground, { type: 'approve-v
     await addApprovedInpageOrigins(request.origins, { scripting: scriptingRegistrator })
   } catch (error) {
     console.error('[bwa] in-page script registration failed', error)
+  }
+  // add-repair-flow (task 3.2): an APPROVED repair draft restarts the
+  // waiting occurrence (design decision 2 — "restart, not resume"). The
+  // service checks the version's provenance (`repair`) and that a
+  // page-changed run of this workflow still waits; anything else is a
+  // no-op. Guarded: a restart failure must not fail the approval itself —
+  // the approval is recorded, the occurrence can be restarted or the run
+  // stopped from the panel.
+  if (!STORE_THIN && repair !== null) {
+    try {
+      const restarted = await repair.notifyVersionApproved(raw.workflowId, raw.version)
+      if (restarted) await host.recomputeBadge()
+    } catch (error) {
+      console.error('[bwa] the repair approval restart failed', error)
+    }
   }
   return { type: 'approval-result', workflowId: raw.workflowId, version: raw.version, outcome: 'approved', ok: true }
 }
@@ -814,6 +840,86 @@ async function restoreFromBackup(): Promise<RestoreResultReply> {
 const RECORDER_UNAVAILABLE_ERROR = 'The recorder is not part of this build — import a workflow file instead.'
 
 /**
+ * add-repair-flow: the same convention for the repair routes in a
+ * STORE_THIN build (repair depends on the drafting routes, so it folds with
+ * them — see the `repair` construction in defineBackground).
+ */
+const REPAIR_UNAVAILABLE_ERROR = 'Repair is not part of this build.'
+
+/**
+ * Maps one repair service result onto the flow reply (`repair-start` /
+ * `repair-submit-answer`), the way `draftingFlowReply` does for drafting.
+ */
+function repairFlowReply(
+  type: 'repair-start-result' | 'repair-submit-result',
+  runId: string,
+  result: RepairFlowResult,
+): RepairFlowReply {
+  const outcome: RepairOutcome = result.outcome
+  const base = { type, runId, status: result.status }
+  switch (outcome.kind) {
+    case 'needs_answers':
+      return { ...base, ok: true, outcome: outcome.kind, questions: outcome.questions, questionsTruncated: outcome.questionsTruncated }
+    case 'proposal_stored':
+      return {
+        ...base,
+        ok: true,
+        outcome: outcome.kind,
+        version: outcome.version,
+        doc: outcome.doc,
+        status: result.status,
+      }
+    case 'limit_reached':
+    case 'pending_paste':
+    case 'session_closed':
+      return { ...base, ok: true, outcome: outcome.kind }
+    case 'no_run':
+    case 'not_repairable':
+      return { ...base, ok: false, outcome: outcome.kind, error: outcome.message }
+    case 'no_session':
+      return { ...base, ok: false, outcome: outcome.kind }
+    case 'no_key':
+      return { ...base, ok: false, outcome: outcome.kind, provider: outcome.provider, error: `No ${outcome.provider} API key is configured — add one in the drafting settings.` }
+    case 'bad_request':
+      return { ...base, ok: false, outcome: outcome.kind, error: outcome.message }
+    case 'provider_error':
+      return {
+        ...base,
+        ok: false,
+        outcome: outcome.kind,
+        errorKind: outcome.errorKind,
+        error: outcome.message,
+        ...(outcome.capScope !== undefined ? { capScope: outcome.capScope } : {}),
+        ...(outcome.resetsAt !== undefined ? { resetsAt: outcome.resetsAt } : {}),
+      }
+  }
+}
+
+/** Maps one hand-over outcome onto its reply (task 3.3). */
+function repairHandoverReply(runId: string, outcome: RepairHandoverOutcome): RepairHandoverReply {
+  switch (outcome.kind) {
+    case 'draft_stored':
+      return { type: 'repair-handover-result', ok: true, runId, outcome: outcome.kind, version: outcome.version, doc: outcome.doc }
+    case 'evidence':
+      return { type: 'repair-handover-result', ok: true, runId, outcome: outcome.kind, evidence: outcome.evidence }
+    case 'cancelled':
+    case 'timeout':
+    case 'no_run':
+    case 'no_session':
+    case 'no_tab':
+    case 'sensitive':
+    case 'error':
+      return {
+        type: 'repair-handover-result',
+        ok: outcome.kind === 'cancelled' || outcome.kind === 'timeout',
+        runId,
+        outcome: outcome.kind,
+        ...(outcome.kind !== 'cancelled' && outcome.kind !== 'timeout' ? { error: outcome.message } : {}),
+      }
+  }
+}
+
+/**
  * Maps one drafting service result onto the flow reply (`drafting-start` /
  * `drafting-submit-answer`). `draft_valid` carries the stored version + doc
  * so the panel opens the approval screen; `provider_error` carries the
@@ -846,7 +952,15 @@ function draftingFlowReply(
     case 'bad_request':
       return { ...base, ok: false, outcome: outcome.kind, error: outcome.message }
     case 'provider_error':
-      return { ...base, ok: false, outcome: outcome.kind, errorKind: outcome.errorKind, error: outcome.message }
+      return {
+        ...base,
+        ok: false,
+        outcome: outcome.kind,
+        errorKind: outcome.errorKind,
+        error: outcome.message,
+        ...(outcome.capScope !== undefined ? { capScope: outcome.capScope } : {}),
+        ...(outcome.resetsAt !== undefined ? { resetsAt: outcome.resetsAt } : {}),
+      }
   }
 }
 
@@ -855,6 +969,7 @@ async function routePanelMessage(
   scheduler: Scheduler,
   delivery: Delivery,
   recorder: RecorderSession | null,
+  repair: RepairService | null,
   raw: PanelToBackground,
 ): Promise<BackgroundToPanel> {
   switch (raw.type) {
@@ -1010,7 +1125,7 @@ async function routePanelMessage(
         return { type: 'operation-result', request: raw.type, ok, ...(ok ? {} : { error: 'No automation window exists yet.' }) }
       }
     case 'approve-version':
-      return approveVersion(raw)
+      return approveVersion(raw, host, repair)
     case 'decline-version': {
       await recordDecline(raw.workflowId, raw.version)
       return { type: 'approval-result', workflowId: raw.workflowId, version: raw.version, outcome: 'declined', ok: true }
@@ -1254,6 +1369,8 @@ async function routePanelMessage(
           google: keys.google === undefined ? null : { provider: 'google', model: keys.google.model, tested: isTestedModel('google', keys.google.model) },
         },
         disclosureSeen: await draftingService.disclosureSeen(),
+        // The route-A first-use disclosure marker (add-hosted-ai-drafting task 3.2).
+        hostedDisclosureSeen: await draftingService.hostedDisclosureSeen(),
         // The day budget survives sessions — computed from the persisted
         // timestamps even without one (design decision 6).
         attemptsRemaining: await attemptsRemaining(raw.workflowId, session?.attemptsUsed ?? 0),
@@ -1286,6 +1403,10 @@ async function routePanelMessage(
     }
     case 'drafting-ack-disclosure': {
       await draftingService.markDisclosureSeen()
+      return { type: 'operation-result', request: raw.type, ok: true }
+    }
+    case 'drafting-ack-hosted-disclosure': {
+      await draftingService.markHostedDisclosureSeen()
       return { type: 'operation-result', request: raw.type, ok: true }
     }
     case 'drafting-start': {
@@ -1416,6 +1537,101 @@ async function routePanelMessage(
         }
       }
       return { type: 'operation-result', request: raw.type, ok: true }
+    }
+    /* ---------------------------------------------------------------- */
+    /* Repair (add-repair-flow tasks 3.1–3.4). Module-level guard over   */
+    /* the defineBackground-constructed `repair` service — the same      */
+    /* STORE_THIN fold discipline as the recorder routes above.          */
+    /* ---------------------------------------------------------------- */
+    case 'repair-get-state': {
+      // The offer + the session in ONE shape: the waiting run's failure
+      // (header), the workflow's name, and the session projection (null
+      // before repair-start) — the panel renders the offer without other
+      // round-trips (the doc diff is computed panel-side via
+      // buildApprovalDiff from the proposal's baselineVersion + doc).
+      if (STORE_THIN || repair === null) {
+        return { type: 'repair-state', runId: raw.runId, found: false, session: null, error: REPAIR_UNAVAILABLE_ERROR }
+      }
+      const waiting = await loadWaitingRuns()
+      const run = waiting.find((candidate) => candidate.runId === raw.runId)
+      const record =
+        run !== undefined && run.failure?.pageChanged !== undefined ? await loadWorkflowRecord(run.workflowId) : undefined
+      return {
+        type: 'repair-state',
+        runId: raw.runId,
+        found: run !== undefined,
+        ...(run !== undefined
+          ? {
+              workflowId: run.workflowId,
+              ...(record !== undefined ? { workflowName: record.name } : {}),
+              ...(run.failure?.pageChanged !== undefined
+                ? {
+                    failure: {
+                      kind: run.failure.pageChanged,
+                      stepId: run.waiting?.stepId ?? run.failure.stepId ?? '',
+                      message: run.failure.message,
+                    },
+                  }
+                : {}),
+            }
+          : {}),
+        session: await repair.state(raw.runId),
+      }
+    }
+    case 'repair-start': {
+      if (STORE_THIN || repair === null) return repairFlowReply('repair-start-result', raw.runId, { outcome: { kind: 'bad_request', message: REPAIR_UNAVAILABLE_ERROR }, status: null })
+      return repairFlowReply('repair-start-result', raw.runId, await repair.startRepair({ runId: raw.runId, provider: raw.provider, ...(raw.notes !== undefined ? { notes: raw.notes } : {}) }))
+    }
+    case 'repair-submit-answer': {
+      if (STORE_THIN || repair === null) return repairFlowReply('repair-submit-result', raw.runId, { outcome: { kind: 'no_session' }, status: null })
+      return repairFlowReply('repair-submit-result', raw.runId, await repair.submitAnswer(raw.runId, raw.text))
+    }
+    case 'repair-copy-text': {
+      // The EXACT pending user-turn text — what leaves the device.
+      if (STORE_THIN || repair === null) return { type: 'repair-copy-text', ok: false, error: REPAIR_UNAVAILABLE_ERROR }
+      return { type: 'repair-copy-text', ok: true, text: await repair.copyText(raw.runId) }
+    }
+    case 'repair-cancel': {
+      if (STORE_THIN || repair === null) return { type: 'operation-result', request: raw.type, ok: false, error: REPAIR_UNAVAILABLE_ERROR }
+      await repair.cancel(raw.runId)
+      return { type: 'operation-result', request: raw.type, ok: true }
+    }
+    case 'repair-apply': {
+      if (STORE_THIN || repair === null) return { type: 'repair-apply-result', ok: false, runId: raw.runId, error: REPAIR_UNAVAILABLE_ERROR }
+      const outcome: RepairApplyResult = await repair.applyProposal(raw.runId)
+      return outcome.ok
+        ? { type: 'repair-apply-result', ok: true, runId: raw.runId, version: outcome.version, restartedRunId: outcome.restartedRunId }
+        : { type: 'repair-apply-result', ok: false, runId: raw.runId, error: outcome.error }
+    }
+    case 'repair-handover-start': {
+      if (STORE_THIN || repair === null) {
+        return { type: 'repair-handover-result', ok: false, runId: raw.runId, outcome: 'error', error: REPAIR_UNAVAILABLE_ERROR }
+      }
+      const outcome: RepairHandoverOutcome = await repair.startHandover(raw.runId)
+      return repairHandoverReply(raw.runId, outcome)
+    }
+    case 'repair-handover-cancel': {
+      if (STORE_THIN || repair === null) return { type: 'operation-result', request: raw.type, ok: false, error: REPAIR_UNAVAILABLE_ERROR }
+      await repair.cancelHandover(raw.runId)
+      return { type: 'operation-result', request: raw.type, ok: true }
+    }
+    case 'repair-stop': {
+      // Give up WITHOUT a repair: the run ends stopped-by-user (the host's
+      // user-stop path — the expiry path minus the expiry semantics), the
+      // repair session + context + snapshot are consumed (the host stops
+      // the snapshot + context; the service drops the session and any armed
+      // hand-over capture). A page-changed schedule pause STAYS as-is: the
+      // user resumes it from the workflow row or repairs later.
+      if (STORE_THIN || repair === null) return { type: 'operation-result', request: raw.type, ok: false, error: REPAIR_UNAVAILABLE_ERROR }
+      const stopped = await host.stopRun(raw.runId)
+      await repair.cancel(raw.runId)
+      await host.recomputeBadge()
+      return {
+        type: 'operation-result',
+        request: raw.type,
+        ok: stopped,
+        ...(stopped ? {} : { error: 'This run is not waiting anymore — nothing to stop.' }),
+      }
     }
     /* ---------------------------------------------------------------- */
     /* Ratings, flags, test cases and the version gate                   */
@@ -1559,10 +1775,10 @@ async function routePanelMessage(
   throw new Error('unreachable: unhandled panel request')
 }
 
-function handleRuntimeMessage(host: Host, scheduler: Scheduler, delivery: Delivery, recorder: RecorderSession | null) {
+function handleRuntimeMessage(host: Host, scheduler: Scheduler, delivery: Delivery, recorder: RecorderSession | null, repair: RepairService | null) {
   return (raw: unknown, sender: unknown, sendResponse: (reply: BackgroundToPanel) => void): boolean => {
     if (isPanelToBackground(raw)) {
-      void routePanelMessage(host, scheduler, delivery, recorder, raw).then(sendResponse, (error: unknown) => {
+      void routePanelMessage(host, scheduler, delivery, recorder, repair, raw).then(sendResponse, (error: unknown) => {
         const failure: OperationResult = { type: 'operation-result', request: raw.type, ok: false, error: error instanceof Error ? error.message : String(error) }
         sendResponse(failure)
       })
@@ -1575,11 +1791,16 @@ function handleRuntimeMessage(host: Host, scheduler: Scheduler, delivery: Delive
     // frame types. STORE_THIN (add-store-thin-build): the store build ships
     // no capture scripts, so the flag-first conjunct folds the whole branch
     // (and the recorder/messages import) away; a stale frame is then foreign
-    // traffic — ignored, no reply, no throw.
-    if (!STORE_THIN && isRecorderFrameMessage(raw) && recorder !== null) {
-      void recorder
-        .handleFrameMessage(raw, sender as { tab?: { id?: number } | null })
-        .catch(logHookFailure('recorderFrame'))
+    // traffic — ignored, no reply, no throw. add-repair-flow (task 3.3):
+    // while a HAND-OVER capture is armed, the repair service consumes the
+    // frame first (exactly one action), and the recorder session never sees it.
+    if (!STORE_THIN && isRecorderFrameMessage(raw)) {
+      if (repair !== null && repair.handleRecorderFrame(raw, sender as { tab?: { id?: number } | null })) return false
+      if (recorder !== null) {
+        void recorder
+          .handleFrameMessage(raw, sender as { tab?: { id?: number } | null })
+          .catch(logHookFailure('recorderFrame'))
+      }
       return false
     }
     return false // foreign traffic: ignore, no reply
@@ -1745,6 +1966,68 @@ export default defineBackground(() => {
     },
   })
 
+  /**
+   * The repair session's test-case replay seam (add-repair-flow task 3.1):
+   * the REAL version-gate replay — one read-only queue entry per ACTIVE
+   * test case (the gate replays the pinned version through the real queue),
+   * then a bounded poll for the cached verdicts. Answers whether EVERY
+   * active case passed: undefined is never returned (the service only calls
+   * this when active cases exist); a replay that does not finish inside the
+   * deadline answers false — an unproven case never lets a repair
+   * self-apply (the approval screen's gate re-checks drafts anyway).
+   */
+  const REPAIR_CASE_REPLAY_WAIT_MS = 90_000
+  const REPAIR_CASE_REPLAY_POLL_MS = 1_000
+  async function runRepairCaseReplays(workflowId: string, version: number): Promise<boolean> {
+    await startVersionGate(workflowId, version, { now: () => new Date(), enqueue: (entry) => host.enqueue(entry) })
+    const deadline = Date.now() + REPAIR_CASE_REPLAY_WAIT_MS
+    while (Date.now() < deadline) {
+      const status = await readVersionGate(workflowId, version)
+      if (status.cases.every((entry) => entry.status === 'pass')) return true
+      if (status.cases.some((entry) => entry.status === 'fail')) return false
+      await new Promise((resolve) => setTimeout(resolve, REPAIR_CASE_REPLAY_POLL_MS))
+    }
+    return false // unproven past the deadline — never self-apply
+  }
+
+  /**
+   * The repair service (add-repair-flow tasks 3.1–3.4): one instance over
+   * the chrome-backed seams — the automation tab's live page (the waiting
+   * run kept it registered), the real case-replay seam above, the host's
+   * restart, the chronic pause and the hand-over capture
+   * (`recorder-capture.js` injected into the EXISTING run tab via
+   * executeScript — dynamic registrations do not inject into loaded pages;
+   * see repair/handover.ts). STORE_THIN (same fold discipline as the
+   * recorder — repair depends on the drafting routes): the store build
+   * compiles the flag to `true`, the ternary folds to `null` and the
+   * bundler drops createRepairService with its module graph; every
+   * repair-* panel route answers the typed unavailable reply instead. The
+   * DEFAULT build compiles the flag to `false` and keeps this intact.
+   */
+  const repair: RepairService | null = STORE_THIN
+    ? null
+    : createRepairService({
+        now: () => Date.now(),
+        liveSession: async () => await pageAdapter.currentSession(),
+        runCaseReplays: runRepairCaseReplays,
+        restart: (runId) => host.restartRepair(runId),
+        pauseRepairExhausted: (workflowId) => pauseForRepairExhausted(workflowId, alarms, new Date()),
+        onSchedulesChanged: () => schedulesSync.onSchedulesChanged(),
+        handover: {
+          tabForRun: async (runId) => await host.automation.tabIdForRun(runId),
+          raiseWindow: () => host.raiseWindow(),
+          focusTab: async (tabId) => {
+            await browser.tabs.update(tabId, { active: true })
+          },
+          injectCapture: async (tabId) => {
+            await browser.scripting.executeScript({ target: { tabId, allFrames: true }, files: ['/recorder-capture.js'] })
+          },
+          stopCapture: async (tabId) => {
+            await browser.tabs.sendMessage(tabId, { type: 'recorder-stop-capture' }).catch(() => {})
+          },
+        },
+      })
+
   // The recording session (tasks 2.1/2.2/2.7–2.10 of add-recorder): one
   // recorder over the chrome-backed deps, next to the host. `restoreBadge`
   // hands the toolbar back to the host's derived state when a recording
@@ -1893,7 +2176,7 @@ export default defineBackground(() => {
   // Side panel traffic (task 4.1 protocol) + recorder capture frames
   // (tasks 2.2/2.5/2.10 of add-recorder). Content-script traffic (the
   // adapter's frame registry) has its own listener inside the adapter.
-  browser.runtime.onMessage.addListener(handleRuntimeMessage(host, scheduler, delivery, recorder))
+  browser.runtime.onMessage.addListener(handleRuntimeMessage(host, scheduler, delivery, recorder, repair))
 
   // Alarms (decision 6 + tasks 5.1, 6.4, 6.5): a fired step deadline
   // advances the ACTIVE run; a fired `workflow:<id>` alarm catches up that

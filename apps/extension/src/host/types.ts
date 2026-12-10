@@ -156,6 +156,9 @@ export type MaybeStartReason = 'enqueued' | 'slot-freed' | 'startup' | 'wait-res
 
 export type OnDemandResult = { ok: true; runId: string } | { ok: false; error: string }
 
+/** `restartRepair`'s reply (add-repair-flow task 3.2). */
+export type RepairRestartResult = { ok: true; runId: string } | { ok: false; error: string }
+
 /** The public surface the service worker entrypoint wires (runner.ts). */
 export interface Host {
   /**
@@ -185,6 +188,23 @@ export interface Host {
    * written first).
    */
   stopRun(runId: string): Promise<boolean>
+  /**
+   * add-repair-flow (task 3.2, design decision 2 — "restart, not resume"):
+   * an ACCEPTED repair (self-applied, or approved as a draft) starts the
+   * SAME occurrence again from its first step with the NEW active version
+   * and the SAME inputs/occurrence/trigger — a fresh runId, the queue seam
+   * the ordinary entries use. The waiting run leaves the waiting set
+   * WITHOUT a terminal record (its occurrence completes through the
+   * restarted run), the late-window alarm is disarmed, the repair context +
+   * snapshot are consumed and the run's tab is closed (the restart opens
+   * its own). A schedule paused by a page-changed (list-missing) wait
+   * resumes (`enabledAt` re-set, alarm re-armed); a
+   * `pausedReason: 'repair-exhausted'` pause NEVER auto-resumes (task 3.4 —
+   * the user must record the job again). Refused (nothing changed) when the
+   * run is not waiting anymore, the device is held, another run is active,
+   * or the workflow has no active version.
+   */
+  restartRepair(runId: string): Promise<RepairRestartResult>
   /** Kill switch (task 4.11): stop the active run, hold queued and waiting runs. */
   engageKillSwitch(): Promise<void>
   /** Release the hold; queued runs may start again. */

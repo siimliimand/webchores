@@ -749,6 +749,36 @@ export async function pauseWorkflowScheduleNow(workflowId: string, alarms: Alarm
 }
 
 /**
+ * add-repair-flow (task 3.4, design decision 8): the CHRONIC pause — a
+ * workflow whose repairs failed twice in a row is paused with the DISTINCT
+ * `pausedReason: 'repair-exhausted'` and a notice asking the user to record
+ * the job again. Mirrors `pauseWorkflowScheduleNow` (flag + both alarms
+ * cleared + one device notice) except the reason and the wording: an
+ * accepted repair may auto-resume an ordinary page-changed pause (task
+ * 3.2), a repair-exhausted pause NEVER is. The change-log entry naming the
+ * pause is the chronic counter's (`repair/chronic.ts`), not this helper's.
+ */
+export async function pauseForRepairExhausted(workflowId: string, alarms: AlarmsDep, now: Date): Promise<boolean> {
+  const entry = (await loadSchedules())[workflowId]
+  if (entry === undefined || entry.paused === true) return false
+  const record = await loadWorkflowRecord(workflowId)
+  const name = record?.name ?? workflowId
+  await setSchedulePaused(workflowId, true, { pausedReason: 'repair-exhausted' })
+  await alarms.clear(workflowAlarmName(workflowId))
+  await alarms.clear(earlyCheckAlarmName(workflowId))
+  await addDeviceNotice(
+    {
+      kind: 'repair-exhausted',
+      workflowId,
+      workflowName: name,
+      text: `“${name}” kept breaking after repairs — its schedule is paused. Record the job again instead of repairing it.`,
+    },
+    now,
+  )
+  return true
+}
+
+/**
  * Storage-driven re-arm of ONE schedule's occurrence alarm (the heartbeat's
  * missing-alarm healing — fix-offline-and-recorder-review design decision
  * 1): after a contact REPORTED the schedule as missing an alarm, the device

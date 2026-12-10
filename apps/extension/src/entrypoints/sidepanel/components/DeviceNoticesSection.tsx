@@ -8,6 +8,7 @@
  */
 
 import type { DeviceNoticeRow } from '../view-model'
+import { noticeStyle } from '../view-model'
 
 export interface DeviceNoticesSectionProps {
   rows: DeviceNoticeRow[]
@@ -20,14 +21,20 @@ export function DeviceNoticesSection({ rows, onDismiss }: DeviceNoticesSectionPr
     <section className="section" aria-label="Device notices">
       <h2 className="section-title">Notices</h2>
       <ul className="device-notices" id="device-notices">
-        {rows.map((row) => (
-          <li key={row.id} className={`notice notice--${row.kind === 'withdrawn' ? 'warn' : 'info'} device-notice card`}>
-            <p>{row.text}</p>
-            <p className="muted">
-              {row.kind === 'withdrawn' ? 'Schedule moved' : 'Schedule paused'} · {row.whenLabel}
-            </p>
-          </li>
-        ))}
+        {rows.map((row) => {
+          // add-repair-flow (task 3.2/3.4): the notice vocabulary grew
+          // (repair-applied / repair-exhausted) — the label + style ride the
+          // shared helper so every kind renders honestly.
+          const style = noticeStyle(row.kind)
+          return (
+            <li key={row.id} className={`notice notice--${style.warn ? 'warn' : 'info'} device-notice card`}>
+              <p>{row.text}</p>
+              <p className="muted">
+                {style.label} · {row.whenLabel}
+              </p>
+            </li>
+          )
+        })}
       </ul>
       <button type="button" className="btn btn--small" onClick={onDismiss}>
         Dismiss notices

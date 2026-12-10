@@ -73,6 +73,38 @@ describe('resolveInDocument', () => {
     const reply = resolveInDocument(doc, ['css=#nowhere'])
     expect(reply).toMatchObject({ ok: false })
   })
+
+  test('regression-2: a matched table ROW reports its role but NEVER its accessible name (the name is the whole row text)', () => {
+    // The watch flow matches `css=tbody tr`: the row's accessible name is
+    // its ENTIRE text — page content the step log must never carry. The
+    // role (not page content) rides for every element.
+    const doc = docWith('<table><tbody><tr><td>Notice #1</td><td>Scheduled maintenance</td></tr></tbody></table>')
+    const reply = resolveInDocument(doc, ['css=tbody tr'])
+    expect(reply.ok).toBe(true)
+    if (!reply.ok) return
+    expect(reply.matchedRole).toBe('row')
+    expect(reply.matchedName).toBeUndefined()
+  })
+
+  test('regression-2: a matched control reports BOTH role and name', () => {
+    const doc = docWith('<button>Save changes</button>')
+    const reply = resolveInDocument(doc, ['role=button[name="Save changes"]'])
+    expect(reply.ok).toBe(true)
+    if (!reply.ok) return
+    expect(reply.matchedRole).toBe('button')
+    expect(reply.matchedName).toBe('Save changes')
+  })
+
+  test('regression-2: a control whose aria-label runs past 120 characters is capped', () => {
+    const label = 'Save'.padEnd(140, 'x')
+    const doc = docWith(`<button aria-label="${label}">Save</button>`)
+    const reply = resolveInDocument(doc, ['css=button'])
+    expect(reply.ok).toBe(true)
+    if (!reply.ok) return
+    expect(reply.matchedRole).toBe('button')
+    expect(reply.matchedName).toBe(label.slice(0, 120))
+    expect(reply.matchedName?.length).toBe(120)
+  })
 })
 
 /* ------------------------------------------------------------------ */

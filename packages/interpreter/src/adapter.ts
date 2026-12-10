@@ -129,6 +129,19 @@ export interface ReadResult {
    * The engine reports the failure naming the scope.
    */
   scope?: { kind: 'ambiguous' | 'not-found'; count: number }
+  /**
+   * The matched element's computed role and accessible name — semantic
+   * identity only, never page content (the same privacy discipline as
+   * `matchedLocator`); the run log records both and the repair flow's
+   * self-apply compares them (add-repair-flow task 1.1). Regression-2 fix:
+   * each field rides INDEPENDENTLY when the adapter could compute it —
+   * `matchedName` is logged only for control-ish roles (`MATCHED_NAME_ROLES`,
+   * capped at `MATCHED_NAME_MAX_LENGTH`; a row/cell/list names as its whole
+   * text, which is page content), while `matchedRole` rides for every
+   * element with a computed role.
+   */
+  matchedRole?: string
+  matchedName?: string
 }
 
 /** One open page the run acts in. The engine holds no DOM references. */
@@ -212,6 +225,17 @@ export interface PageSession {
    * reports a missing or partial file. The engine never sees the bytes.
    */
   capturePage(opts: PageCaptureRequest): Promise<PageCaptureOutcome>
+  /**
+   * add-repair-flow (task 1.3): serialize the CURRENT page as plain text and
+   * RETURN it, so the host can mask and store the failure-time repair
+   * snapshot device-side. Unlike `capturePage` (which owns capture AND
+   * delivery to disk, and never shows the engine the bytes), this hands the
+   * text BACK — the host applies the recorder's masking before storing.
+   * OPTIONAL: adapters without it simply produce no repair snapshot (the
+   * capture is best-effort by contract and must never break the wait).
+   * The text is page content — never logged, never sent to the backend.
+   */
+  capturePageText?(): Promise<{ url: string; text: string } | null>
   close(): Promise<void>
 }
 

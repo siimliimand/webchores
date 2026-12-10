@@ -51,11 +51,7 @@ export interface InpageRuntime {
  * detail crosses the world boundary as a JSON string (objects do not cross).
  * Returns the disarm function.
  */
-export function armBlobCatchForwarder(
-  runtime: InpageRuntime,
-  armId: string,
-  target: EventTarget = window,
-): () => void {
+export function armBlobCatchForwarder(runtime: InpageRuntime, armId: string, target: EventTarget = window): () => void {
   const listener = (event: Event): void => {
     let detail: BlobCaptureDetail | undefined
     const raw = (event as CustomEvent<unknown>).detail
@@ -94,7 +90,10 @@ export function startInpage(runtime: InpageRuntime, doc: Document = document): (
   // this. Fire and forget — with no listener yet the promise rejects, which
   // is fine (the adapter probes `page-ready` as the backstop).
   void runtime
-    .sendMessage({ type: 'page-ready-notify', url: doc.defaultView?.location.href ?? '' } satisfies ContentToBackground)
+    .sendMessage({
+      type: 'page-ready-notify',
+      url: doc.defaultView?.location.href ?? '',
+    } satisfies ContentToBackground)
     .catch(() => {})
 
   const listener = (raw: unknown, _sender: unknown, sendResponse: (reply?: unknown) => void): boolean => {
@@ -122,9 +121,22 @@ export function startInpage(runtime: InpageRuntime, doc: Document = document): (
         if (!result.ok) {
           sendResponse({ type: 'save-page-result', ok: false, error: result.error })
         } else if (result.kind === 'html') {
-          sendResponse({ type: 'save-page-result', ok: true, kind: 'html', html: result.html, mime: result.mime, stats: result.stats })
+          sendResponse({
+            type: 'save-page-result',
+            ok: true,
+            kind: 'html',
+            html: result.html,
+            mime: result.mime,
+            stats: result.stats,
+          })
         } else {
-          sendResponse({ type: 'save-page-result', ok: true, kind: 'text', text: result.text, mime: result.mime })
+          sendResponse({
+            type: 'save-page-result',
+            ok: true,
+            kind: 'text',
+            text: result.text,
+            mime: result.mime,
+          })
         }
       })
       return true
@@ -173,7 +185,11 @@ export function startInpage(runtime: InpageRuntime, doc: Document = document): (
         const match = resolveLocator(command.locator, root)
         const element = match?.element
         if (element === undefined || element === null) {
-          sendResponse({ type: 'dispatch-event-result', ok: false, error: `locator "${command.locator}" no longer matches in this frame` })
+          sendResponse({
+            type: 'dispatch-event-result',
+            ok: false,
+            error: `locator "${command.locator}" no longer matches in this frame`,
+          })
           return false
         }
         const applied = applyEvent(element, command.event)
@@ -187,7 +203,10 @@ export function startInpage(runtime: InpageRuntime, doc: Document = document): (
         void waitForInDocument(doc, command.check, deadlineMs).then((result) => {
           sendResponse({
             type: 'wait-for-result',
-            result: { met: result.met, ...(result.observed !== undefined ? { observed: result.observed } : {}) },
+            result: {
+              met: result.met,
+              ...(result.observed !== undefined ? { observed: result.observed } : {}),
+            },
           })
         })
         return true
@@ -207,6 +226,14 @@ export function startInpage(runtime: InpageRuntime, doc: Document = document): (
             ...(reply.ok ? { tag: reply.tag } : {}),
             ...(reply.ok && reply.value !== undefined ? { fieldValue: reply.value } : {}),
             ...(reply.ok && reply.matchCount !== undefined ? { matchCount: reply.matchCount } : {}),
+            // add-repair-flow (task 1.1): the matched element's semantic
+            // identity rides the reply (role + accessible name, never page
+            // content) for the run log and the repair self-apply check.
+            // Regression-2 fix: role and name forward INDEPENDENTLY —
+            // `resolveInDocument` already restricted the name to control-ish
+            // roles, and a row's role rides without its (page-content) name.
+            ...(reply.ok && reply.matchedRole !== undefined ? { matchedRole: reply.matchedRole } : {}),
+            ...(reply.ok && reply.matchedName !== undefined ? { matchedName: reply.matchedName } : {}),
             ...(!reply.ok && reply.scope !== undefined ? { scope: reply.scope } : {}),
           },
           ...(reply.ok ? { frameUrl: reply.frameUrl } : {}),
@@ -249,7 +276,11 @@ export function startInpage(runtime: InpageRuntime, doc: Document = document): (
         return false
       }
       case 'page-ready': {
-        sendResponse({ type: 'page-ready-result', ready: true, url: doc.defaultView?.location.href ?? '' })
+        sendResponse({
+          type: 'page-ready-result',
+          ready: true,
+          url: doc.defaultView?.location.href ?? '',
+        })
         return false
       }
     }
@@ -290,9 +321,20 @@ export function startInpage(runtime: InpageRuntime, doc: Document = document): (
         // The reply channel stays open until the page fetch settles.
         void fetchUrlInPage(command.url, globalThis.fetch.bind(globalThis), doc).then((result) => {
           if (result.ok) {
-            sendResponse({ type: 'download-fetch-result', ok: true, bytesBase64: result.bytesBase64, mime: result.mime, byteLength: result.byteLength })
+            sendResponse({
+              type: 'download-fetch-result',
+              ok: true,
+              bytesBase64: result.bytesBase64,
+              mime: result.mime,
+              byteLength: result.byteLength,
+            })
           } else {
-            sendResponse({ type: 'download-fetch-result', ok: false, error: result.error, ...(result.status !== undefined ? { status: result.status } : {}) })
+            sendResponse({
+              type: 'download-fetch-result',
+              ok: false,
+              error: result.error,
+              ...(result.status !== undefined ? { status: result.status } : {}),
+            })
           }
         })
         return true

@@ -104,8 +104,12 @@ describe('ambiguity ends the step (task 2.1)', () => {
     adapter.downloads = hooks
     const state = await runAll(makeState(), doc, adapter)
 
-    expect(state.status).toBe('failed-and-notified')
+    // add-repair-flow (task 1.2): the ambiguity is the page having changed —
+    // the run WAITS for repair instead of failing-and-notifying.
+    expect(state.status).toBe('ask-human')
+    expect(state.waiting?.reason).toBe('page-changed')
     expect(state.failure?.code).toBe(FAILURE_CODES.AMBIGUOUS_MATCH)
+    expect(state.failure?.pageChanged).toBe('ambiguous')
     expect(state.failure?.stepId).toBe('pull')
     expect(state.failure?.message).toContain(LINK)
     expect(state.failure?.message).toContain('3 visible elements')
@@ -114,6 +118,7 @@ describe('ambiguity ends the step (task 2.1)', () => {
     // The step log records the locator string + count (log-safe).
     const entry = state.log.find((e) => e.stepId === 'pull')
     expect(entry?.status).toBe('failed')
+    expect(entry?.outcome).toBe('page-changed')
     expect(entry?.warnings?.some((w) => w.includes(`locator "${LINK}" matched 3 visible elements`))).toBe(true)
     expect(entry?.warnings?.some((w) => w.includes('no fall-through'))).toBe(true)
   })
@@ -139,8 +144,11 @@ describe('ambiguity ends the step (task 2.1)', () => {
     const { adapter } = makeAdapter([page])
     const state = await runAll(makeState(), doc, adapter)
 
-    expect(state.status).toBe('failed-and-notified')
+    // add-repair-flow (task 1.2): the ambiguity waits for repair.
+    expect(state.status).toBe('ask-human')
+    expect(state.waiting?.reason).toBe('page-changed')
     expect(state.failure?.code).toBe(FAILURE_CODES.AMBIGUOUS_MATCH)
+    expect(state.failure?.pageChanged).toBe('ambiguous')
     expect(state.failure?.message).toContain(LINK)
     expect(state.failure?.message).not.toContain('css=a.oct-only')
     expect(state.failure?.message).toContain('later locators are not tried')
@@ -163,8 +171,12 @@ describe('ambiguity ends the step (task 2.1)', () => {
     const { adapter } = makeAdapter([tablePage()])
     const state = await runAll(makeState(), doc, adapter)
 
-    expect(state.status).toBe('failed-and-notified')
+    // add-repair-flow (task 1.2): the ambiguity waits for repair — and the
+    // retry policy was still NOT spent (structural, not a timing miss).
+    expect(state.status).toBe('ask-human')
+    expect(state.waiting?.reason).toBe('page-changed')
     expect(state.failure?.code).toBe(FAILURE_CODES.AMBIGUOUS_MATCH)
+    expect(state.failure?.pageChanged).toBe('ambiguous')
     expect(state.log.filter((e) => e.stepId === 'grab')).toHaveLength(1) // the policy was NOT spent
   })
 })
@@ -196,8 +208,11 @@ describe('uniqueness per step type (task 2.2)', () => {
   test('a single-value extract without a scope is ambiguity-bound', async () => {
     const { adapter } = makeAdapter([tablePage()])
     const state = await runAll(makeState(), extractDoc(false), adapter)
-    expect(state.status).toBe('failed-and-notified')
+    // add-repair-flow (task 1.2): the ambiguity waits for repair.
+    expect(state.status).toBe('ask-human')
+    expect(state.waiting?.reason).toBe('page-changed')
     expect(state.failure?.code).toBe(FAILURE_CODES.AMBIGUOUS_MATCH)
+    expect(state.failure?.pageChanged).toBe('ambiguous')
   })
 
   test('an assert target is ambiguity-bound', async () => {
@@ -207,8 +222,11 @@ describe('uniqueness per step type (task 2.2)', () => {
     ])
     const { adapter } = makeAdapter([tablePage()])
     const state = await runAll(makeState(), doc, adapter)
-    expect(state.status).toBe('failed-and-notified')
+    // add-repair-flow (task 1.2): the ambiguity waits for repair.
+    expect(state.status).toBe('ask-human')
+    expect(state.waiting?.reason).toBe('page-changed')
     expect(state.failure?.code).toBe(FAILURE_CODES.AMBIGUOUS_MATCH)
+    expect(state.failure?.pageChanged).toBe('ambiguous')
     expect(state.failure?.stepId).toBe('verify')
   })
 
@@ -262,8 +280,11 @@ describe('uniqueness per step type (task 2.2)', () => {
     ])
     const { adapter } = makeAdapter([listPage])
     const state = await runAll(makeState(), doc, adapter)
-    expect(state.status).toBe('failed-and-notified')
+    // add-repair-flow (task 1.2): the ambiguity waits for repair.
+    expect(state.status).toBe('ask-human')
+    expect(state.waiting?.reason).toBe('page-changed')
     expect(state.failure?.code).toBe(FAILURE_CODES.AMBIGUOUS_MATCH)
+    expect(state.failure?.pageChanged).toBe('ambiguous')
     expect(state.failure?.message).toContain('2 visible elements')
   })
 })
@@ -336,8 +357,11 @@ describe('within scope (task 2.3)', () => {
       { ...OK_INPUTS, month_label: 'October 2026' },
     )
 
-    expect(state.status).toBe('failed-and-notified')
+    // add-repair-flow (task 1.2): the scope ambiguity waits for repair.
+    expect(state.status).toBe('ask-human')
+    expect(state.waiting?.reason).toBe('page-changed')
     expect(state.failure?.code).toBe(FAILURE_CODES.AMBIGUOUS_MATCH)
+    expect(state.failure?.pageChanged).toBe('ambiguous')
     expect(state.failure?.stepId).toBe('pull')
     expect(state.failure?.message).toContain('within scope')
     expect(state.failure?.message).toContain('role "row"')
@@ -346,7 +370,7 @@ describe('within scope (task 2.3)', () => {
     expect(entry?.warnings?.some((w) => w.includes('matched 2 containers'))).toBe(true)
   })
 
-  test('a month that is not listed fails with a not-found report naming the scope', async () => {
+  test('a month that is not listed waits page-changed with a not-found report naming the scope', async () => {
     const { adapter } = hookedTableAdapter()
     const state = await runAll(
       makeState(),
@@ -355,8 +379,11 @@ describe('within scope (task 2.3)', () => {
       { ...OK_INPUTS, month_label: 'September 2099' },
     )
 
-    expect(state.status).toBe('failed-and-notified')
+    // add-repair-flow (task 1.2): the not-found scope waits for repair.
+    expect(state.status).toBe('ask-human')
+    expect(state.waiting?.reason).toBe('page-changed')
     expect(state.failure?.code).toBe(FAILURE_CODES.LOCATOR_MISS)
+    expect(state.failure?.pageChanged).toBe('not-found')
     expect(state.failure?.message).toContain('within scope')
     expect(state.failure?.message).toContain('September 2099')
     expect(state.failure?.message).toContain('no visible container')

@@ -156,6 +156,8 @@ test.describe('extension watch', () => {
     changeCount?: number
     baselineSavedCount?: number
     changeLines?: string[]
+    /** Null while the run only WAITS (the repair wait keeps it open). */
+    finishedAt?: string | null
   }
 
   /** The terminal history record for one run id (the runner's poll shape). */
@@ -290,7 +292,12 @@ test.describe('extension watch', () => {
     expect(entry.changeCount).toBe(0)
     expect(entry.baselineSavedCount).toBe(3)
     expect(entry.changeLines).toBeUndefined()
-    // Count-only shape: no item text anywhere in the entry (log included).
+    // Count-only notice shape: no item text ANYWHERE in the entry — the
+    // summary, the watch fields AND the whole per-step log (the watch spec's
+    // guarantee: "no item text may ever appear in the entry"). That includes
+    // add-repair-flow task 1.1's matched-name identity field (regression-2
+    // fix): a matched TABLE ROW's accessible name is its whole row text, so
+    // the resolver logs a row's matchedRole only and never a matchedName.
     expect(JSON.stringify(entry)).not.toContain('Notice #')
 
     // The side panel's Watch row (task 3.4): baseline date + last check,
@@ -331,7 +338,9 @@ test.describe('extension watch', () => {
     // A normal check, not a new baseline.
     expect(entry.baselineSavedCount).toBeUndefined()
     // Count-only: no includeChanges in the doc → no lines, and the new
-    // item's text must not leak into ANYTHING the entry carries.
+    // item's text must not leak into ANYTHING in the entry — the notice
+    // payload AND the whole per-step log (the matched-name identity field
+    // included: see the baseline scenario's regression-2 comment).
     expect(entry.changeLines).toBeUndefined()
     expect(JSON.stringify(entry)).not.toContain('Notice #4')
     // The change alert is the whole point of watching: it fires regardless
@@ -403,10 +412,10 @@ test.describe('extension watch', () => {
   })
 
   /* ---------------------------------------------------------------- */
-  /* Scenario 4 — broken page: failed-and-notified + schedule paused   */
+  /* Scenario 4 — broken page: page-changed repair wait + pause        */
   /* ---------------------------------------------------------------- */
 
-  test('a broken page fails the run as broken-page and pauses the schedule', async ({
+  test('a broken page waits for repair as page-changed (list-missing) and still pauses the schedule', async ({
     runnerExtension: extension,
     portal,
   }) => {
@@ -417,6 +426,11 @@ test.describe('extension watch', () => {
     // stop` is the spec scenario's policy — the pause must apply DESPITE it.
     // The trigger gives the pause a schedule to flip; the occurrence alarm
     // is the observable "a further scheduled check would fire".
+    // add-repair-flow (tasks 1.2/3.5): a broken page no longer ENDS the run
+    // — the extract's broken-page outcome carries the list-missing
+    // classification, so the run WAITS `ask-human` (reason `page-changed`)
+    // for a repair, the forced schedule pause rides the WAIT path, and the
+    // panel's Pending-questions section offers a Repair row.
     const doc = watchNoticesDoc(origin, {
       id: 'e2e_watch_broken',
       name: 'Watch the broken board',
@@ -443,17 +457,28 @@ test.describe('extension watch', () => {
     )
 
     const { record, entry } = await runCheck(panel, doc.id)
-    // failed-and-notified with the broken-page reason — never "no changes".
-    expect(record.state.status).toBe('failed-and-notified')
-    expect(record.state.failure?.code).toBe('BROKEN_PAGE')
-    expect(entry.summary.status).toBe('failed-and-notified')
+    // The run WAITS for repair instead of failing: ask-human with the
+    // page-changed reason at the watched extract step, classified
+    // list-missing and still carrying the BROKEN_PAGE code — never "no
+    // changes".
+    expect(record.state.status).toBe('ask-human')
+    expect(record.state.waiting?.reason).toBe('page-changed')
+    expect(record.state.waiting?.stepId).toBe('rows')
+    const failure = record.state.failure as { code?: string; pageChanged?: string } | undefined
+    expect(failure?.code).toBe('BROKEN_PAGE')
+    expect(failure?.pageChanged).toBe('list-missing')
+    // The outbox entry is the WAITING record — not a notice: ask-human,
+    // unfinished (finishedAt null), the failure named in the summary.
+    expect(entry.summary.status).toBe('ask-human')
+    expect(entry.finishedAt).toBeNull()
     expect(entry.summary.failure?.code).toBe('BROKEN_PAGE')
 
     // The seen store is untouched: a broken page never commits a baseline.
     const watchItems = await readStorage<Record<string, { fingerprint: string | null }>>(panel, 'watchItems')
     expect(watchItems?.[doc.id]?.fingerprint ?? null).toBeNull()
 
-    // The schedule PAUSED (the schedules store's flag — mirrors
+    // The schedule STILL paused (the list-missing pause carried onto the
+    // wait path — the schedules store's flag — mirrors
     // lib/stores.ts's STORAGE_KEYS.schedules, not in runner.ts's mirror).
     await pollFor<Record<string, { paused?: boolean }>>(
       'the schedule store flagging the workflow paused',
@@ -468,8 +493,15 @@ test.describe('extension watch', () => {
       (alarms) => !alarms.some((alarm) => alarm.name === `workflow:${doc.id}`),
     )
 
-    // The side panel says so: the paused-schedule block with the Resume
+    // The panel shows BOTH halves: the repair row (the page-changed chip,
+    // the classified hint — the same words the repair view's header uses —
+    // and the Repair action), and the paused-schedule block with the Resume
     // affordance (task 3.3's UI, driven by the snapshot's paused flag).
+    const questionCard = panel.locator('.question-card', { hasText: doc.name })
+    await expect(questionCard).toBeVisible({ timeout: 15_000 })
+    await expect(questionCard.locator('.chip')).toHaveText('page changed')
+    await expect(questionCard).toContainText('The page changed: the list this watch reads is gone.')
+    await expect(questionCard.getByRole('button', { name: 'Repair' })).toBeVisible()
     const row = panel.locator('.workflow-row', { hasText: doc.name })
     const paused = row.locator('.paused-schedule')
     await expect(paused).toBeVisible({ timeout: 15_000 })

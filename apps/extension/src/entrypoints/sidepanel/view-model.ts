@@ -249,9 +249,15 @@ export interface ActiveRunView {
 
 export interface PendingQuestionView {
   runId: string
+  /**
+   * The run's workflow id (add-repair-flow task 3.5): the repair row's
+   * Repair action navigates with it. OPTIONAL (additive-field convention)
+   * so older view literals keep compiling.
+   */
+  workflowId?: string
   workflowName: string
-  /** `ask-human` renders as a question; `sign-in-requested` as "needs sign-in". */
-  kind: 'question' | 'sign-in'
+  /** `ask-human` renders as a question; `sign-in-requested` as "needs sign-in"; a page-changed wait as a repair row. */
+  kind: 'question' | 'sign-in' | 'repair'
   message: string
   /**
    * The run's primary site, when the snapshot can name it (task 6.2);
@@ -261,9 +267,18 @@ export interface PendingQuestionView {
   /**
    * True when this run's site has an OPEN sign-in request in the snapshot —
    * the run is joined to it (task 6.2). Only meaningful for `sign-in` kind;
-   * always false for plain questions.
+   * always false for plain questions and repair rows.
    */
   joinedRequest: boolean
+  /**
+   * add-repair-flow (tasks 3.5/3.6): the classified page-changed failure
+   * kind, when the snapshot's run state carries it — the row names the
+   * failure the way the repair view's header will. Absent = the generic
+   * "a step no longer matches the page" line.
+   */
+  repairKind?: 'not-found' | 'ambiguous' | 'list-missing'
+  /** The failed step's id, when the wait names one (the row's muted detail line). */
+  repairStepId?: string
 }
 
 export interface QueuedRunView {
@@ -305,6 +320,7 @@ export function toPendingQuestions(snapshot: StatusSnapshot, siteByWorkflow: Rec
     if (run.status === 'sign-in-requested') {
       return {
         runId: run.runId,
+        workflowId: run.workflowId,
         workflowName,
         kind: 'sign-in',
         message: run.waiting?.message ?? `Sign in to ${workflowName} so the run can continue.`,
@@ -312,8 +328,25 @@ export function toPendingQuestions(snapshot: StatusSnapshot, siteByWorkflow: Rec
         joinedRequest: site !== null && openSites.has(site),
       }
     }
+    // add-repair-flow (tasks 3.5/3.6): a page-changed wait is a REPAIR row —
+    // the offer's kind + failed step travel when the snapshot carries them
+    // (a `list-missing` watch failure is the same row, task 3.6).
+    if (run.status === 'ask-human' && run.waiting?.reason === 'page-changed') {
+      return {
+        runId: run.runId,
+        workflowId: run.workflowId,
+        workflowName,
+        kind: 'repair',
+        message: run.waiting.message ?? 'A step no longer matches the page — the run waits for a repair.',
+        site,
+        joinedRequest: false,
+        ...(run.failure?.pageChanged !== undefined ? { repairKind: run.failure.pageChanged } : {}),
+        ...(run.waiting.stepId !== undefined && run.waiting.stepId !== '' ? { repairStepId: run.waiting.stepId } : {}),
+      }
+    }
     return {
       runId: run.runId,
+      workflowId: run.workflowId,
       workflowName,
       kind: 'question',
       message: run.waiting?.message ?? 'The workflow has a question for you.',

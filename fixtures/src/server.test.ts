@@ -8,6 +8,14 @@ import type { Express } from 'express'
 import { driftHtml } from './drift.js'
 import { buildPdf } from './pdf.js'
 import {
+  DRIFTED_BUTTON_CLASS,
+  DRIFTED_BUTTON_ID,
+  DRIFTED_BUTTON_LABEL,
+  DRIFTED_ROW_CELL_CLASS,
+  parseStatementsDrifts,
+  statementsPage,
+} from './pages/statements.js'
+import {
   createApp,
   DEMO_PASSWORD,
   DEMO_USERNAME,
@@ -386,6 +394,230 @@ describe('notices page (watch fixture)', () => {
       expect(normal).toContain('<td>Notice #4</td>')
       expect(normal).not.toContain('data-drift="table-wrap"')
     })
+  })
+})
+
+/**
+ * Repair-flow variants (add-repair-flow task 4.1): `/statements?drift=…`
+ * renders the SAME page with one targeted mutation per repair path. The
+ * contract under test: the base page is untouched by the parameter, each
+ * variant applies EXACTLY its intended mutation (asserted by transforming the
+ * base HTML and comparing byte-for-byte), and invalid values fail loudly.
+ */
+describe('statements repair-flow variants', () => {
+  /** Signs in and returns both the base page and a variant's HTML. */
+  async function fetchVariant(
+    base: string,
+    query: string,
+  ): Promise<{ baseHtml: string; variantHtml: string }> {
+    const cookie = await signIn(base)
+    const baseResponse = await fetch(`${base}/statements`, {
+      headers: { cookie },
+    })
+    expect(baseResponse.status).toBe(200)
+    const variantResponse = await fetch(`${base}/statements${query}`, {
+      headers: { cookie },
+    })
+    expect(variantResponse.status, query).toBe(200)
+    return { baseHtml: await baseResponse.text(), variantHtml: await variantResponse.text() }
+  }
+
+  /** The plain page, as the route renders it (root mount, demo session). */
+  function expectedBase(): string {
+    return statementsPage({ base: '', username: 'demo' })
+  }
+
+  it('serves the base page byte-for-byte unchanged without the parameter', async () => {
+    await withServer(createApp(), async (base) => {
+      const cookie = await signIn(base)
+      const html = await (
+        await fetch(`${base}/statements`, { headers: { cookie } })
+      ).text()
+      expect(html).toBe(expectedBase())
+      // No drift markers anywhere on the plain page.
+      expect(html).toContain('>Search</button>')
+      expect(html).not.toContain(DRIFTED_BUTTON_CLASS)
+      expect(html).not.toContain(DRIFTED_BUTTON_ID)
+      expect(html).not.toContain(DRIFTED_ROW_CELL_CLASS)
+    })
+  })
+
+  it('?drift=class renames only the search button class (SELF-APPLY path)', async () => {
+    await withServer(createApp(), async (base) => {
+      const { baseHtml, variantHtml } = await fetchVariant(base, '?drift=class')
+      // Old class gone, new class present — and ONLY the class changed: the
+      // button keeps its id, type, text and button role, so
+      // `role=button[name="Search"]` still resolves the same element.
+      expect(variantHtml).not.toContain('class="search-button"')
+      expect(variantHtml).toContain(`class="${DRIFTED_BUTTON_CLASS}"`)
+      expect(variantHtml).toContain(
+        `<button id="search-button" type="button" class="${DRIFTED_BUTTON_CLASS}">Search</button>`,
+      )
+      expect(variantHtml).toBe(
+        baseHtml.replace(
+          'class="search-button"',
+          `class="${DRIFTED_BUTTON_CLASS}"`,
+        ),
+      )
+    })
+  })
+
+  it('?drift=button renames the accessible name and id (DRAFT path)', async () => {
+    await withServer(createApp(), async (base) => {
+      const { baseHtml, variantHtml } = await fetchVariant(base, '?drift=button')
+      // The recorded name matches nothing; the new name exists, so a repair
+      // prompt can propose `role=button[name="Find"]`.
+      expect(variantHtml).toContain(`>${DRIFTED_BUTTON_LABEL}</button>`)
+      expect(variantHtml).not.toContain('>Search</button>')
+      expect(variantHtml).toContain(`id="${DRIFTED_BUTTON_ID}"`)
+      expect(variantHtml).not.toContain('id="search-button"')
+      // The class is NOT this variant's business.
+      expect(variantHtml).toContain('class="search-button"')
+      // The inline filter script is rewired to the new id, so the page works.
+      expect(variantHtml).toContain(`getElementById('${DRIFTED_BUTTON_ID}')`)
+      expect(variantHtml).not.toContain("getElementById('search-button')")
+      // Exactly the two intended replacements, nothing else.
+      expect(variantHtml).toBe(
+        baseHtml
+          .replace(
+            '<button id="search-button" type="button" class="search-button">Search</button>',
+            `<button id="${DRIFTED_BUTTON_ID}" type="button" class="search-button">${DRIFTED_BUTTON_LABEL}</button>`,
+          )
+          .replace(
+            "document.getElementById('search-button')",
+            `document.getElementById('${DRIFTED_BUTTON_ID}')`,
+          ),
+      )
+    })
+  })
+
+  it('?drift=rows restructures the row markup (DRAFT path)', async () => {
+    await withServer(createApp(), async (base) => {
+      const { baseHtml, variantHtml } = await fetchVariant(base, '?drift=rows')
+      // The table, its caption and the header row all survive — only the row
+      // bodies changed shape.
+      expect(variantHtml).toContain('<table class="statements-table">')
+      expect(variantHtml).toContain('<caption>Monthly statements</caption>')
+      expect(variantHtml).toContain(
+        '<tr><th scope="col">Month</th><th scope="col">Download</th></tr>',
+      )
+      // Download first, Month second, each cell's content in an extra div.
+      expect(variantHtml).toContain(
+        `<tr data-month="2026-01"><td><div class="${DRIFTED_ROW_CELL_CLASS}"><a href="/files/statement-2026-01.pdf">Download</a></div></td><td><div class="${DRIFTED_ROW_CELL_CLASS}">January 2026</div></td></tr>`,
+      )
+      expect(variantHtml).not.toContain('<tr data-month="2026-01"><td>January 2026</td>')
+      // Every row keeps its `data-month` (the client-side filter still works).
+      expect(variantHtml.match(/data-month="/g)).toHaveLength(12)
+      // Exactly the intended transform, applied to every row.
+      expect(variantHtml).toBe(
+        baseHtml.replace(
+          /<tr data-month="([\d-]+)"><td>([^<]+)<\/td><td><a href="([^"]+)">Download<\/a><\/td><\/tr>/g,
+          (_row: string, id: string, label: string, href: string) =>
+            `<tr data-month="${id}"><td><div class="${DRIFTED_ROW_CELL_CLASS}"><a href="${href}">Download</a></div></td><td><div class="${DRIFTED_ROW_CELL_CLASS}">${label}</div></td></tr>`,
+        ),
+      )
+    })
+  })
+
+  it('composes all three mutations on ?drift=class,button,rows', async () => {
+    await withServer(createApp(), async (base) => {
+      const { variantHtml } = await fetchVariant(base, '?drift=class,button,rows')
+      // One marker per variant…
+      expect(variantHtml).toContain(`class="${DRIFTED_BUTTON_CLASS}"`)
+      expect(variantHtml).toContain(`>${DRIFTED_BUTTON_LABEL}</button>`)
+      expect(variantHtml).toContain(DRIFTED_ROW_CELL_CLASS)
+      // …and each variant's "old shape" gone…
+      expect(variantHtml).not.toContain('class="search-button"')
+      expect(variantHtml).not.toContain('>Search</button>')
+      expect(variantHtml).not.toContain('<tr data-month="2026-01"><td>January 2026</td>')
+      // …while the page itself stays a statements page.
+      expect(variantHtml).toContain('<caption>Monthly statements</caption>')
+      expect(variantHtml).toContain(`<button id="${DRIFTED_BUTTON_ID}" type="button" class="${DRIFTED_BUTTON_CLASS}">${DRIFTED_BUTTON_LABEL}</button>`)
+    })
+  })
+
+  it('renders identical HTML regardless of the drift-list order', async () => {
+    await withServer(createApp(), async (base) => {
+      const cookie = await signIn(base)
+      const first = await (
+        await fetch(`${base}/statements?drift=rows,button,class`, { headers: { cookie } })
+      ).text()
+      const second = await (
+        await fetch(`${base}/statements?drift=class,button,rows`, { headers: { cookie } })
+      ).text()
+      expect(second).toBe(first)
+    })
+  })
+
+  it('answers 400 for invalid drift values and leaves the base page alone', async () => {
+    await withServer(createApp(), async (base) => {
+      const cookie = await signIn(base)
+      for (const value of ['banana', '', 'class,banana', 'CLASS', 'class,']) {
+        const response = await fetch(
+          `${base}/statements?drift=${encodeURIComponent(value)}`,
+          { headers: { cookie }, redirect: 'manual' },
+        )
+        expect(response.status, `drift=${JSON.stringify(value)}`).toBe(400)
+        expect(await response.text()).toBe('Invalid drift parameter')
+      }
+      // Repeated ?drift= parameters (an array) are rejected too, like ?items=.
+      const repeated = await fetch(`${base}/statements?drift=class&drift=rows`, {
+        headers: { cookie },
+        redirect: 'manual',
+      })
+      expect(repeated.status).toBe(400)
+
+      // The failures touched nothing: the plain page still renders untouched.
+      const html = await (
+        await fetch(`${base}/statements`, { headers: { cookie } })
+      ).text()
+      expect(html).toBe(expectedBase())
+    })
+  })
+
+  it('keeps the variants reachable under the /drift mount, stacked with the drift rewrite', async () => {
+    await withServer(createApp(), async (base) => {
+      const cookie = await signIn(base)
+      const drifted = await (
+        await fetch(`${base}/drift/statements?drift=rows`, { headers: { cookie } })
+      ).text()
+      // The generic drift rewrite (table wrapper, renamed classes) applies…
+      expect(drifted).toContain('data-drift="table-wrap"')
+      expect(drifted).toMatch(/<td><div class="drifted-\d+"><a href="/)
+      // …on top of the rows variant (no untouched row body survives).
+      expect(drifted).not.toContain('<tr data-month="2026-01"><td>January 2026</td>')
+      expect(drifted).not.toContain('<td>January 2026</td>')
+    })
+  })
+})
+
+describe('parseStatementsDrifts (the ?drift= parameter grammar)', () => {
+  it('parses single names and composable lists, canonicalized and deduped', () => {
+    expect(parseStatementsDrifts('class')).toEqual(['class'])
+    expect(parseStatementsDrifts('rows')).toEqual(['rows'])
+    expect(parseStatementsDrifts('class,button')).toEqual(['class', 'button'])
+    // Any spelling order of the same set renders identically.
+    expect(parseStatementsDrifts('rows,class')).toEqual(['class', 'rows'])
+    expect(parseStatementsDrifts('button,rows,class')).toEqual(['class', 'button', 'rows'])
+    expect(parseStatementsDrifts('class,class')).toEqual(['class'])
+    expect(parseStatementsDrifts(' class , button ')).toEqual(['class', 'button'])
+  })
+
+  it('rejects anything unparseable', () => {
+    for (const raw of [
+      'banana',
+      '',
+      'class,',
+      'CLASS',
+      'class;button',
+      null,
+      undefined,
+      42,
+      ['class'],
+      { drift: 'class' },
+    ]) {
+      expect(parseStatementsDrifts(raw), String(raw)).toBeNull()
+    }
   })
 })
 

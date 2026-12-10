@@ -230,7 +230,10 @@ function defaultDelay(ms: number): Promise<void> {
 /** The full adapter surface: the PageAdapter port plus the additive probe/download surfaces (tasks 6.1/6.5/7). */
 export type ChromePageAdapter = PageAdapter & {
   /** The early check's throwaway-tab probe (task 6.5). */
-  probeSignIn(url: string, expectedTextVisible?: string): Promise<{
+  probeSignIn(
+    url: string,
+    expectedTextVisible?: string,
+  ): Promise<{
     tabId: number
     url: string
     signal: SignInSignal
@@ -328,10 +331,16 @@ export function createChromePageAdapter(deps: ChromePageAdapterDeps): ChromePage
   ): Promise<AdapterReply | undefined> {
     let timer: ReturnType<typeof globalThis.setTimeout> | undefined
     const timeout = new Promise<never>((_, reject) => {
-      timer = globalThis.setTimeout(() => reject(new AdapterTimeoutError(`command ${command.type}`, opts.timeoutMs)), opts.timeoutMs)
+      timer = globalThis.setTimeout(
+        () => reject(new AdapterTimeoutError(`command ${command.type}`, opts.timeoutMs)),
+        opts.timeoutMs,
+      )
     })
     try {
-      const reply = (await Promise.race([deps.tabs.sendMessage(tabId, command, opts.frameId !== undefined ? { frameId: opts.frameId } : undefined), timeout])) as unknown
+      const reply = (await Promise.race([
+        deps.tabs.sendMessage(tabId, command, opts.frameId !== undefined ? { frameId: opts.frameId } : undefined),
+        timeout,
+      ])) as unknown
       if (typeof reply !== 'object' || reply === null) return undefined
       return reply as AdapterReply
     } finally {
@@ -365,7 +374,10 @@ export function createChromePageAdapter(deps: ChromePageAdapterDeps): ChromePage
   }
 
   /** Best reply across frames: the top frame's match first, else the first frame that matched. */
-  function pickReply(replies: Array<{ frame: RegisteredFrame | undefined; reply: AdapterReply }>, matched: (reply: AdapterReply) => boolean): AdapterReply | undefined {
+  function pickReply(
+    replies: Array<{ frame: RegisteredFrame | undefined; reply: AdapterReply }>,
+    matched: (reply: AdapterReply) => boolean,
+  ): AdapterReply | undefined {
     const top = replies.find((entry) => entry.frame?.frameId === 0 && matched(entry.reply))
     if (top !== undefined) return top.reply
     return replies.find((entry) => matched(entry.reply))?.reply
@@ -506,16 +518,22 @@ export function createChromePageAdapter(deps: ChromePageAdapterDeps): ChromePage
           // The full schema Target reaches the page side (its `within`
           // scope included — the page resolves it with the same
           // exactly-one-container policy and reports the outcome).
-          target: { locators: target.locators, ...(target.within !== undefined ? { within: target.within } : {}) },
+          target: {
+            locators: target.locators,
+            ...(target.within !== undefined ? { within: target.within } : {}),
+          },
         },
         commandTimeout(),
       )
       const best = pickReply(replies, (reply) => reply.type === 'read-page-result' && reply.result.matched)
       if (best?.type === 'read-page-result') {
-        // The reply (parsed JSON) carries the counted match (`matchCount`)
-        // and any scope outcome verbatim — the engine enforces the policy.
-        // The dispatch scope: remembered only when the read RESOLVED (a
-        // scope failure or an unscoped read clears it, like the fake).
+        // The reply (parsed JSON) carries the counted match (`matchCount`),
+        // any scope outcome, and the matched element's semantic identity
+        // (`matchedRole`/`matchedName`, add-repair-flow task 1.1) verbatim —
+        // the engine enforces the policy and the run log records the
+        // identity. The dispatch scope: remembered only when the read
+        // RESOLVED (a scope failure or an unscoped read clears it, like the
+        // fake).
         this.lastWithin = target.within !== undefined && best.result.scope === undefined ? target.within : undefined
         return best.result
       }
@@ -523,7 +541,9 @@ export function createChromePageAdapter(deps: ChromePageAdapterDeps): ChromePage
       // Nothing matched anywhere. A `within` scope that failed in some frame
       // (ambiguous / not-found) is still the outcome to report — the engine
       // writes the failure NAMING the scope; a plain miss stays a miss.
-      const scopedMiss = replies.find((entry) => entry.reply.type === 'read-page-result' && entry.reply.result.scope !== undefined)
+      const scopedMiss = replies.find(
+        (entry) => entry.reply.type === 'read-page-result' && entry.reply.result.scope !== undefined,
+      )
       if (scopedMiss !== undefined && scopedMiss.reply.type === 'read-page-result') return scopedMiss.reply.result
       // Nothing matched anywhere: report the miss (the engine turns this
       // into LOCATOR_MISS with the declared locator list).
@@ -546,7 +566,10 @@ export function createChromePageAdapter(deps: ChromePageAdapterDeps): ChromePage
           type: 'read-rows',
           runId: corr.runId,
           stepId: corr.stepId,
-          target: { locators: target.locators, ...(target.within !== undefined ? { within: target.within } : {}) },
+          target: {
+            locators: target.locators,
+            ...(target.within !== undefined ? { within: target.within } : {}),
+          },
         },
         commandTimeout(),
       )
@@ -554,7 +577,9 @@ export function createChromePageAdapter(deps: ChromePageAdapterDeps): ChromePage
       if (best?.type === 'read-rows-result') return best.result
       // No frame matched: a `within` scope failure anywhere is the outcome
       // to report (same discipline as `read`); otherwise a plain miss.
-      const scopedMiss = replies.find((entry) => entry.reply.type === 'read-rows-result' && entry.reply.result.scope !== undefined)
+      const scopedMiss = replies.find(
+        (entry) => entry.reply.type === 'read-rows-result' && entry.reply.result.scope !== undefined,
+      )
       if (scopedMiss !== undefined && scopedMiss.reply.type === 'read-rows-result') return scopedMiss.reply.result
       return { matched: false, locatorIndex: null, matchedLocator: null, rows: [] }
     }
@@ -568,17 +593,31 @@ export function createChromePageAdapter(deps: ChromePageAdapterDeps): ChromePage
       const backstopMs = Math.max(inPageMs, MIN_COMMAND_TIMEOUT_MS) + 2_000
       const replies = await fanOut(
         this.tabId,
-        { type: 'wait-for', runId: corr.runId, stepId: corr.stepId, check, deadlineIso: new Date(deps.now().getTime() + inPageMs).toISOString() },
+        {
+          type: 'wait-for',
+          runId: corr.runId,
+          stepId: corr.stepId,
+          check,
+          deadlineIso: new Date(deps.now().getTime() + inPageMs).toISOString(),
+        },
         backstopMs,
       )
       const met = replies.find((entry) => entry.reply.type === 'wait-for-result' && entry.reply.result.met)
       if (met !== undefined) {
         const result = (met.reply as { type: 'wait-for-result'; result: WaitOutcome }).result
-        return { met: true, ...(result.observed !== undefined ? { observed: result.observed } : {}) }
+        return {
+          met: true,
+          ...(result.observed !== undefined ? { observed: result.observed } : {}),
+        }
       }
       if (replies.length > 0) {
         // The page(s) answered: unmet at the deadline is a WaitOutcome, not an error.
-        const observed = replies.map((entry) => entry.reply).find((reply): reply is Extract<ContentToBackground, { type: 'wait-for-result' }> => reply.type === 'wait-for-result')?.result.observed
+        const observed = replies
+          .map((entry) => entry.reply)
+          .find(
+            (reply): reply is Extract<ContentToBackground, { type: 'wait-for-result' }> =>
+              reply.type === 'wait-for-result',
+          )?.result.observed
         return { met: false, ...(observed !== undefined ? { observed } : {}) }
       }
       throw new AdapterTimeoutError('waitFor', backstopMs)
@@ -602,7 +641,11 @@ export function createChromePageAdapter(deps: ChromePageAdapterDeps): ChromePage
       const corr = await correlation()
       const replies = await fanOut(
         this.tabId,
-        { type: 'has-sign-in-signal', runId: corr.runId, stepId: corr.stepId } satisfies SignInProbeCommand,
+        {
+          type: 'has-sign-in-signal',
+          runId: corr.runId,
+          stepId: corr.stepId,
+        } satisfies SignInProbeCommand,
         commandTimeout(),
       )
       const signals = replies
@@ -613,12 +656,18 @@ export function createChromePageAdapter(deps: ChromePageAdapterDeps): ChromePage
         signals.find((reply) => reply.present && frameIdForUrl(this.tabId, reply.url) === 0) ??
         signals.find((reply) => reply.present)
       if (present !== undefined) {
-        return { present: true, ...(present.detail !== undefined ? { detail: present.detail } : {}) }
+        return {
+          present: true,
+          ...(present.detail !== undefined ? { detail: present.detail } : {}),
+        }
       }
       // Every frame answered absent: report absent, with the reason when one
       // was given (probe failures land here too — log-safe detail).
       const withDetail = signals.find((reply) => reply.detail !== undefined)
-      return { present: false, ...(withDetail?.detail !== undefined ? { detail: withDetail.detail } : {}) }
+      return {
+        present: false,
+        ...(withDetail?.detail !== undefined ? { detail: withDetail.detail } : {}),
+      }
     }
 
     async close(): Promise<void> {
@@ -647,7 +696,12 @@ export function createChromePageAdapter(deps: ChromePageAdapterDeps): ChromePage
     async capturePage(opts: PageCaptureRequest): Promise<PageCaptureOutcome> {
       const save = captureSaverRef.value
       if (save === null) {
-        return { ok: false, reason: 'cancelled', message: 'no page-capture saver is attached (the downloads permission is absent or the background wiring is missing)' }
+        return {
+          ok: false,
+          reason: 'cancelled',
+          message:
+            'no page-capture saver is attached (the downloads permission is absent or the background wiring is missing)',
+        }
       }
       const corr = await correlation()
       // The serialization budget: the step's remaining time, floored so a
@@ -658,14 +712,27 @@ export function createChromePageAdapter(deps: ChromePageAdapterDeps): ChromePage
       try {
         reply = await sendCommand(
           this.tabId,
-          { type: 'save-page', runId: corr.runId, stepId: corr.stepId, kind: opts.kind } satisfies SavePageCommand,
+          {
+            type: 'save-page',
+            runId: corr.runId,
+            stepId: corr.stepId,
+            kind: opts.kind,
+          } satisfies SavePageCommand,
           { frameId: 0, timeoutMs: budgetMs },
         )
       } catch (error) {
         if (error instanceof AdapterTimeoutError && opts.deadline !== undefined) {
-          return { ok: false, reason: 'deadline', message: `the page serialization got no reply within the step's time limit (${budgetMs}ms)` }
+          return {
+            ok: false,
+            reason: 'deadline',
+            message: `the page serialization got no reply within the step's time limit (${budgetMs}ms)`,
+          }
         }
-        return { ok: false, reason: 'interrupted', message: `the page serialization failed: ${error instanceof Error ? error.message : String(error)}` }
+        return {
+          ok: false,
+          reason: 'interrupted',
+          message: `the page serialization failed: ${error instanceof Error ? error.message : String(error)}`,
+        }
       }
       if (reply?.type !== 'save-page-result') {
         return { ok: false, reason: 'interrupted', message: 'no reply from the page serializer' }
@@ -679,11 +746,57 @@ export function createChromePageAdapter(deps: ChromePageAdapterDeps): ChromePage
       const bytes = new TextEncoder().encode(text)
       try {
         const saved = await save(`${DOWNLOAD_SUBFOLDER}/${opts.filename}`, bytes, mime)
-        return { ok: true, metadata: { filename: saved.filename, mimeType: mime, bytes: bytes.length } }
+        return {
+          ok: true,
+          metadata: { filename: saved.filename, mimeType: mime, bytes: bytes.length },
+        }
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
-        const interrupted = error instanceof Error && 'code' in error && (error as { code?: string }).code === 'download-interrupted'
-        return { ok: false, reason: interrupted ? 'interrupted' : 'cancelled', message: `saving the captured page failed: ${message}` }
+        const interrupted =
+          error instanceof Error && 'code' in error && (error as { code?: string }).code === 'download-interrupted'
+        return {
+          ok: false,
+          reason: interrupted ? 'interrupted' : 'cancelled',
+          message: `saving the captured page failed: ${message}`,
+        }
+      }
+    }
+
+    /**
+     * add-repair-flow (task 1.3): the failure-time repair snapshot's raw
+     * material. Unlike `capturePage`, the text RETURNS to the caller (the
+     * host masks + stores it device-side) instead of riding the downloads
+     * stack to disk. The page side is the SAME serializer the save-page
+     * step uses (`serializePageInDocument(doc, 'text')` through the
+     * `save-page` command) — no second text extractor exists. Best-effort
+     * by contract: any failure answers null and never breaks the wait.
+     */
+    async capturePageText(): Promise<{ url: string; text: string } | null> {
+      const corr = await correlation()
+      // The command budget: floored like capturePage's so a large page can
+      // still serialize past the command backstop.
+      let reply: AdapterReply | undefined
+      try {
+        reply = await sendCommand(
+          this.tabId,
+          {
+            type: 'save-page',
+            runId: corr.runId,
+            stepId: corr.stepId,
+            kind: 'text',
+          } satisfies SavePageCommand,
+          { frameId: 0, timeoutMs: Math.max(commandTimeout(), MIN_COMMAND_TIMEOUT_MS) },
+        )
+      } catch {
+        return null // the tab died or the page never answered — no snapshot
+      }
+      if (reply?.type !== 'save-page-result' || !reply.ok || reply.kind !== 'text') return null
+      try {
+        const url = await this.currentUrl()
+        return { url, text: reply.text }
+      } catch {
+        // The page text is still useful even when the URL probe failed.
+        return { url: '', text: reply.text }
       }
     }
   }
@@ -702,7 +815,9 @@ export function createChromePageAdapter(deps: ChromePageAdapterDeps): ChromePage
    * The seen-items port slot (add-watch-workflows): defaults to the
    * storage-backed device store; the deps override (or null) wins.
    */
-  const seenItemsRef: { value: SeenItemsPort | null } = { value: deps.seenItems !== undefined ? deps.seenItems : storageSeenItems() }
+  const seenItemsRef: { value: SeenItemsPort | null } = {
+    value: deps.seenItems !== undefined ? deps.seenItems : storageSeenItems(),
+  }
 
   /**
    * Sends one download command into the run's current tab, fanning out
@@ -721,9 +836,14 @@ export function createChromePageAdapter(deps: ChromePageAdapterDeps): ChromePage
       stepId: command.stepId !== '' ? command.stepId : corr.stepId,
     }
     const replies = await fanOut(entry.tabId, withCorrelation, commandTimeout())
-    const isTargetResult = (reply: AdapterReply): reply is Extract<DownloadReply, { type: 'download-target-result' }> => reply.type === 'download-target-result'
-    const isFetchResult = (reply: AdapterReply): reply is Extract<DownloadReply, { type: 'download-fetch-result' }> => reply.type === 'download-fetch-result'
-    const isBlobCatchResult = (reply: AdapterReply): reply is Extract<DownloadReply, { type: 'download-blob-catch-result' }> => reply.type === 'download-blob-catch-result'
+    const isTargetResult = (reply: AdapterReply): reply is Extract<DownloadReply, { type: 'download-target-result' }> =>
+      reply.type === 'download-target-result'
+    const isFetchResult = (reply: AdapterReply): reply is Extract<DownloadReply, { type: 'download-fetch-result' }> =>
+      reply.type === 'download-fetch-result'
+    const isBlobCatchResult = (
+      reply: AdapterReply,
+    ): reply is Extract<DownloadReply, { type: 'download-blob-catch-result' }> =>
+      reply.type === 'download-blob-catch-result'
     // A resolution miss still returns the first target result so the caller
     // sees matched:false; everything else prefers ANY reply of its kind
     // (top frame first, else the frame that answered).
@@ -852,7 +972,11 @@ export function createChromePageAdapter(deps: ChromePageAdapterDeps): ChromePage
     const corr = await correlation() // likely empty outside a run — the probe commands carry no run identity
     const replies = await fanOut(
       tabId,
-      { type: 'has-sign-in-signal', runId: corr.runId, stepId: corr.stepId } satisfies SignInProbeCommand,
+      {
+        type: 'has-sign-in-signal',
+        runId: corr.runId,
+        stepId: corr.stepId,
+      } satisfies SignInProbeCommand,
       commandTimeout(),
     )
     const signals = replies
@@ -869,7 +993,13 @@ export function createChromePageAdapter(deps: ChromePageAdapterDeps): ChromePage
       // Instant check: a non-positive deadline evaluates once and answers.
       const textReplies = await fanOut(
         tabId,
-        { type: 'wait-for', runId: corr.runId, stepId: corr.stepId, check: { textVisible: expectedTextVisible }, deadlineIso: new Date(deps.now().getTime() - 1).toISOString() },
+        {
+          type: 'wait-for',
+          runId: corr.runId,
+          stepId: corr.stepId,
+          check: { textVisible: expectedTextVisible },
+          deadlineIso: new Date(deps.now().getTime() - 1).toISOString(),
+        },
         commandTimeout(),
       )
       const met = textReplies.some((entry) => entry.reply.type === 'wait-for-result' && entry.reply.result.met)

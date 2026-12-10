@@ -582,6 +582,87 @@ describe('toPendingQuestions joined-request hints (task 6.2)', () => {
   })
 })
 
+describe('toPendingQuestions repair rows (add-repair-flow tasks 3.5/3.6)', () => {
+  /** A page-changed wait as the interpreter parks it (runState.ts task 1.2). */
+  function pageChangedRun(overrides: Partial<RunState> = {}): RunState {
+    return run({
+      status: 'ask-human',
+      waiting: { reason: 'page-changed', stepId: 's3', sinceIso: '2026-03-01T11:00:00.000Z', message: 'No locator matched an element.' },
+      failure: { code: 'LOCATOR_MISS', stepId: 's3', message: 'No locator matched an element.', pageChanged: 'not-found' },
+      ...overrides,
+    })
+  }
+
+  test('a page-changed wait is a repair row carrying workflowId, kind and step', () => {
+    const snap = snapshot({
+      workflows: [entry()],
+      waitingRuns: [pageChangedRun()],
+    })
+    const questions = toPendingQuestions(snap)
+    expect(questions).toHaveLength(1)
+    expect(questions[0]).toMatchObject({
+      runId: 'run-1',
+      workflowId: 'wf-portal',
+      workflowName: 'Portal statements',
+      kind: 'repair',
+      message: 'No locator matched an element.',
+      repairKind: 'not-found',
+      repairStepId: 's3',
+      joinedRequest: false,
+    })
+  })
+
+  test('a watch workflow with a list-missing wait produces the repair row (task 3.6)', () => {
+    const snap = snapshot({
+      workflows: [entry({ name: 'New invoices watch' })],
+      waitingRuns: [
+        pageChangedRun({
+          runId: 'run-watch',
+          workflowId: 'wf-portal',
+          failure: { code: 'BROKEN_PAGE', stepId: 'compare', message: 'the watch list container is gone', pageChanged: 'list-missing' },
+        }),
+      ],
+    })
+    const questions = toPendingQuestions(snap)
+    expect(questions[0]).toMatchObject({
+      runId: 'run-watch',
+      kind: 'repair',
+      repairKind: 'list-missing',
+      repairStepId: 's3',
+      workflowName: 'New invoices watch',
+    })
+  })
+
+  test('an ambiguous wait carries its kind; the generic message backs the missing one', () => {
+    const snap = snapshot({
+      waitingRuns: [
+        pageChangedRun({
+          waiting: { reason: 'page-changed', stepId: 's3', sinceIso: '2026-03-01T11:00:00.000Z', message: 'several elements matched' },
+          failure: { code: 'AMBIGUOUS_MATCH', stepId: 's3', message: 'several elements matched', pageChanged: 'ambiguous' },
+        }),
+        pageChangedRun({
+          runId: 'run-2',
+          waiting: { reason: 'page-changed', stepId: 's4', sinceIso: '2026-03-01T11:00:00.000Z' },
+          failure: undefined,
+        }),
+      ],
+    })
+    const questions = toPendingQuestions(snap)
+    expect(questions[0]).toMatchObject({ kind: 'repair', repairKind: 'ambiguous', message: 'several elements matched' })
+    // No classified kind in the snapshot → the generic line, no kind field.
+    expect(questions[1]).toMatchObject({ kind: 'repair', message: 'A step no longer matches the page — the run waits for a repair.' })
+    expect(questions[1]?.repairKind).toBeUndefined()
+    expect(questions[1]?.repairStepId).toBe('s4')
+  })
+
+  test('a plain ask-human question stays a question (page-changed is the only repairable reason)', () => {
+    const snap = snapshot({
+      waitingRuns: [run({ status: 'ask-human', waiting: { reason: 'question', stepId: 's2', sinceIso: '2026-03-01T11:00:00.000Z', message: 'Solve the captcha, then continue.' } })],
+    })
+    expect(toPendingQuestions(snap)[0]).toMatchObject({ kind: 'question' })
+  })
+})
+
 /* ------------------------------------------------------------------ */
 /* Badge strip                                                         */
 /* ------------------------------------------------------------------ */

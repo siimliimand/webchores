@@ -21,7 +21,17 @@
  *   the run log); it never solves anything (task 3.10).
  */
 
-import { deepQueryAll, isElementVisible, resolveLocator, resolveLocatorCandidates, resolveWithin } from '@bwa/interpreter'
+import {
+  MATCHED_NAME_MAX_LENGTH,
+  MATCHED_NAME_ROLES,
+  accessibleName,
+  computedRole,
+  deepQueryAll,
+  isElementVisible,
+  resolveLocator,
+  resolveLocatorCandidates,
+  resolveWithin,
+} from '@bwa/interpreter'
 import type { PlainEvent, WaitCheck } from '@bwa/interpreter'
 
 /* ------------------------------------------------------------------ */
@@ -53,6 +63,18 @@ export interface ResolveOk {
    * replies in older tests.
    */
   matchCount?: number
+  /**
+   * The matched element's computed role and accessible name — semantic
+   * identity only, never page content (the run log records both; the
+   * repair flow's self-apply compares them, add-repair-flow task 1.1).
+   * OPTIONAL for hand-built replies in older tests. Regression-2 fix: the
+   * NAME rides only for control-ish roles (`MATCHED_NAME_ROLES`) and capped
+   * at `MATCHED_NAME_MAX_LENGTH` — a row/cell/list names as its whole text,
+   * which is page content the step log must never carry; the role (not
+   * page content) rides for every element, with or without the name.
+   */
+  matchedRole?: string
+  matchedName?: string
 }
 
 export interface ResolveMiss {
@@ -102,6 +124,22 @@ export function resolveInDocument(doc: Document, locators: readonly string[], wi
     const match = resolveLocator(locator, root)
     if (match === null) continue
     const value = isField(match.element) ? match.element.value : undefined
+    // add-repair-flow (task 1.1): the matched element's semantic identity —
+    // computed role + accessible name from the SAME locator library that
+    // resolved the match, so a run-log role/name can never drift from what
+    // role=…[name=…] resolution matches with.
+    // Regression-2 fix (task 1.1's privacy rule): `matchedName` is page
+    // content when the element is a row/cell/list/document — its accessible
+    // name is the WHOLE text. So the name rides only for control-ish roles
+    // (`MATCHED_NAME_ROLES` — what the repair gate compares: click targets)
+    // and capped at `MATCHED_NAME_MAX_LENGTH` (a runaway aria-label must not
+    // ride the wire either); `matchedRole` stays for ALL elements.
+    const role = computedRole(match.element)
+    const name = accessibleName(match.element, root)
+    const logName =
+      role !== null && MATCHED_NAME_ROLES.has(role) && name !== ''
+        ? name.slice(0, MATCHED_NAME_MAX_LENGTH)
+        : undefined
     return {
       ok: true,
       matchedLocator: match.matchedVia,
@@ -110,6 +148,8 @@ export function resolveInDocument(doc: Document, locators: readonly string[], wi
       tag: match.element.tagName.toLowerCase(),
       ...(value !== undefined ? { value } : {}),
       matchCount: match.matchCount,
+      ...(role !== null ? { matchedRole: role } : {}),
+      ...(logName !== undefined ? { matchedName: logName } : {}),
       frameUrl,
     }
   }
@@ -347,7 +387,10 @@ function evaluateCheck(doc: Document, check: WaitCheck): InpageWaitResult {
     // Existence-style: hidden elements count (the locator library's opt-out).
     if (resolveLocator(check.elementPresent, doc, { includeHidden: true }) === null) return { met: false }
   }
-  return { met: true, ...(check.fieldEquals !== undefined ? { observed: firstFieldValue(doc) } : {}) }
+  return {
+    met: true,
+    ...(check.fieldEquals !== undefined ? { observed: firstFieldValue(doc) } : {}),
+  }
 }
 
 /**
@@ -364,7 +407,15 @@ export function waitForInDocument(
 ): Promise<InpageWaitResult> {
   const first = evaluateCheck(doc, check)
   if (first.met || deadlineMs <= 0) {
-    return Promise.resolve(first.met ? first : { met: false, timedOut: true, ...(first.observed !== undefined ? { observed: first.observed } : {}) })
+    return Promise.resolve(
+      first.met
+        ? first
+        : {
+            met: false,
+            timedOut: true,
+            ...(first.observed !== undefined ? { observed: first.observed } : {}),
+          },
+    )
   }
   return new Promise<InpageWaitResult>((resolve) => {
     let settled = false
@@ -379,10 +430,23 @@ export function waitForInDocument(
       const result = evaluateCheck(doc, check)
       if (result.met) finish(result)
     })
-    observer.observe(doc, { childList: true, subtree: true, attributes: true, characterData: true })
+    observer.observe(doc, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      characterData: true,
+    })
     const handle = timer.setTimeout(() => {
       const result = evaluateCheck(doc, check)
-      finish(result.met ? result : { met: false, timedOut: true, ...(result.observed !== undefined ? { observed: result.observed } : {}) })
+      finish(
+        result.met
+          ? result
+          : {
+              met: false,
+              timedOut: true,
+              ...(result.observed !== undefined ? { observed: result.observed } : {}),
+            },
+      )
     }, deadlineMs)
   })
 }
@@ -580,7 +644,12 @@ export type DownloadReply =
 export function isDownloadCommand(value: unknown): value is DownloadCommand {
   if (typeof value !== 'object' || value === null) return false
   const type = (value as { type?: unknown }).type
-  return type === 'resolve-download-target' || type === 'fetch-download-url' || type === 'arm-blob-catch' || type === 'disarm-blob-catch'
+  return (
+    type === 'resolve-download-target' ||
+    type === 'fetch-download-url' ||
+    type === 'arm-blob-catch' ||
+    type === 'disarm-blob-catch'
+  )
 }
 
 /** Spontaneous report: the isolated script forwards one MAIN-world blob capture (task 7.2). */
@@ -602,11 +671,13 @@ export function isBlobCapturedReport(value: unknown): value is BlobCapturedRepor
 /* ------------------------------------------------------------------ */
 
 export type FetchInPageResult =
-  | { ok: true; bytesBase64: string; mime: string; byteLength: number }
-  | { ok: false; error: string; status?: number }
+  { ok: true; bytesBase64: string; mime: string; byteLength: number } | { ok: false; error: string; status?: number }
 
 /** Injectable fetch so jsdom tests need no network. */
-export type FetchLike = (input: string, init?: { credentials?: RequestCredentials; redirect?: 'follow' }) => Promise<Response>
+export type FetchLike = (
+  input: string,
+  init?: { credentials?: RequestCredentials; redirect?: 'follow' },
+) => Promise<Response>
 
 function bytesToBase64(bytes: Uint8Array): string {
   let binary = ''
@@ -633,7 +704,11 @@ function originOfBase(doc: Document): string | undefined {
  * the service worker has neither the session nor the origin. Cross-origin
  * hrefs are refused here — the extension never becomes a cross-site proxy.
  */
-export async function fetchUrlInPage(url: string, doFetch: FetchLike = globalThis.fetch.bind(globalThis), doc: Document = document): Promise<FetchInPageResult> {
+export async function fetchUrlInPage(
+  url: string,
+  doFetch: FetchLike = globalThis.fetch.bind(globalThis),
+  doc: Document = document,
+): Promise<FetchInPageResult> {
   let parsed: URL
   try {
     parsed = new URL(url, doc.baseURI)
@@ -642,16 +717,26 @@ export async function fetchUrlInPage(url: string, doFetch: FetchLike = globalThi
   }
   const pageOrigin = originOfBase(doc)
   if (pageOrigin !== undefined && parsed.origin !== pageOrigin) {
-    return { ok: false, error: `the href points at another origin (${parsed.origin}); the fetch method captures same-origin links only` }
+    return {
+      ok: false,
+      error: `the href points at another origin (${parsed.origin}); the fetch method captures same-origin links only`,
+    }
   }
   let response: Response
   try {
     response = await doFetch(parsed.href, { credentials: 'include', redirect: 'follow' })
   } catch (error) {
-    return { ok: false, error: `the page fetch failed: ${error instanceof Error ? error.message : String(error)}` }
+    return {
+      ok: false,
+      error: `the page fetch failed: ${error instanceof Error ? error.message : String(error)}`,
+    }
   }
   if (!response.ok) {
-    return { ok: false, error: `the server answered ${response.status} ${response.statusText}`, status: response.status }
+    return {
+      ok: false,
+      error: `the server answered ${response.status} ${response.statusText}`,
+      status: response.status,
+    }
   }
   try {
     const bytes = new Uint8Array(await response.arrayBuffer())
@@ -662,7 +747,10 @@ export async function fetchUrlInPage(url: string, doFetch: FetchLike = globalThi
       byteLength: bytes.length,
     }
   } catch (error) {
-    return { ok: false, error: `reading the response body failed: ${error instanceof Error ? error.message : String(error)}` }
+    return {
+      ok: false,
+      error: `reading the response body failed: ${error instanceof Error ? error.message : String(error)}`,
+    }
   }
 }
 
@@ -755,14 +843,23 @@ function isSameOrigin(absolute: URL, pageOrigin: string | undefined): boolean {
  *   documents this as textContent semantics, NOT rendered innerText (hidden
  *   elements' text IS included).
  */
-export async function serializePageInDocument(doc: Document, kind: 'html' | 'text', opts: SerializePageOptions = {}): Promise<SerializePageResult> {
+export async function serializePageInDocument(
+  doc: Document,
+  kind: 'html' | 'text',
+  opts: SerializePageOptions = {},
+): Promise<SerializePageResult> {
   const doFetch = opts.fetch ?? globalThis.fetch.bind(globalThis)
   const cap = opts.imageCapBytes ?? INLINE_IMAGE_MAX_BYTES
 
   if (kind === 'text') {
     const title = (doc.title ?? '').trim()
     const body = (doc.body?.textContent ?? '').replace(/\s+/g, ' ').trim()
-    return { ok: true, kind: 'text', text: title === '' ? body : `${title}\n\n${body}`, mime: 'text/plain' }
+    return {
+      ok: true,
+      kind: 'text',
+      text: title === '' ? body : `${title}\n\n${body}`,
+      mime: 'text/plain',
+    }
   }
 
   const pageOrigin = originOfBase(doc)
@@ -797,7 +894,10 @@ export async function serializePageInDocument(doc: Document, kind: 'html' | 'tex
         continue
       }
       try {
-        const response = await doFetch(absolute.href, { credentials: 'include', redirect: 'follow' })
+        const response = await doFetch(absolute.href, {
+          credentials: 'include',
+          redirect: 'follow',
+        })
         if (!response.ok) {
           stats.stylesheetsFailed++
           continue
@@ -828,7 +928,10 @@ export async function serializePageInDocument(doc: Document, kind: 'html' | 'tex
         continue
       }
       try {
-        const response = await doFetch(absolute.href, { credentials: 'include', redirect: 'follow' })
+        const response = await doFetch(absolute.href, {
+          credentials: 'include',
+          redirect: 'follow',
+        })
         if (!response.ok) {
           stats.imagesSkipped++
           continue
@@ -847,9 +950,18 @@ export async function serializePageInDocument(doc: Document, kind: 'html' | 'tex
     }
 
     const doctype = doc.doctype !== null ? `<!DOCTYPE html>\n` : ''
-    return { ok: true, kind: 'html', html: `${doctype}${root.outerHTML}`, mime: 'text/html', stats }
+    return {
+      ok: true,
+      kind: 'html',
+      html: `${doctype}${root.outerHTML}`,
+      mime: 'text/html',
+      stats,
+    }
   } catch (error) {
-    return { ok: false, error: `serializing the page failed: ${error instanceof Error ? error.message : String(error)}` }
+    return {
+      ok: false,
+      error: `serializing the page failed: ${error instanceof Error ? error.message : String(error)}`,
+    }
   }
 }
 
@@ -887,7 +999,13 @@ export function resolveDownloadTargetInDocument(doc: Document, locators: readonl
     if (el instanceof HTMLAnchorElement) {
       const raw = el.getAttribute('href') ?? ''
       if (raw === '' || raw.startsWith('#') || raw.toLowerCase().startsWith('javascript:')) {
-        return { ...base, detail: raw === '' ? 'anchor without an href' : `anchor href (${raw.startsWith('#') ? 'fragment' : 'javascript:'}) is not a download link` }
+        return {
+          ...base,
+          detail:
+            raw === ''
+              ? 'anchor without an href'
+              : `anchor href (${raw.startsWith('#') ? 'fragment' : 'javascript:'}) is not a download link`,
+        }
       }
       let absolute: URL
       try {
@@ -907,7 +1025,11 @@ export function resolveDownloadTargetInDocument(doc: Document, locators: readonl
           detail: downloadAttr !== null ? 'anchor with a download attribute' : 'anchor whose path looks file-like',
         }
       }
-      return { ...base, href: absolute.href, detail: 'anchor, but the path does not look file-like and no download attribute is set' }
+      return {
+        ...base,
+        href: absolute.href,
+        detail: 'anchor, but the path does not look file-like and no download attribute is set',
+      }
     }
     return { ...base, detail: `target is a <${el.tagName.toLowerCase()}>, not a plain link` }
   }

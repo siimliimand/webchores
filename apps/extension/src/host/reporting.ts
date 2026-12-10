@@ -33,6 +33,7 @@ import {
   loadStoredAttachments,
   loadWorkflowRecord,
   removeStoredAttachments,
+  resetRepairFailures,
   type RunResultOutboxEntry,
 } from '../lib/stores'
 import { applyRunOutcomeToAutonomy } from './autonomy'
@@ -301,10 +302,22 @@ export async function recordRunOutcome(state: RunState, opts: RecordOutcomeOptio
   )
   if (isDiagnostic(state)) {
     // Replays and trials never count, never demote, never capture
-    // (design decision 6): the engine and the case store see nothing.
+    // (design decision 6): the engine and the case store see nothing — and
+    // a diagnostic success is not a CLEAN run either, so the chronic
+    // repair-failure counter is not reset by one (add-repair-flow task 3.4).
   } else {
     await feedAutonomyEngine(state, recordedAt)
     if (state.status === 'failed-and-notified') await captureFailedRunCase(state, opts.now)
+    if (state.status === 'succeeded') {
+      // add-repair-flow (task 3.4): a CLEAN run resets the chronic
+      // repair-failure counter (a repair that holds breaks the streak).
+      // Guarded: a reset failure never disturbs the outcome record.
+      try {
+        await resetRepairFailures(state.workflowId)
+      } catch (error) {
+        console.error('[bwa] the repair-failure reset failed', error)
+      }
+    }
   }
   const noticeWanted = await successNoticeDecision(state, recordedAt)
   const entry = buildRunResultEntry(state, {

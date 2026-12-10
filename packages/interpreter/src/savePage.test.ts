@@ -166,12 +166,16 @@ describe('save_page executor: target and page expectations', () => {
     expect(entry?.warnings?.some((w) => w.includes('fallback locator'))).toBe(true)
   })
 
-  test('a target matching nothing fails with LOCATOR_MISS before the capture', async () => {
+  test('a target matching nothing waits page-changed before the capture', async () => {
     const { adapter } = makeAdapterWithDownloads([NO_ANCHOR_PAGE])
     const state = await startSavePageRun(makeSavePageDoc({ target: { locators: ['css=#main-content'] } }), adapter)
 
-    expect(state.status).toBe('failed-and-notified')
+    // add-repair-flow (task 1.2): the target miss is the page having changed
+    // — the run waits for repair; the wrong page was never captured.
+    expect(state.status).toBe('ask-human')
+    expect(state.waiting?.reason).toBe('page-changed')
     expect(state.failure?.code).toBe(FAILURE_CODES.LOCATOR_MISS)
+    expect(state.failure?.pageChanged).toBe('not-found')
     expect(adapter.captureRequests).toEqual([])
   })
 

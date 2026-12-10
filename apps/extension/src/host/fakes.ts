@@ -212,7 +212,9 @@ export class FakeBadge implements BadgeApplier {
 export function makeDoc(raw: Record<string, unknown>): WorkflowDocument {
   const result = validateWorkflow(raw)
   if (!result.ok) {
-    throw new Error(`fixture doc must validate: ${result.errors.map((issue) => `${issue.code} at ${issue.path}: ${issue.message}`).join('; ')}`)
+    throw new Error(
+      `fixture doc must validate: ${result.errors.map((issue) => `${issue.code} at ${issue.path}: ${issue.message}`).join('; ')}`,
+    )
   }
   return workflowDocumentSchema.parse(raw)
 }
@@ -376,18 +378,26 @@ export interface HostHarness {
   settledRunTabs: string[]
 }
 
-export async function makeHarness(opts: {
-  pages?: FakePageScript[]
-  grantedOrigins?: string[]
-  grantedPermissions?: string[]
-  withBadge?: boolean
-  /** Wire the keep-awake seam (task 5.3 tests assert the call sequence). */
-  power?: boolean
-  /** Reuse the SAME storage (simulated worker restart over persisted state). */
-  storage?: MemoryDriver
-  /** Reuse the SAME windows/tabs (the browser did not restart). */
-  browser?: FakeWindowsTabs
-} = {}): Promise<HostHarness> {
+export async function makeHarness(
+  opts: {
+    pages?: FakePageScript[]
+    grantedOrigins?: string[]
+    grantedPermissions?: string[]
+    withBadge?: boolean
+    /** Wire the keep-awake seam (task 5.3 tests assert the call sequence). */
+    power?: boolean
+    /** Reuse the SAME storage (simulated worker restart over persisted state). */
+    storage?: MemoryDriver
+    /** Reuse the SAME windows/tabs (the browser did not restart). */
+    browser?: FakeWindowsTabs
+    /**
+     * add-repair-flow (task 1.3): the device-only placeholder→value mapping
+     * the host masks repair snapshots with (`deps.mappingEntries`). Absent →
+     * the masking seam is unwired and snapshots are stored as captured.
+     */
+    mappingEntries?: import('./replay').MappingEntries
+  } = {},
+): Promise<HostHarness> {
   const driver = opts.storage ?? new MemoryDriver()
   setStorageDriver(driver)
   const clock = new FakeClock('2026-11-25T08:00:00.000Z')
@@ -408,6 +418,8 @@ export async function makeHarness(opts: {
     tabs: browser.tabsDep,
     ...(opts.withBadge === false ? {} : { badge }),
     ...(opts.power ? { power: power.dep } : {}),
+    // add-repair-flow (task 1.3): the repair snapshot's masking seam.
+    ...(opts.mappingEntries !== undefined ? { mappingEntries: async () => opts.mappingEntries ?? {} } : {}),
     // Fix regression: the real adapter adopts the pending first-navigate tab
     // here; recorded so tests can assert the WAIT finalization settled it.
     settleRunTab: (runId) => {

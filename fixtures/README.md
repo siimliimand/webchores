@@ -38,7 +38,7 @@ Every portal route exists twice: normal at the root and **drifted** under
 | `POST /signin` | Sets in-memory session cookie; wrong credentials render an error | Sign-in handling; expected-check "text visible" on the error paragraph |
 | `POST /signout` | Destroys the session, back to `/signin` | Sign-out detection |
 | `GET /` | Redirects to `/statements` or `/signin` | Entry-point navigation |
-| `GET /statements` | Statement table ("Month", "Download"), month `<select>` filter + "Search" button that filters client-side; footer "Integrity check files" links to `/files/broken.pdf` and `/files/interrupted.bin` so download-validation targets are reachable as step targets | Expected checks "text visible" / "field equals"; locator ranking (label, role, table semantics) |
+| `GET /statements` | Statement table ("Month", "Download"), month `<select>` filter + "Search" button that filters client-side; footer "Integrity check files" links to `/files/broken.pdf` and `/files/interrupted.bin` so download-validation targets are reachable as step targets. `?drift=…` serves targeted changed copies for the repair flow — see below | Expected checks "text visible" / "field equals"; locator ranking (label, role, table semantics); repair-flow variants (add-repair-flow task 4.1) |
 | `GET /files/statement-<month>.pdf` | **Plain link** download; `Content-Type: application/pdf`, `Content-Disposition: attachment` | Download method 1 (fetch); MIME/size assertions |
 | `GET /download/blob` | Page "Export" with button "Export CSV"; builds a `Blob` and triggers `a.download` via an object URL (no server round-trip) | Download method 2 (blob catcher + `chrome.downloads`) |
 | `POST /download/form` | **Form post**; the POST response is the PDF as an attachment | Download method 3 (form submit, response capture) |
@@ -84,6 +84,25 @@ Driving it from a Watch workflow: navigate to `/notices`, then extract
 caption gives the table its accessible name), then compare. It is a table
 source, so a compare step may use `key: ["Notice"]`.
 
+## Repair-flow variants (statements)
+
+`GET /statements?drift=…` (add-repair-flow task 4.1) renders the statements
+page with **one targeted mutation per repair path**, built from the same page
+source — a workflow recorded on plain `/statements` can be re-pointed at a
+changed copy where exactly one thing moved. The variants work under both
+mounts (`/statements?drift=…` and `/drift/statements?drift=…`, where the
+generic drift rewrite stacks on top). The parameter is a comma-separated list,
+so the mutations compose (`?drift=class,button,rows` applies all three); list
+order does not matter. Anything unparseable is a `400` ("Invalid drift
+parameter"), so a typo fails loudly instead of silently serving the unmutated
+page — the notices `?items=` precedent.
+
+| Navigation | Mutation | Repair path it serves |
+| --- | --- | --- |
+| `?drift=class` | The search button's `class` is renamed `search-button` → `btn-accent`; id, text, type, role and accessible name are untouched, so `role=button[name="Search"]` still resolves — only class-based locators miss. | Safe locator drift the repair can **self-apply**. |
+| `?drift=button` | The button's text / accessible name becomes "Find" (the same rename `/drift` applies) and its id `search-button` → `find-button`; the inline filter script is rewired to the new id, so the page still works. `role=button[name="Search"]` misses while `role=button[name="Find"]` exists. | Renamed-control drift → repair becomes a **draft** (or hand-over). |
+| `?drift=rows` | Each data row's cells are reordered (Download first, Month second) and each cell's content is wrapped in an extra `<div class="statement-cell">`. Table, caption, header row and `data-month` attributes stay — the table is still found and the filter still works — but row reads pair cells with column headers positionally, so `fields` come back swapped and a compare keyed on "Month" reads the download link instead. | Row-layout drift → **draft** path. |
+
 ## Drifted variants
 
 `src/server.ts` mounts the **same router twice**: undrifted at `/`, drifted at
@@ -108,4 +127,6 @@ flows and exercise the locator fallback paths instead.
 
 `src/server.test.ts` (vitest) boots the app on an ephemeral port and exercises:
 sign-in/expiry/redirect flows, the three download endpoints' headers and
-bodies, `broken.pdf`, the trusted/captcha controls, and the drift differences.
+bodies, `broken.pdf`, the trusted/captcha controls, the drift differences, and
+the statements repair-flow variants (each `?drift=` mutation asserted
+byte-for-byte against the transformed base page, plus the `?drift=` grammar).

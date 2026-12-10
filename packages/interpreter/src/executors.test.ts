@@ -119,11 +119,15 @@ describe('page steps: ranked locators (task 3.4)', () => {
     const { adapter } = makeAdapter([{ urlPrefix: LIST_URL, elements: [BASE_TEXT] }])
     const state = await runAll(makeState(), doc, adapter)
 
-    expect(state.status).toBe('failed-and-notified')
+    // add-repair-flow (task 1.2): the locator miss waits for repair.
+    expect(state.status).toBe('ask-human')
+    expect(state.waiting?.reason).toBe('page-changed')
     expect(state.failure?.code).toBe(FAILURE_CODES.LOCATOR_MISS)
+    expect(state.failure?.pageChanged).toBe('not-found')
     expect(state.failure?.stepId).toBe('press')
     expect(state.failure?.message).toContain('css=a.next')
     expect(state.log[1]?.status).toBe('failed')
+    expect(state.log[1]?.outcome).toBe('page-changed')
   })
 
   test('a page step with no open session fails and points at navigate', async () => {

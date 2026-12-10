@@ -21,6 +21,7 @@
 import { useState, type JSX } from 'react'
 import type { StatusSnapshot } from '../../../lib/protocol'
 import { toActiveRunView, toPendingQuestions, toQueuedRuns, toSiteByWorkflow } from '../view-model'
+import { failureKindLabel } from '../repair-logic'
 import { FlagRunButton } from './FlagRunButton'
 
 export interface StatusSectionsProps {
@@ -35,9 +36,15 @@ export interface StatusSectionsProps {
    * when the flag was recorded.
    */
   onFlagRun?: (workflowId: string, runId: string, reason?: string) => Promise<string | null>
+  /**
+   * add-repair-flow (task 3.5): opens the repair view for one page-changed
+   * wait (`{ kind: 'repair' }` row); absent = hidden — the STORE_THIN build
+   * passes nothing (repair folds with the drafting routes).
+   */
+  onRepair?: (workflowId: string, runId: string) => void
 }
 
-export function StatusSections({ snapshot, now, onEngageHold, onStopRun, onFlagRun }: StatusSectionsProps) {
+export function StatusSections({ snapshot, now, onEngageHold, onStopRun, onFlagRun, onRepair }: StatusSectionsProps) {
   const activeRun = toActiveRunView(snapshot)
   // The raw active run (workflowId + runId) for the card's Flag action.
   const activeRunRaw = snapshot.activeRun
@@ -115,6 +122,8 @@ export function StatusSections({ snapshot, now, onEngageHold, onStopRun, onFlagR
               <li key={question.runId} className="card question-card">
                 {question.kind === 'sign-in' ? (
                   <span className="chip chip--signin">needs sign-in</span>
+                ) : question.kind === 'repair' ? (
+                  <span className="chip chip--question">page changed</span>
                 ) : (
                   <span className="chip chip--question">needs your answer</span>
                 )}
@@ -128,13 +137,40 @@ export function StatusSections({ snapshot, now, onEngageHold, onStopRun, onFlagR
                         : `Site: ${question.site}.`}
                     </p>
                   )}
+                  {/* add-repair-flow (tasks 3.5/3.6): the row names the
+                      classified failure when the snapshot carries it — a
+                      `list-missing` watch failure reads exactly like the
+                      repair view's header ("the list this watch reads is
+                      gone"). */}
+                  {question.kind === 'repair' && (
+                    <p className="muted question-hint">
+                      {question.repairStepId !== undefined ? `Step ${question.repairStepId} — ` : ''}
+                      {question.repairKind !== undefined ? `The page changed: ${failureKindLabel(question.repairKind)}.` : 'The run waits until the step is repaired or the run is stopped.'}
+                    </p>
+                  )}
                   <p className="muted question-hint">
                     {question.kind === 'sign-in'
                       ? 'Sign in on the tab the workflow opened — the run resumes afterwards.'
-                      : 'Answer below once the panel supports answering; the run keeps its tab meanwhile.'}
+                      : question.kind === 'repair'
+                        ? 'Repair the step below, or stop the run.'
+                        : 'Answer below once the panel supports answering; the run keeps its tab meanwhile.'}
                   </p>
                 </div>
-                {stopActions(question.runId)}
+                <span className="row-actions">
+                  {/* The repair offer (task 3.5): only for repair rows with
+                      the callback wired (App hides it in the store build). */}
+                  {question.kind === 'repair' && onRepair !== undefined && question.workflowId !== undefined && (
+                    <button
+                      type="button"
+                      className="btn btn--small btn--primary"
+                      onClick={() => onRepair(question.workflowId as string, question.runId)}
+                      title="Open the repair view for this run"
+                    >
+                      Repair
+                    </button>
+                  )}
+                  {stopActions(question.runId)}
+                </span>
               </li>
             ))}
           </ul>
