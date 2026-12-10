@@ -18,6 +18,8 @@
 
 import { useCallback, useEffect, useState } from 'react'
 import type { RecorderListRow, StatusSnapshot } from '../../../lib/protocol'
+import { onboardingCopy } from '../../../onboarding/copy'
+import { isWriteRefusal } from '../../../onboarding/write-refusal'
 import { isReplayRun, toRecordingRows, type RecordingRowView } from '../view-model'
 import * as api from '../api'
 
@@ -33,6 +35,13 @@ export interface RecordingsSectionProps {
   onOpenReplayReport: (workflowId: string, runId: string) => void
   /** Called after every successful mutation (App refreshes its poll). */
   onChanged: () => void
+  /**
+   * add-onboarding (task 2.4): opens the guide focused on the "what
+   * version 1 can do" card — rendered ONLY next to a WRITE refusal in a
+   * row's feedback (the draft/replay refusals; isWriteRefusal guards, so
+   * placeholder/unrunnable/background-lost feedback stays unlinked).
+   */
+  onOpenWhatVersion1CanDo?: () => void
 }
 
 interface RowFeedback {
@@ -42,7 +51,7 @@ interface RowFeedback {
   runId?: string
 }
 
-export function RecordingsSection({ snapshot, now, reloadKey, inspectEnabled, onOpenReview, onOpenInspect, onOpenReplayReport, onChanged }: RecordingsSectionProps) {
+export function RecordingsSection({ snapshot, now, reloadKey, inspectEnabled, onOpenReview, onOpenInspect, onOpenReplayReport, onChanged, onOpenWhatVersion1CanDo }: RecordingsSectionProps) {
   // Raw reply rows; the view rows (with relative labels) derive from the
   // shared panel clock on every render.
   const [raw, setRaw] = useState<RecorderListRow[] | null>(null)
@@ -168,6 +177,7 @@ export function RecordingsSection({ snapshot, now, reloadKey, inspectEnabled, on
               onOpenReview={onOpenReview}
               onOpenInspect={onOpenInspect}
               onOpenReplayReport={onOpenReplayReport}
+              onOpenWhatVersion1CanDo={onOpenWhatVersion1CanDo}
               onCreateDraft={() => createDraft(row.workflowId)}
               onReplay={() => replay(row.workflowId)}
               onDelete={() => remove(row.workflowId)}
@@ -195,6 +205,8 @@ interface RecordingRowProps {
   onOpenReview: (workflowId: string) => void
   onOpenInspect: (workflowId: string) => void
   onOpenReplayReport: (workflowId: string, runId: string) => void
+  /** add-onboarding (task 2.4): the "what version 1 can do" link's target. */
+  onOpenWhatVersion1CanDo?: () => void
   onCreateDraft: () => void
   onReplay: () => void
   onDelete: () => void
@@ -276,6 +288,17 @@ function RecordingRow(props: RecordingRowProps) {
       {props.feedback !== null && (
         <p className={`notice notice--${props.feedback.kind === 'error' ? 'error' : 'ok'}`} role="status">
           {props.feedback.text}
+          {/* add-onboarding (task 2.4): only the WRITE refusals (a write or
+              money-moving step refused the draft/replay) link the guide's
+              "what version 1 can do" card; other feedback stays unlinked. */}
+          {props.onOpenWhatVersion1CanDo !== undefined && isWriteRefusal(props.feedback.text) && (
+            <>
+              {' '}
+              <button type="button" className="btn btn--link" onClick={props.onOpenWhatVersion1CanDo}>
+                {onboardingCopy.whatVersion1CanDo.title}
+              </button>
+            </>
+          )}
         </p>
       )}
       {props.confirmingDelete && (

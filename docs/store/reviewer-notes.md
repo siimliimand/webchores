@@ -29,6 +29,17 @@ pre-submission audit that checks that is `docs/store/claims-audit.md`.
 - **Version 1 is read-only.** A workflow that contains a write step, or that does not
   declare `writes: false`, is refused; the interpreter names the offending step.
 
+**The first-run guide is local and static** (ships with the `add-onboarding` build).
+On first open the side panel shows a short skippable guide (what the extension does
+and does not do, when it runs, which Chrome profile, allowing the first site) and
+honest limits elsewhere: the schedule states how often sign-in will be asked, the
+approval screen warns once per workflow that the early check can end a session
+elsewhere, and write refusals link to a "what version 1 can do" card. Every word
+ships inside the package (`apps/extension/src/onboarding/copy.ts`) — nothing is
+fetched, nothing on the cards is sent anywhere, and the guide's seen-markers are
+per-device keys excluded from backup and export
+(`apps/extension/src/onboarding/state.ts`).
+
 Where this lives in the submitted build:
 `apps/extension/wxt.config.ts` (permissions), `apps/extension/src/lib/approval.ts` +
 `apps/extension/src/entrypoints/sidepanel/components/ApprovalScreen.tsx` (the approval
@@ -79,6 +90,34 @@ user-configured request to the user-chosen provider, carrying masked data
 (placeholders — never the real values behind them), and the panel shows the exact
 text before anything is sent ("show what is sent"). On the copy-and-paste route the
 extension makes no network call at all.
+
+## AI drafting (hosted AI — paid plans)
+
+<!-- Ships with the add-hosted-ai-drafting build; like the own-AI section above, this
+     describes a feature NOT in the currently submitted thin build, and it goes live
+     only when the hosted route is switched on server-side. -->
+
+Hosted AI is the third drafting route: on a paid plan the user can draft without any
+key of their own. The request — the same masked recording (placeholders, never the
+values), notes and answers — goes to **our server**, which forwards it to our AI
+vendor (Google's Generative Language API, our named subprocessor — see the published
+subprocessor list) and returns the raw answer. Before the user's first hosted draft,
+the extension shows a disclosure naming the vendor and linking the subprocessor list;
+nothing is sent before it is accepted.
+
+**The hosted answer is treated strictly as data, exactly like the own-AI answer.** It
+must be a JSON workflow document; the extension validates it against the same fixed
+schema shipped in the package, stores it as an **unapproved draft**, and runs it only
+after the same on-device approval screen. Nothing in the answer is fetched, loaded or
+executed, and a failing answer is discarded on the device.
+
+**Nothing of the conversation rests on our server.** The relay stores and logs usage
+metadata only (which workflow, how many tokens, what it cost); request and response
+bodies are never written to logs or tables — this is pinned by an automated test that
+sends a unique marker string through the relay and asserts it appears in no log line
+and no database row. The server enforces per-account and per-workflow usage caps, and
+the panel states plainly when a cap was reached, when it resets, and that the user's
+own-key and copy-and-paste routes remain available.
 
 ## Walkthrough A — import, edit, approve and run the bundled sample
 

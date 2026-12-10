@@ -16,6 +16,8 @@ import { effectiveCatchUp, renderWorkflow, type WorkflowDocument } from '@bwa/wo
 import { computeApprovalRequest } from '../../lib/approval'
 import type { ApprovalResultReply, OperationResult, ScheduleOwnerReply } from '../../lib/protocol'
 import type { VersionGateCaseStatus } from '../../host/versionGate'
+import { onboardingCopy } from '../../onboarding/copy'
+import { signInExpectationLines } from '../../onboarding/expectations'
 
 /** Surfaced inline whenever the permission request is declined or cancelled. */
 export const DECLINE_NOTICE = 'Access declined — the version stays unscheduled.'
@@ -75,19 +77,20 @@ export function lateWindowPhrase(doc: WorkflowDocument): string {
 /* ------------------------------------------------------------------ */
 
 /**
- * The single-session onboarding line (task 4.2, design decision 10 of
- * harden-run-correctness): the morning session check opens the site at
- * 06:00 on a due day, and on sites that keep ONE signed-in session at a
- * time that probe can end the user's own session elsewhere — the doc
- * declares `"earlyCheck": false` to skip it. Rendered in the Schedule
- * section only when the check will actually run (`earlyCheck` is absent or
- * true); when it is off, `renderWorkflow().summary` already says so, so no
- * extra line is added.
+ * The single-session note (task 2.3 of add-onboarding, design decision 4):
+ * the early check opens the site once before a run, and on sites that keep
+ * ONE signed-in session at a time that probe can end the user's own
+ * session elsewhere — `"earlyCheck": false` in the trigger turns the check
+ * off (the note names the switch itself: "next to the switch" is the text,
+ * rendered beside it in the Schedule section). The wording moved to
+ * onboarding/copy.ts `singleSessionNote` (it models the former inline
+ * string here and keeps its three facts); shown ONCE per workflow id —
+ * `noteShown` is the stored marker (onboarding/state.ts).
  */
-export function earlyCheckOnboardingLine(doc: WorkflowDocument): string | null {
+export function singleSessionNoteLine(doc: WorkflowDocument, noteShown: boolean): string | null {
   const trigger = doc.trigger
-  if (trigger === undefined || trigger.earlyCheck === false) return null
-  return 'Each due morning at 06:00 it opens the site once to check you are still signed in. On sites that allow only one signed-in session at a time this check can end your session elsewhere — set "earlyCheck": false in the trigger to skip it.'
+  if (trigger === undefined || trigger.earlyCheck === false || noteShown) return null
+  return onboardingCopy.singleSessionNote
 }
 
 export interface ApprovalView {
@@ -138,13 +141,19 @@ function stripMatchPattern(pattern: string): string {
   return match === null ? pattern : (match[1] ?? pattern)
 }
 
-export function buildApprovalView(doc: WorkflowDocument): ApprovalView {
+/**
+ * Builds the approval view. add-onboarding (task 2.3): `opts
+ * .singleSessionNoteShown` is the stored once-per-workflow marker
+ * (onboarding/state.ts) — `false` (the default, every pre-existing
+ * caller) keeps the FIRST approval view showing the single-session note.
+ */
+export function buildApprovalView(doc: WorkflowDocument, opts: { singleSessionNoteShown?: boolean } = {}): ApprovalView {
   const rendered = renderWorkflow(doc)
   const request = computeApprovalRequest(doc)
   // One pattern per scheme per domain → dedupe back to one list entry per
   // domain, in declaration order (Set keeps the first occurrence).
   const domains = [...new Set(request.origins.map(stripMatchPattern))]
-  const earlyCheckLine = earlyCheckOnboardingLine(doc)
+  const noteLine = singleSessionNoteLine(doc, opts.singleSessionNoteShown ?? false)
   return {
     name: doc.name,
     summary: rendered.summary,
@@ -171,7 +180,15 @@ export function buildApprovalView(doc: WorkflowDocument): ApprovalView {
     scheduleLines:
       doc.trigger === undefined
         ? []
-        : [catchUpPhrase(doc), lateWindowPhrase(doc), ...(earlyCheckLine !== null ? [earlyCheckLine] : [])],
+        : [
+            catchUpPhrase(doc),
+            lateWindowPhrase(doc),
+            // add-onboarding (task 2.2): the sign-in expectation for the
+            // trigger's frequency, with the bank line always appended.
+            ...signInExpectationLines(doc),
+            // add-onboarding (task 2.3): the early-check note, once per workflow.
+            ...(noteLine !== null ? [noteLine] : []),
+          ],
   }
 }
 

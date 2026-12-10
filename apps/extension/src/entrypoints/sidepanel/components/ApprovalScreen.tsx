@@ -15,12 +15,13 @@
  */
 
 import { browser } from '#imports'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { WorkflowDocument } from '@bwa/workflow-schema'
 import { autoGrantOrRequest } from '../../../lib/e2eGrant'
 import { loadRestrictedSites, restrictedSiteFor, type RestrictedSite, type RestrictedSitesList } from '../../../lib/restrictedSites'
 import { resolveWebTermsUrl } from '../../../lib/config'
 import { effectAnnotationFor, type EffectByStep } from '../../../recorder/review'
+import { isSingleSessionNoteShown, markSingleSessionNoteShown } from '../../../onboarding/state'
 import {
   buildApprovalView,
   initialApprovalFlowState,
@@ -113,7 +114,15 @@ export function ApprovalScreen({ workflowId, version, doc, effectByStep, baselin
   // NEVER blocks — Approve (continue) and Decline (cancel) stay the
   // decision.
   const [restrictedSites, setRestrictedSites] = useState<RestrictedSitesList>({ updatedAt: null, sites: [] })
-  const view = buildApprovalView(doc)
+  // add-onboarding (task 2.3, design decision 4): the single-session note
+  // shows on the FIRST approval open of this workflow and never again —
+  // the stored marker is read once on mount (below) and feeds the note
+  // line in the Schedule section.
+  const [noteShown, setNoteShown] = useState(false)
+  // The once-guard for the marker write: the module locks too, but this
+  // ref is the honest "once per open" against a re-render double-write.
+  const noteMarkedRef = useRef(false)
+  const view = buildApprovalView(doc, { singleSessionNoteShown: noteShown })
   const plan = planPermissionRequest(doc)
   // Task 2.2: the diff against the last version approved on this device.
   // The note is the NEWER document's changeNote and shows even when the
@@ -137,6 +146,26 @@ export function ApprovalScreen({ workflowId, version, doc, effectByStep, baselin
       cancelled = true
     }
   }, [workflowId])
+
+  // add-onboarding (task 2.3, design decision 4): read the note marker
+  // once; when the note is actually about to be shown (a scheduled doc
+  // with the early check on) record it ONCE — fire-and-forget, guarded by
+  // noteMarkedRef so a re-render cannot double-write. The note then never
+  // appears again for this workflow id.
+  useEffect(() => {
+    let cancelled = false
+    void isSingleSessionNoteShown(workflowId).then((shown) => {
+      if (cancelled) return
+      setNoteShown(shown)
+      if (!shown && doc.trigger !== undefined && doc.trigger.earlyCheck !== false && !noteMarkedRef.current) {
+        noteMarkedRef.current = true
+        void markSingleSessionNoteShown(workflowId)
+      }
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [workflowId, doc.trigger])
 
   // The bundled restricted-site list (harden-for-public-launch task 2.2):
   // fetched once at mount — a package file read, never a network fetch;

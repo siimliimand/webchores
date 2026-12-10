@@ -19,14 +19,23 @@
 import { useRef, useState } from 'react'
 import type { WorkflowDocument } from '@bwa/workflow-schema'
 import { asWorkflowDocument, importWorkflow, sampleWorkflowUrl } from '../api'
+import { onboardingCopy } from '../../../onboarding/copy'
+import { isWriteRefusal } from '../../../onboarding/write-refusal'
 import { SAMPLE_WORKFLOW_FILENAME, saveTextAs } from './ExportControl'
 
 export interface ImportControlProps {
   /** Success: the panel opens the approval screen for this version. */
   onImported: (workflowId: string, version: number, doc: WorkflowDocument) => void
+  /**
+   * add-onboarding (task 2.4): opens the guide focused on the "what
+   * version 1 can do" card — rendered ONLY next to a write refusal
+   * (isWriteRefusal guards it). Optional so existing test renders stay
+   * valid; App passes the callback.
+   */
+  onOpenWhatVersion1CanDo?: () => void
 }
 
-export function ImportControl({ onImported }: ImportControlProps) {
+export function ImportControl({ onImported, onOpenWhatVersion1CanDo }: ImportControlProps) {
   const inputRef = useRef<HTMLInputElement | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -131,6 +140,17 @@ export function ImportControl({ onImported }: ImportControlProps) {
       {error !== null && (
         <p className="notice notice--error" role="alert">
           {error}
+          {/* add-onboarding (task 2.4): a WRITE refusal (EFFECT_WRITE or
+              permissions.writes among the validation problems) links the
+              guide's "what version 1 can do" card. */}
+          {onOpenWhatVersion1CanDo !== undefined && isWriteRefusal(error) && (
+            <>
+              {' '}
+              <button type="button" className="btn btn--link" onClick={onOpenWhatVersion1CanDo}>
+                {onboardingCopy.whatVersion1CanDo.title}
+              </button>
+            </>
+          )}
         </p>
       )}
     </section>

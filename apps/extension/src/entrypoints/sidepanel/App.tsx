@@ -25,6 +25,16 @@
  * not ready gets the approval screen WITHOUT its schedule click, plus the
  * report and the way into the readiness view.
  *
+ * ADD-ONBOARDING (tasks 2.1/2.4): the guide is a screen of its own —
+ * auto-shown while `onboardingSeenAt` is absent (spec "Fresh install"),
+ * reopened from the header's Help control (always from the first card,
+ * spec "Skipped and reopened"), and focused on the "what version 1 can
+ * do" card when a write-refusal link opened it (task 2.4: ImportControl,
+ * RecordingReview, RecordingsSection and DraftingView receive the
+ * callback). The onboarding state rides the same storage-driver seam as
+ * the stores (onboarding/state.ts); the guide itself makes no network
+ * call (OnboardingView's structural guarantee).
+ *
  * I/O lives in api.ts, pure view mapping in view-model.ts and the approval
  * state machine in approval-logic.ts; this file only holds state and wires
  * callbacks. Everything the user must read renders inline; no alert().
@@ -47,6 +57,7 @@ import { approvalBaselineFor, isRecorderInspectEnabled, pickRatingRequestRow, to
 import type { PlanPanelState } from './plan-logic'
 import { approvalGateFor, type ApprovalGate } from './readiness-logic'
 import { prefillValues } from './onDemand'
+import { loadOnboardingSeen } from '../../onboarding/state'
 import { ApprovalScreen } from './components/ApprovalScreen'
 import { AccountSection } from './components/AccountSection'
 import { AwaySummarySection } from './components/AwaySummarySection'
@@ -54,10 +65,12 @@ import { BadgeStrip } from './components/BadgeStrip'
 import { DeviceNoticesSection } from './components/DeviceNoticesSection'
 import { DraftingView } from './components/DraftingView'
 import { ExportControl } from './components/ExportControl'
+import { HelpMenu } from './components/HelpMenu'
 import { ImportControl } from './components/ImportControl'
 import { InspectView } from './components/InspectView'
 import { KillSwitchBanner } from './components/KillSwitchBanner'
 import { OnDemandRunForm } from './components/OnDemandRunForm'
+import { OnboardingGuide } from './components/OnboardingGuide'
 import { RatingSheet, type RatingVerdict } from './components/RatingSheet'
 import { ReadinessView } from './components/ReadinessView'
 import { RecordSection } from './components/RecordSection'
@@ -126,6 +139,12 @@ type Screen =
   | { kind: 'drafting'; workflowId: string }
   | { kind: 'inspect'; workflowId: string }
   | { kind: 'replay-report'; workflowId: string; runId: string }
+  // add-onboarding (tasks 2.1/2.4): the first-run guide as a screen —
+  // auto-shown while `onboardingSeenAt` is absent (spec "Fresh install"),
+  // reopened from Help (focusCard absent → first card, spec "Skipped and
+  // reopened"), and focused on the "what version 1 can do" card when a
+  // write-refusal link opened it (focusCard set, task 2.4).
+  | { kind: 'onboarding'; focusCard?: 'whatVersion1CanDo' }
 
 interface Notice {
   kind: 'info' | 'error'
@@ -192,6 +211,21 @@ export function App() {
     return () => {
       cancelled = true
       clearInterval(timer)
+    }
+  }, [])
+
+  // add-onboarding (task 2.1, spec "Fresh install"): the guide shows while
+  // `onboardingSeenAt` is absent — neither finish nor skip has stored the
+  // marker yet. A dedicated effect so the status poll above is never
+  // blocked by the storage read, and a functional setState so a screen the
+  // user (or an import) already opened is never clobbered.
+  useEffect(() => {
+    let cancelled = false
+    void loadOnboardingSeen().then((seen) => {
+      if (!cancelled && seen === undefined) setScreen((current) => (current.kind === 'status' ? { kind: 'onboarding' } : current))
+    })
+    return () => {
+      cancelled = true
     }
   }, [])
 
@@ -550,6 +584,18 @@ export function App() {
   /* Render                                                           */
   /* ---------------------------------------------------------------- */
 
+  // add-onboarding (tasks 2.1/2.4): the guide screen — first run, Help
+  // reopen, or a write-refusal link (the focused card travels in
+  // focusCard). Finishing or skipping returns through backToStatus, which
+  // also refreshes the poll.
+  if (screen.kind === 'onboarding') {
+    return (
+      <main className="panel">
+        <OnboardingGuide startCard={screen.focusCard} onDone={backToStatus} />
+      </main>
+    )
+  }
+
   if (screen.kind === 'approval') {
     return (
       <main className="panel">
@@ -612,6 +658,7 @@ export function App() {
             onChanged={() => void refresh()}
             onDraftCreated={(workflowId, version, effectByStep) => void handleDraftCreated(workflowId, version, effectByStep)}
             onDraftWithAi={(workflowId) => setScreen({ kind: 'drafting', workflowId })}
+            onOpenWhatVersion1CanDo={() => setScreen({ kind: 'onboarding', focusCard: 'whatVersion1CanDo' })}
           />
         )}
       </main>
@@ -628,6 +675,7 @@ export function App() {
             workflowId={screen.workflowId}
             onDone={backToStatus}
             onDraftValid={(workflowId, version) => void handleDraftingDraftValid(workflowId, version)}
+            onOpenWhatVersion1CanDo={() => setScreen({ kind: 'onboarding', focusCard: 'whatVersion1CanDo' })}
           />
         )}
       </main>
@@ -651,7 +699,13 @@ export function App() {
   return (
     <main className="panel">
       <header className="app-header">
-        <h1>Browser Workflow Automation</h1>
+        <div className="app-header-main">
+          <h1>Browser Workflow Automation</h1>
+          {/* add-onboarding (task 2.1): Help reopens the guide — ALWAYS from
+              its first card (focusCard absent), per spec "Skipped and
+              reopened". */}
+          <HelpMenu onOpenHelp={() => setScreen({ kind: 'onboarding' })} />
+        </div>
         {snapshot !== null && <BadgeStrip snapshot={snapshot} />}
       </header>
 
@@ -765,6 +819,7 @@ export function App() {
               onOpenInspect={(workflowId) => setScreen({ kind: 'inspect', workflowId })}
               onOpenReplayReport={(workflowId, runId) => setScreen({ kind: 'replay-report', workflowId, runId })}
               onChanged={() => void refresh()}
+              onOpenWhatVersion1CanDo={() => setScreen({ kind: 'onboarding', focusCard: 'whatVersion1CanDo' })}
             />
           )}
 
@@ -811,7 +866,10 @@ export function App() {
           build without the recorder. The sample-save affordance inside it
           (task 1.2) hands the bundled sample to Downloads for an explicit
           re-import; nothing auto-loads it. */}
-      <ImportControl onImported={handleImported} />
+      <ImportControl
+        onImported={handleImported}
+        onOpenWhatVersion1CanDo={() => setScreen({ kind: 'onboarding', focusCard: 'whatVersion1CanDo' })}
+      />
 
       {/* Export control (task 1.3): the portable-file counterpart, next to
           the import above. It reads the snapshot's version list (active or

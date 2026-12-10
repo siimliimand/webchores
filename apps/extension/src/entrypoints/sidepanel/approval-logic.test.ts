@@ -7,6 +7,7 @@
 
 import { describe, expect, test } from 'vitest'
 import { renderWorkflow, validateWorkflow, type WorkflowDocument } from '@bwa/workflow-schema'
+import { onboardingCopy } from '../../onboarding/copy'
 import {
   DECLINE_NOTICE,
   GATE_APPROVAL_BLOCKED_LINE,
@@ -26,6 +27,7 @@ import {
   ownerWarningLine,
   planPermissionRequest,
   retireReasonError,
+  singleSessionNoteLine,
   startApproval,
   startDecline,
   type ApprovalFlowState,
@@ -146,12 +148,18 @@ describe('buildApprovalView', () => {
       trigger: { type: 'schedule', cron: '0 8 1 * *', timezone: 'UTC', lateRunDays: 2, catchUp: 'each' },
     }
     const view = buildApprovalView(scheduled)
-    // Task 4.2 of harden-run-correctness: the check runs by default, so the
-    // single-session onboarding line joins the section.
+    // Task 4.2 of harden-run-correctness → now add-onboarding task 2.3:
+    // the check runs by default (earlyCheck absent), so the single-session
+    // note joins the section — its copy moved to onboardingCopy
+    // .singleSessionNote (decision 4). The monthly cron also gains the
+    // add-onboarding task 2.2 expectation lines (monthly + bank), between
+    // the late window and the note.
     expect(view.scheduleLines).toEqual([
       'If your computer was off, each missed run is fetched.',
       'A missed run may still start up to 2 days late.',
-      'Each due morning at 06:00 it opens the site once to check you are still signed in. On sites that allow only one signed-in session at a time this check can end your session elsewhere — set "earlyCheck": false in the trigger to skip it.',
+      onboardingCopy.expectations.monthly,
+      onboardingCopy.expectations.bank,
+      onboardingCopy.singleSessionNote,
     ])
 
     // Declared `latest` + declared hour window.
@@ -214,6 +222,71 @@ describe('catchUpPhrase / lateWindowPhrase (task 2.4, design decisions 6/7)', ()
     expect(lateWindowPhrase(triggerOf({ lateRunHours: 12 }))).toBe('A missed run may still start up to 12 hours late.')
     expect(lateWindowPhrase(triggerOf({}))).toBe('A missed run may still start until the next run is due (at most 7 days late).')
     expect(lateWindowPhrase(readDoc)).toBe('')
+  })
+})
+
+/* ------------------------------------------------------------------ */
+/* The sign-in expectation (add-onboarding task 2.2, design decision 3) */
+/* ------------------------------------------------------------------ */
+
+describe('the Schedule section states the sign-in expectation (add-onboarding task 2.2)', () => {
+  test('a daily cron states the subweekly line + the bank line', () => {
+    const daily: WorkflowDocument = { ...readDoc, trigger: { type: 'schedule', cron: '0 8 * * *', timezone: 'UTC' } }
+    const lines = buildApprovalView(daily).scheduleLines
+    expect(lines).toContain(onboardingCopy.expectations.subweekly)
+    expect(lines).toContain(onboardingCopy.expectations.bank)
+    // Frequency line first, bank line right after it.
+    expect(lines.indexOf(onboardingCopy.expectations.subweekly)).toBe(lines.indexOf(onboardingCopy.expectations.bank) - 1)
+  })
+
+  test('a monthly cron states the monthly line + the bank line (never the subweekly one)', () => {
+    const monthly: WorkflowDocument = { ...readDoc, trigger: { type: 'schedule', cron: '0 8 1 * *', timezone: 'UTC' } }
+    const lines = buildApprovalView(monthly).scheduleLines
+    expect(lines).toContain(onboardingCopy.expectations.monthly)
+    expect(lines).not.toContain(onboardingCopy.expectations.subweekly)
+    expect(lines).toContain(onboardingCopy.expectations.bank)
+  })
+
+  test('a trigger-less doc gains no expectation lines (the section stays omitted)', () => {
+    expect(buildApprovalView(readDoc).scheduleLines).toEqual([])
+  })
+})
+
+/* ------------------------------------------------------------------ */
+/* The single-session note (add-onboarding task 2.3, decision 4)        */
+/* ------------------------------------------------------------------ */
+
+describe('singleSessionNoteLine (add-onboarding task 2.3, decision 4)', () => {
+  const checkDoc: WorkflowDocument = { ...readDoc, trigger: { type: 'schedule', cron: '0 8 * * *', timezone: 'UTC' } }
+  const checkOffDoc: WorkflowDocument = {
+    ...readDoc,
+    trigger: { type: 'schedule', cron: '0 8 * * *', timezone: 'UTC', earlyCheck: false },
+  }
+
+  test('default (the note not yet shown) a check-on doc shows the note, worded as onboardingCopy.singleSessionNote', () => {
+    expect(singleSessionNoteLine(checkDoc, false)).toBe(onboardingCopy.singleSessionNote)
+    // buildApprovalView's default keeps every pre-existing caller's
+    // behaviour: the first approval view shows the note.
+    expect(buildApprovalView(checkDoc).scheduleLines).toContain(onboardingCopy.singleSessionNote)
+    expect(onboardingCopy.singleSessionNote).toContain('"earlyCheck": false')
+  })
+
+  test('with singleSessionNoteShown: true the note is absent (once per workflow)', () => {
+    expect(singleSessionNoteLine(checkDoc, true)).toBeNull()
+    expect(buildApprovalView(checkDoc, { singleSessionNoteShown: true }).scheduleLines).not.toContain(
+      onboardingCopy.singleSessionNote,
+    )
+  })
+
+  test('an earlyCheck:false doc never shows the note (the summary already says the check is off)', () => {
+    expect(singleSessionNoteLine(checkOffDoc, false)).toBeNull()
+    expect(buildApprovalView(checkOffDoc, { singleSessionNoteShown: false }).scheduleLines).not.toContain(
+      onboardingCopy.singleSessionNote,
+    )
+  })
+
+  test('a trigger-less doc never shows the note', () => {
+    expect(singleSessionNoteLine(readDoc, false)).toBeNull()
   })
 })
 

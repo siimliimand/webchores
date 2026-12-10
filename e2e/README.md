@@ -16,7 +16,12 @@ three methods end to end, the MIME assertion failure on the fixture's
 `broken.pdf`, the interrupted download, and the overwrite-on-conflict
 restart (task 7.8), and the save_page step
 (`tests/extension-savepage.spec.ts`): the html and text page snapshots end
-to end plus the mime/minBytes assertion failures (task 7.7).
+to end plus the mime/minBytes assertion failures (task 7.7), and the
+first-run guide (`tests/extension-onboarding.spec.ts`, task 3.2 of
+add-onboarding): fresh profile → the guide walks → the first-site grant →
+record → a scheduled import's expectation lines and the once-per-workflow
+single-session note — the one spec on the unseeded `runnerExtensionFresh`
+fixture (see "How the harness works").
 
 ## Run
 
@@ -56,14 +61,25 @@ pnpm --filter @bwa/e2e exec playwright install --with-deps chromium
 - **`portalUrl(portal)`** — the same portal under `portal.e2e.test`
   (see "The portal hostname" below).
 
-Three extension fixtures (`support/fixtures.ts`):
+Four extension fixtures (`support/fixtures.ts`):
 
 - `extension` — env-aware (`E2E_EXTENSION_PATH`, resolved relative to the
   repo root); the portal specs use it and only need *a* browser.
 - `miniExtension` — pinned to `support/mini-extension/` so the harness specs
   keep testing the harness even when CI exports `E2E_EXTENSION_PATH`.
 - `runnerExtension` — the real apps/extension build (default
-  `apps/extension/.output/chrome-mv3-e2e`, same env override).
+  `apps/extension/.output/chrome-mv3-e2e`, same env override). Seeds
+  `onboardingSeenAt` (the `{ seenAt: <ISO> }` marker of
+  `apps/extension/src/onboarding/state.ts`) through the freshly launched
+  service worker BEFORE the test body: the first-run guide auto-opens as a
+  full screen while the marker is absent, and every pre-onboarding spec
+  opens `sidepanel.html` expecting the status view — the seed makes each of
+  them an honest already-onboarded device (they test non-first-run
+  behaviour, which is what they always pinned).
+- `runnerExtensionFresh` — the SAME launch (same flags, same auto-grant
+  build) with only the seed skipped, so the onboarding spec
+  (`tests/extension-onboarding.spec.ts`) sees the real first run (the guide
+  auto-open). Nothing else differs.
 
 ## The extension under test: two build variants
 

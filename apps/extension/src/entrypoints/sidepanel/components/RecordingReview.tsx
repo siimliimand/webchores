@@ -35,6 +35,8 @@ import {
   type EffectByStep,
 } from '../../../recorder/review'
 import { stepSentence } from '../../../recorder/plainLanguage'
+import { onboardingCopy } from '../../../onboarding/copy'
+import { isWriteRefusal } from '../../../onboarding/write-refusal'
 import * as api from '../api'
 
 export interface RecordingReviewProps {
@@ -54,6 +56,13 @@ export interface RecordingReviewProps {
    * recording — the entry point for drafting with the user's own AI.
    */
   onDraftWithAi?: (workflowId: string) => void
+  /**
+   * add-onboarding (task 2.4): opens the guide focused on the "what
+   * version 1 can do" card — rendered ONLY next to a write refusal (the
+   * Draft refused notice and the money-lock notice, isWriteRefusal
+   * guards). Optional so existing test renders stay valid.
+   */
+  onOpenWhatVersion1CanDo?: () => void
 }
 
 interface StepFeedback {
@@ -61,7 +70,7 @@ interface StepFeedback {
   text: string
 }
 
-export function RecordingReview({ workflowId, onDone, onChanged, onDraftCreated, onDraftWithAi }: RecordingReviewProps) {
+export function RecordingReview({ workflowId, onDone, onChanged, onDraftCreated, onDraftWithAi, onOpenWhatVersion1CanDo }: RecordingReviewProps) {
   const [recording, setRecording] = useState<RecordingDocument | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -205,6 +214,7 @@ export function RecordingReview({ workflowId, onDone, onChanged, onDraftCreated,
             }
             busy={busy}
             feedback={stepFeedback[step.id] ?? null}
+            onOpenWhatVersion1CanDo={onOpenWhatVersion1CanDo}
             onSaveNote={(note) => void applyUpdate(step.id, { note }, 'Note saved.')}
             onAnswerEffect={(answer) => void applyUpdate(step.id, { effectAnswer: answer }, 'Answer saved.')}
             onMarkInput={(name, type) => void applyUpdate(step.id, { markInput: { name, type } }, 'Value marked as an input.')}
@@ -245,6 +255,17 @@ export function RecordingReview({ workflowId, onDone, onChanged, onDraftCreated,
       {draftFeedback !== null && (
         <p className={`notice notice--${draftFeedback.kind === 'error' ? 'error' : 'ok'}`} role="status">
           {draftFeedback.text}
+          {/* add-onboarding (task 2.4): a WRITE refusal (captured write,
+              "changes" answer, money lock, unanswered question) links the
+              guide's "what version 1 can do" card. */}
+          {onOpenWhatVersion1CanDo !== undefined && isWriteRefusal(draftFeedback.text) && (
+            <>
+              {' '}
+              <button type="button" className="btn btn--link" onClick={onOpenWhatVersion1CanDo}>
+                {onboardingCopy.whatVersion1CanDo.title}
+              </button>
+            </>
+          )}
         </p>
       )}
     </section>
@@ -261,6 +282,8 @@ interface ReviewStepProps {
   declaredInputType: InputType | undefined
   busy: boolean
   feedback: StepFeedback | null
+  /** add-onboarding (task 2.4): opens the guide on "what version 1 can do" (money-lock notice link). */
+  onOpenWhatVersion1CanDo?: () => void
   onSaveNote: (note: string) => void
   onAnswerEffect: (answer: 'changes' | 'show-only') => void
   onMarkInput: (name: string, type: InputType) => void
@@ -268,7 +291,7 @@ interface ReviewStepProps {
   onScreenshot: () => void
 }
 
-function ReviewStep({ step, declaredInputType, busy, feedback, onSaveNote, onAnswerEffect, onMarkInput, onUnmarkInput, onScreenshot }: ReviewStepProps) {
+function ReviewStep({ step, declaredInputType, busy, feedback, onOpenWhatVersion1CanDo, onSaveNote, onAnswerEffect, onMarkInput, onUnmarkInput, onScreenshot }: ReviewStepProps) {
   const capture = step.capture
   const [note, setNote] = useState(capture.note ?? '')
   const [markName, setMarkName] = useState(capture.valueInput ?? '')
@@ -305,6 +328,17 @@ function ReviewStep({ step, declaredInputType, busy, feedback, onSaveNote, onAns
       {moneyLocked ? (
         <p className="notice notice--error" role="note">
           {MONEY_LOCK_NOTICE}
+          {/* add-onboarding (task 2.4): the money lock IS a write refusal —
+              version 1 cannot repeat the action — so it links the guide's
+              "what version 1 can do" card. */}
+          {onOpenWhatVersion1CanDo !== undefined && isWriteRefusal(MONEY_LOCK_NOTICE) && (
+            <>
+              {' '}
+              <button type="button" className="btn btn--link" onClick={onOpenWhatVersion1CanDo}>
+                {onboardingCopy.whatVersion1CanDo.title}
+              </button>
+            </>
+          )}
         </p>
       ) : needsEffectAnswer(step) ? (
         <div className="review-question">

@@ -31,6 +31,11 @@ import type { NothingFoundAction, SeveralAction } from '@bwa/workflow-schema'
 import type { DraftingFlowReply, DraftingKeyStatus, DraftingSessionStatus } from '../../../lib/protocol'
 import {
   DAY_ATTEMPT_LIMIT,
+  HOSTED_DISCLOSURE_LINK_LABEL,
+  HOSTED_PLAN_NOTICE,
+  HOSTED_ROUTE_HINT,
+  HOSTED_ROUTE_LABEL,
+  HOSTED_UPGRADE_HINT,
   NOTHING_FOUND_OPTIONS,
   PASTE_ATTEMPT_NOTE,
   QUESTIONS_TRUNCATED_NOTE,
@@ -38,27 +43,34 @@ import {
   SEVERAL_OPTIONS,
   SESSION_ATTEMPT_LIMIT,
   UNTESTED_MODEL_WARNING,
+  aiCapNoticeCopy,
   attemptCounterText,
   disclosureCopy,
   draftingPane,
+  hostedDisclosureCopy,
+  hostedRouteVisible,
   joinModelAnswers,
   markedInputsFromRecording,
   toKeySettingsViews,
   toLimitView,
   type StandingOption,
 } from '../drafting-logic'
+import { onboardingCopy } from '../../../onboarding/copy'
+import { isWriteRefusal } from '../../../onboarding/write-refusal'
+import { planPrompt, type PlanPanelState } from '../plan-logic'
 import * as api from '../api'
 
 /** The panel's polling habit (App.tsx): 2 s, but only while a session is live. */
 const POLL_INTERVAL_MS = 2_000
 
-/** The provider route: route D (`manual`) or a provider id (route B). */
-type DraftingRouteChoice = 'manual' | DraftingProviderId
+/** The provider route: route D (`manual`), route A (`hosted`), or a provider id (route B). */
+type DraftingRouteChoice = 'manual' | 'hosted' | DraftingProviderId
 
 /** The drafting state as the view holds it (the `drafting-state` reply + flow-reply updates). */
 interface DraftingStateView {
   keys: Record<DraftingProviderId, DraftingKeyStatus | null>
   disclosureSeen: boolean
+  hostedDisclosureSeen: boolean
   attempts: { session: number; day: number }
   session: DraftingSessionStatus | null
 }
@@ -67,6 +79,7 @@ interface DraftingStateView {
 const EMPTY_STATE: DraftingStateView = {
   keys: { anthropic: null, google: null },
   disclosureSeen: true,
+  hostedDisclosureSeen: true,
   attempts: { session: SESSION_ATTEMPT_LIMIT, day: DAY_ATTEMPT_LIMIT },
   session: null,
 }
@@ -81,21 +94,42 @@ export interface DraftingViewProps {
    * routing the recorder draft flow uses.
    */
   onDraftValid: (workflowId: string, version: number) => void
+  /**
+   * add-onboarding (task 2.4): opens the guide focused on the "what
+   * version 1 can do" card — rendered ONLY when the notice's error is a
+   * write refusal (e.g. an AI draft refused at validation for a write
+   * step; isWriteRefusal guards). Optional so existing test renders stay
+   * valid.
+   */
+  onOpenWhatVersion1CanDo?: () => void
+  /**
+   * The cached plan state (App's poll, api.readPlan): drives the hosted
+   * route's visibility (`hostedAiAvailable`), the upgrade prompt at the
+   * choice moment (teaching-loop spec: "no request is sent and the panel
+   * links to the upgrade page") and the subprocessor link in the route-A
+   * disclosure (add-hosted-ai-drafting tasks 3.1/3.2). Optional so existing
+   * test renders stay valid — absent reads as "unknown", which stays
+   * visible per the picker rule.
+   */
+  plan?: PlanPanelState | null
 }
 
 interface Feedback {
   kind: 'info' | 'error'
   text: string
+  /** Optional link rendered under the text (the hosted upgrade path). */
+  href?: string
 }
 
-/** The three route choices (task 2.1). Key routes need a configured key; route D needs none. */
+/** The route choices (task 2.1 + add-hosted-ai-drafting task 3.1). Key routes need a configured key; routes A and D need none. */
 const ROUTE_OPTIONS: ReadonlyArray<{ value: DraftingRouteChoice; label: string; hint: string; keyProvider: DraftingProviderId | null }> = [
   { value: 'manual', label: 'Copy and paste', hint: 'Works with any chat and any plan — no API key. You copy the request, paste the answer back.', keyProvider: null },
+  { value: 'hosted', label: HOSTED_ROUTE_LABEL, hint: HOSTED_ROUTE_HINT, keyProvider: null },
   { value: 'anthropic', label: 'Anthropic key', hint: 'Uses your own Anthropic API key, stored on this device only.', keyProvider: 'anthropic' },
   { value: 'google', label: 'Google key', hint: 'Uses your own Google API key, stored on this device only.', keyProvider: 'google' },
 ]
 
-export function DraftingView({ workflowId, onDone, onDraftValid }: DraftingViewProps) {
+export function DraftingView({ workflowId, onDone, onDraftValid, onOpenWhatVersion1CanDo, plan }: DraftingViewProps) {
   const [state, setState] = useState<DraftingStateView | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [recordingError, setRecordingError] = useState<string | null>(null)
@@ -150,7 +184,12 @@ export function DraftingView({ workflowId, onDone, onDraftValid }: DraftingViewP
       setLoadError('The background did not answer — the drafting state could not be loaded.')
       return
     }
-    applySession(reply.session, { keys: reply.keys, disclosureSeen: reply.disclosureSeen, attempts: reply.attemptsRemaining })
+    applySession(reply.session, {
+      keys: reply.keys,
+      disclosureSeen: reply.disclosureSeen,
+      hostedDisclosureSeen: reply.hostedDisclosureSeen,
+      attempts: reply.attemptsRemaining,
+    })
   }, [applySession, workflowId])
 
   /**
@@ -162,10 +201,25 @@ export function DraftingView({ workflowId, onDone, onDraftValid }: DraftingViewP
     (reply: DraftingFlowReply): void => {
       applySession(reply.status ?? null)
       if (!reply.ok) {
+        // Route A's server answers (add-hosted-ai-drafting task 3.2) get
+        // their plain copies: the cap notice names the scope, the reset
+        // time and the other routes; the plan notice keeps the honest
+        // "nothing was sent" line (the upgrade link renders beside it).
+        if (reply.outcome === 'provider_error' && reply.errorKind === 'ai_cap') {
+          setNotice({
+            kind: 'error',
+            text: aiCapNoticeCopy(reply.capScope ?? 'workflow', reply.resetsAt),
+          })
+          return
+        }
+        if (reply.outcome === 'provider_error' && reply.errorKind === 'plan_required') {
+          setNotice({ kind: 'error', text: HOSTED_PLAN_NOTICE, ...(plan?.plansUrl ? { href: plan.plansUrl } : {}) })
+          return
+        }
         setNotice({ kind: 'error', text: reply.error ?? 'The drafting step did not succeed — try again.' })
       }
     },
-    [applySession],
+    [applySession, plan],
   )
 
   // The recording supplies the draft name and the marked inputs
@@ -233,6 +287,24 @@ export function DraftingView({ workflowId, onDone, onDraftValid }: DraftingViewP
     setNotice(null)
     try {
       const reply = await api.draftingAckDisclosure()
+      if (reply === null || !reply.ok) {
+        setNotice({ kind: 'error', text: reply?.error ?? 'The background did not answer — the disclosure could not be recorded.' })
+        return
+      }
+      await refreshState()
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  // The route-A first-use disclosure (add-hosted-ai-drafting task 3.2):
+  // acknowledged once per device, its OWN marker — shown while the hosted
+  // route is chosen and never sent past before it.
+  const ackHostedDisclosure = async (): Promise<void> => {
+    setBusy(true)
+    setNotice(null)
+    try {
+      const reply = await api.draftingAckHostedDisclosure()
       if (reply === null || !reply.ok) {
         setNotice({ kind: 'error', text: reply?.error ?? 'The background did not answer — the disclosure could not be recorded.' })
         return
@@ -420,8 +492,32 @@ export function DraftingView({ workflowId, onDone, onDraftValid }: DraftingViewP
       Draft with AI {recordingName !== null && <span className="muted">“{recordingName}”</span>}
     </h1>
   )
+  // add-onboarding (task 2.4): the notice's error may be a write refusal
+  // (a drafted write step is refused at the validator) — the link to the
+  // guide's "what version 1 can do" card rides along, guarded by
+  // isWriteRefusal like every other surface.
   const topNotice =
-    notice !== null && <p className={`notice notice--${notice.kind === 'error' ? 'error' : 'ok'}`} role="status">{notice.text}</p>
+    notice !== null && (
+      <p className={`notice notice--${notice.kind === 'error' ? 'error' : 'ok'}`} role="status">
+        {notice.text}
+        {notice.href !== undefined && (
+          <>
+            {' '}
+            <a href={notice.href} target="_blank" rel="noreferrer">
+              See plans and upgrade
+            </a>
+          </>
+        )}
+        {notice.kind === 'error' && onOpenWhatVersion1CanDo !== undefined && isWriteRefusal(notice.text) && (
+          <>
+            {' '}
+            <button type="button" className="btn btn--link" onClick={onOpenWhatVersion1CanDo}>
+              {onboardingCopy.whatVersion1CanDo.title}
+            </button>
+          </>
+        )}
+      </p>
+    )
 
   // Self-test passed: App switches to the approval screen; this is the beat in between.
   if (pane === 'complete') {
@@ -596,6 +692,25 @@ export function DraftingView({ workflowId, onDone, onDraftValid }: DraftingViewP
 
   // Setup: route choice, key settings, standing questions, notes, Start.
   const standingIncomplete = nothingFound === null || several === null
+
+  // Route A gating (add-hosted-ai-drafting tasks 3.1/3.2): the entry is
+  // hidden ONLY on a known backend answer of off; a paired account without
+  // the entitlement sees the upgrade prompt AT THE CHOICE MOMENT (spec:
+  // "no request is sent and the panel links to the upgrade page"), and an
+  // unpaired device sees the value with the plans link (design decision 7).
+  const routeOptions = ROUTE_OPTIONS.filter((option) => option.value !== 'hosted' || hostedRouteVisible(plan?.hostedAiAvailable ?? true))
+  const hostedChosen = route === 'hosted'
+  // The upgrade gate fires ONLY on a KNOWN free answer (a contact said so):
+  // an unknown plan never blocks the choice — the relay's 402 is the honest
+  // teacher, matching resolvePlan's "unknown is not no" rule.
+  const hostedNeedsUpgrade = plan?.paired === true && plan.known === true && plan.entitlements.hostedAi === false
+  const hostedUpgradePrompt = hostedChosen && hostedNeedsUpgrade ? planPrompt(plan, 'hostedAi') : null
+  const hostedUnpaired = hostedChosen && plan?.paired === false
+  // The route-A first-use disclosure: shown while the hosted route is
+  // chosen and not yet acknowledged — nothing is sent before it.
+  const hostedDisclosureNeeded = hostedChosen && !state.hostedDisclosureSeen
+  const hostedStartBlocked = hostedChosen && (hostedNeedsUpgrade || hostedUnpaired || hostedDisclosureNeeded)
+
   return (
     <section className="drafting" aria-label="Draft with AI">
       {backLink}
@@ -604,7 +719,7 @@ export function DraftingView({ workflowId, onDone, onDraftValid }: DraftingViewP
 
       <h2 className="section-title">Choose how to draft</h2>
       <div className="drafting-routes">
-        {ROUTE_OPTIONS.map((option) => {
+        {routeOptions.map((option) => {
           const keyMissing = option.keyProvider !== null && state.keys[option.keyProvider] == null
           return (
             <label key={option.value} className={`drafting-route${keyMissing ? ' drafting-route--unavailable' : ''}`}>
@@ -625,6 +740,51 @@ export function DraftingView({ workflowId, onDone, onDraftValid }: DraftingViewP
           )
         })}
       </div>
+
+      {hostedUpgradePrompt !== null && (
+        <div className="card drafting-hosted-plan">
+          <p>{hostedUpgradePrompt.text}</p>
+          {hostedUpgradePrompt.url !== null && (
+            <div className="actions">
+              <a className="btn btn--small" href={hostedUpgradePrompt.url} target="_blank" rel="noreferrer">
+                See plans and upgrade
+              </a>
+            </div>
+          )}
+        </div>
+      )}
+      {hostedUnpaired && (
+        <div className="card drafting-hosted-plan">
+          <p>{HOSTED_UPGRADE_HINT} Hosted drafting works on a paired computer with the Solo plan.</p>
+          {plan?.plansUrl !== null && plan?.plansUrl !== undefined && (
+            <div className="actions">
+              <a className="btn btn--small" href={plan.plansUrl} target="_blank" rel="noreferrer">
+                See plans and upgrade
+              </a>
+            </div>
+          )}
+        </div>
+      )}
+      {hostedDisclosureNeeded && (
+        <div className="card drafting-disclosure" aria-label="Hosted AI disclosure">
+          <h2 className="section-title">Before your first hosted draft</h2>
+          {hostedDisclosureCopy().map((line, index) => (
+            <p key={index}>{line}</p>
+          ))}
+          {plan?.subprocessorsUrl != null && (
+            <p>
+              <a href={plan.subprocessorsUrl} target="_blank" rel="noreferrer">
+                {HOSTED_DISCLOSURE_LINK_LABEL}
+              </a>
+            </p>
+          )}
+          <div className="actions">
+            <button type="button" className="btn btn--primary" onClick={() => void ackHostedDisclosure()} disabled={busy}>
+              I understand — continue
+            </button>
+          </div>
+        </div>
+      )}
 
       <details className="drafting-settings">
         <summary>Key settings</summary>
@@ -723,7 +883,7 @@ export function DraftingView({ workflowId, onDone, onDraftValid }: DraftingViewP
           type="button"
           className="btn btn--primary"
           onClick={() => void startSession()}
-          disabled={busy || route === null || standingIncomplete || recordingError !== null}
+          disabled={busy || route === null || standingIncomplete || recordingError !== null || hostedStartBlocked}
         >
           Start drafting
         </button>

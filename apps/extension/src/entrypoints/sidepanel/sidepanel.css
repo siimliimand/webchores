@@ -74,6 +74,15 @@ body {
   margin: 0;
 }
 
+/* The title + Help group (add-onboarding task 2.1): the header is
+   space-between, so the Help control rides inside the left group instead
+   of being pushed to the row's center. */
+.app-header-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .badge-chip {
   display: inline-flex;
   align-items: center;
@@ -1477,4 +1486,41 @@ ol {
 .autonomy-history-kind--replay-passed {
   color: var(--ok);
   border-color: var(--ok);
+}
+
+/* First-run guide (add-onboarding task 2.1) --------------------------- */
+
+.onboarding {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.onboarding-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.onboarding-card p {
+  margin: 0;
+}
+
+/* The profile costs and the "what version 1 can do" lines: one line
+   each, small gap. */
+.onboarding-costs {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+/* The first-site card's input + button row (the recorder form's shape). */
+.onboarding-site-row {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.onboarding-site-row .field-input {
+  flex: 1 1 180px;
 }

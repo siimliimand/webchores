@@ -1,6 +1,6 @@
 import type { BrowserContext, Page } from 'playwright'
 
-import { expect, test as testBase } from '../support/fixtures.js'
+import { expect, seedOnboardingSeen, test as testBase } from '../support/fixtures.js'
 import { portalUrl, resolveRunnerExtensionPath, type ExtensionSession } from '../support/harness.js'
 import {
   FAKE_API_KEY,
@@ -348,6 +348,9 @@ const test = testBase.extend<{
   draftingExtension: [
     async ({ fakeAnthropic }, use) => {
       const extension = await launchWithFakeAnthropic(resolveRunnerExtensionPath(), fakeAnthropic.port)
+      // Bypasses the runnerExtension fixture, so it seeds the onboarding
+      // marker itself — the guide must not cover the panel this spec drives.
+      await seedOnboardingSeen(extension)
       await use(extension)
       await extension.context.close()
     },

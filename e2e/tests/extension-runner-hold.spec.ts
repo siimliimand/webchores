@@ -1,4 +1,4 @@
-import { expect, test } from '../support/fixtures.js'
+import { expect, seedOnboardingSeen, test } from '../support/fixtures.js'
 import { launchWithExtension, portalUrl, resolveRunnerExtensionPath } from '../support/harness.js'
 import {
   STORAGE_KEYS,
@@ -132,6 +132,11 @@ test.describe('extension runner: hold and restart', () => {
     const userDataDir = test.info().outputPath('profile')
     const extensionPath = resolveRunnerExtensionPath()
     const first = await launchWithExtension(extensionPath, { userDataDir })
+    // This test bypasses the runnerExtension fixture (it needs the fixed
+    // profile dir), so it seeds the onboarding marker itself — the guide
+    // must not cover the panel (seed once; the profile persists it across
+    // the relaunch below).
+    await seedOnboardingSeen(first)
 
     const panel = await openSidePanel(first.context, first.extensionId)
     await importViaBackground(panel, docC)
