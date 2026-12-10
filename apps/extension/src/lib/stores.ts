@@ -2384,6 +2384,13 @@ export interface PlanCache {
 /** What the panel and the gates read: the pairing state + the effective plan/entitlements. */
 export interface ResolvedPlan {
   paired: boolean
+  /**
+   * True only when a cache from THIS pairing exists (a contact answered).
+   * Before the first contact the plan is UNKNOWN: display falls back to the
+   * free default, but the local skip-the-call gates must not treat unknown
+   * as "no" — they let the backend decide (a 402 then teaches the cache).
+   */
+  known: boolean
   plan: PlanName
   entitlements: PlanEntitlements
 }
@@ -2396,10 +2403,11 @@ export interface ResolvedPlan {
  * contact).
  */
 export function resolvePlan(settings: DeviceSettings, cache: PlanCache | undefined): ResolvedPlan {
-  if (!isPairedSettings(settings)) return { paired: false, plan: FREE_PLAN, entitlements: NO_ENTITLEMENTS }
+  if (!isPairedSettings(settings)) return { paired: false, known: false, plan: FREE_PLAN, entitlements: NO_ENTITLEMENTS }
   const valid = cache !== undefined && cache.deviceId === settings.deviceId
   return {
     paired: true,
+    known: valid,
     plan: valid ? cache.plan : FREE_PLAN,
     entitlements: valid ? cache.entitlements : NO_ENTITLEMENTS,
   }

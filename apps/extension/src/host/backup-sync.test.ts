@@ -403,6 +403,23 @@ describe('the backup plan gate (add-billing)', () => {
     expect(t.alarms.created.get(BACKUP_SYNC_ALARM)?.when).toBe(t.clock.now().getTime() + BACKUP_SYNC_INTERVAL_MS)
   })
 
+  test('paired but never contacted (no plan cache yet): the push is ATTEMPTED — unknown is not "free"', async () => {
+    // Regression: the force push right after pairing runs before the first
+    // heartbeat has written a plan cache. With enforcement off that push
+    // must reach the backend (billing spec "Enforcement starts with the
+    // public launch"); the backend, not the empty cache, decides.
+    await updateSettings({ deviceToken: 'tok-1', deviceId: 'dev-1', paired: true, backendUrl: 'https://backend.test' })
+    await importWorkflow(fetchDoc('wf_nocache', 1))
+    t.sync.onWorkflowsChanged()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    const outcome = await t.sync.handleSyncAlarm(BACKUP_SYNC_ALARM)
+
+    expect(outcome).toEqual({ outcome: 'synced', pushed: 1 })
+    expect(t.fetch.calls).toHaveLength(1)
+    expect((await loadSettings()).backupDirty).toBe(false)
+  })
+
   test('an upgrade reaches the device: the same dirty flag pushes on the next cycle', async () => {
     await pair()
     const { savePlanCache, loadPlan } = await import('../lib/stores')
@@ -457,6 +474,6 @@ describe('the backup plan gate (add-billing)', () => {
     expect(await t.sync.pushNow()).toEqual({ outcome: 'unpaired' })
     expect(t.fetch.calls).toHaveLength(0)
     // loadPlan still resolves inert for the unpaired device.
-    expect(await loadPlan()).toEqual({ paired: false, plan: 'free', entitlements: { emailNotices: false, backup: false, attachments: false, watchEmails: false, hostedAi: false } })
+    expect(await loadPlan()).toEqual({ paired: false, known: false, plan: 'free', entitlements: { emailNotices: false, backup: false, attachments: false, watchEmails: false, hostedAi: false } })
   })
 })

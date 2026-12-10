@@ -186,7 +186,8 @@ export function createDelivery(deps: DeliveryDeps): Delivery {
       // offline cache IS the answer, billing spec "Limits hold offline").
       // Ingest itself is never gated, so nothing else here consults the plan.
       const plan = await loadPlan()
-      const linesAllowed = !plan.paired || plan.entitlements.watchEmails
+      // Unknown plan (no contact yet) → send the lines; the backend gates.
+      const linesAllowed = !plan.paired || !plan.known || plan.entitlements.watchEmails
 
       const clearedIds: string[] = []
       let acceptedTotal = 0

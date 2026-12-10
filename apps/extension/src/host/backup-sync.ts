@@ -217,7 +217,9 @@ export function createBackupSync(deps: BackupSyncDeps): BackupSync {
     // The offline limits are exactly the cache: nothing contacts the
     // backend to ask.
     const plan = await loadPlan()
-    if (!plan.entitlements.backup) return { outcome: 'plan-required', entitlement: 'backup' }
+    // Only a KNOWN plan skips locally: before the first contact (no cache,
+    // e.g. the force push right after pairing) the backend decides.
+    if (plan.known && !plan.entitlements.backup) return { outcome: 'plan-required', entitlement: 'backup' }
     const generationAtStart = dirtyGeneration
     // The autonomy data rides the payload (add-ratings-and-autonomy task
     // 5.1): ratings, test cases and the stored levels are backed-up state,

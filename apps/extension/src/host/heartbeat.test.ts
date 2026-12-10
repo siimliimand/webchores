@@ -290,7 +290,7 @@ describe('beatNow / handleHeartbeatAlarm / onWorkerStart', () => {
     expect(settings.deviceToken).toBeUndefined()
     expect(settings.heartbeatError).toContain('revoked')
     // The plan cache dies with the pairing (add-billing).
-    expect(await loadPlan()).toEqual({ paired: false, plan: 'free', entitlements: NO_ENTITLEMENTS })
+    expect(await loadPlan()).toEqual({ paired: false, known: false, plan: 'free', entitlements: NO_ENTITLEMENTS })
   })
 
   test('a 410 (account deleted) clears the token, flips paired off and flags the deletion', async () => {
@@ -304,7 +304,7 @@ describe('beatNow / handleHeartbeatAlarm / onWorkerStart', () => {
     expect(settings.accountDeleted).toBe(true)
     expect(settings.accountDeletedNoticeSeen).toBe(false)
     expect(settings.heartbeatError).toBe(ACCOUNT_DELETED_NOTICE)
-    expect(await loadPlan()).toEqual({ paired: false, plan: 'free', entitlements: NO_ENTITLEMENTS })
+    expect(await loadPlan()).toEqual({ paired: false, known: false, plan: 'free', entitlements: NO_ENTITLEMENTS })
   })
 
   test('the reply caches plan + entitlements; a lagging reply leaves the cache untouched (add-billing)', async () => {
@@ -314,21 +314,21 @@ describe('beatNow / handleHeartbeatAlarm / onWorkerStart', () => {
     const full = { emailNotices: true, backup: true, attachments: true, watchEmails: true, hostedAi: true }
     t.respond(() => jsonResponse(200, { withdrawnWorkflows: [], pendingFlags: [], plan: 'solo', entitlements: full }))
     expect(await t.heartbeat.beatNow()).toEqual({ outcome: 'sent', schedules: 0 })
-    expect(await loadPlan()).toEqual({ paired: true, plan: 'solo', entitlements: full })
+    expect(await loadPlan()).toEqual({ paired: true, known: true, plan: 'solo', entitlements: full })
     expect((await loadSettings()).planUpgradeNotice).toBeUndefined() // nothing granted nothing to clear
 
     // 2. A lagging backend omits the fields: the previous cache STAYS (an
     //    omission never resets the device's knowledge).
     t.respond(() => jsonResponse(200, { withdrawnWorkflows: [] }))
     expect(await t.heartbeat.beatNow()).toEqual({ outcome: 'sent', schedules: 0 })
-    expect(await loadPlan()).toEqual({ paired: true, plan: 'solo', entitlements: full })
+    expect(await loadPlan()).toEqual({ paired: true, known: true, plan: 'solo', entitlements: full })
 
     // 3. A downgrade reaches the device at the next contact ("Upgrade
     //    reaches the device" in reverse — the panel follows the cache).
     const free = { emailNotices: false, backup: false, attachments: false, watchEmails: false, hostedAi: false }
     t.respond(() => jsonResponse(200, { withdrawnWorkflows: [], pendingFlags: [], plan: 'free', entitlements: free }))
     expect(await t.heartbeat.beatNow()).toEqual({ outcome: 'sent', schedules: 0 })
-    expect(await loadPlan()).toEqual({ paired: true, plan: 'free', entitlements: free })
+    expect(await loadPlan()).toEqual({ paired: true, known: true, plan: 'free', entitlements: free })
   })
 
   test('a contact granting a recorded upgrade notice\u2019s entitlement clears it ("Upgrade reaches the device")', async () => {

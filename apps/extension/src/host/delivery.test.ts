@@ -637,6 +637,16 @@ describe('watch change lines vs the plan (add-billing)', () => {
     expect(settings.paired).toBe(true)
   })
 
+  test('paired but never contacted (no plan cache yet): change lines are sent — unknown is not "free"', async () => {
+    await pair()
+    const { clearPlanCache } = await import('../lib/stores')
+    await clearPlanCache()
+    await enqueueOutboxEntry(makeWatchEntry('w-nocache'))
+    expect(await t.delivery.flushNow()).toMatchObject({ outcome: 'delivered' })
+    const body = JSON.parse(String(t.fetch.calls[0]?.init?.body)) as { entries: Array<Record<string, unknown>> }
+    expect(body.entries[0]?.changeLines).toEqual(['New statement for October 2026', 'removed: September row'])
+  })
+
   test('the cached plan holds while the lines deliver after an upgrade (limits hold offline, upgrade reaches the device)', async () => {
     await pair()
     await savePlan('free', FREE_ENTITLEMENTS)
