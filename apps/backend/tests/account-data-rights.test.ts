@@ -8,12 +8,16 @@ import {
   devices,
   emailLog,
   expectedRuns,
+  pilotAccounts,
+  pilotPayments,
   runs,
   scheduleRegistrations,
   session,
   stepLogs,
+  supportLog,
   twoFactor,
   user,
+  verification,
   workflows,
 } from '../src/db/schema.js'
 import type { PgBoss } from 'pg-boss'
@@ -415,6 +419,55 @@ describe.skipIf(!hasTestDatabase)('account data rights', () => {
     await backupWorkflow(app, device2.token, 'wf-export-2', 'Theirs')
     await registerDailySchedule(app, device1.token, 'wf-export-1', 'Mine')
 
+    // Free-text / personal-data tables the export must cover: an email-log
+    // entry per account, and pilot records (account row, payment, support
+    // note) per account.
+    await db.db.insert(emailLog).values([
+      {
+        accountId: account1.userId,
+        recipient: account1.email,
+        kind: 'failure',
+        subject: 'Run failed',
+        status: 'sent',
+        dedupeKey: 'notice:export-1',
+      },
+      {
+        accountId: account2.userId,
+        recipient: account2.email,
+        kind: 'failure',
+        subject: 'Their run failed',
+        status: 'sent',
+        dedupeKey: 'notice:export-2',
+      },
+    ])
+    await db.db.insert(pilotAccounts).values({
+      accountId: account1.userId,
+      priceGroupSeen: 15,
+      priceConverted: 15,
+      pilotStartAt: new Date('2026-11-01T00:00:00.000Z'),
+      note: 'wants weekly reports',
+    })
+    await db.db.insert(pilotPayments).values({
+      accountId: account1.userId,
+      amountDollars: 15,
+      paidAt: new Date('2026-11-02T00:00:00.000Z'),
+      note: 'first month',
+    })
+    await db.db.insert(supportLog).values({
+      accountId: account1.userId,
+      bucket: 'setup',
+      blocks: 2,
+      happenedAt: new Date('2026-11-01T00:00:00.000Z'),
+      note: 'onboarding call',
+    })
+    await db.db.insert(pilotAccounts).values({
+      accountId: account2.userId,
+      priceGroupSeen: 39,
+      priceConverted: 39,
+      pilotStartAt: new Date('2026-11-01T00:00:00.000Z'),
+      note: 'theirs',
+    })
+
     const ingest = await app.app.inject({
       method: 'POST',
       url: '/api/v1/ingest',
@@ -458,6 +511,18 @@ describe.skipIf(!hasTestDatabase)('account data rights', () => {
       settings: { offlineAlertAfterDays: number }
       devices: Array<{ id: string; tokenHash?: string }>
       workflows: Array<{ clientId: string; versions: Array<{ version: number; envelope: { doc: unknown; testCases: unknown[] } }> }>
+      emailLog: Array<{ recipient: string; kind: string; subject: string; status: string }>
+      schedules: {
+        registrations: Array<{ deviceId: string; workflowId: string; trigger: unknown; workflowVersion: number; withdrawnAt: string | null }>
+        approvals: Array<{ deviceId: string; version: number; approvedAt: string }>
+        expectedRuns: Array<{ deviceId: string; dueTime: string; state: string }>
+      }
+      sessions: Array<{ id: string; ipAddress: string | null; userAgent: string | null; token?: string }>
+      pilot: {
+        account: { accountId: string; priceGroupSeen: number; note: string } | null
+        payments: Array<{ accountId: string; amountDollars: number; note: string }>
+        support: Array<{ accountId: string; bucket: string; blocks: number; note: string }>
+      }
       runs: Array<{ clientRunId: string; stepLogs: unknown[] }>
     }
     // …and after: not one table gained a row.
@@ -481,6 +546,42 @@ describe.skipIf(!hasTestDatabase)('account data rights', () => {
     expect(parsed.runs).toHaveLength(1)
     expect(parsed.runs[0]!.clientRunId).toBe('run-export-1')
     expect(parsed.runs[0]!.stepLogs).toHaveLength(1)
+
+    // Email log: this account's entries (recipient addresses and what was
+    // sent) — never account 2's.
+    expect(parsed.emailLog).toHaveLength(1)
+    expect(parsed.emailLog[0]).toMatchObject({ recipient: account1.email, kind: 'failure', subject: 'Run failed', status: 'sent' })
+    expect(JSON.stringify(parsed.emailLog)).not.toContain(account2.email)
+
+    // Schedules: device 1's live registration (trigger verbatim), its
+    // materialized expected runs, and its backup-recorded approval — none of
+    // device 2's (it registered nothing).
+    expect(parsed.schedules.registrations).toHaveLength(1)
+    expect(parsed.schedules.registrations[0]!.deviceId).toBe(device1.deviceId)
+    expect(parsed.schedules.registrations[0]!.trigger).toEqual({ type: 'schedule', cron: '0 9 * * *', timezone: 'UTC', lateRunHours: 6 })
+    expect(parsed.schedules.registrations[0]!.withdrawnAt).toBeNull()
+    expect(parsed.schedules.expectedRuns.length).toBeGreaterThan(0)
+    expect(parsed.schedules.expectedRuns.every((row) => row.deviceId === device1.deviceId)).toBe(true)
+    expect(parsed.schedules.approvals).toHaveLength(1)
+    expect(parsed.schedules.approvals[0]!.deviceId).toBe(device1.deviceId)
+    expect(parsed.schedules.approvals[0]!.version).toBe(1)
+
+    // Sessions: the requesting session itself — sign-in instant, IP and user
+    // agent; the token column never leaves.
+    expect(parsed.sessions.length).toBeGreaterThanOrEqual(1)
+    for (const row of parsed.sessions) {
+      expect(row.token).toBeUndefined()
+      expect(typeof row.id).toBe('string')
+    }
+
+    // Pilot records: the operator-entered rows about this account, free-text
+    // notes included — never account 2's.
+    expect(parsed.pilot.account).toMatchObject({ accountId: account1.userId, priceGroupSeen: 15, note: 'wants weekly reports' })
+    expect(parsed.pilot.payments).toHaveLength(1)
+    expect(parsed.pilot.payments[0]).toMatchObject({ accountId: account1.userId, amountDollars: 15, note: 'first month' })
+    expect(parsed.pilot.support).toHaveLength(1)
+    expect(parsed.pilot.support[0]).toMatchObject({ accountId: account1.userId, bucket: 'setup', blocks: 2, note: 'onboarding call' })
+    expect(JSON.stringify(parsed.pilot)).not.toContain(account2.userId)
   })
 
   it('export answers the defaults when the account never saved settings', async () => {
@@ -607,6 +708,22 @@ describe.skipIf(!hasTestDatabase)('account data rights', () => {
       headers: { cookie: account1.sessionCookie },
       payload: { offlineAlertAfterDays: 2 },
     })
+    // A pending password-reset token: better-auth's forgetPassword stores a
+    // verification row whose `value` IS the user id (identifier
+    // `reset-password:<token>`) and the table has NO FK to `user` — exactly
+    // the row the user cascade would leave behind.
+    await db.db.insert(verification).values({
+      id: 'ver-reset-account1',
+      identifier: 'reset-password:sometoken',
+      value: account1.userId,
+      expiresAt: new Date(Date.now() + 60 * 60 * 1000),
+    })
+    await db.db.insert(verification).values({
+      id: 'ver-reset-survivor',
+      identifier: 'reset-password:survivortoken',
+      value: account2.userId,
+      expiresAt: new Date(Date.now() + 60 * 60 * 1000),
+    })
 
     // The receipt: the one NEW 'account' row this deletion wrote (an earlier
     // test's receipt is also in the table — the log is anonymous, so scope by
@@ -648,6 +765,7 @@ describe.skipIf(!hasTestDatabase)('account data rights', () => {
     expect(result.counts.deviceWorkflowApprovals).toBe(1)
     expect(result.counts.emailLog).toBe(1)
     expect(result.counts.accountSettings).toBe(1)
+    expect(result.counts.verifications).toBe(1)
     expect(result.counts.users).toBe(1)
 
     // EVERY app table: zero rows left for account 1…
@@ -663,11 +781,15 @@ describe.skipIf(!hasTestDatabase)('account data rights', () => {
     expect(await db.db.select({ accountId: accountSettings.accountId }).from(accountSettings).where(eq(accountSettings.accountId, account1.userId))).toHaveLength(0)
 
     // Better Auth tables: user/session/account(password hash)/twoFactor all
-    // cascaded with the user row.
+    // cascaded with the user row…
     expect(await db.db.select({ id: user.id }).from(user).where(eq(user.id, account1.userId))).toHaveLength(0)
     expect(await db.db.select({ id: session.id }).from(session).where(eq(session.userId, account1.userId))).toHaveLength(0)
     expect(await db.db.select({ id: account.id }).from(account).where(eq(account.userId, account1.userId))).toHaveLength(0)
     expect(await db.db.select({ id: twoFactor.id }).from(twoFactor).where(eq(twoFactor.userId, account1.userId))).toHaveLength(0)
+    // …and the verification row — no FK to the user, deleted explicitly by
+    // its user-id `value` — is gone too, while the survivor's stays.
+    expect(await db.db.select({ id: verification.id }).from(verification).where(eq(verification.value, account1.userId))).toHaveLength(0)
+    expect(await db.db.select({ id: verification.id }).from(verification).where(eq(verification.value, account2.userId))).toHaveLength(1)
 
     // The survivor's rows are ALL still there.
     expect(await db.db.select({ id: user.id }).from(user).where(eq(user.id, account2.userId))).toHaveLength(1)

@@ -101,6 +101,19 @@ export async function launchWithExtension(
       `--host-resolver-rules=MAP ${E2E_PORTAL_HOSTNAME} 127.0.0.1`,
     ],
   })
+  // E2E_SW_LOGS=1: forward the extension background service worker's console
+  // output to the test process's stdout — the only window into extension-side
+  // failures in a headless run. The MV3 worker can be discarded and restarted
+  // mid-test, so the hook attaches to EVERY serviceworker event, not just the
+  // one getBackground() returns.
+  if (process.env.E2E_SW_LOGS === '1') {
+    const attach = (worker: Worker): void => {
+      if (!worker.url().startsWith('chrome-extension://')) return
+      worker.on('console', (msg) => process.stdout.write(`[sw] ${msg.type()}: ${msg.text()}\n`))
+    }
+    context.serviceWorkers().forEach(attach)
+    context.on('serviceworker', attach)
+  }
   try {
     // Download behaviour: Playwright's own (GUID-named artifacts) applies by
     // default; download specs that need Chrome's REAL naming call

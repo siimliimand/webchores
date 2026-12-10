@@ -372,6 +372,8 @@ export interface HostHarness {
   /** One on-demand queue entry for a doc (for direct enqueue control). */
   entryFor(doc: WorkflowDocument, runId?: string): QueueEntry
   clock: FakeClock
+  /** The run ids the host settled through `settleRunTab` (fix regression). */
+  settledRunTabs: string[]
 }
 
 export async function makeHarness(opts: {
@@ -396,6 +398,7 @@ export async function makeHarness(opts: {
   const badge = new FakeBadge()
   const permissions = new FakePermissions(opts.grantedOrigins ?? portalOrigins(), opts.grantedPermissions ?? [])
   const power = new FakePower()
+  const settledRunTabs: string[] = []
   const host = createHost({
     adapter,
     now: () => clock.now(),
@@ -405,6 +408,12 @@ export async function makeHarness(opts: {
     tabs: browser.tabsDep,
     ...(opts.withBadge === false ? {} : { badge }),
     ...(opts.power ? { power: power.dep } : {}),
+    // Fix regression: the real adapter adopts the pending first-navigate tab
+    // here; recorded so tests can assert the WAIT finalization settled it.
+    settleRunTab: (runId) => {
+      settledRunTabs.push(runId)
+      return Promise.resolve()
+    },
   })
 
   return {
@@ -418,6 +427,7 @@ export async function makeHarness(opts: {
     driver,
     pages,
     clock,
+    settledRunTabs,
     async activate(doc: WorkflowDocument): Promise<void> {
       await importWorkflow(doc)
       await setActiveVersion(doc.id, doc.version)

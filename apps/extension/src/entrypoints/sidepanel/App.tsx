@@ -349,10 +349,12 @@ export function App() {
   }, [])
 
   // Task 2.3: the history screen's per-version action. 'restore' → the
-  // store makes the version current and logs it (scheduling untouched);
-  // 'needs-approval' → the version was never approved on this device, so
-  // its approval screen opens instead (spec: nothing is scheduled until it
-  // is approved) — with the same diff baseline the list path computes.
+  // store makes the version current and logs it, and the background
+  // re-schedules the workflow against the restored version when it is
+  // scheduled (see restoreWorkflowVersion); 'needs-approval' → the version
+  // was never approved on this device, so its approval screen opens instead
+  // (spec: nothing is scheduled until it is approved) — with the same diff
+  // baseline the list path computes.
   const handleRestore = useCallback(
     async (workflowId: string, version: number, plan: 'restore' | 'needs-approval'): Promise<void> => {
       if (plan === 'restore') {

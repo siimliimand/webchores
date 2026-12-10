@@ -288,6 +288,24 @@ describe('openPage', () => {
     await vi.waitFor(() => expect(h.automation.registerTab).toHaveBeenCalledWith('run-1', 100))
   })
 
+  test('settleRunTab adopts the pending first-navigate tab without an alarm arm (fix regression: an on-demand first-step sign-in pause arms no expiry)', async () => {
+    const h = makeHarness({ correlation: null })
+    const pending = h.adapter.openPage('https://portal.example/statements')
+    h.runtime.notify(100, 0, 'https://portal.example/statements')
+    await pending
+    expect(h.automation.opened).toHaveLength(0) // parked as pending, like the real first navigate
+
+    // The host finalizes the sign-in WAIT: no `signin-expire` alarm exists
+    // to settle through (on-demand — no occurrence, no window), so the
+    // adapter's direct surface must land the registration.
+    await h.adapter.settleRunTab('run-1')
+    expect(h.automation.registerTab).toHaveBeenCalledWith('run-1', 100)
+
+    // Settled exactly once: a second call has nothing pending (no tab id).
+    await h.adapter.settleRunTab('run-1')
+    expect(h.automation.registerTab).toHaveBeenCalledTimes(1)
+  })
+
   test('reuseExisting reuses the live session for the same URL', async () => {
     const h = makeHarness()
     const pending = h.adapter.openPage('https://portal.example/statements')

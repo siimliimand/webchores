@@ -122,7 +122,7 @@ A user MUST be able to download, after the same re-authentication, one file cont
 #### Scenario: Export contents
 
 - **WHEN** a user downloads their data
-- **THEN** the file contains their profile, devices, every workflow version, runs, step logs and settings, and no other account's data
+- **THEN** the file contains their profile, devices, every workflow version, runs, step logs, settings, the email log (recipients and what was sent), their devices' schedule registrations with expected runs and approvals, their sessions (sign-in times, IP addresses and user agents, never tokens) and any pilot records about them — and no other account's data
 
 ### Requirement: Deletions are recorded without personal data
 

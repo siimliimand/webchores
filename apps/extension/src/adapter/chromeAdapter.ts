@@ -226,6 +226,13 @@ export type ChromePageAdapter = PageAdapter & {
     expectedTextVisible: boolean | null
   }>
   closeProbe(tabId: number): Promise<void>
+  /**
+   * Adopt the run's pending first-navigate tab (fix regression): called by
+   * the host's sign-in WAIT finalization — a first-step pause arms no
+   * watchdog and no expiry alarm, so the alarm-driven settle can never fire
+   * for an on-demand run pausing at its first step.
+   */
+  settleRunTab(runId: string): Promise<void>
   /** Routes one download content command across the run tab's frames (task 7). */
   downloadCommand(command: DownloadCommand): Promise<DownloadReply | undefined>
   /** The run's current tab id, or null when no session is live (task 7). */
@@ -886,6 +893,10 @@ export function createChromePageAdapter(deps: ChromePageAdapterDeps): ChromePage
   // The PageAdapter port plus the sign-in flow's additive surfaces (task
   // 6.1/6.5): the session probe rides the frozen command set's plumbing, the
   // early-check probe and closer are consumed by the background's wiring.
+  // `settleRunTab` (fix regression): the host's sign-in WAIT finalization
+  // adopts the pending first-navigate tab — an on-demand first-step pause
+  // arms no expiry alarm, so the alarm-driven settle path below can never
+  // fire for it (the step watchdog arms nothing on a waiting settle too).
   // The download surfaces (task group 7): `downloadCommand` routes the
   // hooks' content commands across frames, `currentTabId` feeds the hooks'
   // per-site logic, and `attachDownloads` is the background's one-time
@@ -893,6 +904,7 @@ export function createChromePageAdapter(deps: ChromePageAdapterDeps): ChromePage
   return Object.assign(adapter, {
     probeSignIn,
     closeProbe,
+    settleRunTab: (runId: string): Promise<void> => settlePendingRegistration(runId),
     downloadCommand,
     currentTabId: async (): Promise<number | null> => {
       const entry = await latestLiveSession()

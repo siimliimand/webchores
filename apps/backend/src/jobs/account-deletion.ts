@@ -14,6 +14,7 @@ import {
   scheduleRegistrations,
   stepLogs,
   user,
+  verification,
   workflowVersions,
   workflows,
 } from '../db/schema.js'
@@ -24,8 +25,9 @@ import type { AccountDeletionJob } from './payloads.js'
  * Whole-account deletion (add-account-data-rights task 1.3): the job behind
  * POST /api/v1/account/delete. "Delete my account" removes EVERY trace of the
  * account — app tables, the Better Auth user row (which cascades session,
- * account/password-hash, twoFactor and verification), and the device tokens'
- * ability to keep authenticating.
+ * account/password-hash and twoFactor), the better-auth verification rows
+ * that refer to the user by VALUE (no FK — see the delete below), and the
+ * device tokens' ability to keep authenticating.
  *
  * Order of operations:
  *
@@ -44,9 +46,15 @@ import type { AccountDeletionJob } from './payloads.js'
  *    step_logs → runs → expected_runs → schedule_registrations →
  *    device_workflow_approvals → workflow_versions → workflows → devices →
  *    email_log → account_settings → pairing_codes, then the better-auth
- *    `user` row LAST (its cascades remove session/account/twoFactor/
- *    verification, plus any table added later with an account FK — e.g. the
- *    pilot tables). run_attachments (add-email-file-attachments) joins the
+ *    `user` row LAST (its cascades remove session/account/twoFactor, plus
+ *    any table added later with an account FK — e.g. the pilot tables).
+ *    The better-auth `verification` table has NO FK to `user` — a pending
+ *    password-reset row carries the user id in its `value` column
+ *    (better-auth's forgetPassword stores `value = user.id`,
+ *    `identifier = "reset-password:<token>"`) — so it is deleted EXPLICITLY
+ *    by that value alongside the app tables; the user cascade alone would
+ *    leave it behind.
+ *    run_attachments (add-email-file-attachments) joins the
  *    run-scoped prefix ahead of runs, whose FK it carries. Every FK in the
  *    chain is ON DELETE CASCADE, so the order
  *    is not needed for correctness — it is needed for TESTABILITY (design
@@ -95,6 +103,8 @@ export type AccountDeletionCounts = {
   emailLog: number
   accountSettings: number
   pairingCodes: number
+  /** Pending better-auth verification rows (reset tokens carry the user id in `value`). */
+  verifications: number
 }
 
 export interface AccountDeletionResult {
@@ -162,6 +172,7 @@ export async function runAccountDeletion(
         emailLog: 0,
         accountSettings: 0,
         pairingCodes: 0,
+        verifications: 0,
       },
       revokedTokens: 0,
       cancelledEmailJobs: 0,
@@ -223,6 +234,7 @@ export async function runAccountDeletion(
     emailLog: 0,
     accountSettings: 0,
     pairingCodes: 0,
+    verifications: 0,
   }
 
   return deps.db.transaction(async (tx) => {
@@ -288,8 +300,18 @@ export async function runAccountDeletion(
         .returning({ id: pairingCodes.id })
     ).length
 
+    // The better-auth verification rows: a pending password-reset token is a
+    // row whose `value` IS the user id (identifier `reset-password:<token>`)
+    // and the table carries no FK to `user` — the user cascade would leave
+    // it behind, so it is deleted explicitly by that value (the spec's "no
+    // row referring to the account may remain"). Verified against
+    // better-auth 1.7.28: email verification uses signed tokens, not rows.
+    counts.verifications = (
+      await tx.delete(verification).where(eq(verification.value, payload.accountId)).returning({ id: verification.id })
+    ).length
+
     // The Better Auth user row LAST: its cascades remove session,
-    // account (password hash), twoFactor and verification — plus any future
+    // account (password hash) and twoFactor — plus any future
     // account-scoped table, which is why those need no explicit delete here.
     counts.users = (await tx.delete(user).where(eq(user.id, payload.accountId)).returning({ id: user.id })).length
 

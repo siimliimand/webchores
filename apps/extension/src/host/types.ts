@@ -137,6 +137,18 @@ export interface HostDeps {
    * backend payload). Fire-and-forget by contract. Absent → no sync.
    */
   onSchedulesChanged?: () => void
+  /**
+   * Adopt the run's pending first-navigate tab (fix regression): a run's
+   * FIRST navigate opens its tab before the run is persisted, and the
+   * chrome adapter parks it until an alarm arm (`step:` watchdog or
+   * `signin-expire`) settles it into the run-tab registry. A run that
+   * pauses `sign-in-requested` at its first step arms NEITHER — a waiting
+   * settle arms no watchdog, and an occurrence-less (on-demand) wait arms
+   * no expiry — so the host settles it here, when it finalizes the wait.
+   * Implemented by the chrome adapter (`settleRunTab`); absent in fakes and
+   * tests that register tabs explicitly.
+   */
+  settleRunTab?(runId: string): Promise<void>
 }
 
 /** Why `maybeStartNext` was invoked (the reason rides along for logs). */
@@ -154,8 +166,8 @@ export interface Host {
   maybeStartNext(reason: MaybeStartReason): Promise<void>
   /** Persist a new queue entry (arrival order) and try to start it. */
   enqueue(entry: import('../lib/stores').QueueEntry): Promise<void>
-  /** Enqueue an on-demand run of the workflow's active version. */
-  runOnDemand(workflowId: string, opts?: { inputs?: Record<string, string>; rerun?: boolean }): Promise<OnDemandResult>
+  /** Enqueue an on-demand run of the workflow's active version (`version` pins another; `trial: true` marks a readiness trial — add-readiness-check task 3.3). */
+  runOnDemand(workflowId: string, opts?: { inputs?: Record<string, string>; rerun?: boolean; version?: number; trial?: boolean }): Promise<OnDemandResult>
   /** Deliver one machine event to the active run (deadline, stop, resume, …). */
   advanceActive(event: import('@bwa/interpreter').MachineEvent): Promise<void>
   /** Resume a waiting run — only when no other run is active and no hold. */

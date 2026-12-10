@@ -35,11 +35,13 @@ import {
   buildStatusSnapshot,
   createHost,
   createScheduler,
+  earlyCheckAlarmName,
   parseEarlyCheckAlarmName,
   parseSignInExpireAlarmName,
   parseStepAlarmName,
   parseWorkflowAlarmName,
   startReplayRun,
+  workflowAlarmName,
   GROUPED_EMAIL_ALARM,
   type AlarmsDep,
   type Host,
@@ -98,10 +100,12 @@ import {
   loadActiveRun,
   loadResultOutbox,
   loadRunHistory,
+  loadSchedules,
   loadSettings,
   markAwaySummarySeen,
   saveNoticePref,
   setOutboxEnqueuedListener,
+  setSchedulePaused,
   updateSettings,
 } from '../lib/stores'
 
@@ -399,13 +403,23 @@ async function approveVersion(raw: Extract<PanelToBackground, { type: 'approve-v
 /**
  * Restore an earlier version as the active one (task 2.3 of
  * add-version-history-and-diff): the store's `restoreVersion` makes the
- * version current and appends the `restored` change-log entry — scheduling
- * is deliberately untouched (the spec's restore scenario only makes the
- * version current + logs it). A version without an approval record on this
- * device is refused with `restore-without-approval`; its honest message
- * rides the reply so the panel can route to the approval screen instead.
+ * version current and appends the `restored` change-log entry. A version
+ * without an approval record on this device is refused with
+ * `restore-without-approval`; its honest message rides the reply so the
+ * panel can route to the approval screen instead.
+ *
+ * The schedule follows the ACTIVE version: when the workflow is scheduled,
+ * the restore re-schedules through the scheduler — the occurrence +
+ * early-check alarms re-arm against the RESTORED version's trigger, the
+ * watermark re-seeds at the restore moment (nothing before it is owed) and
+ * the backend registration is re-pushed. Leaving the schedule pinned to the
+ * newer version would run the restored steps on the newer version's timing
+ * — a rollback must not change WHEN a workflow fires.
  */
-async function restoreWorkflowVersion(raw: Extract<PanelToBackground, { type: 'restore-version' }>): Promise<OperationResult> {
+async function restoreWorkflowVersion(
+  scheduler: Scheduler,
+  raw: Extract<PanelToBackground, { type: 'restore-version' }>,
+): Promise<OperationResult> {
   try {
     await restoreVersion(raw.workflowId, raw.version)
   } catch (error) {
@@ -413,6 +427,32 @@ async function restoreWorkflowVersion(raw: Extract<PanelToBackground, { type: 'r
       return { type: 'operation-result', request: raw.type, ok: false, error: error.message }
     }
     throw error
+  }
+  const scheduled = (await loadSchedules())[raw.workflowId]
+  if (scheduled !== undefined) {
+    try {
+      await scheduler.scheduleWorkflow(raw.workflowId, raw.version)
+      // A schedule the system PAUSED (`pause_and_notify`) stays paused: a
+      // restore re-points the schedule at the restored version, but it must
+      // not silently resume a schedule the user has not resumed (the panel's
+      // Resume action re-arms from its `enabledAt`). scheduleWorkflow armed
+      // fresh alarms — a paused schedule holds none, so clear them again.
+      if (scheduled.paused === true) {
+        await setSchedulePaused(raw.workflowId, true)
+        await alarms.clear(workflowAlarmName(raw.workflowId))
+        await alarms.clear(earlyCheckAlarmName(raw.workflowId))
+      }
+    } catch (error) {
+      // The restore itself stands (the version IS current); a schedule that
+      // cannot follow is reported honestly instead of silently keeping the
+      // newer version's timing.
+      return {
+        type: 'operation-result',
+        request: raw.type,
+        ok: false,
+        error: `Version ${raw.version} is current, but re-scheduling it failed: ${error instanceof Error ? error.message : String(error)}`,
+      }
+    }
   }
   // Task 9.13: the active version is backed-up state — the account backup
   // push must follow (mirrors approveVersion; fire-and-forget, the sync owns
@@ -706,7 +746,7 @@ async function routePanelMessage(
       return { type: 'operation-result', request: raw.type, ok: true }
     }
     case 'restore-version':
-      return restoreWorkflowVersion(raw)
+      return restoreWorkflowVersion(scheduler, raw)
     case 'pair-device':
       return pairDevice(raw, delivery)
     case 'sync-now':
@@ -1026,6 +1066,10 @@ export default defineBackground(() => {
     // payload changes, so the registration push must follow (the paused
     // entry is omitted until resume).
     onSchedulesChanged: () => schedulesSync.onSchedulesChanged(),
+    // Fix regression: the sign-in WAIT finalization adopts the pending
+    // first-navigate tab (a first-step pause arms no watchdog and no
+    // expiry alarm, so the adapter's alarm-driven settle never fires).
+    settleRunTab: (runId) => pageAdapter.settleRunTab(runId),
   })
 
   // The scheduling host (tasks 5.1–5.2): alarms + catch-up over the SAME

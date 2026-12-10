@@ -357,6 +357,12 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
     await addWaitingRun(next)
     await recordOutcome(clearResumedOnce(next), doc)
     if (next.waiting?.reason === 'sign-in' && doc !== undefined) {
+      // Adopt the pending first-navigate tab BEFORE the request goes out
+      // (fix regression): a first-step pause arms no step watchdog and — for
+      // an on-demand run, no occurrence, no window — no expiry alarm, so the
+      // adapter's alarm-driven settle can never fire and the tab would never
+      // reach the registry the page-ready observation maps tabs through.
+      await deps.settleRunTab?.(next.runId)
       await signIn.raiseOrJoin({
         site: primarySiteOf(doc),
         source: 'run',

@@ -142,6 +142,19 @@ grep the built JS for `__bwa_test` — **0 hits** in the production build,
 present in the e2e build. The specs reach it through
 `callTestSurface()` in `support/runner.ts`. No new defines were added.
 
+### Service-worker logs (`E2E_SW_LOGS=1`)
+
+Headless runs have no devtools window, so extension-side `console.*` output
+is invisible by default. Launching with `E2E_SW_LOGS=1` makes
+`support/harness.ts` forward every extension service worker's console
+messages to the test process's stdout, prefixed
+`[sw] ` — the MV3 worker is discarded and revived mid-suite, so the hook
+attaches to every `serviceworker` event, not just the initial one:
+
+```sh
+E2E_SW_LOGS=1 pnpm --filter @bwa/e2e test tests/extension-signin.spec.ts
+```
+
 ### The portal hostname (`portal.e2e.test`)
 
 Workflow documents declare `permissions.domains` and the validator's
@@ -369,25 +382,33 @@ sign-in can never leak into another's portal or browser profile.
 - **A group-6 defect, found by these specs and fixed minimally**
   (`src/adapter/chromeAdapter.ts`, the `alarms.onCreated` handler): a run
   that pauses `sign-in-requested` at its FIRST step never arms a step
-  watchdog (waiting settles arm nothing), so the pending first-navigate
-  tab registration never settled — the automation tab never reached the
-  run-tab registry, and the task-6.4 page-ready observation (which maps
+  watchdog (waiting settles arm nothing) — and since fix-offline-and-
+  recorder-review task 4.2, an on-demand run arms no expiry alarm either
+  (no occurrence, no window) — so the pending first-navigate tab
+  registration had NO settle trigger left: the automation tab never reached
+  the run-tab registry, and the task-6.4 page-ready observation (which maps
   tabs to runs THROUGH that registry) could never resolve the sign-in. The
-  fix settles the same pending registration when the `signin-expire:<runId>`
-  arm fires (the host's wait-time signal the adapter already observes).
-  Every resume-based spec above hangs without it.
-- **The expiry spec pins an ON-DEMAND run** (document declared with
-  `lateRunHours: 6` but not scheduled): an on-demand run's due instant is
-  its enqueue moment, so the expected `when` is computable exactly. The
-  scheduled-occurrence variant was tried first and cannot work at every
-  test hour: scheduling arms the morning early check at 08:00 on the due
-  DAY (today), which is in the PAST whenever the test runs after 08:00 in
-  the trigger's timezone — Chrome fires it immediately, the probe raises an
-  early-check request, and that request STAYS OPEN without joined runs by
-  design (the morning email still covers it), so the badge can never return
-  idle. The occurrence→window math itself is pinned by the unit suite
-  (`lateWindowEnd`, `rearmWaitingExpiryAlarms`, the scheduler's expired
-  states).
+  fix settles the pending registration directly: the host's WAIT
+  finalization adopts it through the adapter's `settleRunTab` surface
+  (`deps.settleRunTab`, wired in the background). Every resume-based spec
+  above hangs without it.
+- **The expiry spec runs a SCHEDULED occurrence with the early check opted
+  out** (`lateRunHours: 6` on the trigger + `earlyCheck: false`): an expiry
+  needs an occurrence, and an on-demand run has none — by design
+  (fix-offline-and-recorder-review task 4.2) it never expires. The cron
+  targets the next UTC minute (~65s out), so the REAL workflow alarm fires
+  mid-test and the expected `when` (occurrence due + the window) is
+  computable from the waiting run's occurrence. The REAL alarm fires about a
+  minute after the due time, so the catch-up honestly records the run as
+  "ran late" — the spec pins the away-summary dot and clears it through the
+  panel's mark-seen message (design decision 5) instead of expecting an
+  idle badge. The scheduled-occurrence variant was once impossible at every
+  test hour — scheduling armed the
+  morning early check, in the PAST whenever the test ran after 08:00 in the
+  trigger's timezone, whose probe raises an early-check request that STAYS
+  OPEN by design (so the badge can never return idle); the task-4.2
+  `earlyCheck: false` opt-out removes exactly that (no check alarm is ever
+  armed, and a worker restart re-runs no check for it).
 - **"A run resumed then left waiting again re-arms its expiry"** is not
   re-pinned e2e (it needs a second still-signed-out cycle after a resume);
   the unit suite covers the re-arm, and the wave's `resumedOnce` guard

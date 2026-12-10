@@ -293,43 +293,55 @@ test.describe('extension sign-in flow', () => {
     portal,
   }) => {
     const origin = portalUrl(portal)
+    // An expiry needs an OCCURRENCE: an on-demand run has no occurrence and
+    // no late-run window — by design (fix-offline-and-recorder-review task
+    // 4.2) it never expires, so this spec runs a SCHEDULED occurrence. The
+    // cron targets the next UTC minute (65s out), so the REAL workflow alarm
+    // fires mid-test and the catch-up enqueues the occurrence's run; the
+    // expected expiry (due + lateRunHours) is then computable from the
+    // occurrence the waiting run carries. `earlyCheck: false` keeps the
+    // morning probe out of the assertions at every test hour — the reason a
+    // scheduled variant once failed (see e2e/README.md, "Deviations").
     const lateRunHours = 6
-    // The trigger declares the late window (lateRunHours: 6 — the window the
-    // expiry measures) but is NOT scheduled: an on-demand run's due instant
-    // is its enqueue moment, so the expected expiry is computable exactly,
-    // and no schedule exists whose morning early check could probe the site
-    // mid-assertions (the scheduled-occurrence variant of this spec was
-    // tried first — see e2e/README.md, "Deviations" — and cannot keep the
-    // early check out of the assertions at every test hour).
+    // The alarm fire + catch-up can straddle a minute boundary; give the
+    // wait its own budget.
+    test.setTimeout(240_000)
+    const fireAt = new Date(Date.now() + 65_000)
+    const cron = `${fireAt.getUTCMinutes()} ${fireAt.getUTCHours()} * * *`
     const doc = validateWorkflowAgainstSchema(
       signInWorkflowDoc(origin, 'e2e_signin_expiry', 'Expiry target', {
         type: 'schedule',
-        cron: '0 3 1 * *',
+        cron,
         timezone: 'UTC',
         lateRunHours,
+        earlyCheck: false,
       }),
     )
     const panel = await openSidePanel(extension.context, extension.extensionId)
     await importAndApprove(panel, doc)
+    const scheduled = await panelRequest(panel, { type: 'schedule-version', workflowId: doc.id, version: 1 })
+    expect((scheduled as { ok?: boolean }).ok, JSON.stringify(scheduled)).toBe(true)
 
-    // The run waits on the signed-out portal; its due instant is embedded in
-    // `startedAtDueRef` (`<workflowId>@on-demand:<iso>`, see host/queue.ts).
-    const runId = await runNow(panel, doc.id)
+    // The REAL `workflow:<id>` alarm fires at its occurrence (up to ~2 min
+    // out — the cron targets the next minute, Chrome delivers within a
+    // minute of `when`); the catch-up enqueues the run, it lands on the
+    // signed-out portal's /signin and pauses `sign-in-requested` WITH its
+    // occurrence.
     const waiting = await pollFor<WaitingRunMirror[]>(
-      'the run waiting on its sign-in request',
+      'the scheduled run waiting on its sign-in request',
       async () => (await readStorage<WaitingRunMirror[]>(panel, STORAGE_KEYS.waitingRuns)) ?? [],
-      (runs) => runs.some((run) => run.runId === runId && run.status === 'sign-in-requested'),
+      (runs) => runs.some((run) => run.workflowId === doc.id && run.status === 'sign-in-requested'),
+      180_000,
     )
-    const waitingRun = waiting.find((run) => run.runId === runId)
-    const startedAtDueRef = waitingRun?.startedAtDueRef ?? ''
-    const dueTimeIso = startedAtDueRef.split('@on-demand:')[1]
-    expect(dueTimeIso, JSON.stringify(waitingRun)).toBeTruthy()
-    // An on-demand run carries NO occurrence: its identity is runId+workflow.
-    expect(waitingRun?.occurrence ?? null).toBeNull()
+    const waitingRun = waiting.find((run) => run.workflowId === doc.id)!
+    const runId = waitingRun.runId
+    // A scheduled run carries its occurrence: identity + due instant.
+    expect(waitingRun.occurrence?.dueTimeIso ?? '').toBeTruthy()
 
     // The wait armed `signin-expire:<runId>` at the late window's end:
-    // due + lateRunHours (exactly — the window comes from the doc's trigger).
-    const expectedWhen = Date.parse(dueTimeIso as string) + lateRunHours * 60 * 60 * 1000
+    // occurrence due + lateRunHours (exactly — the window comes from the
+    // doc's trigger).
+    const expectedWhen = Date.parse(waitingRun.occurrence!.dueTimeIso) + lateRunHours * 60 * 60 * 1000
     const expiryAlarms = await pollFor<AlarmMirror[]>(
       'the armed signin-expire alarm',
       () => readAlarms(extension.context),
@@ -348,18 +360,17 @@ test.describe('extension sign-in flow', () => {
       (records) => records.some((r) => r.runId === runId && r.state.status === 'expired-missed'),
     )
     const expiredRecord = history.find((r) => r.runId === runId && r.state.status === 'expired-missed')
-    // The run's identity rides along (occurrence-free, matching the waiting
-    // run's shape); the waiting payload is gone.
+    // The scheduled occurrence rides along; the waiting payload is gone.
     expect(expiredRecord?.workflowId).toBe(doc.id)
-    expect(expiredRecord?.occurrenceId).toBeUndefined()
-    expect(expiredRecord?.state.occurrence ?? null).toBeNull()
+    expect(expiredRecord?.occurrenceId).toBe(waitingRun.occurrence!.id)
+    expect(expiredRecord?.state.occurrence?.dueTimeIso).toBe(waitingRun.occurrence!.dueTimeIso)
     expect(expiredRecord?.state.waiting ?? null).toBeNull()
     const outbox = (await readStorage<OutboxEntryMirror[]>(panel, STORAGE_KEYS.resultOutbox)) ?? []
     const expiredEntry = outbox.find(
       (candidate) => candidate.runId === runId && !isSignInEmailEntry(candidate) && candidate.summary.status === 'expired-missed',
     )
     expect(expiredEntry?.workflowId).toBe(doc.id)
-    expect(expiredEntry?.occurrenceId).toBeUndefined()
+    expect(expiredEntry?.occurrenceId).toBe(waitingRun.occurrence!.id)
 
     // The automation tab is CLOSED, the waiting set is empty, the run-sourced
     // request closed with its last run, and the badge is back to idle.
@@ -370,6 +381,15 @@ test.describe('extension sign-in flow', () => {
     )
     expect((await readStorage<WaitingRunMirror[]>(panel, STORAGE_KEYS.waitingRuns)) ?? []).toEqual([])
     expect((await readStorage<SignInRequestMirror[]>(panel, STORAGE_KEYS.signInRequests)) ?? []).toEqual([])
+
+    // The badge shows the away dot, not idle: the REAL alarm fired about a
+    // minute after the occurrence's due time, so the catch-up honestly
+    // recorded the run as "ran late" in the away summary — it stays marked
+    // (a dot) until the user opens it (design decision 5). Opening it —
+    // the mark-away-summary-seen message the panel sends on view — returns
+    // the badge to idle.
+    await pollFor<string>('the away dot after the ran-late catch-up', () => readBadgeText(extension.context), (text) => text === '•')
+    await panelRequest(panel, { type: 'mark-away-summary-seen' })
     await pollFor<string>(
       'the badge returning to idle',
       () => readBadgeText(extension.context),

@@ -209,12 +209,17 @@ When a workflow has a version approved on this device, the approval screen for a
 
 ### Requirement: Earlier versions can be compared and restored from the panel
 
-The side panel MUST list every stored version of a workflow with its note and approval date, let the user compare any two, and restore an earlier version. Restoring a version never approved on this device MUST open its approval screen instead.
+The side panel MUST list every stored version of a workflow with its note and approval date, let the user compare any two, and restore an earlier version. Restoring a version never approved on this device MUST open its approval screen instead. When the workflow is scheduled, restoring MUST re-point its schedule at the restored version — the occurrence and early-check alarms re-arm against the restored version's trigger from the restore moment, and the backend schedule registration is re-pushed; a schedule the system paused stays paused.
 
 #### Scenario: Restore approved version
 
 - **WHEN** the user restores version 2, which was approved on this device, while version 3 is current
 - **THEN** version 2 becomes current and the change log records the restore
+
+#### Scenario: Restore a scheduled workflow's version
+
+- **WHEN** a scheduled workflow's version 2 is restored while version 3, carrying a different trigger, is current and scheduled
+- **THEN** the schedule entry, the occurrence and early-check alarms and the backend registration all follow version 2 from the restore moment — no occurrence fires on version 3's timing
 
 #### Scenario: Restore unapproved version
 

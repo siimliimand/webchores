@@ -87,6 +87,18 @@ beforeEach(async () => {
 })
 
 describe('the late-window expiry (task 6.4; on-demand waits never expire — task 4.2 of fix-offline-and-recorder-review)', () => {
+  test('finalizing a sign-in wait adopts the pending first-navigate tab (settleRunTab — fix regression)', async () => {
+    // A run that pauses `sign-in-requested` at its FIRST step arms no step
+    // watchdog (waiting settles arm nothing) and — on demand, no occurrence,
+    // no window — no expiry alarm either, so the adapter's alarm-driven tab
+    // settle can never fire. The WAIT finalization must adopt the tab
+    // itself: the page-ready observation maps tabs to runs THROUGH that
+    // registry, and without it a signed-in user's run would wait forever.
+    await enqueueOnDemand(makeSignInDoc('wf_first_step_wait'), 'run-first')
+    expect((await loadWaitingRuns()).map((run) => run.runId)).toEqual(['run-first'])
+    expect(wh.settledRunTabs).toEqual(['run-first'])
+  })
+
   test('an on-demand sign-in wait arms NO expiry alarm and is still waiting after 3 days; it ends when the user acts, not when time passes', async () => {
     await enqueueOnDemand(makeSignInDoc('wf_wait_forever'), 'run-wait')
     const tabId = await wh.host.automation.openTab(STATEMENTS, 'run-wait')
