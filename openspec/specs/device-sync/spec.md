@@ -158,3 +158,17 @@ A workflow's backup MUST include its test cases, ratings and autonomy level, and
 
 - **WHEN** a workflow with three test cases at level 3 is restored on a new paired device and approved there
 - **THEN** the three cases are present and gate the next version
+
+### Requirement: Workflow changes on the server are recorded with the change
+
+Every backup, restore, reported approval, schedule move and workflow deletion MUST write its audit entry in the same transaction as the change itself.
+
+#### Scenario: Backup write fails
+
+- **WHEN** storing a backed-up version fails
+- **THEN** no audit entry for it exists
+
+#### Scenario: Schedule moves to a second device
+
+- **WHEN** approving a workflow on a second device moves its schedule there
+- **THEN** one schedule-moved entry names both devices' ids
