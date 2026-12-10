@@ -423,6 +423,50 @@ sign-in can never leak into another's portal or browser profile.
   60-second debounce alarm: by the time it fires, the request is already
   marked emailed-today, so the grouped email fires once.
 
+## The drafting spec (route B, own key): what it pins
+
+`tests/extension-drafting.spec.ts` — add-own-ai-drafting task 5.3, against
+the fixture portal and a SCRIPTED FAKE provider (`support/fakeAnthropic.ts`):
+record → the review screen's "Draft with AI…" → the first-draft disclosure →
+the standing answers + notes + key settings (a TESTED model) → Start → a
+scripted first draft that validates but fails EXACTLY ONE self-test check
+(the entry page path; an extra `ai-landing` navigate keeps every other step
+on the recorded page) → the "Testing the draft on your recording…" beat and
+the named failure report → the masked report flows back to the provider (the
+fake server asserts the second request's newest user turn names the failing
+step id + `Failed check: page.`) → the revised draft passes → the approval
+screen for version 2, whose readiness gate shows the injected standing
+answers and the passing replay. The wire assertions capture every request
+body: exactly two sends, the recorded month's RAW value (`2026-03`) appears
+in NONE of them while its `{{v1}}` placeholder does, and turn 1 carries the
+masked recording, the notes and the standing answers — plus the provider
+contract itself (`x-api-key`, `anthropic-version`, the direct-browser-access
+opt-in, the model id).
+
+The fake provider is reached at its REAL origin without the real network:
+
+- `launchWithFakeAnthropic` mirrors the harness launch and adds two flags:
+  `--host-resolver-rules=MAP portal.e2e.test 127.0.0.1,MAP api.anthropic.com
+  127.0.0.1:<port>` (the provider URL is hardcoded, so the mapping carries
+  the ephemeral port — Chromium's MAP replacement supports host:port) and
+  `--ignore-certificate-errors` for the fake's committed throwaway
+  self-signed certificate (test material, embedded in the support file).
+- The e2e build's manifest grants `https://api.anthropic.com/*` at install
+  (the wxt.config.ts `E2E_AUTO_GRANT` block, the same seam as `downloads`):
+  headless cannot answer the key form's `permissions.request` prompt, and
+  the grant makes the whole real key flow (panel request → background
+  contains check → the provider fetch, CORS-exempt under a host permission)
+  take its granted path. No provider seam exists in the extension — the
+  request shape, the turn loop and the key flow are the real code.
+
+One observability wrinkle the spec documents: a route-B conversation runs
+inside ONE awaited `drafting-start` message, so the STARTING panel cannot
+refresh mid-flight. The spec observes the persisted session through the real
+`drafting-get-state` protocol, then opens a SECOND side-panel tab (what
+reopening the panel does) and walks back into the live drafting screen —
+that view mounts on the persisted state and its own 2 s poll renders every
+beat (self-testing → failure report → the approval hand-off).
+
 ## The side panel as a tab
 
 The panel is tested as a TAB: `context.newPage()` +

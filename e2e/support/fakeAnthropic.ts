@@ -1,5 +1,6 @@
-import { createServer, type Server } from 'node:http'
-import { createServer as createHttpsServer, type IncomingMessage, type ServerResponse } from 'node:https'
+import type { Server } from 'node:http'
+import { createServer as createHttpsServer } from 'node:https'
+import type { IncomingMessage, ServerResponse } from 'node:http'
 
 import { chromium, type Worker } from 'playwright'
 
@@ -106,7 +107,7 @@ function respond(response: ServerResponse, status: number, payload: unknown): vo
  * Anthropic would AND still captured, so a broken request shape surfaces as
  * an honest provider_error in the panel instead of a silent pass.
  */
-export function startFakeAnthropic(options: { apiKey?: string } = {}): FakeAnthropic {
+export async function startFakeAnthropic(options: { apiKey?: string } = {}): Promise<FakeAnthropic> {
   const apiKey = options.apiKey ?? FAKE_API_KEY
   const requests: FakeAnthropicRequest[] = []
   let script: string[] = []
@@ -173,7 +174,7 @@ export function startFakeAnthropic(options: { apiKey?: string } = {}): FakeAnthr
     })
   })
 
-  const listening = listenOn(server)
+  await listenOn(server)
   const port = (): number => {
     const address = server.address()
     if (address === null || typeof address === 'string') throw new Error('the fake Anthropic server is not listening')
@@ -188,10 +189,7 @@ export function startFakeAnthropic(options: { apiKey?: string } = {}): FakeAnthr
       script = [...answers]
     },
     requests,
-    close: async () => {
-      await listening
-      await closeServer(server)
-    },
+    close: () => closeServer(server),
   }
 }
 

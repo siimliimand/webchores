@@ -23,4 +23,4 @@
 
 - [x] 5.1 Record the browser-call (CORS) check for OpenAI and Google in the decision log; add their providers only if supported
 - [x] 5.2 First-draft disclosure on routes B and D; "show what is sent" view; privacy-policy paragraph; claims audit rows; reviewer-notes paragraph
-- [ ] 5.3 End-to-end on the fixture portal with a scripted fake provider: record → draft → standing answers → self-test fails once → revised draft passes → approval screen
+- [x] 5.3 End-to-end on the fixture portal with a scripted fake provider: record → draft → standing answers → self-test fails once → revised draft passes → approval screen
