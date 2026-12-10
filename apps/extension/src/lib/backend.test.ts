@@ -6,7 +6,23 @@
  */
 
 import { beforeEach, describe, expect, test } from 'vitest'
-import { BackendError, ACCOUNT_DELETED_NOTICE, backendErrorText, createBackendClient, isAccountDeletedError, isPlanRequiredError, isUnauthorizedError, resolveScheduleOwner, retryableFailureReason, toIngestEntry, toRunResultWireEntry, type FetchLike, type IngestEntry, type RunResultWireEntry, type SyncBackupWirePayload } from './backend'
+import {
+  BackendError,
+  ACCOUNT_DELETED_NOTICE,
+  backendErrorText,
+  createBackendClient,
+  isAccountDeletedError,
+  isPlanRequiredError,
+  isUnauthorizedError,
+  resolveScheduleOwner,
+  retryableFailureReason,
+  toIngestEntry,
+  toRunResultWireEntry,
+  type FetchLike,
+  type IngestEntry,
+  type RunResultWireEntry,
+  type SyncBackupWirePayload,
+} from './backend'
 import { DEFAULT_BACKEND_URL } from './config'
 import type { OutboxEntry, RunResultOutboxEntry } from './stores'
 
@@ -31,7 +47,10 @@ class FakeFetch {
 }
 
 function jsonResponse(status: number, body: unknown): Response {
-  return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  })
 }
 
 /* ------------------------------------------------------------------ */
@@ -50,7 +69,17 @@ function makeWireEntry(id: string): IngestEntry {
     scheduledDueTime: '2026-11-25T08:00:00.000Z',
     triggerKind: 'schedule',
     noticeWanted: true,
-    log: [{ stepId: 's1', type: 'navigate', status: 'passed', startedAt: '2026-11-25T08:00:01.000Z', finishedAt: '2026-11-25T08:00:02.000Z', locatorMatched: null, checks: [] }],
+    log: [
+      {
+        stepId: 's1',
+        type: 'navigate',
+        status: 'passed',
+        startedAt: '2026-11-25T08:00:01.000Z',
+        finishedAt: '2026-11-25T08:00:02.000Z',
+        locatorMatched: null,
+        checks: [],
+      },
+    ],
   }
 }
 
@@ -69,7 +98,15 @@ function makeStoredRunResult(overrides: Partial<RunResultOutboxEntry> = {}): Run
     scheduledDueTime: '2026-11-25T08:00:00.000Z',
     triggerKind: 'scheduled',
     noticeWanted: true,
-    log: [{ stepId: 's1', type: 'navigate', status: 'passed', startedAt: '2026-11-25T08:00:01.000Z', endedAt: '2026-11-25T08:00:02.000Z' }],
+    log: [
+      {
+        stepId: 's1',
+        type: 'navigate',
+        status: 'passed',
+        startedAt: '2026-11-25T08:00:01.000Z',
+        endedAt: '2026-11-25T08:00:02.000Z',
+      },
+    ],
     ...overrides,
   }
 }
@@ -82,10 +119,24 @@ describe('registerSchedules / pushBackup / fetchBackup', () => {
   test('registerSchedules POSTs the full-state payload with the bearer token; the reply carries the withdrawn list', async () => {
     const withdrawn = [{ clientId: 'wf_moved', name: 'Monthly report', withdrawnAtIso: '2026-12-09T12:00:00.000Z' }]
     const fake = new FakeFetch(() => jsonResponse(200, { ok: true, withdrawnWorkflows: withdrawn }))
-    const client = createBackendClient({ backendUrl: 'https://backend.test', token: async () => 'tok-1', fetch: fake.fetch })
+    const client = createBackendClient({
+      backendUrl: 'https://backend.test',
+      token: async () => 'tok-1',
+      fetch: fake.fetch,
+    })
     const payload = {
       schedules: [
-        { workflowClientId: 'wf_daily', workflowName: 'Daily fetch', trigger: { type: 'schedule', cron: '0 8 * * *', timezone: 'UTC', lateRunDays: 2 } as const, workflowVersion: 1 },
+        {
+          workflowClientId: 'wf_daily',
+          workflowName: 'Daily fetch',
+          trigger: {
+            type: 'schedule',
+            cron: '0 8 * * *',
+            timezone: 'UTC',
+            lateRunDays: 2,
+          } as const,
+          workflowVersion: 1,
+        },
       ],
       withdrawn: [],
     }
@@ -102,22 +153,48 @@ describe('registerSchedules / pushBackup / fetchBackup', () => {
   test('fetchBackup returns the restore payload with the schedule-owner sibling map', async () => {
     const fake = new FakeFetch(() =>
       jsonResponse(200, {
-        workflows: [{ clientId: 'wf_daily', name: 'Daily', activeVersion: 1, versions: {}, approvals: {}, testCases: [] }],
+        workflows: [
+          {
+            clientId: 'wf_daily',
+            name: 'Daily',
+            activeVersion: 1,
+            versions: {},
+            approvals: {},
+            testCases: [],
+          },
+        ],
         scheduleOwnerByWorkflow: { wf_daily: { deviceId: 'dev-1', deviceName: 'Laptop A' } },
       }),
     )
-    const client = createBackendClient({ backendUrl: 'https://backend.test', token: async () => 'tok-1', fetch: fake.fetch })
+    const client = createBackendClient({
+      backendUrl: 'https://backend.test',
+      token: async () => 'tok-1',
+      fetch: fake.fetch,
+    })
     const result = await client.fetchBackup()
     expect(result.workflows).toHaveLength(1)
-    expect(result.scheduleOwnerByWorkflow).toEqual({ wf_daily: { deviceId: 'dev-1', deviceName: 'Laptop A' } })
+    expect(result.scheduleOwnerByWorkflow).toEqual({
+      wf_daily: { deviceId: 'dev-1', deviceName: 'Laptop A' },
+    })
   })
 
   test('pushBackup POSTs the account-level payload with the bearer token', async () => {
     const fake = new FakeFetch(() => jsonResponse(200, { ok: true }))
-    const client = createBackendClient({ backendUrl: 'https://backend.test', token: async () => 'tok-1', fetch: fake.fetch })
+    const client = createBackendClient({
+      backendUrl: 'https://backend.test',
+      token: async () => 'tok-1',
+      fetch: fake.fetch,
+    })
     const payload: SyncBackupWirePayload = {
       workflows: [
-        { clientId: 'wf_1', name: 'Fetch', versions: { '1': { id: 'wf_1' } }, activeVersion: 1, approvals: { '1': { approvedAt: '2026-01-01T00:00:00.000Z' } }, testCases: [] },
+        {
+          clientId: 'wf_1',
+          name: 'Fetch',
+          versions: { '1': { id: 'wf_1' } },
+          activeVersion: 1,
+          approvals: { '1': { approvedAt: '2026-01-01T00:00:00.000Z' } },
+          testCases: [],
+        },
       ],
     }
 
@@ -138,16 +215,50 @@ describe('registerSchedules / pushBackup / fetchBackup', () => {
           versions: { '1': { id: 'wf_1' } },
           activeVersion: null,
           approvals: { '1': { approvedAt: '2026-01-01T00:00:00.000Z' } },
-          testCases: [{ id: 'run-1:failed-run', workflowId: 'wf_1', runId: 'run-1', version: 1, createdAt: '2026-01-01T00:00:00.000Z', dueTimeIso: null, origin: 'failed-run', problem: 'it failed', inputs: {}, outcome: { status: 'failed-and-notified' }, expect: { mustSucceed: true }, active: true }],
-          ratings: [{ runId: 'run-1', version: 1, verdict: 'needs-fix', note: 'wrong column', at: '2026-01-02T00:00:00.000Z' }],
+          testCases: [
+            {
+              id: 'run-1:failed-run',
+              workflowId: 'wf_1',
+              runId: 'run-1',
+              version: 1,
+              createdAt: '2026-01-01T00:00:00.000Z',
+              dueTimeIso: null,
+              origin: 'failed-run',
+              problem: 'it failed',
+              inputs: {},
+              outcome: { status: 'failed-and-notified' },
+              expect: { mustSucceed: true },
+              active: true,
+            },
+          ],
+          ratings: [
+            {
+              runId: 'run-1',
+              version: 1,
+              verdict: 'needs-fix',
+              note: 'wrong column',
+              at: '2026-01-02T00:00:00.000Z',
+            },
+          ],
           autonomy: { level: 3 },
         },
         // A legacy entry carries neither ratings nor autonomy — both absent.
-        { clientId: 'wf_legacy', name: 'Legacy', versions: {}, activeVersion: null, approvals: {}, testCases: [] },
+        {
+          clientId: 'wf_legacy',
+          name: 'Legacy',
+          versions: {},
+          activeVersion: null,
+          approvals: {},
+          testCases: [],
+        },
       ],
     }
     const fake = new FakeFetch(() => jsonResponse(200, wire))
-    const client = createBackendClient({ backendUrl: 'https://backend.test', token: async () => 'tok-1', fetch: fake.fetch })
+    const client = createBackendClient({
+      backendUrl: 'https://backend.test',
+      token: async () => 'tok-1',
+      fetch: fake.fetch,
+    })
 
     const result = await client.fetchBackup()
 
@@ -162,19 +273,31 @@ describe('registerSchedules / pushBackup / fetchBackup', () => {
   })
 
   test('every sync call refuses without a token and maps failures through the typed taxonomy', async () => {
-    const unpaired = createBackendClient({ backendUrl: 'https://backend.test', token: async () => null, fetch: new FakeFetch(() => jsonResponse(200, { ok: true })).fetch })
+    const unpaired = createBackendClient({
+      backendUrl: 'https://backend.test',
+      token: async () => null,
+      fetch: new FakeFetch(() => jsonResponse(200, { ok: true })).fetch,
+    })
     await expect(unpaired.registerSchedules({ schedules: [], withdrawn: [] })).rejects.toThrow(/pair/i)
     await expect(unpaired.pushBackup({ workflows: [] })).rejects.toThrow(/pair/i)
     await expect(unpaired.fetchBackup()).rejects.toThrow(/pair/i)
 
     const fake = new FakeFetch(() => jsonResponse(503, {}))
-    const client = createBackendClient({ backendUrl: 'https://backend.test', token: async () => 'tok-1', fetch: fake.fetch })
+    const client = createBackendClient({
+      backendUrl: 'https://backend.test',
+      token: async () => 'tok-1',
+      fetch: fake.fetch,
+    })
     const error = await client.registerSchedules({ schedules: [], withdrawn: [] }).catch((e: unknown) => e)
     expect(error).toBeInstanceOf(BackendError)
     expect((error as BackendError).kind).toBe('server')
 
     const badReply = new FakeFetch(() => jsonResponse(200, { unexpected: true }))
-    const lying = createBackendClient({ backendUrl: 'https://backend.test', token: async () => 'tok-1', fetch: badReply.fetch })
+    const lying = createBackendClient({
+      backendUrl: 'https://backend.test',
+      token: async () => 'tok-1',
+      fetch: badReply.fetch,
+    })
     await expect(lying.registerSchedules({ schedules: [], withdrawn: [] })).rejects.toThrow(/ok: true/)
     await expect(lying.pushBackup({ workflows: [] })).rejects.toThrow(/ok: true/)
     await expect(lying.fetchBackup()).rejects.toThrow(/workflows/)
@@ -193,8 +316,23 @@ describe('ingest', () => {
   })
 
   test('posts the batch to /api/v1/ingest with the bearer token and returns the accepted count', async () => {
-    const client = createBackendClient({ backendUrl: 'https://backend.test', token: async () => 'tok-1', fetch: fake.fetch })
-    const entries = [makeWireEntry('a'), { id: 'b', kind: 'sign-in-email' as const, payload: { sites: ['portal.example'], reason: 'run' as const, raisedAt: '2026-11-25T08:00:00.000Z' } }]
+    const client = createBackendClient({
+      backendUrl: 'https://backend.test',
+      token: async () => 'tok-1',
+      fetch: fake.fetch,
+    })
+    const entries = [
+      makeWireEntry('a'),
+      {
+        id: 'b',
+        kind: 'sign-in-email' as const,
+        payload: {
+          sites: ['portal.example'],
+          reason: 'run' as const,
+          raisedAt: '2026-11-25T08:00:00.000Z',
+        },
+      },
+    ]
 
     const result = await client.ingest(entries)
 
@@ -208,14 +346,22 @@ describe('ingest', () => {
   })
 
   test('never calls the backend without a token', async () => {
-    const client = createBackendClient({ backendUrl: 'https://backend.test', token: async () => null, fetch: fake.fetch })
+    const client = createBackendClient({
+      backendUrl: 'https://backend.test',
+      token: async () => null,
+      fetch: fake.fetch,
+    })
     await expect(client.ingest([makeWireEntry('a')])).rejects.toThrow(/pair/i)
     expect(fake.calls).toHaveLength(0)
   })
 
   test('401 means a revoked token (unauthorized)', async () => {
     fake = new FakeFetch(() => jsonResponse(401, { error: 'token revoked' }))
-    const client = createBackendClient({ backendUrl: 'https://backend.test', token: async () => 'tok-1', fetch: fake.fetch })
+    const client = createBackendClient({
+      backendUrl: 'https://backend.test',
+      token: async () => 'tok-1',
+      fetch: fake.fetch,
+    })
     const error = await client.ingest([makeWireEntry('a')]).catch((e: unknown) => e)
     expect(error).toBeInstanceOf(BackendError)
     expect((error as BackendError).kind).toBe('unauthorized')
@@ -225,7 +371,11 @@ describe('ingest', () => {
 
   test('410 with error account-deleted maps to the account-deleted kind (add-account-data-rights)', async () => {
     fake = new FakeFetch(() => jsonResponse(410, { error: 'account-deleted' }))
-    const client = createBackendClient({ backendUrl: 'https://backend.test', token: async () => 'tok-1', fetch: fake.fetch })
+    const client = createBackendClient({
+      backendUrl: 'https://backend.test',
+      token: async () => 'tok-1',
+      fetch: fake.fetch,
+    })
     const error = await client.ingest([makeWireEntry('a')]).catch((e: unknown) => e)
     expect(error).toBeInstanceOf(BackendError)
     expect((error as BackendError).kind).toBe('account-deleted')
@@ -238,8 +388,18 @@ describe('ingest', () => {
   })
 
   test('402 parses to kind plan-required and carries the body\\u2019s entitlement (add-billing, decision 4)', async () => {
-    fake = new FakeFetch(() => jsonResponse(402, { error: 'plan-required', entitlement: 'backup', message: 'backup needs the solo plan' }))
-    const client = createBackendClient({ backendUrl: 'https://backend.test', token: async () => 'tok-1', fetch: fake.fetch })
+    fake = new FakeFetch(() =>
+      jsonResponse(402, {
+        error: 'plan-required',
+        entitlement: 'backup',
+        message: 'backup needs the solo plan',
+      }),
+    )
+    const client = createBackendClient({
+      backendUrl: 'https://backend.test',
+      token: async () => 'tok-1',
+      fetch: fake.fetch,
+    })
     const error = await client.pushBackup({ workflows: [] }).catch((e: unknown) => e)
     expect(error).toBeInstanceOf(BackendError)
     expect((error as BackendError).kind).toBe('plan-required')
@@ -259,7 +419,11 @@ describe('ingest', () => {
 
   test('a 402 without (or with a non-string) entitlement parses honestly as unnamed', async () => {
     fake = new FakeFetch(() => jsonResponse(402, { error: 'plan-required' }))
-    const client = createBackendClient({ backendUrl: 'https://backend.test', token: async () => 'tok-1', fetch: fake.fetch })
+    const client = createBackendClient({
+      backendUrl: 'https://backend.test',
+      token: async () => 'tok-1',
+      fetch: fake.fetch,
+    })
     const error = await client.pushBackup({ workflows: [] }).catch((e: unknown) => e)
     expect((error as BackendError).kind).toBe('plan-required')
     expect((error as BackendError).entitlement).toBeUndefined()
@@ -369,13 +533,24 @@ describe('pair', () => {
 /* ------------------------------------------------------------------ */
 
 describe('heartbeat', () => {
-  const payload = { nextDue: [{ workflowClientId: 'wf_daily', nextDueTime: '2026-11-26T08:00:00.000Z' }], missing: [] }
+  const payload = {
+    nextDue: [{ workflowClientId: 'wf_daily', nextDueTime: '2026-11-26T08:00:00.000Z' }],
+    missing: [],
+  }
 
   test('POSTs exactly `{ nextDue: [...] }` with the bearer token; the pinned `200 { withdrawnWorkflows }` reply', async () => {
     const fake = new FakeFetch(() => jsonResponse(200, { withdrawnWorkflows: [] }))
-    const client = createBackendClient({ backendUrl: 'https://backend.test', token: async () => 'tok-1', fetch: fake.fetch })
+    const client = createBackendClient({
+      backendUrl: 'https://backend.test',
+      token: async () => 'tok-1',
+      fetch: fake.fetch,
+    })
 
-    await expect(client.heartbeat(payload)).resolves.toEqual({ ok: true, withdrawnWorkflows: [], pendingFlags: [] })
+    await expect(client.heartbeat(payload)).resolves.toEqual({
+      ok: true,
+      withdrawnWorkflows: [],
+      pendingFlags: [],
+    })
 
     expect(fake.last?.url).toBe('https://backend.test/api/v1/sync/heartbeat')
     expect(fake.last?.init?.method).toBe('POST')
@@ -385,37 +560,96 @@ describe('heartbeat', () => {
 
   test('the request carries acknowledgedFlagIds verbatim when the device has applied flags to ack (task 5.4)', async () => {
     const fake = new FakeFetch(() => jsonResponse(200, { withdrawnWorkflows: [], pendingFlags: [] }))
-    const client = createBackendClient({ backendUrl: 'https://backend.test', token: async () => 'tok-1', fetch: fake.fetch })
+    const client = createBackendClient({
+      backendUrl: 'https://backend.test',
+      token: async () => 'tok-1',
+      fetch: fake.fetch,
+    })
     const withAcks = { ...payload, acknowledgedFlagIds: ['flag-uuid-1', 'flag-uuid-2'] }
 
-    await expect(client.heartbeat(withAcks)).resolves.toEqual({ ok: true, withdrawnWorkflows: [], pendingFlags: [] })
+    await expect(client.heartbeat(withAcks)).resolves.toEqual({
+      ok: true,
+      withdrawnWorkflows: [],
+      pendingFlags: [],
+    })
     expect(JSON.parse(String(fake.last?.init?.body))).toEqual(withAcks)
   })
 
   test('the reply carries the withdrawn-workflow list verbatim (design decision 8) and pendingFlags verbatim (task 5.4)', async () => {
-    const withdrawn = [{ clientId: 'wf_daily', name: 'Daily statements', withdrawnAtIso: '2026-12-09T12:00:00.000Z' }]
-    const pendingFlags = [{ id: 'flag-1', workflowClientId: 'wf_daily', runId: 'run-9', reason: 'looked wrong in the web app' }]
+    const withdrawn = [
+      {
+        clientId: 'wf_daily',
+        name: 'Daily statements',
+        withdrawnAtIso: '2026-12-09T12:00:00.000Z',
+      },
+    ]
+    const pendingFlags = [
+      {
+        id: 'flag-1',
+        workflowClientId: 'wf_daily',
+        runId: 'run-9',
+        reason: 'looked wrong in the web app',
+      },
+    ]
     const fake = new FakeFetch(() => jsonResponse(200, { withdrawnWorkflows: withdrawn, pendingFlags }))
-    const client = createBackendClient({ backendUrl: 'https://backend.test', token: async () => 'tok-1', fetch: fake.fetch })
-    await expect(client.heartbeat(payload)).resolves.toEqual({ ok: true, withdrawnWorkflows: withdrawn, pendingFlags })
+    const client = createBackendClient({
+      backendUrl: 'https://backend.test',
+      token: async () => 'tok-1',
+      fetch: fake.fetch,
+    })
+    await expect(client.heartbeat(payload)).resolves.toEqual({
+      ok: true,
+      withdrawnWorkflows: withdrawn,
+      pendingFlags,
+    })
   })
 
   test('a lagging backend omitting pendingFlags reads as [] (additive-field convention)', async () => {
     const fake = new FakeFetch(() => jsonResponse(200, { withdrawnWorkflows: [] }))
-    const client = createBackendClient({ backendUrl: 'https://backend.test', token: async () => 'tok-1', fetch: fake.fetch })
-    await expect(client.heartbeat(payload)).resolves.toEqual({ ok: true, withdrawnWorkflows: [], pendingFlags: [] })
+    const client = createBackendClient({
+      backendUrl: 'https://backend.test',
+      token: async () => 'tok-1',
+      fetch: fake.fetch,
+    })
+    await expect(client.heartbeat(payload)).resolves.toEqual({
+      ok: true,
+      withdrawnWorkflows: [],
+      pendingFlags: [],
+    })
   })
 
   test('the reply carries plan + entitlements verbatim (add-billing: the device learns its plan at each contact)', async () => {
-    const entitlements = { emailNotices: true, backup: true, attachments: true, watchEmails: true, hostedAi: true }
-    const fake = new FakeFetch(() => jsonResponse(200, { withdrawnWorkflows: [], pendingFlags: [], plan: 'solo', entitlements }))
-    const client = createBackendClient({ backendUrl: 'https://backend.test', token: async () => 'tok-1', fetch: fake.fetch })
-    await expect(client.heartbeat(payload)).resolves.toEqual({ ok: true, withdrawnWorkflows: [], pendingFlags: [], plan: 'solo', entitlements })
+    const entitlements = {
+      emailNotices: true,
+      backup: true,
+      attachments: true,
+      watchEmails: true,
+      hostedAi: true,
+    }
+    const fake = new FakeFetch(() =>
+      jsonResponse(200, { withdrawnWorkflows: [], pendingFlags: [], plan: 'solo', entitlements }),
+    )
+    const client = createBackendClient({
+      backendUrl: 'https://backend.test',
+      token: async () => 'tok-1',
+      fetch: fake.fetch,
+    })
+    await expect(client.heartbeat(payload)).resolves.toEqual({
+      ok: true,
+      withdrawnWorkflows: [],
+      pendingFlags: [],
+      plan: 'solo',
+      entitlements,
+    })
   })
 
   test('a lagging backend omitting plan/entitlements reads them as undefined — never as defaults', async () => {
     const fake = new FakeFetch(() => jsonResponse(200, { withdrawnWorkflows: [], pendingFlags: [] }))
-    const client = createBackendClient({ backendUrl: 'https://backend.test', token: async () => 'tok-1', fetch: fake.fetch })
+    const client = createBackendClient({
+      backendUrl: 'https://backend.test',
+      token: async () => 'tok-1',
+      fetch: fake.fetch,
+    })
     const reply = await client.heartbeat(payload)
     expect(reply.plan).toBeUndefined()
     expect(reply.entitlements).toBeUndefined()
@@ -423,9 +657,18 @@ describe('heartbeat', () => {
 
   test('a malformed plan name or partial entitlements object is rejected (undefined, never guessed)', async () => {
     const fake = new FakeFetch(() =>
-      jsonResponse(200, { withdrawnWorkflows: [], pendingFlags: [], plan: 'enterprise', entitlements: { emailNotices: true, backup: true } }),
+      jsonResponse(200, {
+        withdrawnWorkflows: [],
+        pendingFlags: [],
+        plan: 'enterprise',
+        entitlements: { emailNotices: true, backup: true },
+      }),
     )
-    const client = createBackendClient({ backendUrl: 'https://backend.test', token: async () => 'tok-1', fetch: fake.fetch })
+    const client = createBackendClient({
+      backendUrl: 'https://backend.test',
+      token: async () => 'tok-1',
+      fetch: fake.fetch,
+    })
     const reply = await client.heartbeat(payload)
     expect(reply.plan).toBeUndefined() // not in the pinned union
     expect(reply.entitlements).toBeUndefined() // partial flags are not a shape to trust
@@ -437,7 +680,11 @@ describe('heartbeat', () => {
     // 402 would map to the typed kind like any other status, and the sync
     // loop's unpair guards (401/410) cannot see it.
     const fake = new FakeFetch(() => jsonResponse(402, { error: 'plan-required', entitlement: 'backup' }))
-    const client = createBackendClient({ backendUrl: 'https://backend.test', token: async () => 'tok-1', fetch: fake.fetch })
+    const client = createBackendClient({
+      backendUrl: 'https://backend.test',
+      token: async () => 'tok-1',
+      fetch: fake.fetch,
+    })
     const error = await client.heartbeat(payload).catch((e: unknown) => e)
     expect((error as BackendError).kind).toBe('plan-required')
     expect(isPlanRequiredError(error, 'backup')).toBe(true)
@@ -459,8 +706,16 @@ describe('heartbeat', () => {
 
   test('a lagging backend answering the legacy 204 reads as "nothing withdrawn", no pending flags', async () => {
     const fake = new FakeFetch(() => new Response(undefined, { status: 204 }))
-    const client = createBackendClient({ backendUrl: 'https://backend.test', token: async () => 'tok-1', fetch: fake.fetch })
-    await expect(client.heartbeat(payload)).resolves.toEqual({ ok: true, withdrawnWorkflows: [], pendingFlags: [] })
+    const client = createBackendClient({
+      backendUrl: 'https://backend.test',
+      token: async () => 'tok-1',
+      fetch: fake.fetch,
+    })
+    await expect(client.heartbeat(payload)).resolves.toEqual({
+      ok: true,
+      withdrawnWorkflows: [],
+      pendingFlags: [],
+    })
   })
 
   test('a 200 reply without a withdrawnWorkflows list is a server error; any other status is a BackendError', async () => {
@@ -474,7 +729,11 @@ describe('heartbeat', () => {
 
     for (const status of [400, 401, 429, 500]) {
       const fake = new FakeFetch(() => new Response(undefined, { status }))
-      const client = createBackendClient({ backendUrl: 'https://backend.test', token: async () => 'tok-1', fetch: fake.fetch })
+      const client = createBackendClient({
+        backendUrl: 'https://backend.test',
+        token: async () => 'tok-1',
+        fetch: fake.fetch,
+      })
       const error = await client.heartbeat(payload).catch((e: unknown) => e)
       expect((error as BackendError).name).toBe('BackendError')
       expect((error as BackendError).status).toBe(status)
@@ -495,8 +754,21 @@ describe('heartbeat', () => {
 /* ------------------------------------------------------------------ */
 
 describe('toIngestEntry (the contract the backend wave must match)', () => {
-  /** The ONLY keys a wire log entry may carry — the strictObject field set. */
-  const WIRE_LOG_KEYS = ['stepId', 'type', 'status', 'startedAt', 'finishedAt', 'locatorMatched', 'checks', 'warnings', 'error'] as const
+  /** The ONLY keys a wire log entry may carry — the strictObject field set (add-repair-flow task 1.1 adds matchedRole/matchedName; task 1.2 rides outcome). */
+  const WIRE_LOG_KEYS = [
+    'stepId',
+    'type',
+    'status',
+    'startedAt',
+    'finishedAt',
+    'locatorMatched',
+    'matchedRole',
+    'matchedName',
+    'checks',
+    'warnings',
+    'error',
+    'outcome',
+  ] as const
   const WIRE_CHECK_KEYS = ['name', 'passed', 'expected'] as const
 
   function assertWireLogCarriesNoPageContent(log: NonNullable<RunResultWireEntry | null>['log']): void {
@@ -526,7 +798,19 @@ describe('toIngestEntry (the contract the backend wave must match)', () => {
       scheduledDueTime: '2026-11-25T08:00:00.000Z',
       triggerKind: 'schedule',
       noticeWanted: true,
-      log: [{ stepId: 's1', type: 'navigate', status: 'passed', startedAt: '2026-11-25T08:00:01.000Z', finishedAt: '2026-11-25T08:00:02.000Z', locatorMatched: null, checks: [] }],
+      log: [
+        {
+          stepId: 's1',
+          type: 'navigate',
+          status: 'passed',
+          startedAt: '2026-11-25T08:00:01.000Z',
+          finishedAt: '2026-11-25T08:00:02.000Z',
+          locatorMatched: null,
+          matchedRole: null,
+          matchedName: null,
+          checks: [],
+        },
+      ],
     })
   })
 
@@ -557,6 +841,8 @@ describe('toIngestEntry (the contract the backend wave must match)', () => {
         type: 'click', // recorded by the machine, mapped verbatim
         status: 'warned',
         locatorMatched: 'css=a.next',
+        matchedRole: null, // add-repair-flow task 1.1: materialised nullable, like locatorMatched
+        matchedName: null,
         checks: [
           { name: 'textVisible', passed: true, expected: 'Next' }, // checkResults[].check → checks[].name
           { name: 'fieldEquals', passed: false }, // expected omitted when undefined (strictObject-clean)
@@ -572,7 +858,17 @@ describe('toIngestEntry (the contract the backend wave must match)', () => {
   test('a stored entry without checks/warnings maps to empty checks, null locator, NO warnings key', () => {
     const wire = toRunResultWireEntry(makeStoredRunResult())
     expect(wire?.log).toEqual([
-      { stepId: 's1', type: 'navigate', status: 'passed', startedAt: '2026-11-25T08:00:01.000Z', finishedAt: '2026-11-25T08:00:02.000Z', locatorMatched: null, checks: [] },
+      {
+        stepId: 's1',
+        type: 'navigate',
+        status: 'passed',
+        startedAt: '2026-11-25T08:00:01.000Z',
+        finishedAt: '2026-11-25T08:00:02.000Z',
+        locatorMatched: null,
+        matchedRole: null,
+        matchedName: null,
+        checks: [],
+      },
     ])
     expect('warnings' in (wire?.log[0] ?? {})).toBe(false) // strictObject-clean: absent, not []
   })
@@ -580,13 +876,22 @@ describe('toIngestEntry (the contract the backend wave must match)', () => {
   test('watch-result fields map verbatim and stay ABSENT without them (add-watch-workflows task 3.2)', () => {
     // A changes check with declared lines: all three fields ride.
     const changed = toRunResultWireEntry(
-      makeStoredRunResult({ id: 'entry-watch', changeCount: 3, changeLines: ['Street fair on Saturday', 'removed: Old item'] }),
+      makeStoredRunResult({
+        id: 'entry-watch',
+        changeCount: 3,
+        changeLines: ['Street fair on Saturday', 'removed: Old item'],
+      }),
     )
-    expect(changed).toMatchObject({ changeCount: 3, changeLines: ['Street fair on Saturday', 'removed: Old item'] })
+    expect(changed).toMatchObject({
+      changeCount: 3,
+      changeLines: ['Street fair on Saturday', 'removed: Old item'],
+    })
     expect('baselineSavedCount' in (changed ?? {})).toBe(false) // not a baseline
 
     // A baseline check: the marker rides, no lines.
-    const baseline = toRunResultWireEntry(makeStoredRunResult({ id: 'entry-baseline', changeCount: 0, baselineSavedCount: 7 }))
+    const baseline = toRunResultWireEntry(
+      makeStoredRunResult({ id: 'entry-baseline', changeCount: 0, baselineSavedCount: 7 }),
+    )
     expect(baseline).toMatchObject({ changeCount: 0, baselineSavedCount: 7 })
     expect('changeLines' in (baseline ?? {})).toBe(false)
 
@@ -603,7 +908,14 @@ describe('toIngestEntry (the contract the backend wave must match)', () => {
     const legacyStored = JSON.parse(
       JSON.stringify({
         ...makeStoredRunResult({ id: 'entry-legacy-log' }),
-        log: [{ stepId: 's1', status: 'passed', startedAt: '2026-11-25T08:00:01.000Z', endedAt: '2026-11-25T08:00:02.000Z' }],
+        log: [
+          {
+            stepId: 's1',
+            status: 'passed',
+            startedAt: '2026-11-25T08:00:01.000Z',
+            endedAt: '2026-11-25T08:00:02.000Z',
+          },
+        ],
       }),
     ) as RunResultOutboxEntry
     const wire = toRunResultWireEntry(legacyStored)
@@ -636,17 +948,26 @@ describe('toIngestEntry (the contract the backend wave must match)', () => {
     const superseded = toRunResultWireEntry(
       makeStoredRunResult({
         summary: { status: 'skipped-superseded', endedAt: '2026-11-25T08:00:05.000Z' },
-        supersededBy: { id: 'wf_monthly@2026-12-25T08:00:00.000Z', dueTimeIso: '2026-12-25T08:00:00.000Z' },
+        supersededBy: {
+          id: 'wf_monthly@2026-12-25T08:00:00.000Z',
+          dueTimeIso: '2026-12-25T08:00:00.000Z',
+        },
       }),
     )
     expect(superseded?.status).toBe('skipped-superseded')
-    expect(superseded?.supersededBy).toEqual({ id: 'wf_monthly@2026-12-25T08:00:00.000Z', dueTimeIso: '2026-12-25T08:00:00.000Z' })
+    expect(superseded?.supersededBy).toEqual({
+      id: 'wf_monthly@2026-12-25T08:00:00.000Z',
+      dueTimeIso: '2026-12-25T08:00:00.000Z',
+    })
 
     // The field is present ONLY on skipped-superseded — even when a buggy
     // entry (or a future format) carries one elsewhere.
     const succeeded = toRunResultWireEntry(
       makeStoredRunResult({
-        supersededBy: { id: 'wf_monthly@2026-12-25T08:00:00.000Z', dueTimeIso: '2026-12-25T08:00:00.000Z' },
+        supersededBy: {
+          id: 'wf_monthly@2026-12-25T08:00:00.000Z',
+          dueTimeIso: '2026-12-25T08:00:00.000Z',
+        },
       }),
     )
     expect(succeeded?.supersededBy).toBeUndefined()
@@ -746,9 +1067,19 @@ describe('resolveScheduleOwner', () => {
 describe('uploadAttachment', () => {
   test('POSTs the PINNED body to /api/v1/runs/attachments with the device token and returns accepted', async () => {
     const fake = new FakeFetch(() => jsonResponse(200, { accepted: true }))
-    const client = createBackendClient({ backendUrl: 'https://backend.test', token: async () => 'tok-1', fetch: fake.fetch })
+    const client = createBackendClient({
+      backendUrl: 'https://backend.test',
+      token: async () => 'tok-1',
+      fetch: fake.fetch,
+    })
 
-    const result = await client.uploadAttachment({ runId: 'run-1', stepId: 's2', filename: 'statement.pdf', mime: 'application/pdf', bytesBase64: 'JVBERi0=' })
+    const result = await client.uploadAttachment({
+      runId: 'run-1',
+      stepId: 's2',
+      filename: 'statement.pdf',
+      mime: 'application/pdf',
+      bytesBase64: 'JVBERi0=',
+    })
 
     expect(result).toEqual({ accepted: true })
     expect(fake.calls).toHaveLength(1)
@@ -768,10 +1099,20 @@ describe('uploadAttachment', () => {
 
   test('413 maps to the typed too-large kind (the second guard behind the device cap)', async () => {
     const fake = new FakeFetch(() => jsonResponse(413, { error: 'attachment-too-large' }))
-    const client = createBackendClient({ backendUrl: 'https://backend.test', token: async () => 'tok-1', fetch: fake.fetch })
+    const client = createBackendClient({
+      backendUrl: 'https://backend.test',
+      token: async () => 'tok-1',
+      fetch: fake.fetch,
+    })
 
     const error = await client
-      .uploadAttachment({ runId: 'run-1', stepId: 's2', filename: 'big.pdf', mime: 'application/pdf', bytesBase64: 'AA==' })
+      .uploadAttachment({
+        runId: 'run-1',
+        stepId: 's2',
+        filename: 'big.pdf',
+        mime: 'application/pdf',
+        bytesBase64: 'AA==',
+      })
       .catch((caught: unknown) => caught)
 
     expect(error).toBeInstanceOf(BackendError)
@@ -782,34 +1123,74 @@ describe('uploadAttachment', () => {
 
   test('401 maps to unauthorized and 404 run-not-found to bad-request (both keep the queued entry upstream)', async () => {
     const unauthorized = new FakeFetch(() => jsonResponse(401, { error: 'unauthorized' }))
-    const revoked = createBackendClient({ backendUrl: 'https://backend.test', token: async () => 'tok-1', fetch: unauthorized.fetch })
+    const revoked = createBackendClient({
+      backendUrl: 'https://backend.test',
+      token: async () => 'tok-1',
+      fetch: unauthorized.fetch,
+    })
     await expect(
-      revoked.uploadAttachment({ runId: 'run-1', stepId: 's2', filename: 'f', mime: 'text/plain', bytesBase64: '' }),
+      revoked.uploadAttachment({
+        runId: 'run-1',
+        stepId: 's2',
+        filename: 'f',
+        mime: 'text/plain',
+        bytesBase64: '',
+      }),
     ).rejects.toMatchObject({ kind: 'unauthorized', status: 401 })
 
     const notFound = new FakeFetch(() => jsonResponse(404, { error: 'run-not-found' }))
-    const missing = createBackendClient({ backendUrl: 'https://backend.test', token: async () => 'tok-1', fetch: notFound.fetch })
+    const missing = createBackendClient({
+      backendUrl: 'https://backend.test',
+      token: async () => 'tok-1',
+      fetch: notFound.fetch,
+    })
     await expect(
-      missing.uploadAttachment({ runId: 'run-1', stepId: 's2', filename: 'f', mime: 'text/plain', bytesBase64: '' }),
+      missing.uploadAttachment({
+        runId: 'run-1',
+        stepId: 's2',
+        filename: 'f',
+        mime: 'text/plain',
+        bytesBase64: '',
+      }),
     ).rejects.toMatchObject({ kind: 'bad-request', status: 404 })
   })
 
   test('an unpaired device (no token) throws WITHOUT calling the endpoint', async () => {
     const fake = new FakeFetch(() => jsonResponse(200, { accepted: true }))
-    const client = createBackendClient({ backendUrl: 'https://backend.test', token: async () => null, fetch: fake.fetch })
+    const client = createBackendClient({
+      backendUrl: 'https://backend.test',
+      token: async () => null,
+      fetch: fake.fetch,
+    })
 
     await expect(
-      client.uploadAttachment({ runId: 'run-1', stepId: 's2', filename: 'f', mime: 'text/plain', bytesBase64: '' }),
+      client.uploadAttachment({
+        runId: 'run-1',
+        stepId: 's2',
+        filename: 'f',
+        mime: 'text/plain',
+        bytesBase64: '',
+      }),
     ).rejects.toMatchObject({ kind: 'unauthorized' })
     expect(fake.calls).toHaveLength(0)
   })
 
   test('a 200 without accepted:true is a server error (the reply did not acknowledge)', async () => {
     const fake = new FakeFetch(() => jsonResponse(200, {}))
-    const client = createBackendClient({ backendUrl: 'https://backend.test', token: async () => 'tok-1', fetch: fake.fetch })
+    const client = createBackendClient({
+      backendUrl: 'https://backend.test',
+      token: async () => 'tok-1',
+      fetch: fake.fetch,
+    })
 
     await expect(
-      client.uploadAttachment({ runId: 'run-1', stepId: 's2', filename: 'f', mime: 'text/plain', bytesBase64: '' }),
+      client.uploadAttachment({
+        runId: 'run-1',
+        stepId: 's2',
+        filename: 'f',
+        mime: 'text/plain',
+        bytesBase64: '',
+      }),
     ).rejects.toMatchObject({ kind: 'server', status: 200 })
   })
 })

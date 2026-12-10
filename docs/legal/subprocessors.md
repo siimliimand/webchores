@@ -73,7 +73,42 @@ production checkout (decision 014 in our decision log).
 - **Since**: 2026-12-10 (decision 014; takes effect at the first production checkout).
 - **Status**: Active.
 
+## OpenRouter (AI gateway for hosted drafting)
+
+OpenRouter (OpenRouter, Inc.) is the AI gateway behind the paid plan's hosted
+drafting ("Draft with AI — Hosted AI"). When you draft or repair a workflow with
+hosted AI, the masked recording (placeholders, never the values behind them)
+and your notes travel from your browser through our server to OpenRouter's
+EU endpoint, which routes the request to the underlying model provider's
+European endpoint and returns the draft. Your conversation is never stored on
+our server — only usage metadata (token counts and the computed cost).
+
+- **Purpose**: generates workflow drafts and repairs for the hosted AI route.
+  Every request is sent with zero-data-retention routing and providers that
+  store or train on inputs excluded, so prompts and completions are not
+  retained after processing and are never used for model training.
+- **Data seen**: the masked recording (placeholders, never recorded values),
+  your optional notes, your answers to the model's questions, and the draft
+  answers — for the duration of the request. Your account email is not sent.
+- **Location**: prompts and completions are processed in Europe — the EU/EEA,
+  the UK and Switzerland (requests to OpenRouter's `eu.openrouter.ai` endpoint
+  are decrypted in the EU and fail closed rather than leave the region).
+  OpenRouter's own account and security records about us may be stored in the
+  US; they carry no conversation content.
+- **Retention**: zero-data-retention routing on every request; the underlying
+  model provider sees the request only for processing. One narrow exception
+  OpenRouter applies to all traffic: automated in-flight screening for child
+  sexual abuse material, where flagged content may be retained by OpenRouter
+  for human review and legal reporting. See also their published
+  [data processing addendum](https://openrouter.ai/assets/data-processing-agreement.pdf)
+  (Standard Contractual Clauses and an EU-processing addendum for API payloads).
+- **Since**: takes effect the day the hosted route is switched on in
+  production (`AI_VENDOR` set). Until then the route is off and no data
+  flows.
+- **Status**: Not yet active.
+
 ## Changes to this list
 
 We review this list before any new subprocessor is added, and a new party never
-handles data before it appears here. Last reviewed: 2026-12-10.
+handles data before it appears here. Last reviewed: 2026-12-10 (OpenRouter named
+in advance of the hosted AI route — decision 017).

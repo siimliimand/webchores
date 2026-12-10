@@ -27,6 +27,13 @@ export interface SyncRoutesDeps {
    * so one ALERTS_WEBHOOK_URL wiring covers everything.
    */
   alerts?: Alerts
+  /**
+   * Whether the hosted-AI route is ON (add-hosted-ai-drafting task 3.1:
+   * `AI_VENDOR` set). Rides every heartbeat reply as the ADDITIVE
+   * `hostedAiAvailable` flag — the device hides the hosted route picker
+   * entry while it is false, so a switched-off route never shows.
+   */
+  hostedAiAvailable?: boolean
 }
 
 /**
@@ -127,6 +134,13 @@ export function registerSyncRoutes(app: FastifyInstance, deps: SyncRoutesDeps): 
         pendingFlags,
         plan: billing.plan,
         entitlements: billing.entitlements,
+        // add-hosted-ai-drafting (task 3.1, additive): whether the hosted
+        // drafting route is switched on server-side (AI_VENDOR set). The
+        // device caches it with the plan and hides the picker entry when
+        // false; a lagging backend's omission reads as "unknown → visible"
+        // (the picker spec offers the route to every user — the relay's
+        // 503 hosted-ai-off stays the honest backstop).
+        hostedAiAvailable: deps.hostedAiAvailable === true,
       })
     },
   )

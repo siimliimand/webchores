@@ -13,19 +13,42 @@
  * branch. Local runs are never gated: nothing here blocks any button.
  */
 
-import { resolveWebBillingUrl } from '../../lib/config'
+import { resolveWebBillingUrl, resolveWebSubprocessorsUrl } from '../../lib/config'
 import type { PlanEntitlementName, PlanEntitlements, PlanName } from '../../lib/backend'
 
 /** What App passes down after each poll (`api.readPlan()`). */
 export interface PlanPanelState {
   /** False for an unpaired (local-only) device — every prompt goes inert. */
   paired: boolean
+  /**
+   * True when a cache from THIS pairing exists (a contact answered). The
+   * hosted route's upgrade gate reads it: an UNKNOWN plan never blocks the
+   * choice (the backend's 402 is the honest teacher — resolvePlan's own
+   * rule); only a KNOWN free answer blocks at the choice moment.
+   */
+  known: boolean
   /** The cached plan ('free' until the first contact says otherwise). */
   plan: PlanName
   /** The cached entitlements — the OFFLINE limits (billing spec). */
   entitlements: PlanEntitlements
   /** The web app's Billing page (`<web origin>/billing`), or null when the origin is unusable. */
   billingUrl: string | null
+  /**
+   * add-hosted-ai-drafting (task 3.1): whether the backend reported the
+   * hosted drafting route as switched on. False (a KNOWN off answer) hides
+   * the route picker entry; true/unknown keeps it visible ("Included with
+   * Solo" — design decision 7), with the relay's 503 as the backstop.
+   */
+  hostedAiAvailable: boolean
+  /**
+   * add-hosted-ai-drafting (task 3.2): the plans/billing URL for the hosted
+   * upgrade link, resolved WITHOUT the pairing gate — design decision 7
+   * shows route A's value to unpaired users too, so the link exists even
+   * when `planPrompt` stays inert (its own invariant: unpaired → null).
+   */
+  plansUrl: string | null
+  /** The published subprocessor list (`<web origin>/legal/subprocessors`), or null when unusable. */
+  subprocessorsUrl: string | null
 }
 
 /** The plan line's plain label (paired devices only). */
@@ -79,11 +102,26 @@ export function planLineNeedsUpgradeLink(plan: PlanName): boolean {
 }
 
 /** Build the panel state from storage reads (App's poll calls this via api.readPlan). */
-export function toPlanPanelState(input: { paired: boolean; plan: PlanName; entitlements: PlanEntitlements; backendUrl?: string }): PlanPanelState {
+export function toPlanPanelState(input: {
+  paired: boolean
+  known?: boolean
+  plan: PlanName
+  entitlements: PlanEntitlements
+  hostedAiAvailable?: boolean
+  backendUrl?: string
+}): PlanPanelState {
   return {
     paired: input.paired,
+    known: input.known === true,
     plan: input.plan,
     entitlements: input.entitlements,
     billingUrl: input.paired ? resolveWebBillingUrl(input.backendUrl) : null,
+    // Route-A visibility (add-hosted-ai-drafting): hidden only on a KNOWN
+    // off answer; unknown keeps the entry visible (the spec offers the
+    // route to every user).
+    hostedAiAvailable: input.hostedAiAvailable !== false,
+    // The hosted upgrade link exists unpaired too (design decision 7).
+    plansUrl: resolveWebBillingUrl(input.backendUrl),
+    subprocessorsUrl: resolveWebSubprocessorsUrl(input.backendUrl),
   }
 }

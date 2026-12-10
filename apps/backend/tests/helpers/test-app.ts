@@ -34,12 +34,14 @@ export function loadTestEnv(db: TestDatabase, overrides: Partial<Record<string, 
 export async function createTestApp(
   db: TestDatabase,
   overrides: Partial<Record<string, string>> = {},
+  loggerStream?: NodeJS.WritableStream,
 ): Promise<TestApp> {
   const mailer = new ConsoleMailer()
   const handle = await buildApp({
     envSource: buildTestEnv(db, overrides),
     mailer,
     authRateLimit: false,
+    ...(loggerStream !== undefined ? { loggerStream } : {}),
   })
   return handle as TestApp
 }

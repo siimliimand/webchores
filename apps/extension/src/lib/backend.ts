@@ -83,11 +83,27 @@ export interface StepLogEntry {
   /** null while the step is still running (waiting entries carry the partial log). */
   finishedAt: string | null
   locatorMatched: string | null
+  /**
+   * add-repair-flow (task 1.1): the matched element's computed role and
+   * accessible name — semantic identity only, never page content; nullable
+   * like `locatorMatched` and always materialised by `toWireLogEntry`
+   * (null when the adapter reported none). OPTIONAL in the type so payloads
+   * predating the fields stay valid (the backend schema is `.optional()`
+   * too).
+   */
+  matchedRole?: string | null
+  matchedName?: string | null
   checks: Array<{ name: string; passed: boolean; expected?: string }>
   /** Doc-derived warnings (fallback locators, retries) — present only when non-empty. */
   warnings?: string[]
   /** Accepted by the contract but never set by the device today (failures are run-level). */
   error?: string
+  /**
+   * The free-string step outcome the backend accepts (add-readiness-check:
+   * 'nothing-found'; add-repair-flow task 1.2: 'page-changed' on a step
+   * whose failure waits for repair). Omitted on every other entry.
+   */
+  outcome?: string
 }
 
 /** One run result as the ingest endpoint receives it. */
@@ -149,7 +165,13 @@ export interface SignInEmailWireEntry {
 export type IngestEntry = RunResultWireEntry | SignInEmailWireEntry
 
 /** The entitlement field names, as one runtime list (the strict shape check). */
-const PLAN_ENTITLEMENT_KEYS: readonly (keyof PlanEntitlements)[] = ['emailNotices', 'backup', 'attachments', 'watchEmails', 'hostedAi']
+const PLAN_ENTITLEMENT_KEYS: readonly (keyof PlanEntitlements)[] = [
+  'emailNotices',
+  'backup',
+  'attachments',
+  'watchEmails',
+  'hostedAi',
+]
 
 /* ------------------------------------------------------------------ */
 /* Wire types — sync + backup (task 9.13; the pinned contract rows 6–8)  */
@@ -378,12 +400,19 @@ function toWireLogEntry(step: StoredStepLogEntry): StepLogEntry {
     startedAt: step.startedAt,
     finishedAt: step.endedAt ?? null,
     locatorMatched: step.locatorMatched ?? null,
+    // add-repair-flow (task 1.1): the matched element's semantic identity
+    // (nullable, materialised like locatorMatched) — never page content.
+    matchedRole: step.matchedRole ?? null,
+    matchedName: step.matchedName ?? null,
     checks: (step.checkResults ?? []).map((c) => ({
       name: c.check,
       passed: c.passed,
       ...(c.expected !== undefined ? { expected: c.expected } : {}),
     })),
     ...(step.warnings !== undefined && step.warnings.length > 0 ? { warnings: step.warnings } : {}),
+    // add-repair-flow (task 1.2): the free-string outcome ('nothing-found'
+    // / 'page-changed') rides when the entry carries one.
+    ...(step.outcome !== undefined ? { outcome: step.outcome } : {}),
   }
 }
 
@@ -609,7 +638,9 @@ export interface BackendClient {
   /** `POST /api/v1/devices/pair` (no auth). */
   pair(code: string): Promise<{ deviceToken: string; deviceId: string }>
   /** `POST /api/v1/sync/schedules` — full-state registration replace per device. Bearer deviceToken. Replies `200 { ok, withdrawnWorkflows }`. */
-  registerSchedules(payload: SyncSchedulesWirePayload): Promise<{ ok: boolean; withdrawnWorkflows: WithdrawnWorkflowRef[] }>
+  registerSchedules(
+    payload: SyncSchedulesWirePayload,
+  ): Promise<{ ok: boolean; withdrawnWorkflows: WithdrawnWorkflowRef[] }>
   /** `POST /api/v1/sync/backup` — full-state ACCOUNT-level backup replace. Bearer deviceToken. */
   pushBackup(payload: SyncBackupWirePayload): Promise<{ ok: boolean }>
   /** `GET /api/v1/sync/backup` — the restore payload. Bearer deviceToken. */
@@ -640,6 +671,13 @@ export interface BackendClient {
      */
     plan?: PlanName
     entitlements?: PlanEntitlements
+    /**
+     * ADDITIVE (add-hosted-ai-drafting task 3.1): whether the HOSTED drafting
+     * route is switched on server-side (AI_VENDOR set). False hides the
+     * route picker entry; undefined (a lagging backend) keeps the cached
+     * value as is. The relay's `503 hosted-ai-off` stays the backstop.
+     */
+    hostedAiAvailable?: boolean
   }>
   /**
    * `POST /api/v1/runs/attachments` (add-email-file-attachments task 3.2) —
@@ -711,7 +749,11 @@ export function createBackendClient(deps: BackendClientDeps): BackendClient {
     try {
       response = await doFetch(joinUrl(base, path), init)
     } catch (error) {
-      throw new BackendError('network', null, `The backend could not be reached: ${error instanceof Error ? error.message : String(error)}`)
+      throw new BackendError(
+        'network',
+        null,
+        `The backend could not be reached: ${error instanceof Error ? error.message : String(error)}`,
+      )
     }
     const body = await readBody(response)
     if (!response.ok) throw errorForStatus(response.status, body)
@@ -756,7 +798,9 @@ export function createBackendClient(deps: BackendClientDeps): BackendClient {
       return { deviceToken: tokens.deviceToken, deviceId: tokens.deviceId }
     },
 
-    async registerSchedules(payload: SyncSchedulesWirePayload): Promise<{ ok: boolean; withdrawnWorkflows: WithdrawnWorkflowRef[] }> {
+    async registerSchedules(
+      payload: SyncSchedulesWirePayload,
+    ): Promise<{ ok: boolean; withdrawnWorkflows: WithdrawnWorkflowRef[] }> {
       const token = await requireToken()
       const body = await request('/api/v1/sync/schedules', {
         method: 'POST',
@@ -771,8 +815,13 @@ export function createBackendClient(deps: BackendClientDeps): BackendClient {
       // non-empty exactly when this payload still named a schedule another
       // device owns (those entries were dropped as stale). Absent → empty.
       const withdrawn =
-        typeof body === 'object' && body !== null ? (body as { withdrawnWorkflows?: unknown }).withdrawnWorkflows : undefined
-      return { ok: true, withdrawnWorkflows: Array.isArray(withdrawn) ? (withdrawn as WithdrawnWorkflowRef[]) : [] }
+        typeof body === 'object' && body !== null
+          ? (body as { withdrawnWorkflows?: unknown }).withdrawnWorkflows
+          : undefined
+      return {
+        ok: true,
+        withdrawnWorkflows: Array.isArray(withdrawn) ? (withdrawn as WithdrawnWorkflowRef[]) : [],
+      }
     },
 
     async pushBackup(payload: SyncBackupWirePayload): Promise<{ ok: boolean }> {
@@ -817,6 +866,8 @@ export function createBackendClient(deps: BackendClientDeps): BackendClient {
       pendingFlags: PendingRunFlagWire[]
       plan?: PlanName
       entitlements?: PlanEntitlements
+      /** ADDITIVE (add-hosted-ai-drafting task 3.1): the route-on flag, when this reply carried it. */
+      hostedAiAvailable?: boolean
     }> {
       const token = await requireToken()
       // The pinned heartbeat contract (harden-run-correctness design
@@ -833,14 +884,22 @@ export function createBackendClient(deps: BackendClientDeps): BackendClient {
           body: JSON.stringify(payload),
         })
       } catch (error) {
-        throw new BackendError('network', null, `The backend could not be reached: ${error instanceof Error ? error.message : String(error)}`)
+        throw new BackendError(
+          'network',
+          null,
+          `The backend could not be reached: ${error instanceof Error ? error.message : String(error)}`,
+        )
       }
       if (!response.ok) throw errorForStatus(response.status, await readBody(response))
       if (response.status === 204) return { ok: true, withdrawnWorkflows: [], pendingFlags: [] }
       const body = await readBody(response)
       const withdrawn = typeof body === 'object' && body !== null ? (body as { withdrawnWorkflows?: unknown }).withdrawnWorkflows : undefined
       if (!Array.isArray(withdrawn)) {
-        throw new BackendError('server', response.status, 'The heartbeat reply did not carry a `withdrawnWorkflows` list.')
+        throw new BackendError(
+          'server',
+          response.status,
+          'The heartbeat reply did not carry a `withdrawnWorkflows` list.',
+        )
       }
       const pendingFlags = typeof body === 'object' && body !== null ? (body as { pendingFlags?: unknown }).pendingFlags : undefined
       // The plan fields (add-billing): accepted ONLY in their exact shape —
@@ -857,12 +916,21 @@ export function createBackendClient(deps: BackendClientDeps): BackendClient {
         PLAN_ENTITLEMENT_KEYS.every((key) => typeof (rawEntitlements as Record<string, unknown>)[key] === 'boolean')
           ? (rawEntitlements as PlanEntitlements)
           : undefined
+      // add-hosted-ai-drafting (task 3.1, additive): the route-on flag.
+      // Accepted only as an exact boolean — a lagging backend's omission
+      // stays undefined (the cache is kept as is, never guessed).
+      const rawHosted =
+        typeof body === 'object' && body !== null
+          ? (body as { hostedAiAvailable?: unknown }).hostedAiAvailable
+          : undefined
+      const hostedAiAvailable = typeof rawHosted === 'boolean' ? rawHosted : undefined
       return {
         ok: true,
         withdrawnWorkflows: withdrawn as WithdrawnWorkflowRef[],
         pendingFlags: Array.isArray(pendingFlags) ? (pendingFlags as PendingRunFlagWire[]) : [],
         ...(plan !== undefined ? { plan } : {}),
         ...(entitlements !== undefined ? { entitlements } : {}),
+        ...(hostedAiAvailable !== undefined ? { hostedAiAvailable } : {}),
       }
     },
 
@@ -874,7 +942,13 @@ export function createBackendClient(deps: BackendClientDeps): BackendClient {
       const body = await request('/api/v1/runs/attachments', {
         method: 'POST',
         headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
-        body: JSON.stringify({ runId: params.runId, stepId: params.stepId, filename: params.filename, mime: params.mime, bytesBase64: params.bytesBase64 }),
+        body: JSON.stringify({
+          runId: params.runId,
+          stepId: params.stepId,
+          filename: params.filename,
+          mime: params.mime,
+          bytesBase64: params.bytesBase64,
+        }),
       })
       const accepted = typeof body === 'object' && body !== null ? (body as { accepted?: unknown }).accepted : undefined
       if (accepted !== true) {

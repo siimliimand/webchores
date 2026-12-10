@@ -19,6 +19,9 @@ import { registerWorkflowRoutes } from './routes/workflows.js'
 import { registerRunRoutes } from './routes/runs.js'
 import { registerAccountRoutes } from './routes/account.js'
 import { registerBillingRoutes } from './routes/billing.js'
+import { registerDraftingRoutes } from './routes/drafting.js'
+import { buildAiRouteConfig, type AiRouteConfig } from './ai/config.js'
+import { redactedRequestSerializer } from './logging/redact.js'
 import { createPaddleProvider, cancelAtProvider, type BillingProvider } from './billing/index.js'
 import { registerStaticSpa, type StaticSpaHandle } from './static-spa.js'
 import { registerSecurityHeaders } from './security-headers.js'
@@ -40,6 +43,18 @@ export interface BuildAppOptions {
   jobs?: boolean
   /** Override the billing provider (tests stub checkout/portal/webhook verification). */
   billingProvider?: BillingProvider
+  /**
+   * Override the hosted-AI route configuration (add-hosted-ai-drafting
+   * tests inject a ScriptedAiVendor config, or null to force the route
+   * off). Default: built from env (null when AI_VENDOR is unset — the
+   * route off).
+   */
+  aiRoute?: AiRouteConfig | null
+  /**
+   * Pino destination stream override (the redaction test captures log
+   * lines here). Default: stdout.
+   */
+  loggerStream?: NodeJS.WritableStream
 }
 
 export interface AppHandle {
@@ -84,7 +99,17 @@ function resolveMailer(env: Env): Mailer {
 export async function buildApp(options: BuildAppOptions = {}): Promise<AppHandle> {
   const env = options.envSource ? loadEnv(options.envSource) : getEnv()
 
-  const app = Fastify({ logger: { level: env.LOG_LEVEL }, trustProxy: env.TRUST_PROXY })
+  const app = Fastify({
+    logger: {
+      level: env.LOG_LEVEL,
+      // Request-log redaction (add-hosted-ai-drafting task 2.4): bodies and
+      // headers are NEVER serialized — the allowlist is in
+      // src/logging/redact.ts, pinned by the marker-string test.
+      serializers: { req: redactedRequestSerializer },
+      ...(options.loggerStream !== undefined ? { stream: options.loggerStream } : {}),
+    },
+    trustProxy: env.TRUST_PROXY,
+  })
   // When a trusted-proxy list is configured, say so once at startup: the
   // pairing/uninstall rate limiters key on request.ip, which now comes from
   // X-Forwarded-For — that change of identity is worth a log line.
@@ -207,6 +232,11 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<AppHandle
   })
 
   // --- /api/v1 contract routes
+  // Hosted drafting relay (add-hosted-ai-drafting task 2.3): the route-A
+  // config comes from env (AI_VENDOR unset → null → the route answers
+  // 503 hosted-ai-off and the heartbeat reports hostedAiAvailable: false);
+  // tests override the whole config (ScriptedAiVendor).
+  const aiRoute = options.aiRoute !== undefined ? options.aiRoute : buildAiRouteConfig(env)
   registerHealthRoutes(app)
   const pairingLimiter = createFailureRateLimiter({
     maxFailures: env.PAIRING_MAX_FAILURES,
@@ -216,7 +246,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<AppHandle
   registerIngestRoutes(app, { db, boss: jobs?.boss ?? null })
   // Run-notice file attachments (add-email-file-attachments, task 2.2).
   registerAttachmentRoutes(app, { db, boss: jobs?.boss ?? null })
-  registerSyncRoutes(app, { db, alerts })
+  registerSyncRoutes(app, { db, alerts, hostedAiAvailable: aiRoute !== null })
   registerSettingsRoutes(app, { db, auth })
   registerWorkflowRoutes(app, { db, auth })
   // Run flags (add-ratings-and-autonomy, task 5.2): POST /api/v1/runs/:id/flag.
@@ -250,6 +280,9 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<AppHandle
     pilotPriceId: env.PADDLE_PRICE_ID_SOLO_PILOT,
     depositDiscountId: env.PADDLE_DEPOSIT_DISCOUNT_ID,
   })
+  // Hosted drafting relay (add-hosted-ai-drafting task 2.3): the route-A
+  // config is `aiRoute`, built above.
+  registerDraftingRoutes(app, { db, alerts, ai: aiRoute })
 
   return {
     app,

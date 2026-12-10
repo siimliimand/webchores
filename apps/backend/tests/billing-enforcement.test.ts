@@ -150,6 +150,9 @@ describe.skipIf(!hasTestDatabase)('billing enforcement on — free account, devi
       pendingFlags: [],
       plan: 'free',
       entitlements: NONE,
+      // add-hosted-ai-drafting (additive): the hosted route is off in this
+      // test app (no AI_* env).
+      hostedAiAvailable: false,
     })
   })
 
@@ -336,6 +339,8 @@ describe.skipIf(!hasTestDatabase)('billing enforcement off — the pre-launch be
       pendingFlags: [],
       plan: 'free',
       entitlements: FULL,
+      // add-hosted-ai-drafting (additive): the route is off in this test app.
+      hostedAiAvailable: false,
     })
   })
 

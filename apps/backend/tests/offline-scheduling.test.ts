@@ -323,6 +323,8 @@ describe.skipIf(!hasTestDatabase)('offline-aware scheduling (integration)', () =
       pendingFlags: [],
       plan: 'free',
       entitlements: { emailNotices: true, backup: true, attachments: true, watchEmails: true, hostedAi: true },
+      // add-hosted-ai-drafting (additive): the route is off in this test app.
+      hostedAiAvailable: false,
     })
     const fresh = alerts().sent.slice(alertsBefore)
     expect(fresh).toHaveLength(1)
@@ -348,6 +350,8 @@ describe.skipIf(!hasTestDatabase)('offline-aware scheduling (integration)', () =
       pendingFlags: [],
       plan: 'free',
       entitlements: { emailNotices: true, backup: true, attachments: true, watchEmails: true, hostedAi: true },
+      // add-hosted-ai-drafting (additive): the route is off in this test app.
+      hostedAiAvailable: false,
     })
     expect(alerts().sent.length).toBe(beforeFull)
 

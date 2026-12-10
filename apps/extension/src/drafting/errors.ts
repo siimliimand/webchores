@@ -1,22 +1,48 @@
 /**
- * The route-B provider error vocabulary (task 2.2): every mapped failure of
- * an API call becomes a `DraftingApiError` whose `kind` the panel renders
- * honestly (bad key → "check the key", quota → "out of credits", network →
- * "offline or blocked", …) WITHOUT ever echoing the key: the message is
- * built from the provider's error body only, and the key travels in a
- * header, never in a URL — pinned by both providers' tests.
+ * The drafting provider error vocabulary (task 2.2 of add-own-ai-drafting):
+ * every mapped failure of an API call becomes a `DraftingApiError` whose
+ * `kind` the panel renders honestly (bad key → "check the key", quota →
+ * "out of credits", network → "offline or blocked", …) WITHOUT ever echoing
+ * the key: the message is built from the provider's error body only, and
+ * the key travels in a header, never in a URL — pinned by both providers'
+ * tests.
+ *
+ * add-hosted-ai-drafting (task 3.2) adds two SERVER answers to the
+ * vocabulary: `plan_required` (the relay's 402 — the hosted route needs the
+ * Solo plan) and `ai_cap` (the relay's 429 — a server-enforced cap was
+ * reached). An `ai_cap` error carries the cap's `scope` and the `resetsAt`
+ * instant the relay reported, so the panel can say plainly which cap was
+ * hit and when it lifts (and offer the other routes).
  */
 
-export type DraftingErrorKind = 'bad_key' | 'quota' | 'network' | 'bad_request' | 'provider'
+export type DraftingErrorKind =
+  | 'bad_key'
+  | 'quota'
+  | 'network'
+  | 'bad_request'
+  | 'provider'
+  /** The hosted relay's 402: the account's plan lacks hosted AI (add-hosted-ai-drafting). */
+  | 'plan_required'
+  /** The hosted relay's 429 `ai-cap`: a server-enforced cap (add-hosted-ai-drafting). */
+  | 'ai_cap'
+
+/** Which cap a `429 ai-cap` answer named. */
+export type DraftingCapScope = 'workflow' | 'month'
 
 /** A provider call failure with its mapped kind. `message` never contains the key. */
 export class DraftingApiError extends Error {
   readonly kind: DraftingErrorKind
+  /** ONLY on `ai_cap`: which cap was reached. */
+  readonly capScope?: DraftingCapScope
+  /** ONLY on `ai_cap`: when the cap lifts (ISO, from the relay's `resetsAt`). */
+  readonly resetsAt?: string
 
-  constructor(kind: DraftingErrorKind, message: string) {
+  constructor(kind: DraftingErrorKind, message: string, cap?: { scope: DraftingCapScope; resetsAt: string }) {
     super(message)
     this.name = 'DraftingApiError'
     this.kind = kind
+    this.capScope = cap?.scope
+    this.resetsAt = cap?.resetsAt
   }
 }
 

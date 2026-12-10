@@ -32,6 +32,17 @@ export type DraftingSessionStatus = import('../drafting/service').DraftingSessio
 /** Re-exported for the panel's wrappers (api.ts) — the provider ids ride the wire shapes. */
 export type { DraftingProviderId }
 
+/*
+ * Repair types (add-repair-flow): TYPE-ONLY imports, same rule as the
+ * drafting block — the repair module graph never lands in contexts that
+ * only need the wire shapes.
+ */
+/** The repair session as the panel renders it (repair/session.ts). */
+export type RepairSessionStatus = import('../repair/session').RepairSessionStatus
+export type RepairRoute = import('../repair/session').RepairRoute
+/** The stored proposal as the panel renders it (the diff is computed panel-side). */
+export type RepairProposalStatus = import('../repair/session').RepairProposalStatus
+
 /* ------------------------------------------------------------------ */
 /* Panel → Background                                                  */
 /* ------------------------------------------------------------------ */
@@ -172,15 +183,21 @@ export type PanelToBackground =
   /** The user acknowledged the own-AI disclosure (task 5.2 shows it once). */
   | { type: 'drafting-ack-disclosure' }
   /**
-   * Start a drafting session for a workflow lineage: 'manual' (route D) or
-   * a provider id (route B). `markedInputs` carries the review screen's
+   * The user acknowledged the route-A first-use disclosure
+   * (add-hosted-ai-drafting task 3.2) — its own one-time marker.
+   */
+  | { type: 'drafting-ack-hosted-disclosure' }
+  /**
+   * Start a drafting session for a workflow lineage: 'manual' (route D),
+   * 'hosted' (route A — the hosted relay, add-hosted-ai-drafting), or a
+   * provider id (route B). `markedInputs` carries the review screen's
    * marked inputs; the background reads the MASKED recording (placeholders
    * intact, the mapping store NEVER read — design decision 7).
    */
   | {
       type: 'drafting-start'
       workflowId: string
-      provider: 'manual' | DraftingProviderId
+      provider: 'manual' | 'hosted' | DraftingProviderId
       notes: string
       standingAnswers: StandingAnswers
       markedInputs: MarkedInput[]
@@ -194,6 +211,49 @@ export type PanelToBackground =
   | { type: 'drafting-submit-answer'; workflowId: string; text: string }
   /** Drop the session (the rolling-day attempt budget stays). */
   | { type: 'drafting-cancel'; workflowId: string }
+  /* ---------------------------------------------------------------- */
+  /* Repair (add-repair-flow tasks 3.1–3.4)                           */
+  /* ---------------------------------------------------------------- */
+  /**
+   * One waiting page-changed run's repair view in one shape: the failure
+   * (kind/step/message) for the header, the workflow's name, and the
+   * session projection (null before `repair-start`). The panel renders the
+   * offer without other round-trips.
+   */
+  | { type: 'repair-get-state'; runId: string }
+  /**
+   * Start (or replace) the repair session for one waiting page-changed
+   * run: 'manual' (route D, copy-and-paste), 'hosted' (route A) or a
+   * provider id (route B). `notes` carries the user's typed context (and
+   * the hand-over evidence when the capture had no role/name).
+   */
+  | { type: 'repair-start'; runId: string; provider: 'manual' | 'hosted' | DraftingProviderId; notes?: string }
+  /** Route-agnostic submission: a pasted model reply (route D) or the answers (route B). */
+  | { type: 'repair-submit-answer'; runId: string; text: string }
+  /** The EXACT pending user-turn text (route D's copy text). */
+  | { type: 'repair-copy-text'; runId: string }
+  /** Drop the session (the shared day budget stays; the wait is untouched). */
+  | { type: 'repair-cancel'; runId: string }
+  /** Apply the proposal itself — only when the session's self-apply gate passed (task 3.2). */
+  | { type: 'repair-apply'; runId: string }
+  /**
+   * Arm the ONE-SHOT hand-over capture in the run's tab (task 3.3): the
+   * first click/select/type/check the user performs is captured, masked and
+   * classified like the recorder's. The reply carries the stored draft
+   * (role+name captured) or the masked evidence (pass it into
+   * `repair-start` as `notes`). `repair-handover-cancel` or the 5-minute
+   * window disarms.
+   */
+  | { type: 'repair-handover-start'; runId: string }
+  /** Disarm the armed hand-over capture. */
+  | { type: 'repair-handover-cancel'; runId: string }
+  /**
+   * Give up on this occurrence WITHOUT a repair: the waiting run ends
+   * stopped-by-user (the expiry path minus the expiry semantics), the
+   * repair session + context + snapshot are consumed, and a page-changed
+   * schedule pause stays as-is (the user resumes it or repairs later).
+   */
+  | { type: 'repair-stop'; runId: string }
   /* ---------------------------------------------------------------- */
   /* Ratings, flags and the version gate (add-ratings-and-autonomy     */
   /* tasks 3.1/4.1/4.2/5.4)                                            */
@@ -639,6 +699,11 @@ export interface DraftingStateReply {
   /** Whether the own-AI disclosure has been acknowledged on this device. */
   disclosureSeen: boolean
   /**
+   * Whether the route-A first-use disclosure has been acknowledged
+   * (add-hosted-ai-drafting task 3.2) — its own marker.
+   */
+  hostedDisclosureSeen: boolean
+  /**
    * Attempts left for this workflow (session + rolling day) — computed even
    * WITHOUT a session, because the day budget (10) survives sessions and a
    * cancelled one must not hide a spent day (design decision 6).
@@ -692,10 +757,18 @@ export interface DraftingFlowReply {
   version?: number
   doc?: unknown
   /** no_key: the provider that has no key. */
-  provider?: 'manual' | DraftingProviderId
-  /** provider_error: the mapped kind (bad_key | quota | network | bad_request | provider). */
+  provider?: 'manual' | 'hosted' | DraftingProviderId
+  /** provider_error: the mapped kind (bad_key | quota | network | bad_request | provider | plan_required | ai_cap). */
   errorKind?: string
   error?: string
+  /**
+   * ONLY on an `ai_cap` provider_error (add-hosted-ai-drafting task 3.2):
+   * which server-enforced cap was reached — the panel names it, the reset
+   * time, and the other routes.
+   */
+  capScope?: 'workflow' | 'month'
+  /** ONLY on an `ai_cap` provider_error: when the cap lifts (ISO). */
+  resetsAt?: string
 }
 
 /** `drafting-copy-text` reply: the EXACT pending user-turn text. */
@@ -704,6 +777,117 @@ export interface DraftingCopyTextReply {
   ok: boolean
   /** Null when no pending user turn exists (no session, or route B mid-flight). */
   text?: string | null
+  error?: string
+}
+
+/* ------------------------------------------------------------------ */
+/* Repair replies (add-repair-flow tasks 3.1–3.4)                      */
+/* ------------------------------------------------------------------ */
+
+/** The failure facts a repair view's header renders (`repair-get-state`). */
+export interface RepairFailureInfo {
+  kind: 'not-found' | 'ambiguous' | 'list-missing'
+  stepId: string
+  message: string
+}
+
+/** `repair-get-state` reply: the offer + the session in one shape. */
+export interface RepairStateReply {
+  type: 'repair-state'
+  runId: string
+  /** False when the run is not waiting (ended, resumed, repaired or stopped). */
+  found: boolean
+  workflowId?: string
+  workflowName?: string
+  /** The classified failure (present only while a page-changed run waits). */
+  failure?: RepairFailureInfo
+  /** The repair session, or null before `repair-start`. */
+  session: RepairSessionStatus | null
+  /** The typed unavailable reply's honest text (STORE_THIN builds). */
+  error?: string
+}
+
+/**
+ * One repair flow step's outcome (`repair-start` / `repair-submit-answer`):
+ * the discriminator drives the panel's next view (copy box, question form,
+ * the proposal card, the limit notice).
+ */
+export interface RepairFlowReply {
+  type: 'repair-start-result' | 'repair-submit-result'
+  ok: boolean
+  runId: string
+  outcome:
+    | 'needs_answers'
+    | 'proposal_stored'
+    | 'limit_reached'
+    | 'pending_paste'
+    | 'no_run'
+    | 'not_repairable'
+    | 'no_session'
+    | 'session_closed'
+    | 'no_key'
+    | 'bad_request'
+    | 'provider_error'
+  /** The session state after the step; null when none exists. */
+  status?: RepairSessionStatus | null
+  /** needs_answers: the model's questions (≤3). */
+  questions?: string[]
+  questionsTruncated?: boolean
+  /** proposal_stored: the stored version + doc (the panel diffs against `status.lastProposal.baselineVersion`). */
+  version?: number
+  doc?: unknown
+  /** no_key: the provider that has no key. */
+  provider?: string
+  /** provider_error: the mapped kind (bad_key | quota | network | bad_request | provider | plan_required | ai_cap). */
+  errorKind?: string
+  error?: string
+  /** ONLY on an `ai_cap` provider_error: which server cap was reached. */
+  capScope?: 'workflow' | 'month'
+  /** ONLY on an `ai_cap` provider_error: when the cap lifts (ISO). */
+  resetsAt?: string
+}
+
+/** `repair-copy-text` reply: the EXACT pending user-turn text. */
+export interface RepairCopyTextReply {
+  type: 'repair-copy-text'
+  ok: boolean
+  /** Null when no pending user turn exists. */
+  text?: string | null
+  error?: string
+}
+
+/** `repair-apply` reply (task 3.2): the self-applied version + the restart's fresh run id. */
+export interface RepairApplyReply {
+  type: 'repair-apply-result'
+  ok: boolean
+  runId: string
+  /** The version that became active. */
+  version?: number
+  /** The restarted run's fresh id (null when the restart seam is unwired). */
+  restartedRunId?: string | null
+  error?: string
+}
+
+/** `repair-handover-start` reply (task 3.3). */
+export interface RepairHandoverReply {
+  type: 'repair-handover-result'
+  ok: boolean
+  runId: string
+  outcome:
+    | 'draft_stored'
+    | 'evidence'
+    | 'cancelled'
+    | 'timeout'
+    | 'no_run'
+    | 'no_session'
+    | 'no_tab'
+    | 'sensitive'
+    | 'error'
+  /** draft_stored: the stored version + doc (never self-applied — approve it). */
+  version?: number
+  doc?: unknown
+  /** evidence: the masked capture serialization — pass it into `repair-start` as `notes`. */
+  evidence?: string
   error?: string
 }
 
@@ -861,10 +1045,20 @@ export interface BackgroundToPanelMap {
   'drafting-configure-key': DraftingConfigureKeyReply
   'drafting-remove-key': OperationResult
   'drafting-ack-disclosure': OperationResult
+  'drafting-ack-hosted-disclosure': OperationResult
   'drafting-start': DraftingFlowReply
   'drafting-copy-text': DraftingCopyTextReply
   'drafting-submit-answer': DraftingFlowReply
   'drafting-cancel': OperationResult
+  'repair-get-state': RepairStateReply
+  'repair-start': RepairFlowReply
+  'repair-submit-answer': RepairFlowReply
+  'repair-copy-text': RepairCopyTextReply
+  'repair-cancel': OperationResult
+  'repair-apply': RepairApplyReply
+  'repair-handover-start': RepairHandoverReply
+  'repair-handover-cancel': OperationResult
+  'repair-stop': OperationResult
   'rate-run': RateRunResultReply
   'flag-run': FlagRunResultReply
   'retire-test-case': RetireTestCaseResultReply
@@ -1090,10 +1284,20 @@ const PANEL_MESSAGE_TYPES = [
   'drafting-configure-key',
   'drafting-remove-key',
   'drafting-ack-disclosure',
+  'drafting-ack-hosted-disclosure',
   'drafting-start',
   'drafting-copy-text',
   'drafting-submit-answer',
   'drafting-cancel',
+  'repair-get-state',
+  'repair-start',
+  'repair-submit-answer',
+  'repair-copy-text',
+  'repair-cancel',
+  'repair-apply',
+  'repair-handover-start',
+  'repair-handover-cancel',
+  'repair-stop',
   'rate-run',
   'flag-run',
   'retire-test-case',
@@ -1166,6 +1370,12 @@ const BACKGROUND_TO_PANEL_TYPES = [
   'drafting-start-result',
   'drafting-submit-result',
   'drafting-copy-text',
+  'repair-state',
+  'repair-start-result',
+  'repair-submit-result',
+  'repair-copy-text',
+  'repair-apply-result',
+  'repair-handover-result',
   'rate-run-result',
   'flag-run-result',
   'retire-test-case-result',

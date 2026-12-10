@@ -12,7 +12,6 @@ import {
   ScriptedDraftingProvider,
   buildDraftingRequest,
   DAY_MS,
-  type DraftingProviderId,
   type DraftingRequestInput,
 } from '@bwa/drafting'
 import { NOTHING_FOUND_ACTIONS, SEVERAL_ACTIONS } from '@bwa/workflow-schema'
@@ -77,9 +76,9 @@ let providerConstructed: number
 function makeService(overrides: Partial<DraftingServiceDeps> = {}) {
   return createDraftingService({
     now: () => NOW,
-    createProvider: async (provider: DraftingProviderId) => {
+    createProvider: async (provider: DraftingRoute, context) => {
       providerConstructed += 1
-      if (overrides.createProvider !== undefined) return overrides.createProvider(provider)
+      if (overrides.createProvider !== undefined) return overrides.createProvider(provider, context)
       return scripted
     },
     onDraftValid: async (workflowId, doc, provenance) => {
@@ -691,5 +690,118 @@ describe('the self-test loop (task 4.1)', () => {
       check: 'the replay ended stopped-by-user',
       message: 'the tab was closed',
     })
+  })
+})
+
+/* ------------------------------------------------------------------ */
+/* Route A: the hosted relay (add-hosted-ai-drafting tasks 3.1/3.2/3.3) */
+/* ------------------------------------------------------------------ */
+
+describe('drafting service — hosted route A', () => {
+  beforeEach(() => {
+    driver = new MemoryDriver()
+    setStorageDriver(driver)
+    entries = []
+    providerConstructed = 0
+    scripted = new ScriptedDraftingProvider([])
+  })
+
+  test('start mints the session uuid, passes the attribution context, and the draft carries hosted provenance', async () => {
+    const contexts: Array<{ workflowId: string; sessionId: string; purpose: string }> = []
+    scripted = new ScriptedDraftingProvider([draftAnswer('wf_ai', 1)])
+    const service = createDraftingService({
+      now: () => NOW,
+      createProvider: async (_provider, context) => {
+        contexts.push(context)
+        providerConstructed += 1
+        return scripted
+      },
+      onDraftValid: async (workflowId, doc, provenance) => {
+        entries.push({ workflowId, doc, provenance })
+        return { version: (doc as { version: number }).version, doc }
+      },
+    })
+
+    const result = await service.start({ workflowId: 'wf_ai', provider: 'hosted', request: REQUEST })
+
+    expect(result.outcome).toEqual({ kind: 'draft_valid', workflowId: 'wf_ai', version: 1, doc: expect.anything() })
+    expect(contexts).toHaveLength(1)
+    // The session's uuid: a valid uuid, minted once, carried on the session.
+    expect(contexts[0]).toMatchObject({ workflowId: 'wf_ai', purpose: 'draft' })
+    expect(contexts[0]!.sessionId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
+    const stored = await draftingSessionStore.get('wf_ai')
+    expect(stored?.sessionId).toBe(contexts[0]!.sessionId)
+    // Task 3.3: the draft's provenance names the hosted route.
+    expect(entries[0]?.provenance).toEqual({ source: 'ai', route: 'hosted' })
+  })
+
+  test('a legacy session without a sessionId mints one on its first hosted send and persists it', async () => {
+    // The mint happens on a SEND — seed a hosted session with pending
+    // questions, whose answers submission auto-sends (sendAndProcess).
+    await seedSession({ provider: 'hosted', sessionId: undefined, pendingQuestions: ['Which link?'] })
+    const contexts: Array<{ sessionId: string }> = []
+    scripted = new ScriptedDraftingProvider([draftAnswer()])
+    const service = createDraftingService({
+      now: () => NOW,
+      createProvider: async (_provider, context) => {
+        contexts.push(context)
+        return scripted
+      },
+      onDraftValid: async (workflowId, doc, provenance) => {
+        entries.push({ workflowId, doc, provenance })
+        return { version: (doc as { version: number }).version, doc }
+      },
+    })
+
+    const result = await service.submitAnswer('wf_ai', 'The Statements link.')
+    expect(result.outcome.kind).toBe('draft_valid')
+    expect(contexts).toHaveLength(1)
+    const stored = await draftingSessionStore.get('wf_ai')
+    // The SAME uuid every later turn of this conversation carries.
+    expect(stored?.sessionId).toBe(contexts[0]!.sessionId)
+  })
+
+  test('a 429 ai-cap from the relay reaches the outcome with its scope and reset instant', async () => {
+    const service = makeService({
+      createProvider: async () => {
+        throw new DraftingApiError('ai_cap', 'The hosted AI daily limit for this workflow is reached.', {
+          scope: 'workflow',
+          resetsAt: '2026-12-11T08:00:00.000Z',
+        })
+      },
+    })
+    const result = await service.start({ workflowId: 'wf_cap', provider: 'hosted', request: REQUEST })
+    expect(result.outcome).toEqual({
+      kind: 'provider_error',
+      errorKind: 'ai_cap',
+      message: 'The hosted AI daily limit for this workflow is reached.',
+      capScope: 'workflow',
+      resetsAt: '2026-12-11T08:00:00.000Z',
+    })
+    // The session is kept (the pending turn stays pending — a retry path).
+    const stored = await draftingSessionStore.get('wf_cap')
+    expect(stored?.status).toBe('active')
+  })
+
+  test('a 402 from the relay reaches the outcome as plan_required', async () => {
+    const service = makeService({
+      createProvider: async () => {
+        throw new DraftingApiError('plan_required', 'AI drafting through our hosted service needs the Solo plan.')
+      },
+    })
+    const result = await service.start({ workflowId: 'wf_plan', provider: 'hosted', request: REQUEST })
+    expect(result.outcome).toEqual({
+      kind: 'provider_error',
+      errorKind: 'plan_required',
+      message: 'AI drafting through our hosted service needs the Solo plan.',
+    })
+  })
+
+  test('hosted start never asks for a provider key', async () => {
+    // No key stored — route B would refuse with no_key; route A starts.
+    scripted = new ScriptedDraftingProvider([draftAnswer('wf_nokey', 1)])
+    const service = makeService()
+    const result = await service.start({ workflowId: 'wf_nokey', provider: 'hosted', request: REQUEST })
+    expect(result.outcome).toEqual({ kind: 'draft_valid', workflowId: 'wf_nokey', version: 1, doc: expect.anything() })
   })
 })

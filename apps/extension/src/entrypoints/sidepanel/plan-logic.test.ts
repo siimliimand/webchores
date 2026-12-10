@@ -122,7 +122,19 @@ describe('the offline limits hold from the cache (billing spec "Limits hold offl
     await savePlanCache('dev-1', 'solo', FULL, '2026-11-25T08:00:00.000Z')
     const resolved = await loadPlan()
     const state = toPlanPanelState({ ...resolved, backendUrl: (await loadSettings()).backendUrl })
-    expect(state).toEqual({ paired: true, plan: 'solo', entitlements: FULL, billingUrl: 'https://backend.example.invalid/billing' })
+    // add-hosted-ai-drafting: the panel state also carries the route flag
+    // (absent flag → visible) and the pairing-independent plans/subprocessor
+    // links for the hosted route's upgrade path.
+    expect(state).toEqual({
+      paired: true,
+      known: true,
+      plan: 'solo',
+      entitlements: FULL,
+      billingUrl: 'https://backend.example.invalid/billing',
+      hostedAiAvailable: true,
+      plansUrl: 'https://backend.example.invalid/billing',
+      subprocessorsUrl: 'https://backend.example.invalid/legal/subprocessors',
+    })
     expect(planPrompt(state, 'backup')).toBeNull()
   })
 })

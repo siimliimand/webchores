@@ -34,6 +34,14 @@ export const DRAFTING_STORAGE_KEYS = {
   draftingKeys: 'draftingKeys',
   /** The one-time own-AI disclosure marker (task 5.2 shows it once per device). */
   draftingDisclosure: 'draftingDisclosure',
+  /**
+   * The one-time HOSTED disclosure marker (add-hosted-ai-drafting task
+   * 3.2): the route-A first-use disclosure (our server + our subprocessor)
+   * is a DIFFERENT fact from the own-AI one, so it carries its own marker —
+   * a user who only ever drafts hosted still sees their own disclosure, and
+   * vice versa.
+   */
+  draftingHostedDisclosure: 'draftingHostedDisclosure',
 } as const
 
 /**
@@ -128,5 +136,22 @@ export async function loadDraftingDisclosureSeen(): Promise<boolean> {
 export async function markDraftingDisclosureSeen(): Promise<void> {
   await withStoreLock(DRAFTING_STORAGE_KEYS.draftingDisclosure, () =>
     getStorageDriver().set(DRAFTING_STORAGE_KEYS.draftingDisclosure, { seenAt: new Date().toISOString() }),
+  )
+}
+
+/* ------------------------------------------------------------------ */
+/* Hosted disclosure marker (add-hosted-ai-drafting task 3.2)          */
+/* ------------------------------------------------------------------ */
+
+/** True once the user acknowledged the route-A first-use disclosure. */
+export async function loadDraftingHostedDisclosureSeen(): Promise<boolean> {
+  const marker = await getStorageDriver().get<{ seenAt: string }>(DRAFTING_STORAGE_KEYS.draftingHostedDisclosure)
+  return marker !== undefined
+}
+
+/** Persist the hosted disclosure acknowledgement (called by `drafting-ack-hosted-disclosure`). */
+export async function markDraftingHostedDisclosureSeen(): Promise<void> {
+  await withStoreLock(DRAFTING_STORAGE_KEYS.draftingHostedDisclosure, () =>
+    getStorageDriver().set(DRAFTING_STORAGE_KEYS.draftingHostedDisclosure, { seenAt: new Date().toISOString() }),
   )
 }

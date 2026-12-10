@@ -104,6 +104,33 @@ never synced, never included in backups, exports or uninstall data, and you can 
 it in one click. The optional site permission for the provider's API address is
 requested when you add the key and released when you remove it.
 
+## Hosted AI (paid plans)
+
+<!--
+  Ships with the add-hosted-ai-drafting build; like the own-AI section above it is not
+  in the currently submitted thin build (the listing's "No AI" claim describes that
+  build). This section goes live only when the hosted route is switched on in
+  production (AI_VENDOR set) — never before, matching the subprocessor list's status.
+-->
+
+On a paid plan you can also draft with **hosted AI**: instead of your own key, the
+extension sends the same masked recording — placeholders, never the values behind them
+— plus your notes and your answers to our server, which forwards the request to our AI
+vendor and returns the draft. Our vendor (OpenRouter) processes this for us as a named
+subprocessor: requests go through its European endpoint, are processed in Europe, are
+sent with zero-data-retention routing (your conversation is not stored after the
+request and is never used for training), and fail rather than leave the region. The
+details and one narrow legally-required screening exception are in our
+[subprocessor list](https://bwa.pagepocket.app/legal/subprocessors).
+
+Your conversation itself is never stored on our server: nothing about the request or
+the answer is written to our logs or database except usage metadata — which workflow,
+how many tokens, what it cost us — and it is deleted with your account. Before your
+first hosted draft, the extension shows a disclosure naming the vendor and linking the
+subprocessor list, and nothing is sent before you accept it. A hosted draft comes back
+as an unapproved workflow version, like every draft: nothing runs until you approve it
+on this device.
+
 ## What we never do
 
 - We never read, store or type your passwords, cookies or 2FA codes. Sign-ins to your
@@ -119,18 +146,18 @@ requested when you add the key and released when you remove it.
 
 ## Permissions this extension uses
 
-| Permission | Required or optional | Why |
-| --- | --- | --- |
-| `storage` | Required | Keeps your workflows, schedules, run history and settings in your browser. |
-| `alarms` | Required | Fires your schedules while Chrome runs. |
-| `sidePanel` | Required | Shows the control panel where you manage and approve workflows. |
-| `scripting` | Required | Runs a workflow's steps on the pages it was approved to visit. |
-| `power` | Required | Keeps the computer awake only while a run is active. It cannot wake a sleeping computer. |
-| `offscreen` | Required | Background page work some steps need, such as saving a file the page builds in memory. |
-| Access to a specific site | Optional | Requested only when you approve a workflow that visits that site, inside the approval click. One site at a time — the extension never asks for all-sites access at install. |
-| `downloads` | Optional | Requested only when you approve a workflow that saves a file, inside the approval click. Saved files go to your Downloads folder. |
-| Access to our server (`bwa.pagepocket.app`) | Optional | Requested in the click when you pair, sync or restore, so only paired devices talk to the server. |
-| `background`, `debugger`, `notifications`, `tabs`, `tabGroups`, `webNavigation` | Not used | Not in the build. Closing Chrome pauses all work by design. |
+| Permission                                                                      | Required or optional | Why                                                                                                                                                                         |
+| ------------------------------------------------------------------------------- | -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `storage`                                                                       | Required             | Keeps your workflows, schedules, run history and settings in your browser.                                                                                                  |
+| `alarms`                                                                        | Required             | Fires your schedules while Chrome runs.                                                                                                                                     |
+| `sidePanel`                                                                     | Required             | Shows the control panel where you manage and approve workflows.                                                                                                             |
+| `scripting`                                                                     | Required             | Runs a workflow's steps on the pages it was approved to visit.                                                                                                              |
+| `power`                                                                         | Required             | Keeps the computer awake only while a run is active. It cannot wake a sleeping computer.                                                                                    |
+| `offscreen`                                                                     | Required             | Background page work some steps need, such as saving a file the page builds in memory.                                                                                      |
+| Access to a specific site                                                       | Optional             | Requested only when you approve a workflow that visits that site, inside the approval click. One site at a time — the extension never asks for all-sites access at install. |
+| `downloads`                                                                     | Optional             | Requested only when you approve a workflow that saves a file, inside the approval click. Saved files go to your Downloads folder.                                           |
+| Access to our server (`bwa.pagepocket.app`)                                     | Optional             | Requested in the click when you pair, sync or restore, so only paired devices talk to the server.                                                                           |
+| `background`, `debugger`, `notifications`, `tabs`, `tabGroups`, `webNavigation` | Not used             | Not in the build. Closing Chrome pauses all work by design.                                                                                                                 |
 
 ## Where paired data is stored
 
@@ -148,8 +175,10 @@ Honest state of the storage, so this policy matches reality:
 - The parties that can see server data are named in our public
   [subprocessor list](https://bwa.pagepocket.app/legal/subprocessors): Contabo (the
   hosting provider), Cloudflare (the TLS proxy — it sees every request it proxies),
-  Postmark (email, from the day transactional email goes live), and Paddle (payments,
-  from the first production checkout — see Paying for a plan below).
+  Postmark (email, from the day transactional email goes live), Paddle (payments,
+  from the first production checkout — see Paying for a plan below), and OpenRouter
+  (the AI gateway processing paid plans' hosted drafting requests in Europe, from the
+  day that route is switched on; see Hosted AI above).
 
 ## Paying for a plan
 

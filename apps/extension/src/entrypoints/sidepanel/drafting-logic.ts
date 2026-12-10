@@ -146,6 +146,80 @@ export function disclosureCopy(): string[] {
 }
 
 /* ------------------------------------------------------------------ */
+/* Hosted route A (add-hosted-ai-drafting tasks 3.1/3.2)               */
+/* ------------------------------------------------------------------ */
+
+/** The hosted route's picker label. */
+export const HOSTED_ROUTE_LABEL = 'Hosted AI — Included with Solo'
+
+/** The hosted route's picker hint — the value AND the honest data path. */
+export const HOSTED_ROUTE_HINT =
+  'AI included with Solo — no key or chat needed. The masked recording passes through our server to our AI vendor.'
+
+/** The hosted route's hint for a user without the entitlement (design decision 7: never hidden, the value visible). */
+export const HOSTED_UPGRADE_HINT = 'Included with Solo — upgrade to use it.'
+
+/** True when the picker may show the hosted entry: hidden ONLY on a KNOWN backend answer of off. */
+export function hostedRouteVisible(hostedAiAvailable: boolean): boolean {
+  return hostedAiAvailable
+}
+
+/**
+ * The hosted route's FIRST-USE disclosure paragraphs (privacy-compliance
+ * spec: "Before the first hosted draft, the extension MUST say that the
+ * masked recording passes through our server to our AI vendor, named as a
+ * subprocessor"). Unlike the own-AI disclosure, here the vendor IS our
+ * subprocessor and the trip has two legs (device → our server → vendor).
+ * Fresh array per call, like `disclosureCopy`.
+ */
+export function hostedDisclosureCopy(): string[] {
+  return [
+    'Drafting with hosted AI sends the masked recording — placeholders like {{v1}}, never the values behind them — from this browser to our server, and from there to our AI vendor (OpenRouter), who processes it for us in the European Union as a named subprocessor.',
+    'The request is sent with zero-data-retention routing: your conversation is not stored by our vendor after the request, and it is never used for training.',
+    'Your conversation is never stored on our server: the request is forwarded, the answer returned, and only usage metadata (token counts, cost) is recorded.',
+    'The vendor list with locations and retention terms is published before any data flows: see the subprocessor list (linked below).',
+    'This is different from drafting with your own key or copy and paste, where nothing passes through our server.',
+  ]
+}
+
+/** The subprocessor list's link text under the hosted disclosure. */
+export const HOSTED_DISCLOSURE_LINK_LABEL = 'Open the subprocessor list'
+
+/**
+ * The `429 ai-cap` notice (task 3.2, teaching-loop spec: the panel "MUST
+ * state which cap was reached and when it resets, and MUST offer the other
+ * routes"). `resetsAtIso` is the relay's reset instant; formatted for the
+ * user's locale. The kept draft is never lost at a cap — the sentence says
+ * so, like the device limit pane does.
+ */
+export function aiCapNoticeCopy(capScope: 'workflow' | 'month', resetsAtIso: string | undefined): string {
+  const which =
+    capScope === 'month'
+      ? 'monthly hosted AI limit for your account'
+      : 'daily hosted AI limit for this workflow'
+  const reset = resetsAtIso !== undefined && resetsAtIso !== '' ? ` It resets ${formatResetTime(resetsAtIso)}.` : ''
+  return (
+    `Drafting stopped — the ${which} is reached.${reset} ` +
+    'Your latest draft is saved. You can still draft with your own API key or with copy and paste.'
+  )
+}
+
+/** The reset instant in the panel's plain voice: the local date and time. */
+function formatResetTime(resetsAtIso: string): string {
+  const at = new Date(resetsAtIso)
+  if (Number.isNaN(at.getTime())) return 'later'
+  return at.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+}
+
+/**
+ * The `402 plan-required` notice for the hosted route (task 3.2): names the
+ * plan and keeps every local fact intact. The upgrade LINK is plan-logic's
+ * `planPrompt(state, 'hostedAi')` — this is the standalone sentence.
+ */
+export const HOSTED_PLAN_NOTICE =
+  'AI drafting through our hosted service needs the Solo plan. Nothing was sent — your pairing and everything on this computer are untouched.'
+
+/* ------------------------------------------------------------------ */
 /* The pane state machine                                              */
 /* ------------------------------------------------------------------ */
 

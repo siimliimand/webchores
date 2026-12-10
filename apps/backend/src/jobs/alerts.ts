@@ -37,6 +37,12 @@
  *                             subscription state for a stale account — the
  *                             webhook outage backstop (design risk 3) is
  *                             itself failing.
+ * - 'ai-usage-missing'        the hosted-AI vendor answered a drafting turn
+ *                             WITHOUT usage data (add-hosted-ai-drafting
+ *                             design decision 3) — the request was billed at
+ *                             the worst case in the ledger and someone must
+ *                             check the vendor's usage reporting before the
+ *                             caps stop meaning anything.
  */
 export interface JobAlert {
   kind:
@@ -47,6 +53,7 @@ export interface JobAlert {
     | 'unexpected-schedule'
     | 'self-check-failed'
     | 'billing-reconcile-failed'
+    | 'ai-usage-missing'
   /** One-line human summary (goes to the log / webhook subject). */
   message: string
   /** Identifiers for drill-down: expectedRunId, workflowName, dedupeKey, … */

@@ -14,6 +14,7 @@ import type { DraftingKeyStatus, DraftingSessionStatus } from '../../lib/protoco
 import {
   DAY_ATTEMPT_LIMIT,
   DRAFT_KEPT_COPY,
+  HOSTED_PLAN_NOTICE,
   LIMIT_REACHED_COPY,
   NOTHING_FOUND_OPTIONS,
   PASTE_ATTEMPT_NOTE,
@@ -22,9 +23,12 @@ import {
   SEVERAL_OPTIONS,
   SESSION_ATTEMPT_LIMIT,
   UNTESTED_MODEL_WARNING,
+  aiCapNoticeCopy,
   attemptCounterText,
   disclosureCopy,
   draftingPane,
+  hostedDisclosureCopy,
+  hostedRouteVisible,
   joinModelAnswers,
   markedInputsFromRecording,
   standingOptionLabel,
@@ -218,5 +222,48 @@ describe('marked inputs', () => {
       { name: 'v2', type: 'email' },
     ])
     expect(markedInputsFromRecording({})).toEqual([])
+  })
+})
+
+/* ------------------------------------------------------------------ */
+/* Hosted route A (add-hosted-ai-drafting tasks 3.1/3.2)               */
+/* ------------------------------------------------------------------ */
+
+describe('hosted route copy', () => {
+  test('the picker entry is visible unless a KNOWN backend answer says off', () => {
+    expect(hostedRouteVisible(true)).toBe(true)
+    expect(hostedRouteVisible(false)).toBe(false) // AI_VENDOR unset, reported by the heartbeat
+  })
+
+  test('the route-A disclosure names our server AND the vendor as subprocessor, before anything is sent', () => {
+    const copy = hostedDisclosureCopy()
+    expect(copy.length).toBeGreaterThan(2)
+    const joined = copy.join('\n')
+    expect(joined).toContain('our server')
+    expect(joined).toContain('subprocessor')
+    expect(joined).toContain('OpenRouter')
+    expect(joined).toContain('European Union')
+    expect(joined).toContain('zero-data-retention')
+    expect(joined).toContain('{{v1}}')
+    // Fresh array per call — the component cannot mutate the module copy.
+    expect(hostedDisclosureCopy()).not.toBe(copy)
+  })
+
+  test('the cap notice names which cap, when it resets, and the other routes', () => {
+    const workflow = aiCapNoticeCopy('workflow', '2026-12-11T08:00:00.000Z')
+    expect(workflow).toContain('daily hosted AI limit for this workflow')
+    expect(workflow).toContain('resets')
+    expect(workflow).toContain('saved')
+    expect(workflow).toContain('own API key')
+    expect(workflow).toContain('copy and paste')
+    const month = aiCapNoticeCopy('month', '2027-01-01T00:00:00.000Z')
+    expect(month).toContain('monthly hosted AI limit for your account')
+    // A missing reset instant stays honest (no fabricated time).
+    expect(aiCapNoticeCopy('workflow', undefined)).not.toContain('resets')
+  })
+
+  test('the plan notice keeps the nothing-was-sent line', () => {
+    expect(HOSTED_PLAN_NOTICE).toContain('needs the Solo plan')
+    expect(HOSTED_PLAN_NOTICE).toContain('Nothing was sent')
   })
 })

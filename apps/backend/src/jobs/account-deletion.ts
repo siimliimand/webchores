@@ -2,6 +2,7 @@ import { eq, inArray } from 'drizzle-orm'
 import type { Db } from '../db/client.js'
 import {
   accountSettings,
+  aiUsage,
   billingEvents,
   deletionLog,
   deviceWorkflowApprovals,
@@ -143,6 +144,8 @@ export type AccountDeletionCounts = {
   /** add-billing: the account's billing rows (deleted explicitly for the counts; FK-cascade too). */
   billingEvents: number
   subscriptions: number
+  /** add-hosted-ai-drafting: the account's hosted-AI cost ledger rows. */
+  aiUsage: number
   /** harden-for-public-launch: the account's workflow-audit rows. */
   workflowAudit: number
   /** Pending better-auth verification rows (reset tokens carry the user id in `value`). */
@@ -218,6 +221,7 @@ export async function runAccountDeletion(
         pairingCodes: 0,
         billingEvents: 0,
         subscriptions: 0,
+        aiUsage: 0,
         workflowAudit: 0,
         verifications: 0,
       },
@@ -294,6 +298,7 @@ export async function runAccountDeletion(
     pairingCodes: 0,
     billingEvents: 0,
     subscriptions: 0,
+    aiUsage: 0,
     workflowAudit: 0,
     verifications: 0,
   }
@@ -400,6 +405,15 @@ export async function runAccountDeletion(
         .delete(subscriptions)
         .where(eq(subscriptions.accountId, payload.accountId))
         .returning({ id: subscriptions.id })
+    ).length
+    // add-hosted-ai-drafting: the hosted-AI cost ledger is account-scoped
+    // (FK-cascaded on the user row too) — deleted explicitly for the counts,
+    // same discipline as the billing rows above.
+    counts.aiUsage = (
+      await tx
+        .delete(aiUsage)
+        .where(eq(aiUsage.accountId, payload.accountId))
+        .returning({ id: aiUsage.id })
     ).length
 
     // The better-auth verification rows: a pending password-reset token is a

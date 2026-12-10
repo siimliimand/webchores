@@ -33,6 +33,11 @@ import type {
   RecorderStartResultReply,
   RecorderStepUpdate,
   RecorderStopResultReply,
+  RepairApplyReply,
+  RepairCopyTextReply,
+  RepairFlowReply,
+  RepairHandoverReply,
+  RepairStateReply,
   RestoreResultReply,
   RunAcceptedReply,
   RunLogReply,
@@ -552,6 +557,12 @@ export async function draftingAckDisclosure(): Promise<OperationResult | null> {
   return result !== null && result.request === 'drafting-ack-disclosure' ? result : null
 }
 
+/** The user acknowledged the route-A first-use disclosure (add-hosted-ai-drafting task 3.2). */
+export async function draftingAckHostedDisclosure(): Promise<OperationResult | null> {
+  const result = replyOf<OperationResult>(await send({ type: 'drafting-ack-hosted-disclosure' }), 'operation-result')
+  return result !== null && result.request === 'drafting-ack-hosted-disclosure' ? result : null
+}
+
 /**
  * Start a drafting session: API routes answer with the session mid-flight
  * (`active`), the manual route with the copy text pending — in both cases
@@ -582,6 +593,62 @@ export async function draftingSubmitAnswer(workflowId: string, text: string): Pr
 export async function draftingCancel(workflowId: string): Promise<OperationResult | null> {
   const result = replyOf<OperationResult>(await send({ type: 'drafting-cancel', workflowId }), 'operation-result')
   return result !== null && result.request === 'drafting-cancel' ? result : null
+}
+
+/* ------------------------------------------------------------------ */
+/* Repair (add-repair-flow, panel half)                                */
+/* ------------------------------------------------------------------ */
+
+/** The waiting run's repair view: the failure header + the session in one shape. */
+export async function repairGetState(runId: string): Promise<RepairStateReply | null> {
+  return replyOf<RepairStateReply>(await send({ type: 'repair-get-state', runId }), 'repair-state')
+}
+
+/** Start (or replace) the repair session for one waiting page-changed run. */
+export async function repairStart(request: { runId: string; provider: 'manual' | 'hosted' | DraftingProviderId; notes?: string }): Promise<RepairFlowReply | null> {
+  return replyOf<RepairFlowReply>(await send({ type: 'repair-start', ...request }), 'repair-start-result')
+}
+
+/** Submit one repair turn: a pasted reply (route D) or the question answers (route B). */
+export async function repairSubmitAnswer(runId: string, text: string): Promise<RepairFlowReply | null> {
+  return replyOf<RepairFlowReply>(await send({ type: 'repair-submit-answer', runId, text }), 'repair-submit-result')
+}
+
+/** The EXACT text to copy (route D). */
+export async function repairCopyText(runId: string): Promise<RepairCopyTextReply | null> {
+  return replyOf<RepairCopyTextReply>(await send({ type: 'repair-copy-text', runId }), 'repair-copy-text')
+}
+
+/** Drop the repair session (the shared day budget stays). */
+export async function repairCancel(runId: string): Promise<OperationResult | null> {
+  const result = replyOf<OperationResult>(await send({ type: 'repair-cancel', runId }), 'operation-result')
+  return result !== null && result.request === 'repair-cancel' ? result : null
+}
+
+/** Apply the proposal itself (only when the self-apply gate passed); the occurrence restarts. */
+export async function repairApply(runId: string): Promise<RepairApplyReply | null> {
+  return replyOf<RepairApplyReply>(await send({ type: 'repair-apply', runId }), 'repair-apply-result')
+}
+
+/**
+ * Arm the one-shot hand-over capture. `draft_stored` = a role+name capture
+ * became a draft version (approve it through the normal approval screen);
+ * `evidence` = the masked capture to pass into `repairStart` as `notes`.
+ */
+export async function repairHandoverStart(runId: string): Promise<RepairHandoverReply | null> {
+  return replyOf<RepairHandoverReply>(await send({ type: 'repair-handover-start', runId }), 'repair-handover-result')
+}
+
+/** Disarm the armed hand-over capture. */
+export async function repairHandoverCancel(runId: string): Promise<OperationResult | null> {
+  const result = replyOf<OperationResult>(await send({ type: 'repair-handover-cancel', runId }), 'operation-result')
+  return result !== null && result.request === 'repair-handover-cancel' ? result : null
+}
+
+/** Give up on this occurrence without a repair (the run ends stopped-by-user). */
+export async function repairStop(runId: string): Promise<OperationResult | null> {
+  const result = replyOf<OperationResult>(await send({ type: 'repair-stop', runId }), 'operation-result')
+  return result !== null && result.request === 'repair-stop' ? result : null
 }
 
 /* ------------------------------------------------------------------ */

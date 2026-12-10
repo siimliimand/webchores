@@ -291,8 +291,13 @@ export function createHeartbeat(deps: HeartbeatDeps): Heartbeat {
       // limits. A lagging backend omits the fields — the cache is then LEFT
       // AS IS (never reset from an omission). A granted entitlement also
       // clears a recorded runtime upgrade notice (savePlanCache).
+      // add-hosted-ai-drafting (task 3.1): the reply's hostedAiAvailable
+      // route flag rides along the same way — cached when carried, kept as
+      // is when a lagging backend omits it.
       if (result.plan !== undefined && result.entitlements !== undefined && settings.deviceId !== undefined) {
-        await savePlanCache(settings.deviceId, result.plan, result.entitlements, deps.now().toISOString())
+        await savePlanCache(settings.deviceId, result.plan, result.entitlements, deps.now().toISOString(), {
+          hostedAiAvailable: result.hostedAiAvailable,
+        })
       }
       return { outcome: 'sent', schedules: payload.nextDue.length }
     } catch (error) {

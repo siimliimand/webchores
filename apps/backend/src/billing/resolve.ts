@@ -112,10 +112,11 @@ export async function loadEntitlements(
 }
 
 /**
- * The entitlements a route/job can gate on (design decision 2 — `hostedAi` is
- * granted but consumed by nothing yet, so it never appears as a gate).
+ * The entitlements a route/job can gate on (design decision 2). `hostedAi`
+ * joins the gates in add-hosted-ai-drafting (task 2.3): the drafting relay
+ * is the feature the entitlement has been waiting for.
  */
-export type PlanGateEntitlement = 'emailNotices' | 'backup' | 'attachments' | 'watchEmails'
+export type PlanGateEntitlement = 'emailNotices' | 'backup' | 'attachments' | 'watchEmails' | 'hostedAi'
 
 /** The upgrade hint shown next to the refused action (device-sync spec: the device offers the upgrade path). */
 const PLAN_REQUIRED_MESSAGES: Record<PlanGateEntitlement, string> = {
@@ -123,6 +124,7 @@ const PLAN_REQUIRED_MESSAGES: Record<PlanGateEntitlement, string> = {
   backup: 'Backup and restore need the Solo plan.',
   attachments: 'Attachments need the Solo plan.',
   watchEmails: 'Watch change lines need the Solo plan.',
+  hostedAi: 'AI drafting through our hosted service needs the Solo plan.',
 }
 
 /**

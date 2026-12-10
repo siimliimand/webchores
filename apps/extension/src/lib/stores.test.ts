@@ -71,6 +71,7 @@ import {
   setActiveVersion,
   setOutboxEnqueuedListener,
   setVersionProvenance,
+  stampRepairAutoApplied,
   updateDevFlags,
   updateSettings,
   workflowOrigin,
@@ -529,6 +530,28 @@ describe('version provenance', () => {
     })
   })
 
+  test('stampRepairAutoApplied stamps a repair version once and nothing else', async () => {
+    const driver = new MemoryDriver()
+    setStorageDriver(driver)
+    const doc = makeDoc(1, 'wf_stamp')
+    await importWorkflow(doc, { source: 'repair' })
+    await importWorkflow(makeDoc(2, 'wf_stamp'), { source: 'ai', route: 'own-key' })
+
+    // The apply click: one-way stamp on the repair-sourced version.
+    await stampRepairAutoApplied('wf_stamp', 1)
+    expect((await loadWorkflowRecord('wf_stamp'))?.versions[1]?.provenance).toEqual({
+      source: 'repair',
+      autoApplied: true,
+    })
+
+    // Idempotent (already stamped) and a no-op on any other source.
+    await stampRepairAutoApplied('wf_stamp', 1)
+    await stampRepairAutoApplied('wf_stamp', 2)
+    const record = await loadWorkflowRecord('wf_stamp')
+    expect(record?.versions[1]?.provenance).toEqual({ source: 'repair', autoApplied: true })
+    expect(record?.versions[2]?.provenance).toEqual({ source: 'ai', route: 'own-key' })
+  })
+
   test('read-time migration: a legacy record gets version 1 from its origin and later versions import', async () => {
     const driver = new MemoryDriver()
     setStorageDriver(driver)
@@ -921,20 +944,20 @@ describe('the plan cache (add-billing tasks 4.1/4.2)', () => {
   test('unpaired: paired false and the defaults never show — local-only mode has no plan', async () => {
     // No pairing, no cache, and even a leftover cache from a previous
     // pairing: the resolution is inert (no prompts, no plan line).
-    expect(await loadPlan()).toEqual({ paired: false, known: false, plan: 'free', entitlements: NO_ENTITLEMENTS })
+    expect(await loadPlan()).toEqual({ paired: false, known: false, plan: 'free', entitlements: NO_ENTITLEMENTS, hostedAiAvailable: true })
     await savePlanCache('dev-1', 'solo', ENTITLEMENTS, '2026-11-25T08:00:00.000Z')
-    expect(await loadPlan()).toEqual({ paired: false, known: false, plan: 'free', entitlements: NO_ENTITLEMENTS })
+    expect(await loadPlan()).toEqual({ paired: false, known: false, plan: 'free', entitlements: NO_ENTITLEMENTS, hostedAiAvailable: true })
   })
 
   test('paired but never heartbeated: the honest free/all-off default (local runs are never gated)', async () => {
     await updateSettings(PAIRED)
-    expect(await loadPlan()).toEqual({ paired: true, known: false, plan: 'free', entitlements: NO_ENTITLEMENTS })
+    expect(await loadPlan()).toEqual({ paired: true, known: false, plan: 'free', entitlements: NO_ENTITLEMENTS, hostedAiAvailable: true })
   })
 
   test('a contact answer persists and resolves; a foreign deviceId cache is ignored (re-pair hygiene)', async () => {
     await updateSettings(PAIRED)
     await savePlanCache('dev-1', 'solo', ENTITLEMENTS, '2026-11-25T08:00:00.000Z')
-    expect(await loadPlan()).toEqual({ paired: true, known: true, plan: 'solo', entitlements: ENTITLEMENTS })
+    expect(await loadPlan()).toEqual({ paired: true, known: true, plan: 'solo', entitlements: ENTITLEMENTS, hostedAiAvailable: true })
 
     // The limits hold offline — nothing but the cache is consulted.
     await updateSettings({ lastSyncAt: undefined })
@@ -943,15 +966,17 @@ describe('the plan cache (add-billing tasks 4.1/4.2)', () => {
     // A re-pair on another device: the stale cache never shows for the new
     // pairing (honest defaults until the first contact refreshes it).
     await updateSettings({ deviceId: 'dev-2' })
-    expect(await loadPlan()).toEqual({ paired: true, known: false, plan: 'free', entitlements: NO_ENTITLEMENTS })
+    expect(await loadPlan()).toEqual({ paired: true, known: false, plan: 'free', entitlements: NO_ENTITLEMENTS, hostedAiAvailable: true })
     // resolvePlan is the pure half of that decision.
     expect(resolvePlan({ ...PAIRED, deviceId: 'dev-2' }, { deviceId: 'dev-1', plan: 'solo', entitlements: ENTITLEMENTS, at: 'x' })).toEqual({
       paired: true,
       known: false,
       plan: 'free',
       entitlements: NO_ENTITLEMENTS,
+      // The hosted-route flag: a foreign cache never decides → visible.
+      hostedAiAvailable: true,
     })
-    expect(resolvePlan({ ...PAIRED }, undefined)).toEqual({ paired: true, known: false, plan: 'free', entitlements: NO_ENTITLEMENTS })
+    expect(resolvePlan({ ...PAIRED }, undefined)).toEqual({ paired: true, known: false, plan: 'free', entitlements: NO_ENTITLEMENTS, hostedAiAvailable: true })
     expect(resolvePlan({}, { deviceId: 'dev-1', plan: 'solo', entitlements: ENTITLEMENTS, at: 'x' }).paired).toBe(false)
   })
 
@@ -959,25 +984,25 @@ describe('the plan cache (add-billing tasks 4.1/4.2)', () => {
     await updateSettings(PAIRED)
     await savePlanCache('dev-1', 'pilot', ENTITLEMENTS, '2026-11-25T08:00:00.000Z')
     await clearPlanCache()
-    expect(await loadPlan()).toEqual({ paired: true, known: false, plan: 'free', entitlements: NO_ENTITLEMENTS })
+    expect(await loadPlan()).toEqual({ paired: true, known: false, plan: 'free', entitlements: NO_ENTITLEMENTS, hostedAiAvailable: true })
   })
 
   test('patchPlanEntitlement flips ONE flag of a matching cache; it never invents one', async () => {
     await updateSettings(PAIRED)
     // No cache yet: a runtime 402 cannot conjure entitlements from one answer.
     await patchPlanEntitlement('watchEmails', false)
-    expect(await loadPlan()).toEqual({ paired: true, known: false, plan: 'free', entitlements: NO_ENTITLEMENTS })
+    expect(await loadPlan()).toEqual({ paired: true, known: false, plan: 'free', entitlements: NO_ENTITLEMENTS, hostedAiAvailable: true })
 
     await savePlanCache('dev-1', 'solo', ENTITLEMENTS, '2026-11-25T08:00:00.000Z')
     await patchPlanEntitlement('watchEmails', false)
-    expect(await loadPlan()).toEqual({ paired: true, known: true, plan: 'solo', entitlements: { ...ENTITLEMENTS, watchEmails: false } })
+    expect(await loadPlan()).toEqual({ paired: true, known: true, plan: 'solo', entitlements: { ...ENTITLEMENTS, watchEmails: false }, hostedAiAvailable: true })
     // Idempotent; siblings untouched.
     await patchPlanEntitlement('watchEmails', false)
     expect((await loadPlan()).entitlements.backup).toBe(true)
     // A mismatching pairing is left alone.
     await updateSettings({ deviceId: 'dev-9' })
     await patchPlanEntitlement('backup', false)
-    expect(await loadPlan()).toEqual({ paired: true, known: false, plan: 'free', entitlements: NO_ENTITLEMENTS })
+    expect(await loadPlan()).toEqual({ paired: true, known: false, plan: 'free', entitlements: NO_ENTITLEMENTS, hostedAiAvailable: true })
   })
 
   test('the upgrade notice records once per entitlement and clears when a contact grants it', async () => {

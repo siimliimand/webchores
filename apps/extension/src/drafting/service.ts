@@ -52,10 +52,11 @@ import {
 } from '@bwa/drafting'
 import { NOTHING_FOUND_ACTIONS, SEVERAL_ACTIONS } from '@bwa/workflow-schema'
 import type { SelfTestReport, VersionProvenance } from '../lib/stores'
-import { DraftingApiError, type DraftingErrorKind } from './errors'
+import { DraftingApiError, type DraftingCapScope, type DraftingErrorKind } from './errors'
 import { getDraftingKey } from './keys'
 import { createAnthropicProvider } from './anthropic'
 import { createGoogleProvider } from './google'
+import { defaultHostedProvider } from './hosted'
 import {
   attemptsRemaining,
   canAttempt,
@@ -65,18 +66,25 @@ import {
   type DraftingSessionState,
   type DraftingSessionStore,
 } from './attempts'
-import { loadDraftingDisclosureSeen, markDraftingDisclosureSeen } from './keys'
+import { loadDraftingDisclosureSeen, markDraftingDisclosureSeen, loadDraftingHostedDisclosureSeen, markDraftingHostedDisclosureSeen } from './keys'
 
 /** The service's injectable deps; every default is the chrome-backed one. */
 export interface DraftingServiceDeps {
   /** Injectable clock (epoch ms); default Date.now(). */
   now?: () => number
   /**
-   * Builds the route-B provider for one send. Default: read the stored key
-   * and construct the matching API provider. Tests inject scripted
-   * providers (`ScriptedDraftingProvider`).
+   * Builds the route provider for one send. Default: read the stored key
+   * and construct the matching API provider (route B), or the hosted relay
+   * provider bound to the session's attribution (route A,
+   * add-hosted-ai-drafting). Tests inject scripted providers
+   * (`ScriptedDraftingProvider`). The context carries the session's
+   * attribution — the hosted relay needs it (`workflowClientId`,
+   * `sessionId`, `purpose`); routes B and D ignore it.
    */
-  createProvider?: (provider: DraftingProviderId) => Promise<DraftingProvider>
+  createProvider?: (
+    provider: DraftingRoute,
+    context: { workflowId: string; sessionId: string; purpose: 'draft' | 'repair' },
+  ) => Promise<DraftingProvider>
   /**
    * The draft entry on draft_valid (background wiring): store the doc as an
    * unapproved draft version and return its version + the stored doc. The
@@ -143,7 +151,15 @@ export type DraftingOutcome =
   | { kind: 'no_key'; provider: DraftingProviderId }
   | { kind: 'no_recording'; message: string }
   | { kind: 'bad_request'; message: string }
-  | { kind: 'provider_error'; errorKind: DraftingErrorKind; message: string }
+  | {
+      kind: 'provider_error'
+      errorKind: DraftingErrorKind
+      message: string
+      /** ONLY on an `ai_cap` error (route A): which server cap was reached. */
+      capScope?: DraftingCapScope
+      /** ONLY on an `ai_cap` error: when the cap lifts (ISO). */
+      resetsAt?: string
+    }
 
 export interface DraftingFlowResult {
   outcome: DraftingOutcome
@@ -169,6 +185,9 @@ export interface DraftingService {
   state(workflowId: string): Promise<DraftingSessionStatus | null>
   disclosureSeen(): Promise<boolean>
   markDisclosureSeen(): Promise<void>
+  /** The route-A first-use disclosure (add-hosted-ai-drafting task 3.2) — its own marker. */
+  hostedDisclosureSeen(): Promise<boolean>
+  markHostedDisclosureSeen(): Promise<void>
 }
 
 /* ------------------------------------------------------------------ */
@@ -243,7 +262,15 @@ export function createDraftingService(deps: DraftingServiceDeps = {}): DraftingS
   const now = deps.now ?? (() => Date.now())
   const sessions = deps.sessions ?? draftingSessionStore
 
-  async function defaultProvider(provider: DraftingProviderId): Promise<DraftingProvider> {
+  async function defaultProvider(
+    provider: DraftingRoute,
+    context: { workflowId: string; sessionId: string; purpose: 'draft' | 'repair' },
+  ): Promise<DraftingProvider> {
+    // Route A (add-hosted-ai-drafting): the hosted relay provider — no key
+    // to read, the device token is the credential.
+    if (provider === 'hosted') return defaultHostedProvider(context)
+    // Route D never constructs a provider (the user is the transport).
+    if (provider === 'manual') throw new DraftingApiError('provider', 'The copy-and-paste route has no provider to construct.')
     const key = await getDraftingKey(provider)
     if (key === undefined) throw new DraftingApiError('bad_key', `No ${provider} API key is configured.`)
     return provider === 'anthropic'
@@ -260,6 +287,38 @@ export function createDraftingService(deps: DraftingServiceDeps = {}): DraftingS
     const at = now()
     await recordAttempt(session.workflowId, at)
     session.sessionAttempts += 1
+  }
+
+  /**
+   * The provenance the session's route dictates (add-launch-metrics design
+   * decision 1; add-hosted-ai-drafting task 3.3): source `ai` on every AI
+   * route; route B — a real provider over the user's own stored API key —
+   * drafts over `own-key`, route D — the user copy-pasting the
+   * conversation — over `paste`, route A — the HOSTED relay — over
+   * `hosted`. The session's `provider` IS the route decision
+   * (`manual` = route D, `hosted` = route A), so the background never has
+   * to be told which route produced a draft.
+   */
+  function provenanceOf(session: DraftingSessionState): VersionProvenance {
+    if (session.provider === 'manual') return { source: 'ai', route: 'paste' }
+    if (session.provider === 'hosted') return { source: 'ai', route: 'hosted' }
+    return { source: 'ai', route: 'own-key' }
+  }
+
+  /**
+   * The session's attribution for the hosted relay (add-hosted-ai-drafting
+   * task 3.1): `sessionId` minted at start — or, for a session seeded by an
+   * older build, minted on the first hosted send and persisted, so every
+   * turn of one conversation carries the SAME uuid into `ai_usage`.
+   */
+  async function hostedContextOf(session: DraftingSessionState): Promise<{ workflowId: string; sessionId: string; purpose: 'draft' | 'repair' }> {
+    let sessionId = session.sessionId
+    if (sessionId === undefined) {
+      sessionId = globalThis.crypto.randomUUID()
+      session.sessionId = sessionId
+      await sessions.update(session.workflowId, async () => ({ next: session, result: null }))
+    }
+    return { workflowId: session.workflowId, sessionId, purpose: session.purpose ?? 'draft' }
   }
 
   /** The panel-facing status projection of a session. */
@@ -284,30 +343,30 @@ export function createDraftingService(deps: DraftingServiceDeps = {}): DraftingS
     return { outcome, status }
   }
 
-  /**
-   * The provenance the session's route dictates (add-launch-metrics
-   * design decision 1): source `ai` on both routes — `paste` on route D
-   * (the user copy-pasting), `own-key` on route B (the user's own stored
-   * API key). Route A records route `hosted` via add-hosted-ai-drafting.
-   */
-  function provenanceOf(session: DraftingSessionState): VersionProvenance {
-    if (session.provider === 'manual') return { source: 'ai', route: 'paste' }
-    return { source: 'ai', route: 'own-key' }
-  }
-
   /** One provider send + answer processing, with the attempt recorded first. */
-  async function sendAndProcess(session: DraftingSessionState, provider: DraftingProviderId): Promise<DraftingFlowResult> {
+  async function sendAndProcess(session: DraftingSessionState, provider: DraftingRoute): Promise<DraftingFlowResult> {
     await consumeAttempt(session)
     let answer: string
     try {
-      answer = await (await createProvider(provider)).send(session.turns)
+      answer = await (await createProvider(provider, await hostedContextOf(session))).send(session.turns)
     } catch (error) {
       // Honest failure, session kept: the pending turn stays pending so a
       // fresh `drafting-start` (or the next answers submission) retries.
       // The attempt is NOT refunded (decision 6: every request counts).
       await sessions.update(session.workflowId, async () => ({ next: session, result: null }))
       if (error instanceof DraftingApiError) {
-        return flow({ kind: 'provider_error', errorKind: error.kind, message: error.message }, await statusOf(session))
+        // Route A's cap answers carry their scope + reset instant (task
+        // 3.2): the panel names the cap, when it lifts, and the other routes.
+        return flow(
+          {
+            kind: 'provider_error',
+            errorKind: error.kind,
+            message: error.message,
+            ...(error.capScope !== undefined ? { capScope: error.capScope } : {}),
+            ...(error.resetsAt !== undefined && error.resetsAt !== '' ? { resetsAt: error.resetsAt } : {}),
+          },
+          await statusOf(session),
+        )
       }
       return flow(
         { kind: 'provider_error', errorKind: 'network', message: error instanceof Error ? error.message : String(error) },
@@ -463,8 +522,11 @@ export function createDraftingService(deps: DraftingServiceDeps = {}): DraftingS
 
   return {
     async start(input: DraftingStartInput): Promise<DraftingFlowResult> {
-      // Route B validates the key BEFORE anything is created.
-      if (input.provider !== 'manual') {
+      // Route B validates the key BEFORE anything is created. Route A
+      // (hosted) has no key — the device token is the credential, checked
+      // at send; the plan gate answers 402 there (and the panel shows the
+      // upgrade path from the cached entitlements at the choice point).
+      if (input.provider !== 'manual' && input.provider !== 'hosted') {
         const key = await getDraftingKey(input.provider)
         if (key === undefined) return flow({ kind: 'no_key', provider: input.provider }, null)
       }
@@ -491,6 +553,11 @@ export function createDraftingService(deps: DraftingServiceDeps = {}): DraftingS
         pendingTurn: firstTurn,
         pendingQuestions: null,
         standingAnswers: { nothingFound: answers.nothingFound, several: answers.several },
+        // The session's uuid — the hosted relay's ledger attribution
+        // (add-hosted-ai-drafting task 3.1); minted for every session so
+        // the field is always present on new conversations.
+        sessionId: globalThis.crypto.randomUUID(),
+        purpose: 'draft',
       }
       await sessions.create(session)
 
@@ -566,5 +633,7 @@ export function createDraftingService(deps: DraftingServiceDeps = {}): DraftingS
 
     disclosureSeen: loadDraftingDisclosureSeen,
     markDisclosureSeen: markDraftingDisclosureSeen,
+    hostedDisclosureSeen: loadDraftingHostedDisclosureSeen,
+    markHostedDisclosureSeen: markDraftingHostedDisclosureSeen,
   }
 }

@@ -149,6 +149,12 @@ export interface BackendProcess {
 
 export interface SpawnBackendOptions {
   databaseUrl: string
+  /**
+   * Extra process env for the backend (add-hosted-ai-drafting's e2e passes
+   * the AI_* block: AI_VENDOR=scripted, the scripted answers, prices and
+   * caps). Merged OVER the defaults below.
+   */
+  extraEnv?: Record<string, string>
 }
 
 /**
@@ -168,6 +174,7 @@ export async function spawnBackend(options: SpawnBackendOptions): Promise<Backen
     MAILER: 'console',
     JOBS_ENABLED: 'true',
     LOG_LEVEL: 'info',
+    ...options.extraEnv,
   }
 
   const lines: string[] = []

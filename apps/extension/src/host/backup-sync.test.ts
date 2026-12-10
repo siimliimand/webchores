@@ -26,6 +26,7 @@ import {
   updateSettings,
   type RatingRecord,
   type TestCaseRecord,
+  type WorkflowRecord,
 } from '../lib/stores'
 import type { WorkflowDocument } from '@bwa/workflow-schema'
 import {
@@ -520,6 +521,6 @@ describe('the backup plan gate (add-billing)', () => {
     expect(await t.sync.pushNow()).toEqual({ outcome: 'unpaired' })
     expect(t.fetch.calls).toHaveLength(0)
     // loadPlan still resolves inert for the unpaired device.
-    expect(await loadPlan()).toEqual({ paired: false, known: false, plan: 'free', entitlements: { emailNotices: false, backup: false, attachments: false, watchEmails: false, hostedAi: false } })
+    expect(await loadPlan()).toEqual({ paired: false, known: false, plan: 'free', entitlements: { emailNotices: false, backup: false, attachments: false, watchEmails: false, hostedAi: false }, hostedAiAvailable: true })
   })
 })

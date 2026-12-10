@@ -23,6 +23,15 @@ export const stepLogEntrySchema = z.strictObject({
   startedAt: isoInstant,
   finishedAt: isoInstant.nullable(),
   locatorMatched: z.string().nullable(),
+  /**
+   * add-repair-flow (task 1.1): the matched element's computed role and
+   * accessible name — semantic identity only, never page content (the same
+   * privacy discipline as `locatorMatched`); the device's repair self-apply
+   * compares them. Nullable like `locatorMatched`; optional so payloads
+   * predating the fields stay valid.
+   */
+  matchedRole: z.string().min(1).nullable().optional(),
+  matchedName: z.string().min(1).nullable().optional(),
   checks: z.array(
     z.strictObject({
       name: z.string().min(1),
@@ -41,9 +50,11 @@ export const stepLogEntrySchema = z.strictObject({
   /**
    * add-readiness-check (task 2.2): the item step's `nothingFound:
    * "succeed_empty"` ending logs `outcome: 'nothing-found'` on its step-log
-   * entry (the interpreter pins the field to that one value). Doc-derived,
-   * never page content — accepted here so the "Nothing to fetch this time"
-   * success ingests like any other; absent on every other entry.
+   * entry; add-repair-flow (task 1.2) adds the `page-changed` value on a
+   * step whose failure waits for repair (the waiting reason is a NEW string
+   * value on THIS existing free-string field). Doc-derived, never page
+   * content — accepted here so the "Nothing to fetch this time" success and
+   * the repair-wait ingests like any other; absent on every other entry.
    */
   outcome: z.string().min(1).optional(),
 })
@@ -240,10 +251,7 @@ export const syncBackupBodySchema = z.strictObject({
       /** version (as decimal string) → workflow document. */
       versions: z.record(z.string(), z.unknown()),
       activeVersion: z.number().int().min(1).nullable(),
-      approvals: z.record(
-        z.string(),
-        z.strictObject({ approvedAt: isoInstant }),
-      ),
+      approvals: z.record(z.string(), z.strictObject({ approvedAt: isoInstant })),
       testCases: z.array(z.unknown()),
       /**
        * Additive (add-ratings-and-autonomy, task 5.1): the workflow's earned
@@ -372,3 +380,32 @@ export const attachmentUploadSchema = z.strictObject({
 })
 
 export type AttachmentUploadBody = z.infer<typeof attachmentUploadSchema>
+
+/**
+ * POST /api/v1/drafting/turn (add-hosted-ai-drafting, task 2.3 — the hosted
+ * drafting relay): the turn list `packages/drafting` builds, plus the three
+ * attribution fields. `workflowClientId` is the DEVICE's workflow id (the
+ * same id schedules and heartbeats carry); the relay resolves it to this
+ * account's workflows row (resolve-or-create) so the ledger and the daily
+ * cap key on a stable workflow. `sessionId` is the device's drafting-
+ * session uuid. strictObject: any extra field is a 400 before handler
+ * logic runs. Turn content is size-capped per turn (the 512 KB BODY cap is
+ * the route's own bodyLimit; this keeps one absurd turn from surviving
+ * validation alone).
+ */
+export const draftingTurnBodySchema = z.strictObject({
+  workflowClientId: z.string().min(1).max(200),
+  purpose: z.enum(['draft', 'repair']),
+  sessionId: z.uuid(),
+  turns: z
+    .array(
+      z.strictObject({
+        role: z.enum(['user', 'assistant']),
+        content: z.string().min(1).max(400_000),
+      }),
+    )
+    .min(1)
+    .max(64),
+})
+
+export type DraftingTurnBody = z.infer<typeof draftingTurnBodySchema>

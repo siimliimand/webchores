@@ -39,8 +39,12 @@ export const DRAFTING_SESSION_MAX_ATTEMPTS = 3
 /** Attempts allowed per workflow per rolling day (design.md decision 6). */
 export const DRAFTING_DAY_MAX_ATTEMPTS = 10
 
-/** The drafting route: the user's own key (route B) or copy-and-paste (route D). */
-export type DraftingRoute = 'manual' | DraftingProviderId
+/**
+ * The drafting route: copy-and-paste (route D, 'manual'), the user's own
+ * provider key (route B, a provider id), or the HOSTED relay (route A,
+ * add-hosted-ai-drafting task 3.1 — the request goes to our backend).
+ */
+export type DraftingRoute = 'manual' | 'hosted' | DraftingProviderId
 
 /** The persisted session state (drafting/attempts.ts owns the shape; service.ts drives it). */
 export interface DraftingSessionState {
@@ -85,6 +89,18 @@ export interface DraftingSessionState {
    * cannot drop or rewrite them. Absent on sessions seeded by older tests.
    */
   standingAnswers?: StandingAnswers
+  /**
+   * The session's uuid (add-hosted-ai-drafting task 3.1): minted at `start`
+   * and carried with EVERY hosted relay call so the backend's cost ledger
+   * attributes the session's turns (`ai_usage.session_id`). Absent on
+   * sessions seeded by older tests; a hosted send mints one on demand.
+   */
+  sessionId?: string
+  /**
+   * Why the session calls the relay (add-hosted-ai-drafting): 'draft' on
+   * the drafting flow; 'repair' arrives through add-repair-flow's sessions.
+   */
+  purpose?: 'draft' | 'repair'
 }
 
 /** workflowId → session. */

@@ -2,6 +2,7 @@ import { eq, inArray } from 'drizzle-orm'
 import type { Db } from '../db/client.js'
 import {
   accountSettings,
+  aiUsage,
   deviceWorkflowApprovals,
   devices,
   emailLog,
@@ -77,6 +78,10 @@ import { DEFAULT_OFFLINE_ALERT_DAYS } from '../settings.js'
  * - `workflowAudit` (harden-for-public-launch, task 1.2): the server-side
  *   workflow change history the web History tab shows — event, version,
  *   actor and time per entry, never document content.
+ * - `aiUsage` (add-hosted-ai-drafting): the hosted-AI cost ledger — per
+ *   call the workflow, purpose, vendor, model, token counts and cost. No
+ *   prompt or answer text exists in the table, so this section is usage
+ *   metadata only.
  * - `runs`: every run of the account's devices with its step logs nested.
  *
  * Every query is scoped by the accountId (directly, or via the account's
@@ -271,6 +276,17 @@ export async function* streamAccountExport(deps: ExportDeps, accountId: string, 
     .where(eq(supportLog.accountId, accountId))
     .orderBy(supportLog.happenedAt)
 
+  // The hosted-AI cost ledger (add-hosted-ai-drafting): the account's own
+  // usage record — per call the workflow, the purpose, the vendor, the
+  // model, the token counts and the computed cost. NO content exists to
+  // export: the table holds no prompt or answer text (pinned by the
+  // redaction test), so this section is metadata only.
+  const aiUsageRows = await db
+    .select()
+    .from(aiUsage)
+    .where(eq(aiUsage.accountId, accountId))
+    .orderBy(aiUsage.createdAt)
+
   // The workflow audit log (harden-for-public-launch task 1.2): the
   // server-side change history the web History tab shows, included here
   // because it is data we hold ABOUT the account's actions. Metadata only —
@@ -334,6 +350,8 @@ export async function* streamAccountExport(deps: ExportDeps, accountId: string, 
         'The runs you flagged as wrong from the web app: which run, when, your optional free-text reason, and whether your computer has acknowledged the flag yet.',
       workflowAudit:
         'The server-side history of changes to your backed-up workflows, newest last: a version backed up or restored (fetched for import by one of your computers), an approval reported by a computer, a schedule that moved between computers, a workflow deleted. Each entry names the actor (a device id, the web session or a connector client) and the time — never any workflow content.',
+      aiUsage:
+        'Your hosted-AI usage ledger: per drafting/repair call the workflow, the purpose, the vendor, the model, the token counts and the computed cost. No conversation text exists in this data — the ledger holds usage metadata only.',
       watchChanges:
         'The change summaries your Watch workflows sent with their notices: the count of new items, the baseline marker, and — only when a workflow had changed lines turned on — the lines themselves. These are held only until each notice email is sent (at most 72 hours), so this section is normally empty.',
     },
@@ -443,6 +461,14 @@ export async function* streamAccountExport(deps: ExportDeps, accountId: string, 
   // account can accumulate years of change entries.
   yield `"workflowAudit":[`
   for (const [index, row] of workflowAuditRows.entries()) {
+    yield `${index > 0 ? ',' : ''}${JSON.stringify(row)}`
+  }
+  yield `],`
+
+  // Hosted-AI usage (add-hosted-ai-drafting): chunked per row — usage
+  // metadata only (the table has no content columns to export).
+  yield `"aiUsage":[`
+  for (const [index, row] of aiUsageRows.entries()) {
     yield `${index > 0 ? ',' : ''}${JSON.stringify(row)}`
   }
   yield `],`

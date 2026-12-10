@@ -170,6 +170,32 @@ export const envSchema = z.object({
   /** Cron (pg-boss): lapsed-backup sweep (daily; add-billing design decision 7 — stamps lapsed plans, emails at lapse and 7 days before deletion, deletes backups after 90 days). */
   JOBS_BACKUP_LAPSE_CRON: z.string().default('25 4 * * *'),
 
+  // --- Hosted AI, route A (change add-hosted-ai-drafting) ------------------
+
+  /**
+   * Arms the hosted drafting relay (`/api/v1/drafting/turn`). UNSET — the
+   * default until the vendor contract is signed (decision-log 017) — the
+   * route is OFF: the relay answers `503 hosted-ai-off` and the heartbeat
+   * reports `hostedAiAvailable: false`, which hides the picker entry for
+   * everyone. 'openrouter' is THE vendor (decision-log 017 — EU in-region
+   * routing + ZDR pinned in the adapter); 'google' is the tested fallback;
+   * 'scripted' is the test fake (ScriptedAiVendor) and is refused in
+   * production below.
+   */
+  AI_VENDOR: z.enum(['openrouter', 'google', 'scripted']).optional(),
+  /** The vendor's server-side API key. Required (any environment) when AI_VENDOR is set. */
+  AI_API_KEY: z.string().min(1).optional(),
+  /** The model id (decision-log 016 pins gemini-3.5-flash). Required when AI_VENDOR is set. */
+  AI_MODEL: z.string().min(1).optional(),
+  /** Input price in USD per million tokens — the ledger's per-row price version. Required when AI_VENDOR is set. */
+  AI_INPUT_USD_PER_MTOK: z.coerce.number().positive().optional(),
+  /** Output price in USD per million tokens. Required when AI_VENDOR is set. */
+  AI_OUTPUT_USD_PER_MTOK: z.coerce.number().positive().optional(),
+  /** Monthly hosted-AI cost cap per account, USD (decision-log 016: 5). Required when AI_VENDOR is set. */
+  AI_MONTHLY_CAP_USD: z.coerce.number().positive().optional(),
+  /** Hosted attempts per workflow per rolling day (decision-log 016: 10, the device's own day limit). Required when AI_VENDOR is set. */
+  AI_WORKFLOW_DAILY_ATTEMPTS: z.coerce.number().int().positive().optional(),
+
   // --- Security headers (change harden-for-public-launch, tasks 3.1/3.2) ---
 
   /**
@@ -232,6 +258,28 @@ export const envSchema = z.object({
       }
       if (!env.PADDLE_PRICE_ID_SOLO_PILOT) {
         ctx.addIssue({ code: 'custom', path: ['PADDLE_PRICE_ID_SOLO_PILOT'], message: 'PADDLE_PRICE_ID_SOLO_PILOT is required when NODE_ENV=production and BILLING_ENFORCED=true' })
+      }
+    }
+    // Hosted AI (add-hosted-ai-drafting): switching the route on without its
+    // full configuration would fail at the first drafting turn (or bill
+    // nothing and cap nothing) — and the scripted test vendor must never
+    // answer production traffic. Fail at boot instead.
+    if (env.AI_VENDOR !== undefined) {
+      const aiRequired: Array<[keyof Env, string]> = [
+        ['AI_API_KEY', 'AI_API_KEY'],
+        ['AI_MODEL', 'AI_MODEL'],
+        ['AI_INPUT_USD_PER_MTOK', 'AI_INPUT_USD_PER_MTOK'],
+        ['AI_OUTPUT_USD_PER_MTOK', 'AI_OUTPUT_USD_PER_MTOK'],
+        ['AI_MONTHLY_CAP_USD', 'AI_MONTHLY_CAP_USD'],
+        ['AI_WORKFLOW_DAILY_ATTEMPTS', 'AI_WORKFLOW_DAILY_ATTEMPTS'],
+      ]
+      for (const [key, label] of aiRequired) {
+        if (env[key] === undefined) {
+          ctx.addIssue({ code: 'custom', path: [key], message: `${label} is required when AI_VENDOR is set` })
+        }
+      }
+      if (env.NODE_ENV === 'production' && env.AI_VENDOR === 'scripted') {
+        ctx.addIssue({ code: 'custom', path: ['AI_VENDOR'], message: 'AI_VENDOR=scripted is the test fake and is not allowed when NODE_ENV=production' })
       }
     }
   })

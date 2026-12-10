@@ -199,6 +199,45 @@ describe('background → panel guards accept the drafting replies', () => {
   })
 })
 
+describe('the repair guards accept the add-repair-flow messages', () => {
+  test('the repair requests pass isPanelToBackground; unknown repair-ish types fail', () => {
+    const requests: unknown[] = [
+      { type: 'repair-get-state', runId: 'run-1' },
+      { type: 'repair-start', runId: 'run-1', provider: 'manual' },
+      { type: 'repair-start', runId: 'run-1', provider: 'anthropic', notes: 'the button moved' },
+      { type: 'repair-submit-answer', runId: 'run-1', text: 'pasted reply' },
+      { type: 'repair-copy-text', runId: 'run-1' },
+      { type: 'repair-cancel', runId: 'run-1' },
+      { type: 'repair-apply', runId: 'run-1' },
+      { type: 'repair-handover-start', runId: 'run-1' },
+      { type: 'repair-handover-cancel', runId: 'run-1' },
+      { type: 'repair-stop', runId: 'run-1' },
+    ]
+    for (const request of requests) expect(isPanelToBackground(request)).toBe(true)
+    expect(isPanelToBackground({ type: 'repair-open', runId: 'run-1' })).toBe(false)
+    expect(isPanelToBackground({ type: 'repair-start-result', runId: 'run-1' })).toBe(false)
+  })
+
+  test('the repair replies pass isBackgroundToPanel; unknown reply types fail', () => {
+    const replies: unknown[] = [
+      { type: 'repair-state', runId: 'run-1', found: true, workflowId: 'wf_1', workflowName: 'Fetch', failure: { kind: 'not-found', stepId: 's2', message: 'gone' }, session: null },
+      { type: 'repair-start-result', ok: true, runId: 'run-1', outcome: 'pending_paste', status: null },
+      { type: 'repair-submit-result', ok: true, runId: 'run-1', outcome: 'proposal_stored', version: 2, doc: { id: 'wf_1' } },
+      { type: 'repair-submit-result', ok: true, runId: 'run-1', outcome: 'needs_answers', questions: ['q?'], questionsTruncated: false },
+      { type: 'repair-submit-result', ok: false, runId: 'run-1', outcome: 'provider_error', errorKind: 'quota', error: '429' },
+      { type: 'repair-copy-text', ok: true, text: 'the exact pending turn' },
+      { type: 'repair-apply-result', ok: true, runId: 'run-1', version: 2, restartedRunId: 'run-2' },
+      { type: 'repair-apply-result', ok: false, runId: 'run-1', error: 'no proposal yet' },
+      { type: 'repair-handover-result', ok: true, runId: 'run-1', outcome: 'draft_stored', version: 2, doc: { id: 'wf_1' } },
+      { type: 'repair-handover-result', ok: true, runId: 'run-1', outcome: 'evidence', evidence: 'css=div.row (matches 3)' },
+      { type: 'repair-handover-result', ok: false, runId: 'run-1', outcome: 'timeout' },
+      { type: 'operation-result', request: 'repair-stop', ok: true },
+    ]
+    for (const reply of replies) expect(isBackgroundToPanel(reply)).toBe(true)
+    expect(isBackgroundToPanel({ type: 'repair-flow' })).toBe(false)
+  })
+})
+
 describe('content → background guards accept the recorder frame messages', () => {
   test('recorder-capture / recorder-suspended / recorder-resumed pass isContentToBackground', () => {
     expect(

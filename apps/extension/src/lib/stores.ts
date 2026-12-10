@@ -116,6 +116,37 @@ export const STORAGE_KEYS = {
    * the backend is unreachable (billing spec "Limits hold offline").
    */
   planCache: 'planCache',
+  /**
+   * runId → the failure-time masked page snapshot for the repair flow
+   * (add-repair-flow task 1.3): one entry per waiting page-changed run,
+   * written by the host when the run enters the wait and removed when the
+   * run ends (expiry, user stop) or resumes. Device-only content — the
+   * snapshot never rides the backend wire.
+   */
+  repairSnapshots: 'repairSnapshots',
+  /**
+   * runId → the persisted restart context (add-repair-flow task 3.2): the
+   * queue-entry facts (occurrence, resolved inputs, trigger, version) a
+   * page-changed waiting run carries, written by the host when the run
+   * enters the wait and consumed when the occurrence RESTARTS after an
+   * accepted repair. Removed on expiry, user stop and resume — the context
+   * lives exactly as long as the wait. Device-only.
+   */
+  repairRuns: 'repairRuns',
+  /**
+   * runId → the persisted REPAIR SESSION (add-repair-flow task 3.1): the
+   * drafting-style conversation for one waiting page-changed run — turns,
+   * attempt counter, status, the last proposal. DEVICE-ONLY
+   * conversational state; never read by the backup/export builders.
+   */
+  repairSessions: 'repairSessions',
+  /**
+   * workflowId → the step the last accepted repair fixed (add-repair-flow
+   * task 3.4): the chronic-failure detector compares a new page-changed
+   * failure against this record — the SAME step failing again on a
+   * repair-provenance active version is a failed repair. Device-only.
+   */
+  repairFixed: 'repairFixed',
 } as const
 
 /* ------------------------------------------------------------------ */
@@ -129,13 +160,12 @@ export interface ApprovalRecord {
   requestedOptionalPermissions: string[]
 }
 
-export type ChangeLogKind =
-  | 'imported'
-  | 'approved'
-  | 'declined'
-  | 'scheduled'
-  | 'unscheduled'
-  | 'restored'
+/**
+ * add-repair-flow (task 3.2/3.4): `repair` entries record what a repair did —
+ * a proposal applied (self-applied or approved draft's note), a repair
+ * failure counted, or the chronic pause — in the workflow's own history.
+ */
+export type ChangeLogKind = 'imported' | 'approved' | 'declined' | 'scheduled' | 'unscheduled' | 'restored' | 'repair'
 
 /** Append-only; existing entries are never mutated. */
 export interface ChangeLogEntry {
@@ -314,6 +344,15 @@ export interface WorkflowRecord {
    * accessor the readiness gate reads.
    */
   origin?: WorkflowOrigin
+  /**
+   * add-repair-flow (task 3.4, design decision 8): consecutive FAILED
+   * repairs — a page-changed failure at the repaired step on a
+   * repair-provenance version, or a repair session exhausting its attempts
+   * with no valid proposal. At 2 the schedule pauses
+   * (`pausedReason: 'repair-exhausted'`). Reset to 0 by a CLEAN run (a
+   * non-diagnostic `succeeded` outcome, host/reporting.ts). Absent = 0.
+   */
+  repairFailures?: number
 }
 
 /**
@@ -535,6 +574,15 @@ export interface ScheduleEntry {
   enabledAt?: string
   /** True while the schedule is paused after a `pause_and_notify` failure. */
   paused?: boolean
+  /**
+   * add-repair-flow (task 3.4): WHY the schedule is paused. Absent = the
+   * ordinary `pause_and_notify` pause (a list-missing repair wait pauses
+   * through the same path). `'repair-exhausted'` = the chronic counter
+   * paused it — a page-changed pause MAY be auto-resumed by an accepted
+   * repair (task 3.2), a repair-exhausted pause NEVER is (the user must
+   * record the job again). Cleared on resume.
+   */
+  pausedReason?: string
 }
 
 /** workflowId → schedule entry. */
@@ -668,11 +716,17 @@ function originOfProvenance(provenance: VersionProvenance): WorkflowOrigin | und
  * sets id/name from the doc, appends an `imported` entry. Validation is the
  * caller's job (background, task 4.4) — this store trusts its input.
  *
- * `origin` names the route that produced the document (decision 6): it is
- * recorded only when this call CREATES the record (its first version) and a
- * later upsert never changes it. The recorder's draft handler passes
- * `'recording'`; file imports and backup restores default to `'import'`;
- * the bundled sample is recognised by its id and marks `'sample'`.
+ * `provenance` names the route that produced THIS version (add-launch-
+ * metrics design decision 1) and is recorded WRITE-ONCE: a version that
+ * already carries provenance keeps it, whatever this call supplies. When
+ * the call CREATES the record, the workflow-level `origin` is kept in sync
+ * from the provenance's source (sources outside the `WorkflowOrigin`
+ * vocabulary fall back to `'import'`), so `workflowOrigin()` and the
+ * readiness gate keep working unchanged. A caller that passes no
+ * provenance leaves the entry unstamped — the read-time migration in
+ * `loadWorkflows()` fills it exactly as it fills a legacy `origin` —
+ * except the bundled sample, whose well-known id marks it `'sample'` the
+ * same way it has always marked the origin.
  */
 export async function importWorkflow(doc: WorkflowDocument, provenance?: VersionProvenance): Promise<WorkflowRecord> {
   return withStoreLock(STORAGE_KEYS.workflows, async () => {
@@ -738,6 +792,30 @@ export async function setVersionProvenance(
       throw new StoreError('version-not-found', `Workflow ${record.id} has no version ${version}.`)
     if (entry.provenance !== undefined) return // write-once: the first provenance stands
     entry.provenance = provenance
+    await driver.set(STORAGE_KEYS.workflows, workflows)
+  })
+}
+
+/**
+ * Stamps `autoApplied: true` on an ALREADY-STORED repair version (add-repair-flow
+ * task 3.2/4.3): the one provenance field whose value is only knowable AFTER the
+ * version exists, because a repair proposal is imported as a draft first and the
+ * self-apply click comes later. One-way and narrow by design — the stamp is set
+ * only when the entry's provenance is `source: 'repair'` with `autoApplied`
+ * still unset; anything else (another source, already stamped) is left untouched
+ * so the self-applied/approved split the gate report counts stays honest: an
+ * approved or abandoned proposal keeps `source: 'repair'` with no stamp.
+ */
+export async function stampRepairAutoApplied(workflowId: string, version: number): Promise<void> {
+  await withStoreLock(STORAGE_KEYS.workflows, async () => {
+    const driver = getStorageDriver()
+    const workflows = (await driver.get<WorkflowStore>(STORAGE_KEYS.workflows)) ?? {}
+    const record = workflows[workflowId]
+    const entry = record?.versions[version]
+    if (record === undefined || entry === undefined)
+      throw new StoreError('version-not-found', `Workflow ${workflowId} has no version ${version}.`)
+    if (entry.provenance?.source !== 'repair' || entry.provenance.autoApplied !== undefined) return
+    entry.provenance = { ...entry.provenance, autoApplied: true }
     await driver.set(STORAGE_KEYS.workflows, workflows)
   })
 }
@@ -820,7 +898,12 @@ export async function recordScheduleChange(
 ): Promise<void> {
   await withStoreLock(STORAGE_KEYS.workflows, async () => {
     const record = await requireRecord(id)
-    record.changeLog.push({ at: nowIso(), kind: scheduled ? 'scheduled' : 'unscheduled', version, detail })
+    record.changeLog.push({
+      at: nowIso(),
+      kind: scheduled ? 'scheduled' : 'unscheduled',
+      version,
+      detail,
+    })
     await saveWorkflowRecord(record)
   })
 }
@@ -868,6 +951,44 @@ export async function appendChangeLog(id: string, entry: ChangeLogEntry): Promis
 }
 
 /* ------------------------------------------------------------------ */
+/* The chronic repair-failure counter (add-repair-flow task 3.4)       */
+/* ------------------------------------------------------------------ */
+
+/**
+ * `WorkflowRecord.repairFailures` (design decision 8): the consecutive
+ * FAILED repairs. Both writers (`host/runner.ts` for a page-changed failure
+ * on a repaired version at the same step, `repair/session.ts` for an
+ * exhausted session) go through {@link incrementRepairFailures}, which
+ * returns the NEW count so the caller can react to the pause threshold.
+ * A clean run resets it ({@link resetRepairFailures}, called from the
+ * outcome reporter). Absent reads as 0 — the additive-field convention.
+ */
+export async function loadRepairFailures(id: string): Promise<number> {
+  return (await loadWorkflowRecord(id))?.repairFailures ?? 0
+}
+
+/** Increment and return the new count (locked read-modify-write, like every record mutation). */
+export async function incrementRepairFailures(id: string): Promise<number> {
+  return withStoreLock(STORAGE_KEYS.workflows, async () => {
+    const record = await requireRecord(id)
+    const count = (record.repairFailures ?? 0) + 1
+    record.repairFailures = count
+    await saveWorkflowRecord(record)
+    return count
+  })
+}
+
+/** A clean run starts the counter over (task 3.4). No-op when already 0. */
+export async function resetRepairFailures(id: string): Promise<void> {
+  await withStoreLock(STORAGE_KEYS.workflows, async () => {
+    const record = await requireRecord(id)
+    if (record.repairFailures === undefined || record.repairFailures === 0) return
+    record.repairFailures = 0
+    await saveWorkflowRecord(record)
+  })
+}
+
+/* ------------------------------------------------------------------ */
 /* Readiness evidence per version (add-readiness-check tasks 3.2–3.4)  */
 /*                                                                     */
 /* Decision 5: evidence belongs to ONE version — stored on the version */
@@ -903,7 +1024,10 @@ async function mutateVersionEvidence(
  * earlier result for it — the newest self-test is the evidence.
  */
 export async function setSelfTestResult(workflowId: string, version: number, report: SelfTestReport): Promise<void> {
-  await mutateVersionEvidence(workflowId, version, (evidence) => ({ ...evidence, selfTest: report }))
+  await mutateVersionEvidence(workflowId, version, (evidence) => ({
+    ...evidence,
+    selfTest: report,
+  }))
 }
 
 /** The version's stored self-test result, or undefined when it never ran. */
@@ -936,7 +1060,10 @@ export async function loadTrialRuns(workflowId: string, version: number): Promis
  * (task 3.3) — the alternative to two confirmed trials.
  */
 export async function setNoOtherItems(workflowId: string, version: number): Promise<void> {
-  await mutateVersionEvidence(workflowId, version, (evidence) => ({ ...evidence, noOtherItems: { at: nowIso() } }))
+  await mutateVersionEvidence(workflowId, version, (evidence) => ({
+    ...evidence,
+    noOtherItems: { at: nowIso() },
+  }))
 }
 
 /**
@@ -946,7 +1073,11 @@ export async function setNoOtherItems(workflowId: string, version: number): Prom
  * cannot un-confirm here (re-recording the flow resets evidence with the
  * new version, the honest undo).
  */
-export async function setEffectConfirmations(workflowId: string, version: number, stepIds: readonly string[]): Promise<void> {
+export async function setEffectConfirmations(
+  workflowId: string,
+  version: number,
+  stepIds: readonly string[],
+): Promise<void> {
   await mutateVersionEvidence(workflowId, version, (evidence) => {
     const merged = new Set(evidence.effectConfirmedStepIds ?? [])
     for (const stepId of stepIds) merged.add(stepId)
@@ -1038,7 +1169,10 @@ export async function deleteWorkflowRecord(id: string): Promise<void> {
      * so the workflow's case ids are collected BEFORE the case list is
      * dropped and their cache entries are removed by caseId.
      */
-    const autonomy = (await driver.get<AutonomyStore>(STORAGE_KEYS.autonomy)) ?? { states: {}, events: {} }
+    const autonomy = (await driver.get<AutonomyStore>(STORAGE_KEYS.autonomy)) ?? {
+      states: {},
+      events: {},
+    }
     let autonomyTouched = false
     if (id in autonomy.states) {
       delete autonomy.states[id]
@@ -1232,7 +1366,10 @@ export async function appendRunRecord(record: RunRecord, watch?: WatchCommitInpu
     }
     const watchStore = await loadWatchStore()
     applyWatchCommitToStore(watchStore, watch)
-    await getStorageDriver().setMany({ [STORAGE_KEYS.runHistory]: capped, [STORAGE_KEYS.watchItems]: watchStore })
+    await getStorageDriver().setMany({
+      [STORAGE_KEYS.runHistory]: capped,
+      [STORAGE_KEYS.watchItems]: watchStore,
+    })
   })
 }
 
@@ -1535,15 +1672,28 @@ export async function removeScheduleWatermark(id: string): Promise<void> {
  * to pause/resume). Resume carries the NEW `enabledAt` (design decision 6:
  * occurrences start at enablement — due times while paused are not
  * occurrences and are not reported missed either).
+ *
+ * add-repair-flow (task 3.4): `opts.pausedReason` records WHY on a pause
+ * (`'repair-exhausted'` from the chronic counter; the ordinary
+ * `pause_and_notify` pause passes none) and is CLEARED on resume.
  */
-export async function setSchedulePaused(id: string, paused: boolean, opts?: { enabledAt?: string }): Promise<boolean> {
+export async function setSchedulePaused(id: string, paused: boolean, opts?: { enabledAt?: string; pausedReason?: string }): Promise<boolean> {
   return withStoreLock(STORAGE_KEYS.schedules, async () => {
     const schedules = await loadSchedules()
     const entry = schedules[id]
     if (entry === undefined) return false
-    const next: ScheduleEntry = { ...entry, ...(opts?.enabledAt !== undefined ? { enabledAt: opts.enabledAt } : {}) }
-    if (paused) next.paused = true
-    else delete next.paused
+    const next: ScheduleEntry = {
+      ...entry,
+      ...(opts?.enabledAt !== undefined ? { enabledAt: opts.enabledAt } : {}),
+    }
+    if (paused) {
+      next.paused = true
+      if (opts?.pausedReason !== undefined) next.pausedReason = opts.pausedReason
+      else delete next.pausedReason
+    } else {
+      delete next.paused
+      delete next.pausedReason
+    }
     schedules[id] = next
     await getStorageDriver().set(STORAGE_KEYS.schedules, schedules)
     return true
@@ -1552,8 +1702,13 @@ export async function setSchedulePaused(id: string, paused: boolean, opts?: { en
 
 /** One notice the side panel lists until the user dismisses the section. */
 export interface DeviceNotice {
+  /**
+   * add-repair-flow (task 3.2/3.4) extends the vocabulary additively:
+   * `repair-applied` (a workflow healed itself) and `repair-exhausted`
+   * (chronic breakage — the panel asks the user to record the job again).
+   */
   id: string
-  kind: 'withdrawn' | 'schedule-paused'
+  kind: 'withdrawn' | 'schedule-paused' | 'repair-applied' | 'repair-exhausted'
   workflowId: string
   /** The workflow's display name (from the withdrawal ref or the store). */
   workflowName: string
@@ -1630,7 +1785,12 @@ export interface AutonomyStore {
 export const AUTONOMY_EVENT_LIMIT = 50
 
 export async function loadAutonomyStore(): Promise<AutonomyStore> {
-  return (await getStorageDriver().get<AutonomyStore>(STORAGE_KEYS.autonomy)) ?? { states: {}, events: {} }
+  return (
+    (await getStorageDriver().get<AutonomyStore>(STORAGE_KEYS.autonomy)) ?? {
+      states: {},
+      events: {},
+    }
+  )
 }
 
 export async function loadAutonomyStates(): Promise<Record<string, AutonomyState>> {
@@ -1828,7 +1988,11 @@ export async function setRunFlag(runId: string, flag: Omit<RunFlag, 'at'> & { at
       (current) =>
         applyFlagDemotion(
           current,
-          { runId, source: record.source, ...(record.reason !== undefined ? { reason: record.reason } : {}) },
+          {
+            runId,
+            source: record.source,
+            ...(record.reason !== undefined ? { reason: record.reason } : {}),
+          },
           now,
         ),
       now,
@@ -1948,7 +2112,12 @@ export function buildTestCaseFromRun(
       mustNotReproduce.push(
         sha256 !== undefined
           ? { kind: 'file-sha256', stepId: file.stepId, sha256 }
-          : { kind: 'file-fingerprint', stepId: file.stepId, filename: file.filename, sizeBytes: file.sizeBytes },
+          : {
+              kind: 'file-fingerprint',
+              stepId: file.stepId,
+              filename: file.filename,
+              sizeBytes: file.sizeBytes,
+            },
       )
     }
     for (const key of opts.flaggedValueKeys ?? []) {
@@ -2088,7 +2257,12 @@ export async function saveTestCase(record: TestCaseRecord): Promise<TestCaseReco
  * 2024"): flips the case inactive and records the moment + reason. Returns
  * the retired record, or undefined when there was no such active case.
  */
-export async function retireTestCase(workflowId: string, caseId: string, reason: string, at?: string): Promise<TestCaseRecord | undefined> {
+export async function retireTestCase(
+  workflowId: string,
+  caseId: string,
+  reason: string,
+  at?: string,
+): Promise<TestCaseRecord | undefined> {
   return withStoreLock(STORAGE_KEYS.testCases, async () => {
     const cases = await loadTestCases()
     const list = cases[workflowId] ?? []
@@ -2223,7 +2397,11 @@ export async function loadDownloadMethods(): Promise<DownloadMethodTable> {
 }
 
 /** Upsert the method that worked for a site+target (the hook's write path). */
-export async function recordDownloadMethod(siteKey: string, targetSignature: string, method: DownloadMethodRecord['method']): Promise<void> {
+export async function recordDownloadMethod(
+  siteKey: string,
+  targetSignature: string,
+  method: DownloadMethodRecord['method'],
+): Promise<void> {
   if (siteKey === '' || targetSignature === '') return // unknown identity: the table is skipped, not guessed
   await withStoreLock(STORAGE_KEYS.downloadMethods, async () => {
     const table = await loadDownloadMethods()
@@ -2253,7 +2431,9 @@ export async function loadKillSwitch(): Promise<KillSwitchState | null> {
 }
 
 export async function engageKillSwitch(): Promise<void> {
-  await getStorageDriver().set(STORAGE_KEYS.killSwitch, { engagedAt: nowIso() } satisfies KillSwitchState)
+  await getStorageDriver().set(STORAGE_KEYS.killSwitch, {
+    engagedAt: nowIso(),
+  } satisfies KillSwitchState)
 }
 
 export async function clearKillSwitch(): Promise<void> {
@@ -2299,7 +2479,11 @@ export interface AwaySummary {
  * recording and the watermark write could otherwise double-list one);
  * a seen (or absent) one is replaced outright — its period was closed.
  */
-export function mergeAwaySummaries(previous: AwaySummary | null, items: AwaySummaryItem[], generatedAt: string): AwaySummary {
+export function mergeAwaySummaries(
+  previous: AwaySummary | null,
+  items: AwaySummaryItem[],
+  generatedAt: string,
+): AwaySummary {
   const merged = previous !== null && !previous.seen ? [...previous.items, ...items] : [...items]
   const listed = new Set<string>()
   const deduped = merged.filter((item) => {
@@ -2498,6 +2682,13 @@ export interface PlanCache {
   entitlements: PlanEntitlements
   /** When the contact that carried these values succeeded (ISO). */
   at: string
+  /**
+   * add-hosted-ai-drafting (task 3.1): whether the backend reported the
+   * HOSTED drafting route as switched on (`AI_VENDOR` set). Optional —
+   * absent from caches written before the field existed and when a lagging
+   * backend omitted it (the previous value is then kept as is).
+   */
+  hostedAiAvailable?: boolean
 }
 
 /** What the panel and the gates read: the pairing state + the effective plan/entitlements. */
@@ -2512,6 +2703,15 @@ export interface ResolvedPlan {
   known: boolean
   plan: PlanName
   entitlements: PlanEntitlements
+  /**
+   * add-hosted-ai-drafting (task 3.1): whether the hosted route picker
+   * entry may SHOW. The teaching-loop spec offers the route to every user
+   * ("Included with Solo"), and the picker hides it ONLY on a KNOWN
+   * backend answer of false (AI_VENDOR unset) — unknown (unpaired, or
+   * never heartbeated) stays visible, with the relay's `503
+   * hosted-ai-off` as the honest backstop.
+   */
+  hostedAiAvailable: boolean
 }
 
 /**
@@ -2519,22 +2719,35 @@ export interface ResolvedPlan {
  * paired without a matching cache → the honest `free`/all-off default
  * (corrected at the first heartbeat — with enforcement off the backend
  * reports the full set, so the free default never outlives the first
- * contact).
+ * contact). `hostedAiAvailable` follows the route-visibility rule above:
+ * only a cache that says false hides the route.
  */
 export function resolvePlan(settings: DeviceSettings, cache: PlanCache | undefined): ResolvedPlan {
-  if (!isPairedSettings(settings)) return { paired: false, known: false, plan: FREE_PLAN, entitlements: NO_ENTITLEMENTS }
+  if (!isPairedSettings(settings))
+    return {
+      paired: false,
+      known: false,
+      plan: FREE_PLAN,
+      entitlements: NO_ENTITLEMENTS,
+      hostedAiAvailable: true,
+    }
   const valid = cache !== undefined && cache.deviceId === settings.deviceId
   return {
     paired: true,
     known: valid,
     plan: valid ? cache.plan : FREE_PLAN,
     entitlements: valid ? cache.entitlements : NO_ENTITLEMENTS,
+    // Only a matching cache that explicitly says false hides the route.
+    hostedAiAvailable: !(valid && cache.hostedAiAvailable === false),
   }
 }
 
 /** The effective plan for this device, from storage (the panel's poll reads this). */
 export async function loadPlan(): Promise<ResolvedPlan> {
-  const [settings, cache] = await Promise.all([loadSettings(), getStorageDriver().get<PlanCache>(STORAGE_KEYS.planCache)])
+  const [settings, cache] = await Promise.all([
+    loadSettings(),
+    getStorageDriver().get<PlanCache>(STORAGE_KEYS.planCache),
+  ])
   return resolvePlan(settings, cache)
 }
 
@@ -2543,9 +2756,27 @@ export async function loadPlan(): Promise<ResolvedPlan> {
  * the ONLY writer. A returned entitlement that came back TRUE clears a
  * recorded upgrade notice for it (the "Upgrade reaches the device"
  * scenario: the prompt disappears at the same contact that grants it).
+ * `extras.hostedAiAvailable` (add-hosted-ai-drafting task 3.1) rides along
+ * when the contact carried the route flag; an absent flag keeps the
+ * cached value as is.
  */
-export async function savePlanCache(deviceId: string, plan: PlanName, entitlements: PlanEntitlements, at: string): Promise<void> {
-  await getStorageDriver().set(STORAGE_KEYS.planCache, { deviceId, plan, entitlements, at } satisfies PlanCache)
+export async function savePlanCache(
+  deviceId: string,
+  plan: PlanName,
+  entitlements: PlanEntitlements,
+  at: string,
+  extras: { hostedAiAvailable?: boolean } = {},
+): Promise<void> {
+  const existing = await getStorageDriver().get<PlanCache>(STORAGE_KEYS.planCache)
+  const hostedAiAvailable =
+    extras.hostedAiAvailable !== undefined ? extras.hostedAiAvailable : (existing?.hostedAiAvailable ?? undefined)
+  await getStorageDriver().set(STORAGE_KEYS.planCache, {
+    deviceId,
+    plan,
+    entitlements,
+    at,
+    ...(hostedAiAvailable !== undefined ? { hostedAiAvailable } : {}),
+  } satisfies PlanCache)
   const cleared: PlanEntitlementName[] = []
   const notice = (await loadSettings()).planUpgradeNotice
   if (notice !== undefined && entitlements[notice.entitlement] === true) cleared.push(notice.entitlement)
@@ -2567,7 +2798,10 @@ export async function clearPlanCache(): Promise<void> {
  */
 export async function patchPlanEntitlement(entitlement: PlanEntitlementName, value: boolean): Promise<void> {
   await withStoreLock(STORAGE_KEYS.planCache, async () => {
-    const [settings, cache] = await Promise.all([loadSettings(), getStorageDriver().get<PlanCache>(STORAGE_KEYS.planCache)])
+    const [settings, cache] = await Promise.all([
+      loadSettings(),
+      getStorageDriver().get<PlanCache>(STORAGE_KEYS.planCache),
+    ])
     if (!isPairedSettings(settings) || cache === undefined || cache.deviceId !== settings.deviceId) return
     if (cache.entitlements[entitlement] === value) return
     await getStorageDriver().set(STORAGE_KEYS.planCache, {
@@ -2591,7 +2825,10 @@ export async function recordPlanUpgradeNotice(entitlement: PlanEntitlementName, 
   await withStoreLock(STORAGE_KEYS.settings, async () => {
     const settings = await loadSettings()
     if (settings.planUpgradeNotice?.entitlement === entitlement) return // already surfaced
-    await getStorageDriver().set(STORAGE_KEYS.settings, { ...settings, planUpgradeNotice: { entitlement, at } })
+    await getStorageDriver().set(STORAGE_KEYS.settings, {
+      ...settings,
+      planUpgradeNotice: { entitlement, at },
+    })
   })
 }
 
