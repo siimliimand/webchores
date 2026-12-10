@@ -52,6 +52,7 @@ class FakeScripting implements ScriptingRegistrator {
 
 const ORIGINS_A = ['*://*.portal.supplier.example/*']
 const ORIGINS_B = ['*://*.other.site.example/*', '*://*.portal.supplier.example/*']
+const ORIGINS_C = ['*://*.third.site.example/*']
 
 describe('ensureInpageRegistration', () => {
   let scripting: FakeScripting
@@ -116,6 +117,59 @@ describe('ensureInpageRegistration', () => {
     expect(scripting.registered[0]?.matches).toEqual(ORIGINS_A)
     expect(scripting.registered[1]?.matches).toEqual(ORIGINS_A)
   })
+
+  test('concurrent calls register only once (the duplicate-ID startup race)', async () => {
+    // The background fires this from three lifecycle paths at once (SW top
+    // level + onStartup + onInstalled); without the queue each call reads
+    // "missing" and registers → Chrome throws Duplicate script ID.
+    await Promise.all([
+      ensureInpageRegistration(ORIGINS_A, { scripting }),
+      ensureInpageRegistration(ORIGINS_A, { scripting }),
+      ensureInpageRegistration(ORIGINS_A, { scripting }),
+    ])
+    expect(scripting.registered).toHaveLength(2) // the adapter + the blob catcher, once
+  })
+
+  test('a duplicate-id race that slips past the queue degrades to update, not failure', async () => {
+    // Chrome-like fake: register() throws when the id already exists, and the
+    // first getRegistered() lies (state changed between read and register).
+    class RacyScripting extends FakeScripting {
+      private firstRead = true
+      override async getRegistered(): Promise<Array<{ id: string; matches?: string[] }>> {
+        if (this.firstRead) {
+          this.firstRead = false
+          return []
+        }
+        return super.getRegistered()
+      }
+
+      override async register(scripts: RegisteredInpageScript[]): Promise<void> {
+        for (const script of scripts) {
+          if (this.registered.some((entry) => entry.id === script.id)) {
+            throw new Error(`Duplicate script ID '${script.id}'`)
+          }
+        }
+        await super.register(scripts)
+      }
+    }
+    const scripting = new RacyScripting()
+    // Both scripts registered with the OLD patterns (survived a reload).
+    for (const script of [
+      { id: INPAGE_SCRIPT_ID, js: [INPAGE_SCRIPT_PATH], runAt: 'document_idle' as const },
+      { id: BLOB_CATCH_SCRIPT_ID, js: [BLOB_CATCH_SCRIPT_PATH], runAt: 'document_start' as const, world: 'MAIN' as const },
+    ]) {
+      scripting.registered.push({ ...script, matches: [...ORIGINS_A], allFrames: true, persistAcrossSessions: true })
+    }
+
+    // The lying first read makes this call believe they are missing; the
+    // duplicate throw must fall back to update with the full desired shape.
+    await expect(ensureInpageRegistration(ORIGINS_C, { scripting })).resolves.toBeUndefined()
+    expect(scripting.updated).toHaveLength(2)
+    expect(scripting.registered.map((script) => script.matches)).toEqual([ORIGINS_C, ORIGINS_C])
+    expect(
+      (await driver.get<PersistedInpageRegistration>('inpageRegistration'))?.matches,
+    ).toEqual(ORIGINS_C)
+  })
 })
 
 describe('addApprovedInpageOrigins (the approve handler)', () => {
@@ -134,6 +188,22 @@ describe('addApprovedInpageOrigins (the approve handler)', () => {
     const persisted = await driver.get<PersistedInpageRegistration>('inpageRegistration')
     // ORIGINS_B already contains the portal origin: the union dedupes.
     expect(persisted?.matches).toEqual(ORIGINS_B.sort())
+  })
+
+  test('overlapping approvals accumulate instead of overwriting each other', async () => {
+    // Both reads of the persisted set happen inside the registration queue,
+    // so the second approval unions with the first's result instead of
+    // racing it and dropping the first's origins.
+    await Promise.all([
+      addApprovedInpageOrigins(ORIGINS_A, { scripting }),
+      addApprovedInpageOrigins(ORIGINS_C, { scripting }),
+    ])
+    const persisted = await driver.get<PersistedInpageRegistration>('inpageRegistration')
+    expect(persisted?.matches).toEqual([...ORIGINS_A, ...ORIGINS_C].sort())
+    expect(scripting.registered.map((script) => script.matches)).toEqual([
+      [...ORIGINS_A, ...ORIGINS_C].sort(),
+      [...ORIGINS_A, ...ORIGINS_C].sort(),
+    ])
   })
 })
 

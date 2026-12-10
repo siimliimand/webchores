@@ -72,6 +72,27 @@ function sameMatches(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && [...a].sort().every((value, index) => value === [...b].sort()[index])
 }
 
+/**
+ * The background fires in-page registration from THREE lifecycle paths at
+ * once (SW top level + onStartup + onInstalled) and from the approve handler,
+ * and every call is check-then-act (`getRegistered` → `register`). Two
+ * concurrent calls both read "missing" and both register → Chrome rejects the
+ * second with `Duplicate script ID 'bwa-inpage'`. A module-level promise
+ * queue serializes every entry point so the 2nd..nth startup call re-reads
+ * the just-registered state and becomes a no-op.
+ */
+let registrationQueue: Promise<void> = Promise.resolve()
+
+function enqueueRegistration(work: () => Promise<void>): Promise<void> {
+  const result = registrationQueue.then(work)
+  // Keep the chain alive even when `work` rejects (the caller still sees the rejection).
+  registrationQueue = result.then(
+    () => undefined,
+    () => undefined,
+  )
+  return result
+}
+
 /** Both registered scripts for one pattern set: the ISOLATED adapter + the MAIN-world catcher. */
 function desiredScripts(origins: readonly string[], deps: InpageRegistrationDeps): RegisteredInpageScript[] {
   const matches = [...new Set(origins)].sort()
@@ -100,8 +121,9 @@ function desiredScripts(origins: readonly string[], deps: InpageRegistrationDeps
  * Registers / updates / unregisters the content-script pair so their match
  * patterns equal EXACTLY `origins` (deduplicated, sorted). Empty input
  * unregisters both. Idempotent: an unchanged set makes no scripting calls.
+ * Must run inside `enqueueRegistration` — see the mutex comment above.
  */
-export async function ensureInpageRegistration(origins: readonly string[], deps: InpageRegistrationDeps): Promise<void> {
+async function ensureInpageRegistrationInner(origins: readonly string[], deps: InpageRegistrationDeps): Promise<void> {
   const driver = deps.driver ?? getStorageDriver()
   const desired = [...new Set(origins)].sort()
   const persisted = await driver.get<PersistedInpageRegistration>(REGISTRATION_KEY)
@@ -133,26 +155,55 @@ export async function ensureInpageRegistration(origins: readonly string[], deps:
   const missing = wanted.filter((script) => registered.find((candidate) => candidate.id === script.id) === undefined)
   const drifted = wanted.filter((script) => registered.find((candidate) => candidate.id === script.id) !== undefined)
   if (drifted.length > 0) await deps.scripting.update(drifted)
-  if (missing.length > 0) await deps.scripting.register(missing)
+  if (missing.length > 0) {
+    try {
+      await deps.scripting.register(missing)
+    } catch (error) {
+      // Belt-and-braces for a duplicate that slipped past the queue (e.g. a
+      // racing context before this lock existed): if the ids now exist,
+      // Chrome wants `update` with the full shape, not another `register`.
+      const nowRegistered = await deps.scripting.getRegistered()
+      const nowPresent = missing.filter((script) => nowRegistered.find((candidate) => candidate.id === script.id) !== undefined)
+      if (nowPresent.length === 0) throw error // not a duplicate race — the original error is the truth
+      await deps.scripting.update(nowPresent)
+      const stillMissing = missing.filter((script) => nowPresent.includes(script) === false)
+      if (stillMissing.length > 0) await deps.scripting.register(stillMissing)
+    }
+  }
   await driver.set(REGISTRATION_KEY, { matches: desired } satisfies PersistedInpageRegistration)
+}
+
+/**
+ * Public entry point: serialized through the registration queue (the three
+ * concurrent startup calls + the approve handler all land here).
+ */
+export function ensureInpageRegistration(origins: readonly string[], deps: InpageRegistrationDeps): Promise<void> {
+  return enqueueRegistration(() => ensureInpageRegistrationInner(origins, deps))
 }
 
 /**
  * The approve-handler call: the accumulated set (what is already registered)
  * plus the newly approved origins. Declines intentionally do not shrink it.
+ * The persisted read + union happens inside the lock too, so two overlapping
+ * approvals cannot drop each other's origins.
  */
-export async function addApprovedInpageOrigins(newOrigins: readonly string[], deps: InpageRegistrationDeps): Promise<void> {
-  const driver = deps.driver ?? getStorageDriver()
-  const persisted = await driver.get<PersistedInpageRegistration>(REGISTRATION_KEY)
-  await ensureInpageRegistration([...(persisted?.matches ?? []), ...newOrigins], deps)
+export function addApprovedInpageOrigins(newOrigins: readonly string[], deps: InpageRegistrationDeps): Promise<void> {
+  return enqueueRegistration(async () => {
+    const driver = deps.driver ?? getStorageDriver()
+    const persisted = await driver.get<PersistedInpageRegistration>(REGISTRATION_KEY)
+    await ensureInpageRegistrationInner([...(persisted?.matches ?? []), ...newOrigins], deps)
+  })
 }
 
 /**
  * The startup/recovery call: re-assert the last persisted set (no-op when
- * registration survived; repairs a lost registration).
+ * registration survived; repairs a lost registration). Queued behind any
+ * concurrent startup/approve call (see the mutex comment).
  */
-export async function reensureInpageRegistration(deps: InpageRegistrationDeps): Promise<void> {
-  const driver = deps.driver ?? getStorageDriver()
-  const persisted = await driver.get<PersistedInpageRegistration>(REGISTRATION_KEY)
-  await ensureInpageRegistration(persisted?.matches ?? [], deps)
+export function reensureInpageRegistration(deps: InpageRegistrationDeps): Promise<void> {
+  return enqueueRegistration(async () => {
+    const driver = deps.driver ?? getStorageDriver()
+    const persisted = await driver.get<PersistedInpageRegistration>(REGISTRATION_KEY)
+    await ensureInpageRegistrationInner(persisted?.matches ?? [], deps)
+  })
 }
