@@ -134,17 +134,22 @@ When Chrome starts after one or more due times were missed, the extension MUST s
 
 ### Requirement: Success notices are limited by default
 
-For each approved version of a workflow, success notices MUST be sent for the first two successful runs only, unless the user turns them on for that workflow. Failure, sign-in and missed-run notices MUST always be sent.
+Success notices MUST follow the workflow's autonomy level: at levels 0 and 2 every successful run MUST notify, and at level 3 no success notice MUST be sent unless the user turned success notices on for that workflow. Failure, sign-in and missed-run notices MUST always be sent.
 
-#### Scenario: Daily job after two runs
+#### Scenario: Daily job at the quiet level
 
-- **WHEN** a daily workflow succeeds for the third time under the same version and the user has not turned success notices on
+- **WHEN** a daily workflow at level 3 succeeds and the user has not turned success notices on
 - **THEN** no success email is sent and the run appears in the run history
 
 #### Scenario: Failure still notifies
 
 - **WHEN** the same workflow later fails
 - **THEN** a failure notice is sent
+
+#### Scenario: Review level notifies every run
+
+- **WHEN** a workflow at level 2 succeeds for the tenth time
+- **THEN** a success notice is sent
 
 ### Requirement: Attachment notices are not limited
 
@@ -154,3 +159,31 @@ A workflow whose email notice attaches a file MUST get that notice after every s
 
 - **WHEN** a workflow with an attachment succeeds for the third time with success notices otherwise at their default
 - **THEN** the third notice is sent with the file attached
+
+### Requirement: Watch changes always notify
+
+A succeeded Watch check that found changes MUST get its notice regardless of the default success-notice limit. Baseline checks and checks without changes MUST follow the default limit.
+
+#### Scenario: Third check with a new item
+
+- **WHEN** a daily Watch workflow finds a new item on its third successful check, with success notices at their default
+- **THEN** a notice is sent saying one new item was found
+
+#### Scenario: Third check without changes
+
+- **WHEN** the same workflow finds nothing new on its fourth check
+- **THEN** no notice is sent and the check appears in the run history
+
+### Requirement: Changed lines leave the device only by choice
+
+A Watch notice MUST carry only the number of changes unless the workflow's email output declares `includeChanges`. Declared lines MUST be capped at 50 lines and 10 KB, MUST be held on the server only until the email is sent (at most 72 hours), and MUST NOT be stored in the run history.
+
+#### Scenario: Default notice
+
+- **WHEN** a Watch workflow without `includeChanges` finds three new items
+- **THEN** the run result sent to the backend contains the count and no item text
+
+#### Scenario: Lines deleted after sending
+
+- **WHEN** a notice with changed lines has been accepted by the email provider
+- **THEN** the backend holds no copy of those lines
