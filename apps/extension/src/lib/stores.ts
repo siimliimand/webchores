@@ -109,6 +109,13 @@ export const STORAGE_KEYS = {
    */
   watchItems: 'watchItems',
   /**
+   * workflowClientId → the shared-recording ref (add-chat-connector task
+   * 4.1, contract 4): what a workflow DELETION must tell the server to
+   * delete. Small on purpose — one entry per shared workflow, replaced on
+   * every re-share.
+   */
+  connectorRecordings: 'connectorRecordings',
+  /**
    * The cached plan + entitlements (add-billing tasks 4.1/4.2), written
    * from each heartbeat contact's reply ("the device learns its plan at
    * each contact" — device-sync spec). Read by the side panel for the plan
@@ -1706,9 +1713,12 @@ export interface DeviceNotice {
    * add-repair-flow (task 3.2/3.4) extends the vocabulary additively:
    * `repair-applied` (a workflow healed itself) and `repair-exhausted`
    * (chronic breakage — the panel asks the user to record the job again).
+   * add-chat-connector (task 4.2) adds `connector-draft-invalid`: a pulled
+   * chat-connector draft failed DEVICE validation — not imported, acked,
+   * and named here with the reason (device-sync spec).
    */
   id: string
-  kind: 'withdrawn' | 'schedule-paused' | 'repair-applied' | 'repair-exhausted'
+  kind: 'withdrawn' | 'schedule-paused' | 'repair-applied' | 'repair-exhausted' | 'connector-draft-invalid'
   workflowId: string
   /** The workflow's display name (from the withdrawal ref or the store). */
   workflowName: string
@@ -1735,6 +1745,59 @@ export async function addDeviceNotice(notice: Omit<DeviceNotice, 'id' | 'at'>, n
 /** The user dismissed the notices section: the list clears. */
 export async function clearDeviceNotices(): Promise<void> {
   await getStorageDriver().remove(STORAGE_KEYS.deviceNotices)
+}
+
+/* ------------------------------------------------------------------ */
+/* The shared-recording refs (add-chat-connector task 4.1, contract 4)  */
+/* ------------------------------------------------------------------ */
+
+/*
+ * The connector's DELETE needs the recordingId when a workflow dies, so
+ * every successful share remembers `recordingId ↔ workflowClientId` here —
+ * ONE entry per workflow, overwritten on a re-share (sharing twice is
+ * idempotent from the user's view: the server replaces, the map does too).
+ * The store never calls the backend; the background's share/delete handlers
+ * read and maintain it (same seam discipline as every other store).
+ */
+
+/** One shared recording, keyed by the workflow's client id. */
+export interface ConnectorRecordingRef {
+  /** The server-assigned id `DELETE /api/v1/connector/recordings/:id` takes. */
+  recordingId: string
+  /** The workflow name at share time (the deletion's honest error text). */
+  workflowName: string
+  /** When the share succeeded (ISO). */
+  sharedAt: string
+}
+
+/** workflowClientId → ref. */
+export async function loadConnectorRecordings(): Promise<Record<string, ConnectorRecordingRef>> {
+  return (await getStorageDriver().get<Record<string, ConnectorRecordingRef>>(STORAGE_KEYS.connectorRecordings)) ?? {}
+}
+
+/** Remember (or replace) the shared recording of one workflow. */
+export async function rememberConnectorRecording(workflowClientId: string, ref: ConnectorRecordingRef): Promise<void> {
+  await withStoreLock(STORAGE_KEYS.connectorRecordings, async () => {
+    const refs = await loadConnectorRecordings()
+    refs[workflowClientId] = ref
+    await getStorageDriver().set(STORAGE_KEYS.connectorRecordings, refs)
+  })
+}
+
+/**
+ * Drop one workflow's ref and return it (null when nothing was shared):
+ * the deletion path takes the id FIRST, so a failed backend call cannot
+ * leave a stale ref behind to re-fire on a later deletion.
+ */
+export async function forgetConnectorRecording(workflowClientId: string): Promise<ConnectorRecordingRef | null> {
+  return withStoreLock(STORAGE_KEYS.connectorRecordings, async () => {
+    const refs = await loadConnectorRecordings()
+    const ref = refs[workflowClientId]
+    if (ref === undefined) return null
+    delete refs[workflowClientId]
+    await getStorageDriver().set(STORAGE_KEYS.connectorRecordings, refs)
+    return ref
+  })
 }
 
 /* ------------------------------------------------------------------ */

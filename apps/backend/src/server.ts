@@ -20,6 +20,8 @@ import { registerRunRoutes } from './routes/runs.js'
 import { registerAccountRoutes } from './routes/account.js'
 import { registerBillingRoutes } from './routes/billing.js'
 import { registerDraftingRoutes } from './routes/drafting.js'
+import { registerConnectorRoutes } from './connector/settings.js'
+import { registerConnectorDeviceRoutes } from './connector/device.js'
 import { buildAiRouteConfig, type AiRouteConfig } from './ai/config.js'
 import { redactedRequestSerializer } from './logging/redact.js'
 import { createPaddleProvider, cancelAtProvider, type BillingProvider } from './billing/index.js'
@@ -110,6 +112,15 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<AppHandle
     },
     trustProxy: env.TRUST_PROXY,
   })
+  // Form-encoded bodies for the chat connector's OAuth endpoints
+  // (add-chat-connector task 2.2): the provider's /oauth2/token and
+  // /oauth2/revoke take application/x-www-form-urlencoded (RFC 6749 §4.1.3)
+  // and arrive through the /api/auth/* mount below, whose JSON-only default
+  // would 415 them. Parsed as the raw string — the better-auth router reads
+  // the form body itself.
+  app.addContentTypeParser('application/x-www-form-urlencoded', { parseAs: 'string' }, (_request, body, done) => {
+    done(null, body)
+  })
   // When a trusted-proxy list is configured, say so once at startup: the
   // pairing/uninstall rate limiters key on request.ip, which now comes from
   // X-Forwarded-For — that change of identity is worth a log line.
@@ -192,7 +203,14 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<AppHandle
       const req = new Request(url.toString(), {
         method: request.method,
         headers,
-        ...(request.body ? { body: JSON.stringify(request.body) } : {}),
+        ...(request.body
+          ? {
+              // Form-encoded OAuth token/revoke bodies arrive as the parsed
+              // string (parser above); pass those through verbatim — the
+              // provider reads form bodies. Everything else stays JSON.
+              body: typeof request.body === 'string' ? request.body : JSON.stringify(request.body),
+            }
+          : {}),
       })
       const response = await auth.handler(req)
       reply.status(response.status)
@@ -283,6 +301,20 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<AppHandle
   // Hosted drafting relay (add-hosted-ai-drafting task 2.3): the route-A
   // config is `aiRoute`, built above.
   registerDraftingRoutes(app, { db, alerts, ai: aiRoute })
+
+  // Chat connector (add-chat-connector task 2.2, decision-log 018): the
+  // OAuth 2.1 authorization server itself is the @better-auth/mcp plugin
+  // wired in src/auth/auth.ts (its /api/auth/oauth2/* endpoints ride the
+  // mount above). This registers what the plugin does NOT provide: the
+  // root-level RFC 9728/8414 discovery forwarders (Claude probes the
+  // origin root, not the auth mount) and the session-authed Settings
+  // contract (GET/DELETE /api/v1/connector/apps). The MCP unit's per-request
+  // revocation seam lives in src/connector/revocation.ts.
+  registerConnectorRoutes(app, { db, auth })
+  // The connector's device half (add-chat-connector tasks 2.4/2.5): the
+  // upload/pull/ack routes the paired extension calls, wired integrator-side
+  // as the two connector units agreed (the MCP unit owns registerConnectorRoutes).
+  registerConnectorDeviceRoutes(app, { db })
 
   return {
     app,

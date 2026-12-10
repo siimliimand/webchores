@@ -15,6 +15,8 @@ import { isBackgroundToPanel } from '../../lib/protocol'
 import type {
   ApprovalResultReply,
   BackgroundToPanel,
+  ConnectorShareResultReply,
+  ConnectorShareTextReply,
   DeliveryStatus,
   DeliveryStatusReply,
   DraftingConfigureKeyReply,
@@ -593,6 +595,40 @@ export async function draftingSubmitAnswer(workflowId: string, text: string): Pr
 export async function draftingCancel(workflowId: string): Promise<OperationResult | null> {
   const result = replyOf<OperationResult>(await send({ type: 'drafting-cancel', workflowId }), 'operation-result')
   return result !== null && result.request === 'drafting-cancel' ? result : null
+}
+
+/* ------------------------------------------------------------------ */
+/* Chat connector (add-chat-connector, panel half)                     */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Route C's three sends, same rules as every wrapper above. `Prepare`
+ * builds the route-D payload in the background (the same builder, no
+ * session, no attempt); `Share` uploads the exact previewed text; the
+ * delete wrapper rides the workflow-deletion path (contract 4).
+ */
+
+/** The `connector-prepare-share` payload minus its wire discriminator. */
+export type ConnectorPrepareShareRequest = Omit<Extract<PanelToBackground, { type: 'connector-prepare-share' }>, 'type'>
+
+/** Build the exact upload text (the route-D payload) for the preview. */
+export async function connectorPrepareShare(request: ConnectorPrepareShareRequest): Promise<ConnectorShareTextReply | null> {
+  return replyOf<ConnectorShareTextReply>(await send({ type: 'connector-prepare-share', ...request }), 'connector-share-text')
+}
+
+/** Upload the previewed text (the reply's `recordingId` confirms the share). */
+export async function connectorShareRecording(workflowId: string, name: string, text: string): Promise<ConnectorShareResultReply | null> {
+  return replyOf<ConnectorShareResultReply>(await send({ type: 'connector-share-recording', workflowId, name, text }), 'connector-share-result')
+}
+
+/**
+ * Tell the backend a deleted workflow's shared recording is no longer
+ * wanted (contract 4). Fire-and-forget by contract — the reply is `ok` even
+ * when the backend could not be reached (the background logged it).
+ */
+export async function connectorDeleteRecording(workflowId: string): Promise<OperationResult | null> {
+  const result = replyOf<OperationResult>(await send({ type: 'connector-delete-recording', workflowId }), 'operation-result')
+  return result !== null && result.request === 'connector-delete-recording' ? result : null
 }
 
 /* ------------------------------------------------------------------ */

@@ -15,12 +15,14 @@ import { runSelfCheck } from './self-check.js'
 import { runRetention } from './retention.js'
 import { runBillingReconcile } from './billing-reconcile.js'
 import { runBackupLapse, backupLapseJobSchema } from './backup-lapse.js'
+import { runConnectorRetention } from '../connector/retention.js'
 import { createPaddleProvider, cancelAtProvider } from '../billing/index.js'
 import { loadHorizonExtender } from './horizon.js'
 import {
   accountDeletionJobSchema,
   attachmentCleanupJobSchema,
   changeLinesCleanupJobSchema,
+  connectorRetentionJobSchema,
   missedRunDetectionJobSchema,
   offlineAlertJobSchema,
   reconciliationJobSchema,
@@ -50,6 +52,11 @@ import {
  * - billing-reconcile:    JOBS_BILLING_RECONCILE_CRON (default daily 04:15 UTC;
  *   add-billing task 2.3 — pulls provider state for accounts whose newest
  *   billing event is older than 24 hours, the webhook-outage backstop)
+ * - connector-retention:  JOBS_CONNECTOR_RETENTION_CRON (default hourly at :50;
+ *   add-chat-connector task 2.5 — hard-deletes tombstoned shared recordings
+ *   past the ack+1h grace (privacy spec "deleted within one hour" → hourly,
+ *   not daily), recordings and unacknowledged drafts past 30 days, and
+ *   purges OAuth clients unused for 30 days — live grants never purged)
  * The reconciliation queue carries two schedules (reconcile + self-check),
  * distinguished by payload kind. `schedule()` upserts per (name, key), so
  * repeated boots are safe.
@@ -200,6 +207,19 @@ export async function startWorkers(boss: PgBoss, deps: WorkersDeps): Promise<Wor
     }
   })
 
+  // --- connector retention (add-chat-connector, task 2.5): hourly. The
+  //     sweep deletes content rows (shared_recordings / connector_drafts)
+  //     and purges unused OAuth clients — see runConnectorRetention's module
+  //     doc for the four passes and why the cron is hourly (the ack+1h
+  //     grace). Idempotent: a re-run deletes nothing.
+  const connectorRetentionWorkId = await boss.work(QUEUES.connectorRetention, { batchSize: 1 }, async (jobs) => {
+    for (const job of jobs) {
+      const parsed = connectorRetentionJobSchema.safeParse(job.data)
+      if (!parsed.success) throw new Error(`invalid ${QUEUES.connectorRetention} payload: ${parsed.error.message}`)
+      await runConnectorRetention({ db: deps.db, log }, {})
+    }
+  })
+
   // --- crons ----------------------------------------------------------------
   await boss.schedule(QUEUES.missedRunDetection, deps.env.JOBS_MISSED_RUN_CRON, { kind: 'sweep' }, { key: 'detector' })
   await boss.schedule(QUEUES.reconciliation, deps.env.JOBS_RECONCILIATION_CRON, { kind: 'reconcile' }, { key: 'reconcile' })
@@ -210,6 +230,7 @@ export async function startWorkers(boss: PgBoss, deps: WorkersDeps): Promise<Wor
   await boss.schedule(QUEUES.changeLinesCleanup, deps.env.JOBS_CHANGE_LINES_CLEANUP_CRON, { kind: 'sweep' }, { key: 'change-lines-cleanup' })
   await boss.schedule(QUEUES.billingReconcile, deps.env.JOBS_BILLING_RECONCILE_CRON, { kind: 'sweep' }, { key: 'billing-reconcile' })
   await boss.schedule(QUEUES.backupLapse, deps.env.JOBS_BACKUP_LAPSE_CRON, { kind: 'sweep' }, { key: 'backup-lapse' })
+  await boss.schedule(QUEUES.connectorRetention, deps.env.JOBS_CONNECTOR_RETENTION_CRON, { kind: 'sweep' }, { key: 'connector-retention' })
 
   return {
     async stop() {
@@ -222,6 +243,7 @@ export async function startWorkers(boss: PgBoss, deps: WorkersDeps): Promise<Wor
       await boss.offWork(QUEUES.changeLinesCleanup, { id: changeLinesCleanupWorkId })
       await boss.offWork(QUEUES.billingReconcile, { id: billingReconcileWorkId })
       await boss.offWork(QUEUES.backupLapse, { id: backupLapseWorkId })
+      await boss.offWork(QUEUES.connectorRetention, { id: connectorRetentionWorkId })
     },
   }
 }

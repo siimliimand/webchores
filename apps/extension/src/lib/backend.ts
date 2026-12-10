@@ -348,6 +348,28 @@ export interface PendingRunFlagWire {
   reason: string | null
 }
 
+/**
+ * One pending connector draft as `GET /api/v1/connector/drafts` returns it
+ * (add-chat-connector, pinned wire contract row 2): a workflow document the
+ * user's connected chat app submitted for one of THIS account's shared
+ * recordings. `document` arrives untrusted — the device re-validates it
+ * with the real `validateWorkflow` before any import (design decision 5).
+ * The list is UNACKNOWLEDGED drafts only; `POST /api/v1/connector/drafts/ack`
+ * removes them server-side.
+ */
+export interface ConnectorDraftWire {
+  /** The ack handle the device echoes in the ack call (contract 3). */
+  id: string
+  /** The shared recording the chat drafted from (server-side linkage). */
+  recordingId: string
+  /** The workflow's CLIENT-side id the draft belongs to (may be a NEW lineage). */
+  workflowClientId: string
+  /** The submitted workflow document — untrusted until device validation. */
+  document: unknown
+  /** When the chat submitted it (ISO). */
+  createdAt: string
+}
+
 /** The `POST /api/v1/sync/heartbeat` body — `{ nextDue: [...], missing: [...] }`. */
 export interface HeartbeatWirePayload {
   nextDue: HeartbeatNextDueEntry[]
@@ -678,7 +700,46 @@ export interface BackendClient {
      * value as is. The relay's `503 hosted-ai-off` stays the backstop.
      */
     hostedAiAvailable?: boolean
+    /**
+     * ADDITIVE (add-chat-connector contract 5): how many UNACKNOWLEDGED
+     * connector drafts wait for this account. `> 0` sends the device into
+     * the pull-and-acknowledge step (host/connector-pull.ts) right after
+     * the contact; a lagging backend's omission reads as undefined → no
+     * pull (the count re-announces on the next contact anyway).
+     */
+    pendingDrafts?: number
   }>
+  /**
+   * `POST /api/v1/connector/recordings` (add-chat-connector contract 1) —
+   * share one masked recording with the account so the connected chat app
+   * can draft from it. Bearer deviceToken; body exactly
+   * `{ workflowClientId, name, text }` where `text` is the route-D payload
+   * EXACTLY as previewed (privacy-compliance spec: the stored recording is
+   * byte-identical to the previewed text). Replies `201
+   * { recordingId, createdAt }`. Sharing twice for the same workflow is
+   * allowed and idempotent from the user's view (the server replaces).
+   */
+  shareRecording(params: { workflowClientId: string; name: string; text: string }): Promise<{ recordingId: string; createdAt: string }>
+  /**
+   * `GET /api/v1/connector/drafts` (contract 2) — the account's
+   * UNACKNOWLEDGED connector drafts. Bearer deviceToken; replies
+   * `200 { drafts: [...] }`.
+   */
+  listConnectorDrafts(): Promise<{ drafts: ConnectorDraftWire[] }>
+  /**
+   * `POST /api/v1/connector/drafts/ack` (contract 3) — acknowledge pulled
+   * drafts; the server deletes them (and tombstones the recording with a
+   * 1 h grace on the first ack). Bearer deviceToken; body `{ ids }`;
+   * replies `200 { ok: true }`.
+   */
+  ackConnectorDrafts(ids: string[]): Promise<{ ok: boolean }>
+  /**
+   * `DELETE /api/v1/connector/recordings/:id` (contract 4) — delete one
+   * shared recording (the user deleted the workflow that owned it, or the
+   * recording is no longer wanted). Bearer deviceToken; replies
+   * `200 { ok: true }`.
+   */
+  deleteSharedRecording(recordingId: string): Promise<{ ok: boolean }>
   /**
    * `POST /api/v1/runs/attachments` (add-email-file-attachments task 3.2) —
    * one run's captured file for the notice email. Bearer deviceToken; body
@@ -924,6 +985,12 @@ export function createBackendClient(deps: BackendClientDeps): BackendClient {
           ? (body as { hostedAiAvailable?: unknown }).hostedAiAvailable
           : undefined
       const hostedAiAvailable = typeof rawHosted === 'boolean' ? rawHosted : undefined
+      // add-chat-connector (contract 5, additive): the pending-draft count.
+      // Accepted only as an exact number — an omission stays undefined (no
+      // pull), a wrong shape is never coerced into a pull trigger.
+      const rawPendingDrafts =
+        typeof body === 'object' && body !== null ? (body as { pendingDrafts?: unknown }).pendingDrafts : undefined
+      const pendingDrafts = typeof rawPendingDrafts === 'number' && Number.isFinite(rawPendingDrafts) ? rawPendingDrafts : undefined
       return {
         ok: true,
         withdrawnWorkflows: withdrawn as WithdrawnWorkflowRef[],
@@ -931,6 +998,7 @@ export function createBackendClient(deps: BackendClientDeps): BackendClient {
         ...(plan !== undefined ? { plan } : {}),
         ...(entitlements !== undefined ? { entitlements } : {}),
         ...(hostedAiAvailable !== undefined ? { hostedAiAvailable } : {}),
+        ...(pendingDrafts !== undefined ? { pendingDrafts } : {}),
       }
     },
 
@@ -955,6 +1023,68 @@ export function createBackendClient(deps: BackendClientDeps): BackendClient {
         throw new BackendError('server', 200, 'The attachment reply did not acknowledge with `accepted: true`.')
       }
       return { accepted: true }
+    },
+
+    async shareRecording(params: {
+      workflowClientId: string
+      name: string
+      text: string
+    }): Promise<{ recordingId: string; createdAt: string }> {
+      const token = await requireToken()
+      // The PINNED contract (add-chat-connector row 1): strict body — exactly
+      // these three fields, `text` verbatim (never re-serialised by the
+      // client); `request()` accepts the 201 (any 2xx) and maps 401/410/5xx
+      // through `errorForStatus` like every other call.
+      const body = await request('/api/v1/connector/recordings', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+        body: JSON.stringify({ workflowClientId: params.workflowClientId, name: params.name, text: params.text }),
+      })
+      const record = typeof body === 'object' && body !== null ? (body as { recordingId?: unknown; createdAt?: unknown }) : undefined
+      if (record === undefined || typeof record.recordingId !== 'string' || record.recordingId === '' || typeof record.createdAt !== 'string') {
+        throw new BackendError('server', 201, 'The share reply did not carry `recordingId` and `createdAt`.')
+      }
+      return { recordingId: record.recordingId, createdAt: record.createdAt }
+    },
+
+    async listConnectorDrafts(): Promise<{ drafts: ConnectorDraftWire[] }> {
+      const token = await requireToken()
+      const body = await request('/api/v1/connector/drafts', {
+        method: 'GET',
+        headers: { authorization: `Bearer ${token}` },
+      })
+      const drafts = typeof body === 'object' && body !== null ? (body as { drafts?: unknown }).drafts : undefined
+      if (!Array.isArray(drafts)) {
+        throw new BackendError('server', 200, 'The connector-drafts reply did not carry a `drafts` array.')
+      }
+      return { drafts: drafts as ConnectorDraftWire[] }
+    },
+
+    async ackConnectorDrafts(ids: string[]): Promise<{ ok: boolean }> {
+      const token = await requireToken()
+      const body = await request('/api/v1/connector/drafts/ack', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+        body: JSON.stringify({ ids }),
+      })
+      const ok = typeof body === 'object' && body !== null ? (body as { ok?: unknown }).ok : undefined
+      if (ok !== true) {
+        throw new BackendError('server', 200, 'The connector-draft ack reply did not acknowledge with `ok: true`.')
+      }
+      return { ok: true }
+    },
+
+    async deleteSharedRecording(recordingId: string): Promise<{ ok: boolean }> {
+      const token = await requireToken()
+      const body = await request(`/api/v1/connector/recordings/${encodeURIComponent(recordingId)}`, {
+        method: 'DELETE',
+        headers: { authorization: `Bearer ${token}` },
+      })
+      const ok = typeof body === 'object' && body !== null ? (body as { ok?: unknown }).ok : undefined
+      if (ok !== true) {
+        throw new BackendError('server', 200, 'The recording-delete reply did not acknowledge with `ok: true`.')
+      }
+      return { ok: true }
     },
   }
 }

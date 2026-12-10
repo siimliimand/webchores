@@ -17,6 +17,7 @@
   },
   "dependencies": {
     "@bwa/workflow-schema": "workspace:*",
+    "@modelcontextprotocol/client": "^2.5.0",
     "fixtures": "workspace:*"
   }
 }

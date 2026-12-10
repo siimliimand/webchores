@@ -12,6 +12,12 @@ import { NOTHING_FOUND_ACTIONS, SEVERAL_ACTIONS } from '@bwa/workflow-schema'
 import type { DraftingProviderId, SelfTestFailureReport } from '@bwa/drafting'
 import type { DraftingKeyStatus, DraftingSessionStatus } from '../../lib/protocol'
 import {
+  CONNECTOR_PREVIEW_COPY,
+  CONNECTOR_ROUTE_HINT,
+  CONNECTOR_ROUTE_LABEL,
+  CONNECTOR_SETUP_TITLE,
+  CONNECTOR_SHARE_BUTTON_LABEL,
+  CONNECTOR_SHARED_COPY,
   DAY_ATTEMPT_LIMIT,
   DRAFT_KEPT_COPY,
   HOSTED_PLAN_NOTICE,
@@ -25,6 +31,8 @@ import {
   UNTESTED_MODEL_WARNING,
   aiCapNoticeCopy,
   attemptCounterText,
+  connectorRouteVisible,
+  connectorSetupSteps,
   disclosureCopy,
   draftingPane,
   hostedDisclosureCopy,
@@ -265,5 +273,47 @@ describe('hosted route copy', () => {
   test('the plan notice keeps the nothing-was-sent line', () => {
     expect(HOSTED_PLAN_NOTICE).toContain('needs the Solo plan')
     expect(HOSTED_PLAN_NOTICE).toContain('Nothing was sent')
+  })
+})
+
+/* ------------------------------------------------------------------ */
+/* Chat-connector route C (add-chat-connector task 4.1)                */
+/* ------------------------------------------------------------------ */
+
+describe('connector route copy', () => {
+  test('route C is PAIRED-ONLY: only a known paired plan state shows the entry', () => {
+    expect(connectorRouteVisible({ paired: true })).toBe(true)
+    expect(connectorRouteVisible({ paired: false })).toBe(false) // an unpaired device never sees it
+    expect(connectorRouteVisible(null)).toBe(false) // unknown/failed plan read → hidden, never guessed visible
+    expect(connectorRouteVisible(undefined)).toBe(false)
+  })
+
+  test('the picker hint names the honest data path (the upload passes through our server)', () => {
+    expect(CONNECTOR_ROUTE_LABEL).toBe('Draft in my chat')
+    expect(CONNECTOR_ROUTE_HINT).toContain('our server')
+    expect(CONNECTOR_ROUTE_HINT).toContain('masked recording')
+    expect(CONNECTOR_ROUTE_HINT).toContain('no key')
+  })
+
+  test('the upload state is plain about retention (deleted on draft arrival or after 30 days)', () => {
+    expect(CONNECTOR_SHARED_COPY).toContain('deleted as soon as your draft arrives')
+    expect(CONNECTOR_SHARED_COPY).toContain('30 days')
+  })
+
+  test('the preview line and button label name the share explicitly', () => {
+    expect(CONNECTOR_PREVIEW_COPY).toContain('exact text')
+    expect(CONNECTOR_SHARE_BUTTON_LABEL).toContain('Share')
+  })
+
+  test('the setup steps are the documented Claude connector steps (shared with docs/connector/claude-setup.md)', () => {
+    expect(CONNECTOR_SETUP_TITLE).toBe('Connect your chat app')
+    const steps = connectorSetupSteps()
+    expect(steps).toHaveLength(2)
+    expect(steps[0]).toContain('Settings → Connectors → Add custom connector')
+    expect(steps[0]).toContain('paste the URL')
+    expect(steps[0]).toContain('sign in')
+    expect(steps[1]).toContain('it will appear here for your approval')
+    // Fresh array per call — the component cannot mutate the module copy.
+    expect(connectorSetupSteps()).not.toBe(steps)
   })
 })

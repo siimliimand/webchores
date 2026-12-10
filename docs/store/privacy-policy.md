@@ -35,7 +35,10 @@ status metadata, so you can restore your own workflows on another computer and g
 notices. If you buy a paid plan, the payment itself is handled by our merchant of record,
 Paddle, and your card details go to Paddle's checkout, never to us (see Paying for a plan
 below). We never sell data, never show ads, never track your browsing, and never run your
-workflows anywhere but your own machine.
+workflows anywhere but your own machine. If you also draft a workflow in your chat
+app (see Drafting in your chat app below), the masked recording you share for it
+rests briefly on our server — deleted when your draft arrives, when you delete the
+share, or after 30 days.
 
 ## What stays on your device
 
@@ -131,6 +134,45 @@ subprocessor list, and nothing is sent before you accept it. A hosted draft come
 as an unapproved workflow version, like every draft: nothing runs until you approve it
 on this device.
 
+## Drafting in your chat app
+
+<!--
+  Ships with the add-chat-connector build; like the own-AI and hosted-AI sections above
+  it is not in the currently submitted thin build (the listing's "No AI" claim describes
+  that build). The claims audit gains the connector rows for this build; this section,
+  the short version's sentence above and the two Deletion bullets below go live with it.
+-->
+
+A fourth drafting route lets a chat app you already use — Claude today — draft the
+workflow for you. It needs a paired device. You pick "Draft in my chat" in the panel,
+see exactly what will be uploaded ("This exact text will be uploaded — nothing else
+leaves this device."), and only the Share click sends it. What is sent is the same
+masked recording the other drafting routes use — placeholders, never the values behind
+them — plus your notes and your answers. It is stored on our server under your account,
+where only the chat app you connected can read it. What the chat reads is byte-for-byte
+the text the preview showed you; the placeholder values are never uploaded.
+
+The shared recording is short-lived: it is deleted when your draft arrives (within an
+hour), when you delete the share, or after 30 days.
+
+The chat app itself is your choice, under your own agreement with it — it is not our
+subprocessor or vendor, the same as with your own AI key above. What is new here is the
+stop along the way: the shared recording rests on our server for the short life
+described above, on the same machine and behind the same parties named under Where
+paired data is stored.
+
+Connecting a chat app happens on a signed-in consent page that lists what the connector
+can do (see the recordings you explicitly shared from the extension, read the workflow
+drafting guide, send a drafted workflow to your computer as a draft for your approval)
+and what it cannot do (approve or change anything; run or schedule workflows; read your
+run results, files, credentials, or anything else in your account). You can revoke a
+connected app at any time in the web app under Settings → Connected chat apps;
+revoking signs it out immediately — its next request is refused.
+
+A draft your chat sends is handled like every draft: it reaches your computer as an
+unapproved workflow version, is validated on the device, and runs nothing until you
+approve it there. Nothing your chat sends can approve, schedule or run anything.
+
 ## What we never do
 
 - We never read, store or type your passwords, cookies or 2FA codes. Sign-ins to your
@@ -211,16 +253,19 @@ account (below) cancels your subscription at Paddle first, before any data is de
   open Settings and find the "Your data" section:
   - **Download my data** gives you a one-time JSON file of everything the server holds for
     your account: your profile, your devices, backed-up workflows and their versions, run
-    results, step logs and settings. It is built when you ask for it and is not stored on
-    the server.
+    results, step logs, settings, the recordings you shared with your chat app, and any
+    chat-drafted workflows still waiting to arrive. It is built when you ask for it and is
+    not stored on the server.
   - **Delete run history** removes every run result and step log the server holds, in one
     go. Upcoming scheduled runs keep being monitored; only the recorded history goes.
   - **Delete account** removes everything the server holds for you: your account, your
     devices, backed-up workflows and their versions, approvals, run results, step logs,
-    schedule registrations, expected runs, the email log of notices we sent you, and your
-    settings. Every session and device token is revoked too, so nothing can sign in to
-    your account afterwards. Because this cannot be undone, you type `delete my account`
-    and re-enter your password (and your 2FA code, if you use one) before it happens.
+    schedule registrations, expected runs, the email log of notices we sent you, your
+    settings, the recordings you shared with your chat app, and the chat-drafted
+    workflows still pending. Every session, device token and connected chat app's
+    access is revoked too, so nothing can sign in to your account afterwards. Because
+    this cannot be undone, you type `delete my account` and re-enter your password
+    (and your 2FA code, if you use one) before it happens.
 - After account deletion, a paired device learns on its next contact with the server that
   the account is gone. It unpairs itself, keeps your local workflows, schedules and run
   history, and shows a one-time notice that it continues in local-only mode.

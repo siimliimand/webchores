@@ -70,6 +70,15 @@ describe('planPrompt — the one show/hide decision', () => {
     expect(ENTITLEMENT_PROMPT_TEXTS.emailNotices).toBe('Email notices need the Solo plan.') // the billing-spec wording, pinned
   })
 
+  test('the connector MCP URL rides the state, derived from the SAME backend origin (add-chat-connector task 4.1)', () => {
+    const state = pairedState('free', FREE, 'https://backend.example.invalid')
+    expect(state.connectorMcpUrl).toBe('https://backend.example.invalid/mcp')
+    // The default resolution matches the device's fetches (config-derived, never a second constant).
+    expect(pairedState('free', FREE).connectorMcpUrl).toBe(`${DEFAULT_BACKEND_URL}/mcp`)
+    // A trailing slash on the setting resolves to the same origin + path.
+    expect(pairedState('free', FREE, 'https://backend.example.invalid/').connectorMcpUrl).toBe('https://backend.example.invalid/mcp')
+  })
+
   test('paired + entitlement present: no prompt (the feature is the user\u2019s)', () => {
     const state = pairedState('solo', FULL, 'https://backend.example.invalid')
     expect(planPrompt(state, 'emailNotices')).toBeNull()
@@ -134,6 +143,9 @@ describe('the offline limits hold from the cache (billing spec "Limits hold offl
       hostedAiAvailable: true,
       plansUrl: 'https://backend.example.invalid/billing',
       subprocessorsUrl: 'https://backend.example.invalid/legal/subprocessors',
+      // add-chat-connector (task 4.1): the connector URL, config-derived
+      // from the SAME origin as the links above.
+      connectorMcpUrl: 'https://backend.example.invalid/mcp',
     })
     expect(planPrompt(state, 'backup')).toBeNull()
   })

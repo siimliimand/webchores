@@ -153,6 +153,8 @@ describe.skipIf(!hasTestDatabase)('billing enforcement on — free account, devi
       // add-hosted-ai-drafting (additive): the hosted route is off in this
       // test app (no AI_* env).
       hostedAiAvailable: false,
+      // add-chat-connector (additive): no drafts for this fresh account.
+      pendingDrafts: 0,
     })
   })
 
@@ -341,6 +343,8 @@ describe.skipIf(!hasTestDatabase)('billing enforcement off — the pre-launch be
       entitlements: FULL,
       // add-hosted-ai-drafting (additive): the route is off in this test app.
       hostedAiAvailable: false,
+      // add-chat-connector (additive): no drafts for this fresh account.
+      pendingDrafts: 0,
     })
   })
 

@@ -920,6 +920,117 @@ export const aiUsage = pgTable(
 )
 
 // ---------------------------------------------------------------------------
+// Chat connector (change add-chat-connector, tasks 2.1/2.2 — ONE migration
+// for the whole change; the MCP server unit (task 2.3) and the device
+// endpoints (task 2.4) build on these two tables without adding another).
+//
+// The OAuth 2.1 authorization server itself is the first-party
+// @better-auth/mcp plugin (decision-log 018 — task 1.1 verified it meets
+// design decision 2's list, so the hand-rolled endpoints are gone). Its
+// tables (oauth_client, oauth_access_token, oauth_refresh_token, oauth_consent,
+// oauth_resource, oauth_client_resource, oauth_client_assertion) live in
+// schema/auth.ts with the other Better Auth tables; authorization codes ride
+// the existing `verification` table. Nothing about THIS change's hand-rolled
+// oauth_* store survives.
+//
+// Retention (task 2.5 sweeps, documented here so the shape is set now):
+// shared recordings are tombstoned (deletedAt) on ack/user deletion and
+// hard-deleted by the sweep; drafts die when acknowledged or after 30 days.
+// ---------------------------------------------------------------------------
+
+/**
+ * Masked recordings shared with the chat connector (change add-chat-connector;
+ * uploaded by the device endpoints, task 2.4, read by the MCP tools, task
+ * 2.3). `text` is byte-identical to the preview the user approved (the same
+ * builder as route D) — the placeholder values are NEVER uploaded, so this is
+ * the first content-bearing table on the server and every retention rule in
+ * the privacy spec is enforced against it:
+ *
+ * - deleted when the first draft for it is ACKNOWLEDGED (+1 hour grace so
+ *   the chat can submit a fix — the sweep tombstones, the sweep hard-deletes
+ *   past the grace),
+ * - deleted when the user deletes it or its workflow (`deletedAt` tombstone;
+ *   the workflow FK cascade removes the row when the workflow itself dies),
+ * - deleted after 30 days (the daily retention sweep).
+ *
+ * Export and account deletion include these rows like every account-scoped
+ * table (FK cascade for deletion).
+ */
+export const sharedRecordings = pgTable(
+  'shared_recordings',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    accountId: text('account_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    /**
+     * The workflow's server row, for cascade/deletion checks (workflow
+     * deleted → recording dies). NULLABLE on purpose: the device may share a
+     * recording before that workflow's first backup push has created the
+     * row (pairing, record, share — no heartbeat between). The client id
+     * below is always present; a row whose workflow row never appears still
+     * dies in the 30-day sweep.
+     */
+    workflowId: uuid('workflow_id').references(() => workflows.id, { onDelete: 'cascade' }),
+    /** The device-local workflow id the recording belongs to. */
+    workflowClientId: text('workflow_client_id').notNull(),
+    name: text('name').notNull(),
+    /** The masked payload, byte-identical to the approved preview. */
+    text: text('text').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    /** Tombstone: ack+1h grace, user deletion, or the 30-day sweep hard-deletes. */
+    deletedAt: timestamp('deleted_at', { withTimezone: true }),
+    /**
+     * submit_draft's per-recording daily budget (design decision 3: at most
+     * 20 submits per recording per day). `submitDayKey` is the UTC YYYY-MM-DD
+     * the count belongs to; a submit on a newer day resets the count. Kept on
+     * the recording row — acked drafts are DELETED, so they cannot be counted
+     * from connector_drafts.
+     */
+    submitDayKey: text('submit_day_key').notNull().default(''),
+    submitCountDay: integer('submit_count_day').notNull().default(0),
+  },
+  (table) => [
+    // Export, account deletion, and the MCP tools' list are account-scoped.
+    index('shared_recordings_account_idx').on(table.accountId),
+    // Deletion checks (workflow deleted → its recordings go).
+    index('shared_recordings_workflow_idx').on(table.workflowId),
+  ],
+)
+
+/**
+ * Drafts the chat submitted (MCP tool submit_draft, task 2.3), pending device
+ * pickup. `document` is the raw workflow document jsonb — it is re-validated
+ * ON THE DEVICE through the same import path as a restored version (an
+ * unapproved draft version, approval screen + readiness self-test as on
+ * every route), so the server treats it as untrusted text and the device
+ * stays the source of truth. Rows are deleted when the device acknowledges
+ * the draft, or after 30 days (retention sweep).
+ */
+export const connectorDrafts = pgTable(
+  'connector_drafts',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    accountId: text('account_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    recordingId: uuid('recording_id')
+      .notNull()
+      .references(() => sharedRecordings.id, { onDelete: 'cascade' }),
+    workflowClientId: text('workflow_client_id').notNull(),
+    /** The submitted workflow document, verbatim from the chat. */
+    document: jsonb('document').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    // Pull + ack (task 2.4) and the pending-draft checks are per recording.
+    index('connector_drafts_recording_idx').on(table.recordingId),
+    // Export / account deletion / the pendingDrafts heartbeat count.
+    index('connector_drafts_account_idx').on(table.accountId),
+  ],
+)
+
+// ---------------------------------------------------------------------------
 // Billing (change add-billing). `subscriptions` is the live subscription
 // state per account; `billing_events` is the append-only webhook feed that
 // is its ONLY source (design decision 5 — return URLs from checkout never

@@ -4,11 +4,21 @@
  * (`{twoFactorRedirect: true}` + challenge cookie, see lib/totp.ts), show
  * the authenticator-code input with a backup-code alternative. The session
  * check afterwards is the gate's job — we just navigate to '/'.
+ *
+ * add-chat-connector (backend contract 1): when the plugin sent the user
+ * here as `/signin?<the signed authorize query>`, a successful sign-in —
+ * after the password, or after the inline TOTP step when challenged —
+ * resumes `/api/auth/oauth2/authorize` with that query byte-for-byte via
+ * window.location.assign (a backend GET; pushState would strand the SPA),
+ * and its 302 lands on /connector/consent. Detection/URL building is pure
+ * (lib/connectorConsent.ts). The inline TOTP step needs no hand-off: the
+ * URL is untouched between the password and code steps.
  */
 
 import { useState, type FormEvent } from 'react'
 import { href } from '../lib/router'
 import { authClient } from '../lib/authClient'
+import { buildAuthorizeResumeUrl } from '../lib/connectorConsent'
 import { isTwoFactorChallenge } from '../lib/totp'
 import { Link, useNavigate } from '../nav'
 
@@ -27,6 +37,19 @@ export function SignInPage() {
 
   const errorText = (message: string | undefined, fallback: string): string =>
     message !== undefined && message !== '' ? message : fallback
+
+  /**
+   * The single success target for both steps (password and inline TOTP):
+   * resume the OAuth authorize when this sign-in came from the plugin's
+   * redirect chain, otherwise the dashboard exactly as before. The resume
+   * leaves the SPA entirely — the backend answers the re-GET and redirects
+   * on to the consent page.
+   */
+  const resumeAfterSignIn = (): void => {
+    const resume = buildAuthorizeResumeUrl(window.location.search)
+    if (resume === null) navigate(href.dashboard)
+    else window.location.assign(resume)
+  }
 
   const onCredentials = (event: FormEvent): void => {
     event.preventDefault()
@@ -47,7 +70,7 @@ export function SignInPage() {
         setCode('')
         return
       }
-      navigate(href.dashboard)
+      resumeAfterSignIn()
     })()
   }
 
@@ -66,7 +89,7 @@ export function SignInPage() {
         setError(errorText(result.error.message, `The code was not accepted (HTTP ${result.error.status})`))
         return
       }
-      navigate(href.dashboard)
+      resumeAfterSignIn()
     })()
   }
 

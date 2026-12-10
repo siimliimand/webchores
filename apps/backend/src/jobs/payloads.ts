@@ -97,6 +97,10 @@ export type AttachmentCleanupJob = z.infer<typeof attachmentCleanupJobSchema>
 export const changeLinesCleanupJobSchema = z.object({ kind: z.literal('sweep') }).strict()
 export type ChangeLinesCleanupJob = z.infer<typeof changeLinesCleanupJobSchema>
 
+/** Sweep payload for the connector retention sweep (add-chat-connector task 2.5). */
+export const connectorRetentionJobSchema = z.object({ kind: z.literal('sweep') }).strict()
+export type ConnectorRetentionJob = z.infer<typeof connectorRetentionJobSchema>
+
 /**
  * Whole-account deletion job (add-account-data-rights, task 1.3). Enqueued by
  * POST /api/v1/account/delete after re-authentication; the operator script

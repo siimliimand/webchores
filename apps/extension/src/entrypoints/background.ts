@@ -89,6 +89,7 @@ import { createDraftFromRecording } from '../recorder/draft'
 import { createRecorderSession, isRecorderFrameMessage, type RecorderSession } from '../recorder/session'
 import {
   isTestedModel,
+  startSession,
 } from '@bwa/drafting'
 import { loadDraftingKeys, removeDraftingKey, saveDraftingKey } from '../drafting/keys'
 import { attemptsRemaining } from '../drafting/attempts'
@@ -111,6 +112,8 @@ import {
 import {
   isPairedSettings,
   clearDeviceNotices,
+  forgetConnectorRecording,
+  rememberConnectorRecording,
   loadActiveRun,
   loadResultOutbox,
   loadRunHistory,
@@ -1326,6 +1329,92 @@ async function routePanelMessage(
     case 'drafting-cancel': {
       // The session is dropped; the rolling-day attempt budget stays.
       await draftingService.cancel(raw.workflowId)
+      return { type: 'operation-result', request: raw.type, ok: true }
+    }
+    /* ---------------------------------------------------------------- */
+    /* Chat connector (add-chat-connector tasks 4.1 + contract 4).       */
+    /* Route C: build the route-D payload, upload the previewed text,    */
+    /* and delete the shared recording when the workflow dies.           */
+    /* ---------------------------------------------------------------- */
+    case 'connector-prepare-share': {
+      // THE SAME BUILDER AS ROUTE D (add-chat-connector design decision 4):
+      // the STORED recording document serialized as-is, then
+      // `startSession` — byte-for-byte what a route-D session's first user
+      // turn is (the drafting-start handler above is the reference). The
+      // mapping store is never read here for the same reason as route D:
+      // placeholders stay placeholders (decision 7 of add-own-ai-drafting).
+      // No session is created and no attempt is consumed — the model work
+      // happens in the user's chat app, not through the device's budgets.
+      const recording = await loadRecording(raw.workflowId)
+      if (recording === undefined) {
+        return { type: 'connector-share-text', ok: false, error: `No recording exists for workflow "${raw.workflowId}".` }
+      }
+      const text = startSession({
+        maskedRecording: JSON.stringify(recording),
+        notes: raw.notes,
+        markedInputs: raw.markedInputs,
+        standingAnswers: raw.standingAnswers,
+      }).content
+      return { type: 'connector-share-text', ok: true, text }
+    }
+    case 'connector-share-recording': {
+      // Paired only (the picker hides the route unpaired; the handler
+      // refuses as the backstop): the recording passes through our server
+      // under the user's account, so there is nothing to share it FROM
+      // without a pairing. The text is uploaded VERBATIM — never rebuilt —
+      // so the stored recording is byte-identical to the previewed text
+      // (the privacy spec's scenario). Sharing again for the same workflow
+      // is allowed and idempotent from the user's view (the server
+      // replaces; the ref map overwrites).
+      const settings = await loadSettings()
+      if (!isPairedSettings(settings)) {
+        return { type: 'connector-share-result', ok: false, error: 'Pair this device first — sharing a recording needs your account.' }
+      }
+      const client = createBackendClient({
+        backendUrl: settings.backendUrl ?? DEFAULT_BACKEND_URL,
+        token: async () => settings.deviceToken ?? null,
+      })
+      try {
+        const shared = await client.shareRecording({ workflowClientId: raw.workflowId, name: raw.name, text: raw.text })
+        // Contract 4's lookup record: the workflow deletion path needs the
+        // recordingId to tell the server. Best-effort — a failed store
+        // write must not undo the (server-side) share.
+        try {
+          await rememberConnectorRecording(raw.workflowId, {
+            recordingId: shared.recordingId,
+            workflowName: raw.name,
+            sharedAt: new Date().toISOString(),
+          })
+        } catch (error) {
+          console.error('[bwa] connector recording ref store failed', error)
+        }
+        return { type: 'connector-share-result', ok: true, recordingId: shared.recordingId }
+      } catch (error) {
+        return { type: 'connector-share-result', ok: false, error: backendErrorText(error) }
+      }
+    }
+    case 'connector-delete-recording': {
+      // Contract 4: the user deleted a workflow that had a shared recording
+      // — tell the server to delete it too. The ref is forgotten FIRST (a
+      // failed call must not leave a stale ref that re-fires later); the
+      // DELETE itself is best-effort and logged: the workflow deletion
+      // already happened, and the server's own 30-day sweep is the
+      // backstop.
+      const ref = await forgetConnectorRecording(raw.workflowId)
+      if (ref !== null) {
+        const settings = await loadSettings()
+        if (isPairedSettings(settings)) {
+          const client = createBackendClient({
+            backendUrl: settings.backendUrl ?? DEFAULT_BACKEND_URL,
+            token: async () => settings.deviceToken ?? null,
+          })
+          try {
+            await client.deleteSharedRecording(ref.recordingId)
+          } catch (error) {
+            console.error(`[bwa] the shared recording of workflow "${raw.workflowId}" could not be deleted`, error)
+          }
+        }
+      }
       return { type: 'operation-result', request: raw.type, ok: true }
     }
     /* ---------------------------------------------------------------- */

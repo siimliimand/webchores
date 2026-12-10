@@ -212,6 +212,41 @@ export type PanelToBackground =
   /** Drop the session (the rolling-day attempt budget stays). */
   | { type: 'drafting-cancel'; workflowId: string }
   /* ---------------------------------------------------------------- */
+  /* Chat connector (add-chat-connector task 4.1)                      */
+  /* ---------------------------------------------------------------- */
+  /**
+   * Build the route-D payload for the "Draft in my chat" share (the SAME
+   * builder route D's first user turn uses — `startSession` over the masked
+   * recording, design decision 4 of add-chat-connector: "the upload is the
+   * exact masked payload that route D would put on the clipboard"). The
+   * reply's `text` is what the panel previews; the upload carries exactly
+   * that text back (byte-identical preview ↔ stored recording, the privacy
+   * spec's scenario). No drafting session is created and no attempt is
+   * consumed — route C's model work happens in the user's chat app.
+   */
+  | {
+      type: 'connector-prepare-share'
+      workflowId: string
+      notes: string
+      standingAnswers: StandingAnswers
+      markedInputs: MarkedInput[]
+    }
+  /**
+   * Upload the previewed text (pinned contract 1: `POST
+   * /api/v1/connector/recordings`). Paired only; the background uploads the
+   * text VERBATIM — it never rebuilds — so the stored recording is
+   * byte-identical to what the user previewed.
+   */
+  | { type: 'connector-share-recording'; workflowId: string; name: string; text: string }
+  /**
+   * The user deleted a workflow that had a shared recording (pinned
+   * contract 4): the background forgets the stored recordingId↔workflow
+   * ref and DELETEs the recording server-side. Best-effort — a network
+   * failure is logged, the local ref is dropped either way, and the reply
+   * is still ok (the workflow deletion itself already happened).
+   */
+  | { type: 'connector-delete-recording'; workflowId: string }
+  /* ---------------------------------------------------------------- */
   /* Repair (add-repair-flow tasks 3.1–3.4)                           */
   /* ---------------------------------------------------------------- */
   /**
@@ -781,6 +816,28 @@ export interface DraftingCopyTextReply {
 }
 
 /* ------------------------------------------------------------------ */
+/* Chat-connector replies (add-chat-connector task 4.1)                */
+/* ------------------------------------------------------------------ */
+
+/** `connector-prepare-share` reply: the EXACT payload text for the preview. */
+export interface ConnectorShareTextReply {
+  type: 'connector-share-text'
+  ok: boolean
+  /** The route-D payload verbatim (absent when no recording exists). */
+  text?: string
+  error?: string
+}
+
+/** `connector-share-recording` reply: the upload's outcome. */
+export interface ConnectorShareResultReply {
+  type: 'connector-share-result'
+  ok: boolean
+  /** The server-assigned recording id (contract 1) on success. */
+  recordingId?: string
+  error?: string
+}
+
+/* ------------------------------------------------------------------ */
 /* Repair replies (add-repair-flow tasks 3.1–3.4)                      */
 /* ------------------------------------------------------------------ */
 
@@ -1050,6 +1107,9 @@ export interface BackgroundToPanelMap {
   'drafting-copy-text': DraftingCopyTextReply
   'drafting-submit-answer': DraftingFlowReply
   'drafting-cancel': OperationResult
+  'connector-prepare-share': ConnectorShareTextReply
+  'connector-share-recording': ConnectorShareResultReply
+  'connector-delete-recording': OperationResult
   'repair-get-state': RepairStateReply
   'repair-start': RepairFlowReply
   'repair-submit-answer': RepairFlowReply
@@ -1304,6 +1364,9 @@ const PANEL_MESSAGE_TYPES = [
   'run-version-gate',
   'get-version-gate',
   'get-autonomy-history',
+  'connector-prepare-share',
+  'connector-share-recording',
+  'connector-delete-recording',
 ] as const
 
 const BACKGROUND_TO_CONTENT_TYPES = [
@@ -1382,6 +1445,8 @@ const BACKGROUND_TO_PANEL_TYPES = [
   'version-gate-started',
   'version-gate',
   'autonomy-history',
+  'connector-share-text',
+  'connector-share-result',
 ] as const
 
 function hasKnownType(value: unknown, types: readonly string[]): boolean {

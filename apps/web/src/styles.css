@@ -470,3 +470,14 @@ code {
   border-color: var(--accent, #2563eb);
   color: #fff;
 }
+
+/* add-chat-connector task 3.1 — the consent page's can/cannot lists: the
+   same quiet size as the rest of the shell, no extra chrome. */
+.consent-list {
+  margin: 0;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12.5px;
+}

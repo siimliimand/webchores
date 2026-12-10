@@ -96,3 +96,22 @@ export function resolveWebSubprocessorsUrl(backendUrl: string | undefined): stri
   }
   return url.protocol === 'https:' || url.protocol === 'http:' ? `${url.origin}/legal/subprocessors` : null
 }
+
+/**
+ * The MCP connector endpoint the "Draft in my chat" route tells the user to
+ * paste into their chat app (add-chat-connector task 4.1: `BASE_URL +
+ * '/mcp'`, read from config). Derived from the SAME `resolveBackendUrl`
+ * resolution as the billing/terms/subprocessors links (decision 15: one
+ * origin serves API + web), so the panel's setup steps can never point at a
+ * different origin than the device actually talks to; null (no URL shown)
+ * when the origin cannot be parsed or is not http(s).
+ */
+export function resolveConnectorMcpUrl(backendUrl: string | undefined): string | null {
+  let url: URL
+  try {
+    url = new URL(resolveBackendUrl(backendUrl))
+  } catch {
+    return null
+  }
+  return url.protocol === 'https:' || url.protocol === 'http:' ? `${url.origin}/mcp` : null
+}

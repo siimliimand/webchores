@@ -12,6 +12,8 @@ import {
   parseAutonomy,
   parseChecks,
   parseCheckoutUrl,
+  parseConnectorApps,
+  parseConsentRedirect,
   parseDevices,
   parseOk,
   parsePairingCode,
@@ -22,6 +24,7 @@ import {
   parseSettings,
   parseWorkflowAudit,
   parseWorkflows,
+  postConsentDecision,
   type RunWithLogs,
   type WorkflowSummary,
 } from './api'
@@ -266,6 +269,41 @@ describe('parseCheckoutUrl / parsePortalUrl', () => {
     expect(parsePortalUrl({ portalUrl: 'https://paddle.test/portal' })).toEqual({ portalUrl: 'https://paddle.test/portal' })
     expect(parsePortalUrl({ nope: true })).toBeNull()
     expect(parsePortalUrl('junk')).toBeNull()
+  })
+})
+
+describe('parseConnectorApps / parseConsentRedirect', () => {
+  test('the `{ apps: [...] }` envelope parses, including a null lastUsedAt', () => {
+    expect(
+      parseConnectorApps({
+        apps: [
+          { clientId: 'mcp_1', clientName: 'Claude', createdAt: '2026-12-09T10:00:00Z', lastUsedAt: null },
+          { clientId: 'mcp_2', clientName: 'Chat app', createdAt: '2026-12-08T10:00:00Z', lastUsedAt: '2026-12-10T11:00:00Z' },
+        ],
+      }),
+    ).toEqual([
+      { clientId: 'mcp_1', clientName: 'Claude', createdAt: '2026-12-09T10:00:00Z', lastUsedAt: null },
+      { clientId: 'mcp_2', clientName: 'Chat app', createdAt: '2026-12-08T10:00:00Z', lastUsedAt: '2026-12-10T11:00:00Z' },
+    ])
+  })
+
+  test('unrecognisable envelopes and rows are null, never guessed', () => {
+    expect(parseConnectorApps({ apps: 'junk' })).toBeNull()
+    expect(parseConnectorApps({ apps: [{ clientId: 'x' }] })).toBeNull() // missing clientName/createdAt
+    expect(parseConnectorApps({ nope: [] })).toBeNull()
+    expect(parseConnectorApps(null)).toBeNull()
+    expect(parseConnectorApps('junk')).toBeNull()
+  })
+
+  test('the consent answer needs `{ redirect: true, url }`; anything else is null', () => {
+    expect(parseConsentRedirect({ redirect: true, url: 'https://claude.ai/api/mcp/auth_callback?code=c' })).toEqual({
+      redirect: true,
+      url: 'https://claude.ai/api/mcp/auth_callback?code=c',
+    })
+    expect(parseConsentRedirect({ redirect: false, url: 'https://claude.ai/x' })).toBeNull()
+    expect(parseConsentRedirect({ redirect: true, url: '' })).toBeNull()
+    expect(parseConsentRedirect({ redirect: true })).toBeNull()
+    expect(parseConsentRedirect(null)).toBeNull()
   })
 })
 
@@ -548,5 +586,76 @@ describe('createApiClient', () => {
       fetchWith(() => ({ status: 502, body: { error: 'billing-provider-error', details: { message: 'portal mint failed' } } })).impl,
     )
     await expect(providerError.openPortal()).rejects.toMatchObject({ status: 502, code: 'billing-provider-error' })
+  })
+
+  test('listConnectorApps GETs /api/v1/connector/apps and parses the envelope', async () => {
+    const { impl, calls } = fetchWith(() => ({
+      status: 200,
+      body: { apps: [{ clientId: 'mcp_1', clientName: 'Claude', createdAt: '2026-12-09T10:00:00Z', lastUsedAt: null }] },
+    }))
+    await expect(clientWith(impl).listConnectorApps()).resolves.toEqual([
+      { clientId: 'mcp_1', clientName: 'Claude', createdAt: '2026-12-09T10:00:00Z', lastUsedAt: null },
+    ])
+    expect(calls[0]?.url).toBe('/api/v1/connector/apps')
+    expect(calls[0]?.init.method).toBe('GET')
+  })
+
+  test('revokeConnectorApp DELETEs /api/v1/connector/apps/:clientId (encoded) and the 404 keeps its code', async () => {
+    const { impl, calls } = fetchWith(() => ({ status: 200, body: { ok: true } }))
+    await expect(clientWith(impl).revokeConnectorApp('mcp x/1')).resolves.toBeUndefined()
+    expect(calls[0]?.url).toBe('/api/v1/connector/apps/mcp%20x%2F1')
+    expect(calls[0]?.init.method).toBe('DELETE')
+    const gone = clientWith(fetchWith(() => ({ status: 404, body: { error: 'connector-app-not-found' } })).impl)
+    await expect(gone.revokeConnectorApp('mcp_gone')).rejects.toMatchObject({ status: 404, code: 'connector-app-not-found' })
+  })
+})
+
+describe('postConsentDecision', () => {
+  const QUERY = 'response_type=code&client_id=mcp_1&state=s%20t&sig=h'
+
+  test('POSTs { accept, oauth_query } VERBATIM to /api/auth/oauth2/consent with JSON headers', async () => {
+    const { impl, calls } = fetchWith(() => ({ status: 200, body: { redirect: true, url: 'https://claude.ai/api/mcp/auth_callback?code=c' } }))
+    await expect(postConsentDecision({ accept: true, oauthQuery: QUERY }, { fetchImpl: impl })).resolves.toEqual({
+      redirect: true,
+      url: 'https://claude.ai/api/mcp/auth_callback?code=c',
+    })
+    expect(calls[0]?.url).toBe('/api/auth/oauth2/consent')
+    expect(calls[0]?.init.method).toBe('POST')
+    expect(calls[0]?.init.headers).toEqual({ 'content-type': 'application/json' })
+    expect(calls[0]?.init.body).toBe(JSON.stringify({ accept: true, oauth_query: QUERY }))
+  })
+
+  test('deny sends accept:false and still follows the returned access_denied callback', async () => {
+    const { impl, calls } = fetchWith(() => ({
+      status: 200,
+      body: { redirect: true, url: 'https://claude.ai/api/mcp/auth_callback?error=access_denied' },
+    }))
+    await expect(
+      postConsentDecision({ accept: false, oauthQuery: QUERY }, { fetchImpl: impl }),
+    ).resolves.toEqual({ redirect: true, url: 'https://claude.ai/api/mcp/auth_callback?error=access_denied' })
+    expect(calls[0]?.init.body).toBe(JSON.stringify({ accept: false, oauth_query: QUERY }))
+  })
+
+  test('non-2xx bodies surface as ApiError with their code (401 keeps the auth cue)', async () => {
+    const unauthorized = postConsentDecision(
+      { accept: true, oauthQuery: QUERY },
+      { fetchImpl: fetchWith(() => ({ status: 401, body: { error: 'unauthorized' } })).impl },
+    )
+    await expect(unauthorized).rejects.toMatchObject({ status: 401, code: 'unauthorized' })
+    const invalid = postConsentDecision(
+      { accept: true, oauthQuery: QUERY },
+      { fetchImpl: fetchWith(() => ({ status: 200, body: { url: 'https://claude.ai/x' } })).impl },
+    )
+    await expect(invalid).rejects.toMatchObject({ code: 'invalid-response', status: 200 })
+  })
+
+  test('a network failure maps to the pinned network-error ApiError', async () => {
+    const failing = (async (): Promise<Response> => {
+      throw new TypeError('fetch failed')
+    }) as typeof fetch
+    await expect(postConsentDecision({ accept: true, oauthQuery: QUERY }, { fetchImpl: failing })).rejects.toMatchObject({
+      status: 0,
+      code: 'network-error',
+    })
   })
 })

@@ -220,6 +220,55 @@ export const HOSTED_PLAN_NOTICE =
   'AI drafting through our hosted service needs the Solo plan. Nothing was sent — your pairing and everything on this computer are untouched.'
 
 /* ------------------------------------------------------------------ */
+/* Chat-connector route C (add-chat-connector task 4.1)                */
+/* ------------------------------------------------------------------ */
+
+/** Route C's picker label. */
+export const CONNECTOR_ROUTE_LABEL = 'Draft in my chat'
+
+/** Route C's picker hint — the value AND the honest data path. */
+export const CONNECTOR_ROUTE_HINT =
+  'Your chat app drafts it — no key, no copy and paste. The masked recording is uploaded to our server for your connected chat to read.'
+
+/**
+ * Route C is PAIRED-ONLY (privacy-compliance spec: the recording passes
+ * through our server under the user's account, so there is nothing to share
+ * it FROM without a pairing). True only on a KNOWN paired answer — an
+ * unpaired device (and an unreadable plan state) never sees the entry.
+ */
+export function connectorRouteVisible(plan: { paired: boolean } | null | undefined): boolean {
+  return plan?.paired === true
+}
+
+/** The upload state, shown plainly after the share succeeds. */
+export const CONNECTOR_SHARED_COPY = 'Shared with your chat app — deleted as soon as your draft arrives, or after 30 days.'
+
+/** The preview line above route C's "Show what is sent" block. */
+export const CONNECTOR_PREVIEW_COPY = 'This exact text will be uploaded — nothing else leaves this device.'
+
+/** The preview pane's primary action. */
+export const CONNECTOR_SHARE_BUTTON_LABEL = 'Share with your chat app'
+
+/** The setup card's title, shown after sharing. */
+export const CONNECTOR_SETUP_TITLE = 'Connect your chat app'
+
+/** The label above the paste-into-Claude URL. */
+export const CONNECTOR_SETUP_URL_LABEL = 'The connector URL to paste:'
+
+/**
+ * The setup steps (task 4.1's panel copy — the same text
+ * `docs/connector/claude-setup.md` documents; keep the two in step). Fresh
+ * array per call, like `disclosureCopy` — the component must not be able to
+ * mutate the copy.
+ */
+export function connectorSetupSteps(): string[] {
+  return [
+    'In Claude: Settings → Connectors → Add custom connector → paste the URL, then sign in when Claude asks.',
+    'Then just ask Claude to draft the workflow; it will appear here for your approval.',
+  ]
+}
+
+/* ------------------------------------------------------------------ */
 /* The pane state machine                                              */
 /* ------------------------------------------------------------------ */
 

@@ -32,6 +32,14 @@ export const QUEUES = {
   billingReconcile: 'billing-reconcile',
   /** Daily lapsed-backup sweep (add-billing, task 2.6): stamps lapses, warns 7 days before deletion, deletes stored backups at 90 days. */
   backupLapse: 'backup-lapse',
+  /**
+   * Hourly connector retention sweep (add-chat-connector, task 2.5):
+   * hard-deletes tombstoned shared_recordings past the ack+1h grace, the
+   * 30-day recording/draft expiry, and purges unused OAuth clients — the
+   * tables it touches live in shared_recordings / connector_drafts and the
+   * plugin's oauth_* tables (runConnectorRetention).
+   */
+  connectorRetention: 'connector-retention',
 } as const
 
 export interface JobsHandle {

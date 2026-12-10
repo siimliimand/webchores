@@ -6,13 +6,24 @@
  * as the other pages. The "Your data" section (add-account-data-rights) adds
  * the account export, run-history deletion and account deletion; re-auth
  * failures (403) show inline — only a real 401 sends the user to sign-in.
+ * The "Connected chat apps" section (add-chat-connector task 3.1) lists the
+ * account's live connector grants with a confirmed revoke.
  */
 
-import { useEffect, useState, type FormEvent } from 'react'
-import { api, ApiError, isAuthError, type AccountSettings } from '../lib/api'
+import { useCallback, useEffect, useState, type FormEvent } from 'react'
+import { api, ApiError, isAuthError, type AccountSettings, type ConnectorAppSummary } from '../lib/api'
 import { authClient } from '../lib/authClient'
 import { userTwoFactorEnabled } from '../lib/totp'
 import { isDeletePhraseConfirmed, totpRequired, triggerDownload } from '../lib/dataRights'
+import {
+  CONNECTED_APPS_EMPTY,
+  REVOKE_ALREADY_GONE_NOTICE,
+  connectorAppLastUsedLabel,
+  isRevokeNotFound,
+  revokeConnectorAppConfirmMessage,
+  revokeConnectorAppDoneMessage,
+} from '../lib/connectorConsent'
+import { formatInstant } from '../lib/time'
 import { useNavigate, Link } from '../nav'
 import { href } from '../lib/router'
 
@@ -164,6 +175,7 @@ export function SettingsPage() {
             </button>
           </form>
           <YourDataSection twoFactorEnabled={twoFactorEnabled} />
+          <ConnectedAppsSection />
         </>
       )}
     </main>
@@ -431,5 +443,129 @@ function DeleteAccountForm({ twoFactorEnabled }: { twoFactorEnabled: boolean | n
         {busy ? 'Deleting…' : 'Delete my account'}
       </button>
     </form>
+  )
+}
+
+/**
+ * add-chat-connector task 3.1: "Connected chat apps" (design decision 7).
+ * Lists GET /api/v1/connector/apps (only live grants come back) with app
+ * name, connected date and last use, and a confirmed Revoke per row (DELETE
+ * /api/v1/connector/apps/:clientId). Revoking deletes the tokens
+ * immediately — the app's next request is refused (privacy-compliance spec:
+ * "Revoked app calls → refused as unauthorized"). The pinned 404
+ * (unknown/foreign/already-revoked — the backend deliberately does not
+ * distinguish them) is handled as "already disconnected" with a refresh,
+ * not an error.
+ */
+function ConnectedAppsSection() {
+  const navigate = useNavigate()
+  const [apps, setApps] = useState<ConnectorAppSummary[] | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [revokedName, setRevokedName] = useState<string | null>(null)
+  const [alreadyGone, setAlreadyGone] = useState(false)
+  const [revokingId, setRevokingId] = useState<string | null>(null)
+  const [nowMs, setNowMs] = useState(() => Date.now())
+
+  const load = useCallback((): void => {
+    setError(null)
+    void (async () => {
+      try {
+        setApps(await api.listConnectorApps())
+        setNowMs(Date.now())
+      } catch (cause) {
+        if (isAuthError(cause)) {
+          navigate(href.signin, { replace: true })
+          return
+        }
+        setError(cause instanceof Error ? cause.message : 'The connected apps could not be loaded.')
+      }
+    })()
+  }, [navigate])
+
+  useEffect(() => {
+    load()
+  }, [load])
+
+  const revoke = (app: ConnectorAppSummary): void => {
+    if (revokingId !== null) return
+    if (!window.confirm(revokeConnectorAppConfirmMessage(app.clientName))) return
+    setRevokingId(app.clientId)
+    setError(null)
+    setRevokedName(null)
+    setAlreadyGone(false)
+    void (async () => {
+      try {
+        await api.revokeConnectorApp(app.clientId)
+        setRevokedName(app.clientName)
+        load()
+      } catch (cause) {
+        if (isRevokeNotFound(cause)) {
+          // The grant was already gone — show the soft notice; the refetch
+          // below paints the honest list.
+          setAlreadyGone(true)
+          load()
+        } else {
+          setError(cause instanceof Error ? cause.message : 'The app could not be revoked.')
+        }
+      } finally {
+        setRevokingId(null)
+      }
+    })()
+  }
+
+  return (
+    <section className="stack">
+      <h2>Connected chat apps</h2>
+      <p className="muted">
+        Chat apps you have allowed to connect. Revoking signs an app out immediately — its next request is refused.
+      </p>
+      {apps !== null && apps.length === 0 && <p className="muted">{CONNECTED_APPS_EMPTY}</p>}
+      {apps !== null && apps.length > 0 && (
+        <table className="table">
+          <thead>
+            <tr>
+              <th>App</th>
+              <th>Connected</th>
+              <th>Last used</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {apps.map((app) => (
+              <tr key={app.clientId}>
+                <td>{app.clientName}</td>
+                <td>{formatInstant(app.createdAt) ?? app.createdAt}</td>
+                <td>{connectorAppLastUsedLabel(app.lastUsedAt, nowMs)}</td>
+                <td>
+                  <button
+                    type="button"
+                    className="button button--danger"
+                    onClick={() => revoke(app)}
+                    disabled={revokingId !== null}
+                  >
+                    {revokingId === app.clientId ? 'Revoking…' : 'Revoke'}
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      {revokedName !== null && (
+        <p className="notice notice--ok" role="status">
+          {revokeConnectorAppDoneMessage(revokedName)}
+        </p>
+      )}
+      {alreadyGone && (
+        <p className="notice notice--ok" role="status">
+          {REVOKE_ALREADY_GONE_NOTICE}
+        </p>
+      )}
+      {error !== null && (
+        <p className="notice notice--error" role="status">
+          {error}
+        </p>
+      )}
+    </section>
   )
 }

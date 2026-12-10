@@ -62,6 +62,13 @@ export const envSchema = z.object({
   JOBS_ATTACHMENT_CLEANUP_CRON: z.string().default('20 * * * *'),
   /** Cron (pg-boss): expired Watch change-lines cleanup sweep (hourly; add-watch-workflows). */
   JOBS_CHANGE_LINES_CLEANUP_CRON: z.string().default('35 * * * *'),
+  /**
+   * Cron (pg-boss): connector retention sweep (hourly; add-chat-connector
+   * task 2.5). HOURLY, not daily: the ack+1h grace promises the recording is
+   * deleted within one hour of the first acknowledged draft (privacy spec),
+   * which a daily sweep would miss by up to ~24 h.
+   */
+  JOBS_CONNECTOR_RETENTION_CRON: z.string().default('50 * * * *'),
   /** Run logs older than this many days are deleted; run rows stay as the history skeleton (privacy spec: 30). */
   JOBS_RETENTION_LOG_DAYS: z.coerce.number().int().positive().default(30),
   /**

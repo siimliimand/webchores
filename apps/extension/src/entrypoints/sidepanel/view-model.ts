@@ -480,16 +480,39 @@ export function toSiteByWorkflow(snapshot: StatusSnapshot): Record<string, strin
 
 /**
  * One device notice as the notices card renders it: the honest sentence the
- * device wrote when a schedule was paused (a `pause_and_notify` failure) or
- * withdrawn (ownership moved to another device), with a relative "when".
+ * device wrote when a schedule was paused (a `pause_and_notify` failure),
+ * withdrawn (ownership moved to another device), healed by a self-applied
+ * repair, or paused by chronic repair failures (add-repair-flow task
+ * 3.2/3.4), with a relative "when".
  */
 export interface DeviceNoticeRow {
   id: string
-  kind: 'withdrawn' | 'schedule-paused'
+  kind: 'withdrawn' | 'schedule-paused' | 'repair-applied' | 'repair-exhausted' | 'connector-draft-invalid'
   workflowId: string
   workflowName: string
   text: string
   whenLabel: string
+}
+
+/**
+ * The notice card's kind label + style (add-repair-flow task 3.2/3.4
+ * extended the notice vocabulary; the render branch follows minimally):
+ * withdrawals, the chronic pause and the rejected chat draft warn, the
+ * self-healed notice and the ordinary pause stay informational.
+ */
+export function noticeStyle(kind: DeviceNoticeRow['kind']): { label: string; warn: boolean } {
+  switch (kind) {
+    case 'withdrawn':
+      return { label: 'Schedule moved', warn: true }
+    case 'repair-applied':
+      return { label: 'Repaired itself', warn: false }
+    case 'repair-exhausted':
+      return { label: 'Repairs exhausted', warn: true }
+    case 'connector-draft-invalid':
+      return { label: 'Chat draft not imported', warn: true }
+    case 'schedule-paused':
+      return { label: 'Schedule paused', warn: false }
+  }
 }
 
 export function toDeviceNoticeRows(notices: DeviceNotice[] | undefined, now: Date): DeviceNoticeRow[] {

@@ -13,7 +13,7 @@
  * branch. Local runs are never gated: nothing here blocks any button.
  */
 
-import { resolveWebBillingUrl, resolveWebSubprocessorsUrl } from '../../lib/config'
+import { resolveConnectorMcpUrl, resolveWebBillingUrl, resolveWebSubprocessorsUrl } from '../../lib/config'
 import type { PlanEntitlementName, PlanEntitlements, PlanName } from '../../lib/backend'
 
 /** What App passes down after each poll (`api.readPlan()`). */
@@ -49,6 +49,14 @@ export interface PlanPanelState {
   plansUrl: string | null
   /** The published subprocessor list (`<web origin>/legal/subprocessors`), or null when unusable. */
   subprocessorsUrl: string | null
+  /**
+   * add-chat-connector (task 4.1): the MCP endpoint the "Draft in my chat"
+   * route's setup steps tell the user to paste into their chat app
+   * (`<backend origin>/mcp`, config-derived), or null when the origin is
+   * unusable — the steps then render without a copyable URL, never a broken
+   * one.
+   */
+  connectorMcpUrl: string | null
 }
 
 /** The plan line's plain label (paired devices only). */
@@ -123,5 +131,8 @@ export function toPlanPanelState(input: {
     // The hosted upgrade link exists unpaired too (design decision 7).
     plansUrl: resolveWebBillingUrl(input.backendUrl),
     subprocessorsUrl: resolveWebSubprocessorsUrl(input.backendUrl),
+    // The connector URL (add-chat-connector task 4.1): config-derived, so
+    // the panel's setup steps and the device's fetches share one origin.
+    connectorMcpUrl: resolveConnectorMcpUrl(input.backendUrl),
   }
 }

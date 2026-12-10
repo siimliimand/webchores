@@ -199,6 +199,38 @@ describe('background → panel guards accept the drafting replies', () => {
   })
 })
 
+describe('the chat-connector guards accept the add-chat-connector messages', () => {
+  test('the connector requests pass isPanelToBackground; unknown connector-ish types fail', () => {
+    const requests: unknown[] = [
+      {
+        type: 'connector-prepare-share',
+        workflowId: 'wf_1',
+        notes: 'the table is second',
+        standingAnswers: { nothingFound: 'ask', several: 'stop' },
+        markedInputs: [{ name: 'month', type: 'month' }],
+      },
+      { type: 'connector-share-recording', workflowId: 'wf_1', name: 'Monthly report', text: 'the exact previewed payload' },
+      { type: 'connector-delete-recording', workflowId: 'wf_1' },
+    ]
+    for (const request of requests) expect(isPanelToBackground(request)).toBe(true)
+    expect(isPanelToBackground({ type: 'connector-share' })).toBe(false)
+    expect(isPanelToBackground({ type: 'connector-share-recording', workflowId: 'wf_1' })).toBe(true) // guard checks the discriminator only
+  })
+
+  test('the connector replies pass isBackgroundToPanel; unknown reply types fail', () => {
+    const replies: unknown[] = [
+      { type: 'connector-share-text', ok: true, text: 'the exact payload' },
+      { type: 'connector-share-text', ok: false, error: 'No recording exists for workflow "wf_1".' },
+      { type: 'connector-share-result', ok: true, recordingId: 'rec_1' },
+      { type: 'connector-share-result', ok: false, error: 'unauthorized' },
+      { type: 'operation-result', request: 'connector-delete-recording', ok: true },
+    ]
+    for (const reply of replies) expect(isBackgroundToPanel(reply)).toBe(true)
+    expect(isBackgroundToPanel({ type: 'connector-share-result' })).toBe(true) // discriminator-only guard
+    expect(isBackgroundToPanel({ type: 'connector-text' })).toBe(false)
+  })
+})
+
 describe('the repair guards accept the add-repair-flow messages', () => {
   test('the repair requests pass isPanelToBackground; unknown repair-ish types fail', () => {
     const requests: unknown[] = [

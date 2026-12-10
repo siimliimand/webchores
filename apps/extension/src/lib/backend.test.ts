@@ -1194,3 +1194,103 @@ describe('uploadAttachment', () => {
     ).rejects.toMatchObject({ kind: 'server', status: 200 })
   })
 })
+
+/* ------------------------------------------------------------------ */
+/* The chat-connector endpoints (add-chat-connector, pinned contracts   */
+/* 1–4)                                                                 */
+/* ------------------------------------------------------------------ */
+
+describe('the connector endpoints', () => {
+  test('shareRecording POSTs the PINNED body to /api/v1/connector/recordings and accepts the 201 reply', async () => {
+    // `text` must ride VERBATIM — the privacy spec's byte-identical preview
+    // scenario — so the pinned body is asserted field by field.
+    const fake = new FakeFetch(() => jsonResponse(201, { recordingId: 'rec_1', createdAt: '2026-12-10T08:00:00.000Z' }))
+    const client = createBackendClient({ backendUrl: 'https://backend.test', token: async () => 'tok-1', fetch: fake.fetch })
+
+    const result = await client.shareRecording({ workflowClientId: 'wf_1', name: 'Monthly report', text: 'the exact previewed payload' })
+
+    expect(result).toEqual({ recordingId: 'rec_1', createdAt: '2026-12-10T08:00:00.000Z' })
+    expect(fake.last?.url).toBe('https://backend.test/api/v1/connector/recordings')
+    expect(fake.last?.init?.method).toBe('POST')
+    expect((fake.last?.init?.headers as Record<string, string>).authorization).toBe('Bearer tok-1')
+    expect(JSON.parse(String(fake.last?.init?.body))).toEqual({
+      workflowClientId: 'wf_1',
+      name: 'Monthly report',
+      text: 'the exact previewed payload',
+    })
+  })
+
+  test('listConnectorDrafts GETs /api/v1/connector/drafts with the bearer token; a non-array drafts is a server error', async () => {
+    const drafts = [{ id: 'd1', recordingId: 'rec_1', workflowClientId: 'wf_1', document: { id: 'wf_1' }, createdAt: '2026-12-10T08:00:00.000Z' }]
+    const fake = new FakeFetch(() => jsonResponse(200, { drafts }))
+    const client = createBackendClient({ backendUrl: 'https://backend.test', token: async () => 'tok-1', fetch: fake.fetch })
+
+    await expect(client.listConnectorDrafts()).resolves.toEqual({ drafts })
+    expect(fake.last?.url).toBe('https://backend.test/api/v1/connector/drafts')
+    expect(fake.last?.init?.method).toBe('GET')
+    expect((fake.last?.init?.headers as Record<string, string>).authorization).toBe('Bearer tok-1')
+
+    const malformed = new FakeFetch(() => jsonResponse(200, {}))
+    const lying = createBackendClient({ backendUrl: 'https://backend.test', token: async () => 'tok-1', fetch: malformed.fetch })
+    await expect(lying.listConnectorDrafts()).rejects.toMatchObject({ kind: 'server', status: 200 })
+  })
+
+  test('ackConnectorDrafts POSTs `{ ids }` to /api/v1/connector/drafts/ack; deleteSharedRecording DELETEs by id', async () => {
+    const ack = new FakeFetch(() => jsonResponse(200, { ok: true }))
+    const client = createBackendClient({ backendUrl: 'https://backend.test', token: async () => 'tok-1', fetch: ack.fetch })
+    await expect(client.ackConnectorDrafts(['d1', 'd2'])).resolves.toEqual({ ok: true })
+    expect(ack.last?.url).toBe('https://backend.test/api/v1/connector/drafts/ack')
+    expect(ack.last?.init?.method).toBe('POST')
+    expect(JSON.parse(String(ack.last?.init?.body))).toEqual({ ids: ['d1', 'd2'] })
+
+    const del = new FakeFetch(() => jsonResponse(200, { ok: true }))
+    const deleting = createBackendClient({ backendUrl: 'https://backend.test', token: async () => 'tok-1', fetch: del.fetch })
+    await expect(deleting.deleteSharedRecording('rec_1')).resolves.toEqual({ ok: true })
+    expect(del.last?.url).toBe('https://backend.test/api/v1/connector/recordings/rec_1')
+    expect(del.last?.init?.method).toBe('DELETE')
+  })
+
+  test('the pinned error paths degrade as typed errors: 401 unauthorized, 410 account-deleted, no token → no call', async () => {
+    const unauthorized = new FakeFetch(() => jsonResponse(401, { error: 'unauthorized' }))
+    const revoked = createBackendClient({ backendUrl: 'https://backend.test', token: async () => 'tok-1', fetch: unauthorized.fetch })
+    await expect(revoked.shareRecording({ workflowClientId: 'wf_1', name: 'n', text: 't' })).rejects.toMatchObject({
+      kind: 'unauthorized',
+      status: 401,
+    })
+
+    const deleted = new FakeFetch(() => jsonResponse(410, { error: 'account-deleted' }))
+    const gone = createBackendClient({ backendUrl: 'https://backend.test', token: async () => 'tok-1', fetch: deleted.fetch })
+    await expect(gone.listConnectorDrafts()).rejects.toMatchObject({ kind: 'account-deleted', status: 410 })
+
+    const unpaired = new FakeFetch(() => jsonResponse(200, { ok: true }))
+    const noToken = createBackendClient({ backendUrl: 'https://backend.test', token: async () => null, fetch: unpaired.fetch })
+    await expect(noToken.ackConnectorDrafts(['d1'])).rejects.toMatchObject({ kind: 'unauthorized' })
+    await expect(noToken.deleteSharedRecording('rec_1')).rejects.toMatchObject({ kind: 'unauthorized' })
+    expect(unpaired.calls).toHaveLength(0) // nothing unauthenticated ever left
+  })
+
+  test('a 201 without recordingId/createdAt is a server error (the reply did not acknowledge)', async () => {
+    const fake = new FakeFetch(() => jsonResponse(201, { recordingId: 'rec_1' }))
+    const client = createBackendClient({ backendUrl: 'https://backend.test', token: async () => 'tok-1', fetch: fake.fetch })
+    await expect(client.shareRecording({ workflowClientId: 'wf_1', name: 'n', text: 't' })).rejects.toMatchObject({
+      kind: 'server',
+      status: 201,
+    })
+  })
+
+  test('the heartbeat reply carries the additive pendingDrafts count; a lagging backend omits it', async () => {
+    const withCount = new FakeFetch(() => jsonResponse(200, { withdrawnWorkflows: [], pendingFlags: [], pendingDrafts: 2 }))
+    const counting = createBackendClient({ backendUrl: 'https://backend.test', token: async () => 'tok-1', fetch: withCount.fetch })
+    await expect(counting.heartbeat({ nextDue: [], missing: [] })).resolves.toEqual({
+      ok: true,
+      withdrawnWorkflows: [],
+      pendingFlags: [],
+      pendingDrafts: 2,
+    })
+
+    const without = new FakeFetch(() => jsonResponse(200, { withdrawnWorkflows: [], pendingFlags: [] }))
+    const lagging = createBackendClient({ backendUrl: 'https://backend.test', token: async () => 'tok-1', fetch: without.fetch })
+    const reply = await lagging.heartbeat({ nextDue: [], missing: [] })
+    expect(reply.pendingDrafts).toBeUndefined() // never guessed — the pull simply does not run
+  })
+})

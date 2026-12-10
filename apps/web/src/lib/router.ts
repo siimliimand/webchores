@@ -35,6 +35,14 @@ export type Route =
   /** `/settings` — account settings (offline-alert threshold). */
   | { kind: 'settings' }
   /**
+   * `/connector/consent` — the chat connector's OAuth consent page
+   * (add-chat-connector task 3.1). `oauthQuery` is the FULL signed authorize
+   * query the @better-auth/mcp plugin appended, VERBATIM and without the
+   * leading '?': the consent POST sends it straight back and the backend
+   * verifies its signature over exactly those bytes.
+   */
+  | { kind: 'connector-consent'; oauthQuery: string }
+  /**
    * `/billing` — plan, upgrade (provider-hosted checkout) and the provider
    * portal. `checkoutReturned` is true for the backend's checkout success
    * URL (`?checkout=returned`): the page then shows ONLY a processing
@@ -60,6 +68,10 @@ const PROTECTED_KINDS: ReadonlySet<Route['kind']> = new Set([
   'billing',
   'workflow-runs',
   'run-detail',
+  // add-chat-connector 3.1: the plugin only sends signed-in users here; when
+  // the session has meanwhile expired the gate's normal /signin redirect is
+  // the expected behaviour (contract 1: the redirect chain resumes).
+  'connector-consent',
 ])
 
 export function isProtectedRoute(route: Route): boolean {
@@ -111,6 +123,10 @@ export function parseRoute(pathname: string, search: string): Route {
       return { kind: 'devices' }
     case '/settings':
       return { kind: 'settings' }
+    case '/connector/consent':
+      // The raw search, leading '?' dropped, byte-for-byte otherwise — the
+      // consent POST must carry it verbatim (see the Route type above).
+      return { kind: 'connector-consent', oauthQuery: search.startsWith('?') ? search.slice(1) : search }
     case '/billing':
       // The backend's checkout success URL is `/billing?checkout=returned`;
       // blank or any other value counts as absent (same rule as the tokens).
@@ -140,6 +156,8 @@ export const href = {
   pairing: '/pairing',
   devices: '/devices',
   settings: '/settings',
+  /** add-chat-connector 3.1 — NOT in the nav; reached only from the OAuth flow. */
+  connectorConsent: '/connector/consent',
   billing: '/billing',
   bringForward: '/bring-forward',
   workflowRuns: (workflowId: string): string => `/workflows/${encodeURIComponent(workflowId)}`,

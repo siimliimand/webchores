@@ -579,3 +579,189 @@ describe('server flags (task 5.4, design decision 7)', () => {
     expect((await loadSettings()).pendingFlagAcks).toEqual(backlog.slice(PENDING_FLAG_ACK_LIMIT))
   })
 })
+
+/* ------------------------------------------------------------------ */
+/* Connector drafts (add-chat-connector task 4.2, design decision 5)    */
+/* ------------------------------------------------------------------ */
+
+/*
+ * The pull-and-acknowledge step rides the SAME beat + fetch fake: the reply
+ * announces `pendingDrafts`, the handler then answers the GET drafts and the
+ * POST ack by URL. The pull's inner rules (validate → import → ack, the
+ * no-op dedupe, the invalid-draft notice) are pinned in
+ * connector-pull.test.ts; these tests pin the WIRING: when the step runs,
+ * that it never blocks the contact, and that 401 degrades through the
+ * established unpair path.
+ */
+
+describe('connector drafts (task 4.2)', () => {
+  test('a pendingDrafts reply triggers the pull: import as an unapproved connector draft, then ack', async () => {
+    await seedScheduledWorkflow('wf_daily', DAILY_TRIGGER)
+    await pair()
+    t.alarms.create('workflow:wf_daily', { when: Date.parse('2026-11-26T08:00:00.000Z') })
+    const draftDoc = makeDoc({
+      id: 'wf_daily',
+      schema: '1.0',
+      version: 2,
+      name: 'Daily statement — from chat',
+      kind: 'fetch',
+      permissions: { domains: ['portal.supplier.example'], writes: false },
+      inputs: {},
+      steps: [
+        { id: 's1', type: 'navigate', url: 'https://portal.supplier.example/statements', expect: { textVisible: 'Statements' } },
+      ],
+    })
+    t.respond((call) => {
+      if (call.url.endsWith('/api/v1/sync/heartbeat')) {
+        return jsonResponse(200, { withdrawnWorkflows: [], pendingFlags: [], pendingDrafts: 1 })
+      }
+      if (call.url.endsWith('/api/v1/connector/drafts')) {
+        return jsonResponse(200, {
+          drafts: [{ id: 'draft-1', recordingId: 'rec-1', workflowClientId: 'wf_daily', document: draftDoc, createdAt: '2026-11-25T07:55:00.000Z' }],
+        })
+      }
+      if (call.url.endsWith('/api/v1/connector/drafts/ack')) {
+        expect(call.url).toBe('https://backend.test/api/v1/connector/drafts/ack')
+        expect((call.init?.headers as Record<string, string>).authorization).toBe('Bearer tok-1')
+        return jsonResponse(200, { ok: true })
+      }
+      throw new Error(`unexpected call ${call.url}`)
+    })
+
+    const outcome = await t.heartbeat.beatNow()
+
+    expect(outcome).toEqual({ outcome: 'sent', schedules: 1 })
+    // GET then ack, in order, after the contact.
+    expect(t.fetch.calls.map((call) => new URL(call.url).pathname)).toEqual([
+      '/api/v1/sync/heartbeat',
+      '/api/v1/connector/drafts',
+      '/api/v1/connector/drafts/ack',
+    ])
+    expect(JSON.parse(String(t.fetch.calls[2]?.init?.body))).toEqual({ ids: ['draft-1'] })
+    // Imported as an UNAPPROVED draft version with the connector provenance.
+    const { loadWorkflows } = await import('../lib/stores')
+    const record = (await loadWorkflows())['wf_daily']
+    expect(record?.versions[2]?.doc.name).toBe('Daily statement — from chat')
+    expect(record?.versions[2]?.provenance).toEqual({ source: 'ai', route: 'connector' })
+    expect(record?.approvals[2]).toBeUndefined()
+    expect(record?.activeVersion).toBe(1) // the previously approved version stays active
+  })
+
+  test('no pendingDrafts announcement → no pull (a lagging backend never triggers the step)', async () => {
+    await pair()
+    t.respond(() => jsonResponse(200, { withdrawnWorkflows: [], pendingFlags: [] }))
+    const outcome = await t.heartbeat.beatNow()
+    expect(outcome).toEqual({ outcome: 'sent', schedules: 0 })
+    expect(t.fetch.calls.map((call) => new URL(call.url).pathname)).toEqual(['/api/v1/sync/heartbeat'])
+  })
+
+  test('an invalid draft is acked, NOT imported, and named in a device notice', async () => {
+    await seedScheduledWorkflow('wf_daily', DAILY_TRIGGER)
+    await pair()
+    t.alarms.create('workflow:wf_daily', { when: Date.parse('2026-11-26T08:00:00.000Z') })
+    const invalidDoc = {
+      id: 'wf_daily',
+      schema: '1.0',
+      version: 2,
+      name: 'Broken from chat',
+      kind: 'fetch',
+      permissions: { domains: ['portal.supplier.example'], writes: false },
+      inputs: {},
+      // A page step without an expected result — the teaching-loop spec's
+      // own invalid-draft scenario; the error names the step.
+      steps: [{ id: 's_bad', type: 'navigate', url: 'https://portal.supplier.example/statements' }],
+    }
+    t.respond((call) => {
+      if (call.url.endsWith('/api/v1/sync/heartbeat')) return jsonResponse(200, { withdrawnWorkflows: [], pendingDrafts: 1 })
+      if (call.url.endsWith('/api/v1/connector/drafts')) {
+        return jsonResponse(200, {
+          drafts: [{ id: 'draft-bad', recordingId: 'rec-1', workflowClientId: 'wf_daily', document: invalidDoc, createdAt: '2026-11-25T07:55:00.000Z' }],
+        })
+      }
+      return jsonResponse(200, { ok: true })
+    })
+
+    const outcome = await t.heartbeat.beatNow()
+
+    expect(outcome).toEqual({ outcome: 'sent', schedules: 1 })
+    const { loadWorkflows, loadDeviceNotices } = await import('../lib/stores')
+    const record = (await loadWorkflows())['wf_daily']
+    expect(Object.keys(record?.versions ?? {})).toEqual(['1']) // nothing imported
+    expect(JSON.parse(String(t.fetch.calls.at(-1)?.init?.body))).toEqual({ ids: ['draft-bad'] }) // acked anyway
+    const notices = await loadDeviceNotices()
+    expect(notices).toHaveLength(1)
+    expect(notices[0]).toMatchObject({ kind: 'connector-draft-invalid', workflowId: 'wf_daily', workflowName: 'Sched wf_daily' })
+    expect(notices[0]?.text).toContain('not imported')
+    expect(notices[0]?.text).toContain('s_bad')
+  })
+
+  test('the (id, version) dedupe: an already-stored version is a no-op re-import, still acked', async () => {
+    await seedScheduledWorkflow('wf_daily', DAILY_TRIGGER)
+    const { importWorkflow, loadWorkflows } = await import('../lib/stores')
+    const draftDoc = makeDoc({
+      id: 'wf_daily',
+      schema: '1.0',
+      version: 2,
+      name: 'Daily statement — from chat',
+      kind: 'fetch',
+      permissions: { domains: ['portal.supplier.example'], writes: false },
+      inputs: {},
+      steps: [
+        { id: 's1', type: 'navigate', url: 'https://portal.supplier.example/statements', expect: { textVisible: 'Statements' } },
+      ],
+    })
+    // The device ALREADY holds this (id, version) — a re-pull after a lost
+    // ack must change nothing (soak finding 5).
+    await importWorkflow(draftDoc)
+    const before = (await loadWorkflows())['wf_daily']?.versions[2]
+    await pair()
+    t.alarms.create('workflow:wf_daily', { when: Date.parse('2026-11-26T08:00:00.000Z') })
+    t.respond((call) => {
+      if (call.url.endsWith('/api/v1/sync/heartbeat')) return jsonResponse(200, { withdrawnWorkflows: [], pendingDrafts: 1 })
+      if (call.url.endsWith('/api/v1/connector/drafts')) {
+        return jsonResponse(200, {
+          drafts: [{ id: 'draft-dup', recordingId: 'rec-1', workflowClientId: 'wf_daily', document: draftDoc, createdAt: '2026-11-25T07:55:00.000Z' }],
+        })
+      }
+      return jsonResponse(200, { ok: true })
+    })
+
+    const outcome = await t.heartbeat.beatNow()
+
+    expect(outcome).toEqual({ outcome: 'sent', schedules: 1 })
+    expect(JSON.parse(String(t.fetch.calls.at(-1)?.init?.body))).toEqual({ ids: ['draft-dup'] })
+    const after = (await loadWorkflows())['wf_daily']?.versions[2]
+    expect(after?.importedAt).toBe(before?.importedAt)
+  })
+
+  test('a failed pull never fails the beat: the drafts stay unacked and the next contact retries', async () => {
+    await pair()
+    t.respond((call) => {
+      if (call.url.endsWith('/api/v1/sync/heartbeat')) return jsonResponse(200, { withdrawnWorkflows: [], pendingDrafts: 2 })
+      return jsonResponse(500, { error: 'overloaded' })
+    })
+
+    const outcome = await t.heartbeat.beatNow()
+
+    expect(outcome).toEqual({ outcome: 'sent', schedules: 0 })
+    // The beat itself stays clean; the pull's failure is logged, not surfaced
+    // as a heartbeatError (the contact succeeded).
+    expect((await loadSettings()).heartbeatError).toBeUndefined()
+  })
+
+  test('a 401 during the pull follows the established unpair path', async () => {
+    await pair()
+    t.respond((call) => {
+      if (call.url.endsWith('/api/v1/sync/heartbeat')) return jsonResponse(200, { withdrawnWorkflows: [], pendingDrafts: 1 })
+      return jsonResponse(401, { error: 'revoked' })
+    })
+
+    const outcome = await t.heartbeat.beatNow()
+
+    expect(outcome).toEqual({ outcome: 'unauthorized' })
+    const settings = await loadSettings()
+    expect(settings.paired).toBe(false)
+    expect(settings.deviceToken).toBeUndefined()
+    expect(settings.heartbeatError).toContain('revoked')
+  })
+})

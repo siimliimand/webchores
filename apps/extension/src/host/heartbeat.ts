@@ -34,6 +34,12 @@
  * re-lists flags until acked, the withdrawals' re-delivery semantics). No
  * server message can ever RAISE a level.
  *
+ * CONNECTOR DRAFTS (add-chat-connector task 4.2): the reply's ADDITIVE
+ * `pendingDrafts` count sends the device into the pull-and-acknowledge step
+ * (host/connector-pull.ts) after every other reply field is processed —
+ * never blocking the contact, 401/410 through the unpair paths below,
+ * everything else retried by the next beat (the unacked count re-announces).
+ *
  * The alarm is a true `chrome.alarms` PERIODIC alarm (`periodInMinutes`, not
  * a re-armed one-shot like the sync loops): the contact must keep flowing
  * even when an attempt dies with the service worker.
@@ -50,6 +56,7 @@ import {
   type PendingRunFlagWire,
 } from '../lib/backend'
 import { clearPlanCache, savePlanCache } from '../lib/stores'
+import { pullConnectorDrafts } from './connector-pull'
 import { DEFAULT_BACKEND_URL } from '../lib/config'
 import {
   isPairedSettings,
@@ -298,6 +305,29 @@ export function createHeartbeat(deps: HeartbeatDeps): Heartbeat {
         await savePlanCache(settings.deviceId, result.plan, result.entitlements, deps.now().toISOString(), {
           hostedAiAvailable: result.hostedAiAvailable,
         })
+      }
+      // add-chat-connector (task 4.2, design decision 5): the reply's
+      // `pendingDrafts` announces chat-connector drafts — pull them NOW,
+      // after every other reply field is processed (flags above, plan cache
+      // above; the withdrawal + re-arm steps come earlier still), so this
+      // step can never change how the contact itself behaves. 401/410
+      // PROPAGATE into the catch below (the established unpair paths);
+      // every retryable failure is logged and left to the next beat — the
+      // server keeps the drafts unacked, so `pendingDrafts` stays > 0 and
+      // the pull re-runs on the next contact (offline-first: no queue, no
+      // extra state — the count IS the retry mechanism).
+      if (result.pendingDrafts !== undefined && result.pendingDrafts > 0) {
+        try {
+          const pull = await pullConnectorDrafts({ backend, now: deps.now })
+          // An import changed the workflow store (backed-up state) — the
+          // account backup push follows, exactly like every other import
+          // path (task 9.13). Skips and invalid acks change nothing, so
+          // they push nothing.
+          if (pull.imported > 0) deps.onBackupChanged?.()
+        } catch (error) {
+          if (isUnauthorizedError(error) || isAccountDeletedError(error)) throw error
+          console.error('[bwa] connector draft pull failed — the next heartbeat retries', error)
+        }
       }
       return { outcome: 'sent', schedules: payload.nextDue.length }
     } catch (error) {

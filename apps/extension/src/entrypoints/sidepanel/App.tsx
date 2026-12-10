@@ -571,6 +571,11 @@ export function App() {
     async (workflowId: string): Promise<void> => {
       try {
         await deleteWorkflowRecord(workflowId)
+        // add-chat-connector (contract 4): the workflow had a shared
+        // recording — the background forgets the ref and DELETEs it
+        // server-side. Fire-and-forget: the device-side deletion above is
+        // the user-visible fact; the server call is best-effort there.
+        void api.connectorDeleteRecording(workflowId)
         setNotice({ kind: 'info', text: `Workflow ${workflowId} deleted — its recording and stored values were removed with it.` })
       } catch {
         setNotice({ kind: 'error', text: `Workflow ${workflowId} could not be deleted — no record found in storage.` })
@@ -676,6 +681,7 @@ export function App() {
             onDone={backToStatus}
             onDraftValid={(workflowId, version) => void handleDraftingDraftValid(workflowId, version)}
             onOpenWhatVersion1CanDo={() => setScreen({ kind: 'onboarding', focusCard: 'whatVersion1CanDo' })}
+            plan={planState}
           />
         )}
       </main>

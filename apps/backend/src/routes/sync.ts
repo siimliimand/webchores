@@ -10,6 +10,7 @@ import { LogAlerts } from '../jobs/alerts.js'
 import { requireDevice, validateBody } from './helpers.js'
 import { loadEntitlements, planRequiredReply } from '../billing/resolve.js'
 import { writeAuditEntries } from '../sync/audit.js'
+import { countPendingConnectorDrafts } from '../connector/device.js'
 import {
   heartbeatBodySchema,
   syncBackupBodySchema,
@@ -70,6 +71,10 @@ export interface SyncRoutesDeps {
  *   the entitlements are the full set, so the device keeps today's behaviour
  *   and caches the values for use while offline. A plan answer never
  *   unpairs; heartbeats are never gated.
+ *   Additive since add-chat-connector (task 2.4, contract 5): the reply also
+ *   carries `pendingDrafts` — the account's UNACKNOWLEDGED connector-draft
+ *   count (`> 0` sends the device into the pull-and-acknowledge step, design
+ *   decision 5; the zod shape lives on `heartbeatReplySchema`).
  * - POST /api/v1/sync/schedules — full-state replace of THE DEVICE's
  *   registrations (`replaceDeviceRegistrations`), then the horizon extension
  *   materializes this device's new expected runs
@@ -129,6 +134,17 @@ export function registerSyncRoutes(app: FastifyInstance, deps: SyncRoutesDeps): 
       // every enforcement point uses. Never gated, never un-pairing; the
       // device caches both fields for use while offline.
       const billing = await loadEntitlements(deps.db, device.accountId)
+      // The pending-draft announcement (add-chat-connector task 2.4,
+      // contract 5, device-sync spec "The heartbeat reply MUST announce
+      // pending connector drafts"): ONE COUNT over the account's
+      // connector_drafts rows (countPendingConnectorDrafts — the ack
+      // endpoint DELETES acknowledged rows, so every remaining row counts).
+      // Like the plan/entitlements load above this is a plain awaited query
+      // with NO try/catch: a failure fails the contact like any other 500.
+      // A silent 0 on error is exactly the bug that path would plant — the
+      // device would skip its pull step and the drafts would sit unnoticed
+      // until the next contact.
+      const pendingDrafts = await countPendingConnectorDrafts(deps.db, device.accountId)
       return reply.code(200).send({
         withdrawnWorkflows,
         pendingFlags,
@@ -141,6 +157,10 @@ export function registerSyncRoutes(app: FastifyInstance, deps: SyncRoutesDeps): 
         // (the picker spec offers the route to every user — the relay's
         // 503 hosted-ai-off stays the honest backstop).
         hostedAiAvailable: deps.hostedAiAvailable === true,
+        // add-chat-connector (task 2.4, additive): the pending-draft count.
+        // A lagging backend's omission reads as undefined → no pull; the
+        // count re-announces on every contact anyway.
+        pendingDrafts,
       })
     },
   )

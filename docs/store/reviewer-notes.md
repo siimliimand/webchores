@@ -182,6 +182,25 @@ and no database row. The server enforces per-account and per-workflow usage caps
 the panel states plainly when a cap was reached, when it resets, and that the user's
 own-key and copy-and-paste routes remain available.
 
+## Drafting in your chat app (Claude connector)
+
+<!-- Ships with the add-chat-connector build; like the AI sections above, this
+     describes a feature NOT in the currently submitted thin build. -->
+
+A connector draft is a remote document, and it is handled exactly like a restored
+version: it arrives through the same import path as an **unapproved draft version**,
+is validated again on the device, and the approval screen — with the readiness
+self-test — stands between it and any run. Nothing a chat sends can approve, schedule
+or run anything: the connector exposes exactly four tools — list the account's shared
+recordings, read one of them, read the drafting guide, and submit a draft — and no
+tool can approve, schedule, run, or read run results
+(`apps/backend/src/connector/mcp.ts`; the registered tool list is the evidence). A
+submitted document is validated against the same fixed schema before it is even stored
+on the server, and an invalid one is rejected with named errors that go back to the
+chat. The recording a chat drafts from is shared explicitly, from the panel, after the
+user has seen exactly what will be sent — and it is deleted when the draft arrives,
+when the user deletes the share, or after 30 days.
+
 ## Walkthrough A — import, edit, approve and run the bundled sample
 
 The build bundles one sample workflow as a package file, `sample-workflow.json`, at the

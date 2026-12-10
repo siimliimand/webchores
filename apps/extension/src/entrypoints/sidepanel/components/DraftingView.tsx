@@ -30,6 +30,13 @@ import type { DraftingProviderId, SelfTestFailureReport } from '@bwa/drafting'
 import type { NothingFoundAction, SeveralAction } from '@bwa/workflow-schema'
 import type { DraftingFlowReply, DraftingKeyStatus, DraftingSessionStatus } from '../../../lib/protocol'
 import {
+  CONNECTOR_PREVIEW_COPY,
+  CONNECTOR_ROUTE_HINT,
+  CONNECTOR_ROUTE_LABEL,
+  CONNECTOR_SETUP_TITLE,
+  CONNECTOR_SETUP_URL_LABEL,
+  CONNECTOR_SHARE_BUTTON_LABEL,
+  CONNECTOR_SHARED_COPY,
   DAY_ATTEMPT_LIMIT,
   HOSTED_DISCLOSURE_LINK_LABEL,
   HOSTED_PLAN_NOTICE,
@@ -45,6 +52,8 @@ import {
   UNTESTED_MODEL_WARNING,
   aiCapNoticeCopy,
   attemptCounterText,
+  connectorRouteVisible,
+  connectorSetupSteps,
   disclosureCopy,
   draftingPane,
   hostedDisclosureCopy,
@@ -63,8 +72,8 @@ import * as api from '../api'
 /** The panel's polling habit (App.tsx): 2 s, but only while a session is live. */
 const POLL_INTERVAL_MS = 2_000
 
-/** The provider route: route D (`manual`), route A (`hosted`), or a provider id (route B). */
-type DraftingRouteChoice = 'manual' | 'hosted' | DraftingProviderId
+/** The provider route: route D (`manual`), route A (`hosted`), route C (`connector`), or a provider id (route B). */
+type DraftingRouteChoice = 'manual' | 'hosted' | 'connector' | DraftingProviderId
 
 /** The drafting state as the view holds it (the `drafting-state` reply + flow-reply updates). */
 interface DraftingStateView {
@@ -121,10 +130,11 @@ interface Feedback {
   href?: string
 }
 
-/** The route choices (task 2.1 + add-hosted-ai-drafting task 3.1). Key routes need a configured key; routes A and D need none. */
+/** The route choices (task 2.1 + add-hosted-ai-drafting task 3.1 + add-chat-connector task 4.1). Key routes need a configured key; routes A, C and D need none. */
 const ROUTE_OPTIONS: ReadonlyArray<{ value: DraftingRouteChoice; label: string; hint: string; keyProvider: DraftingProviderId | null }> = [
   { value: 'manual', label: 'Copy and paste', hint: 'Works with any chat and any plan — no API key. You copy the request, paste the answer back.', keyProvider: null },
   { value: 'hosted', label: HOSTED_ROUTE_LABEL, hint: HOSTED_ROUTE_HINT, keyProvider: null },
+  { value: 'connector', label: CONNECTOR_ROUTE_LABEL, hint: CONNECTOR_ROUTE_HINT, keyProvider: null },
   { value: 'anthropic', label: 'Anthropic key', hint: 'Uses your own Anthropic API key, stored on this device only.', keyProvider: 'anthropic' },
   { value: 'google', label: 'Google key', hint: 'Uses your own Google API key, stored on this device only.', keyProvider: 'google' },
 ]
@@ -155,6 +165,13 @@ export function DraftingView({ workflowId, onDone, onDraftValid, onOpenWhatVersi
   const [answerText, setAnswerText] = useState('')
   const [sentText, setSentText] = useState<string | null>(null)
   const [copied, setCopied] = useState(false)
+
+  // Route C (add-chat-connector task 4.1): form → preview → shared. The
+  // preview shows EXACTLY the text the upload carries (the background
+  // uploads it verbatim — never rebuilt), so "Show what is sent" is
+  // literally what is stored (the privacy spec's byte-identical scenario).
+  const [connectorStage, setConnectorStage] = useState<'form' | 'preview' | 'shared'>('form')
+  const [connectorText, setConnectorText] = useState<string | null>(null)
 
   // draft_valid hands off to the approval screen exactly once.
   const handedOff = useRef(false)
@@ -375,6 +392,28 @@ export function DraftingView({ workflowId, onDone, onDraftValid, onOpenWhatVersi
     setBusy(true)
     setNotice(null)
     try {
+      // Route C (add-chat-connector task 4.1): no drafting session — build
+      // the route-D payload (the SAME builder route D's copy text uses) and
+      // show it for preview; the upload happens on the explicit confirm.
+      if (route === 'connector') {
+        const reply = await api.connectorPrepareShare({
+          workflowId,
+          notes: notes.trim(),
+          standingAnswers: { nothingFound, several },
+          markedInputs,
+        })
+        if (reply === null) {
+          setNotice({ kind: 'error', text: 'The background did not answer — the text to share could not be prepared.' })
+          return
+        }
+        if (!reply.ok || reply.text === undefined) {
+          setNotice({ kind: 'error', text: reply.error ?? 'The text to share could not be prepared.' })
+          return
+        }
+        setConnectorText(reply.text)
+        setConnectorStage('preview')
+        return
+      }
       const reply = await api.draftingStart({
         workflowId,
         provider: route,
@@ -387,6 +426,29 @@ export function DraftingView({ workflowId, onDone, onDraftValid, onOpenWhatVersi
         return
       }
       applyFlowReply(reply)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  // Route C: upload the EXACT previewed text (pinned contract 1). The
+  // reply's `recordingId` confirms the share; the panel then shows the
+  // plain upload state and the connector setup steps.
+  const shareRecording = async (): Promise<void> => {
+    if (connectorText === null) return
+    setBusy(true)
+    setNotice(null)
+    try {
+      const reply = await api.connectorShareRecording(workflowId, recordingName ?? workflowId, connectorText)
+      if (reply === null) {
+        setNotice({ kind: 'error', text: 'The background did not answer — the recording was not shared.' })
+        return
+      }
+      if (!reply.ok) {
+        setNotice({ kind: 'error', text: reply.error ?? 'The recording could not be shared — try again.' })
+        return
+      }
+      setConnectorStage('shared')
     } finally {
       setBusy(false)
     }
@@ -690,6 +752,83 @@ export function DraftingView({ workflowId, onDone, onDraftValid, onOpenWhatVersi
     )
   }
 
+  // Route C conversation (add-chat-connector task 4.1): the preview and the
+  // post-share state. No session exists (pane stays 'setup') — these render
+  // on the route-C local stage before the setup pane is reached.
+  if (route === 'connector' && connectorStage === 'preview' && connectorText !== null) {
+    return (
+      <section className="drafting" aria-label="Share with your chat app">
+        {backLink}
+        {heading}
+        {topNotice}
+        <h2 className="section-title">Your request is ready</h2>
+        <p className="muted">{CONNECTOR_PREVIEW_COPY}</p>
+        {/* The SAME "Show what is sent" view route D renders before copying —
+            reused, not forked: what the user reads here is byte-for-byte what
+            the upload stores (privacy-compliance spec). */}
+        <details className="drafting-sent">
+          <summary>Show what is sent</summary>
+          <pre>{connectorText}</pre>
+        </details>
+        <div className="actions">
+          <button type="button" className="btn btn--primary" onClick={() => void shareRecording()} disabled={busy}>
+            {CONNECTOR_SHARE_BUTTON_LABEL}
+          </button>
+          <button
+            type="button"
+            className="btn"
+            onClick={() => {
+              setConnectorStage('form')
+              setConnectorText(null)
+            }}
+            disabled={busy}
+          >
+            Back
+          </button>
+        </div>
+      </section>
+    )
+  }
+
+  if (route === 'connector' && connectorStage === 'shared') {
+    const setupUrl = plan?.connectorMcpUrl ?? null
+    return (
+      <section className="drafting" aria-label="Shared with your chat app">
+        {backLink}
+        {heading}
+        {topNotice}
+        <p className="notice notice--ok" role="status">
+          {CONNECTOR_SHARED_COPY}
+        </p>
+        <div className="card drafting-connector-setup" aria-label={CONNECTOR_SETUP_TITLE}>
+          <h2 className="section-title">{CONNECTOR_SETUP_TITLE}</h2>
+          {setupUrl !== null ? (
+            <>
+              <p className="muted">{CONNECTOR_SETUP_URL_LABEL}</p>
+              <p>
+                <code>{setupUrl}</code>
+              </p>
+            </>
+          ) : (
+            <p className="notice notice--warn" role="note">
+              The connector URL could not be built from the backend address — check your pairing settings.
+            </p>
+          )}
+          <ol className="drafting-connector-steps">
+            {connectorSetupSteps().map((step, index) => (
+              <li key={index}>{step}</li>
+            ))}
+          </ol>
+        </div>
+        <div className="actions">
+          <button type="button" className="btn" onClick={onDone}>
+            Back to workflows
+          </button>
+        </div>
+      </section>
+    )
+  }
+
   // Setup: route choice, key settings, standing questions, notes, Start.
   const standingIncomplete = nothingFound === null || several === null
 
@@ -698,7 +837,14 @@ export function DraftingView({ workflowId, onDone, onDraftValid, onOpenWhatVersi
   // the entitlement sees the upgrade prompt AT THE CHOICE MOMENT (spec:
   // "no request is sent and the panel links to the upgrade page"), and an
   // unpaired device sees the value with the plans link (design decision 7).
-  const routeOptions = ROUTE_OPTIONS.filter((option) => option.value !== 'hosted' || hostedRouteVisible(plan?.hostedAiAvailable ?? true))
+  // Route C gating (add-chat-connector task 4.1): PAIRED-ONLY — the
+  // recording passes through our server under the user's account, so an
+  // unpaired device never sees the entry at all.
+  const routeOptions = ROUTE_OPTIONS.filter(
+    (option) =>
+      (option.value !== 'hosted' || hostedRouteVisible(plan?.hostedAiAvailable ?? true)) &&
+      (option.value !== 'connector' || connectorRouteVisible(plan)),
+  )
   const hostedChosen = route === 'hosted'
   // The upgrade gate fires ONLY on a KNOWN free answer (a contact said so):
   // an unknown plan never blocks the choice — the relay's 402 is the honest
@@ -729,7 +875,15 @@ export function DraftingView({ workflowId, onDone, onDraftValid, onOpenWhatVersi
                 value={option.value}
                 checked={route === option.value}
                 disabled={keyMissing || busy}
-                onChange={() => setRoute(option.value)}
+                onChange={() => {
+                  setRoute(option.value)
+                  // Leaving route C leaves its local stage too — a stale
+                  // preview must never survive a route switch.
+                  if (option.value !== 'connector') {
+                    setConnectorStage('form')
+                    setConnectorText(null)
+                  }
+                }}
               />
               <span>
                 <strong>{option.label}</strong>
@@ -890,6 +1044,9 @@ export function DraftingView({ workflowId, onDone, onDraftValid, onOpenWhatVersi
       </div>
       {route !== null && standingIncomplete && <p className="muted">Answer both questions above to start.</p>}
       {route === 'manual' && nothingFound !== null && several !== null && <p className="muted">You will copy the request into a chat and paste the answer back. Each paste counts as one of your 3 attempts this session.</p>}
+      {route === 'connector' && nothingFound !== null && several !== null && (
+        <p className="muted">You will see exactly what will be shared before anything is uploaded.</p>
+      )}
     </section>
   )
 }

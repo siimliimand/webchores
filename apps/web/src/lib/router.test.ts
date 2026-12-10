@@ -21,6 +21,19 @@ describe('parseRoute', () => {
     expect(parseRoute('/settings', '')).toEqual({ kind: 'settings' })
     expect(parseRoute('/billing', '?checkout=returned')).toEqual({ kind: 'billing', checkoutReturned: true })
     expect(parseRoute('/bring-forward', '?ext=abc&site=x')).toEqual({ kind: 'bring-forward' })
+    // add-chat-connector 3.1: the consent route carries the query VERBATIM
+    // (leading '?' dropped) — the consent POST sends it straight back.
+    expect(
+      parseRoute(
+        '/connector/consent',
+        '?response_type=code&client_id=mcp_1&redirect_uri=https%3A%2F%2Fclaude.ai%2Fx&state=s&code_challenge=c&sig=h',
+      ),
+    ).toEqual({
+      kind: 'connector-consent',
+      oauthQuery: 'response_type=code&client_id=mcp_1&redirect_uri=https%3A%2F%2Fclaude.ai%2Fx&state=s&code_challenge=c&sig=h',
+    })
+    expect(parseRoute('/connector/consent/', '?a=1')).toEqual({ kind: 'connector-consent', oauthQuery: 'a=1' })
+    expect(parseRoute('/connector/consent', '')).toEqual({ kind: 'connector-consent', oauthQuery: '' })
   })
 
   test('billing carries the checkout-return flag from the query; blank/other counts as absent', () => {
@@ -72,6 +85,7 @@ describe('isProtectedRoute', () => {
     expect(isProtectedRoute({ kind: 'pairing' })).toBe(true)
     expect(isProtectedRoute({ kind: 'devices' })).toBe(true)
     expect(isProtectedRoute({ kind: 'settings' })).toBe(true)
+    expect(isProtectedRoute({ kind: 'connector-consent', oauthQuery: 'a=1' })).toBe(true)
     expect(isProtectedRoute({ kind: 'billing', checkoutReturned: false })).toBe(true)
     expect(isProtectedRoute({ kind: 'workflow-runs', workflowId: 'w' })).toBe(true)
     expect(isProtectedRoute({ kind: 'run-detail', runId: 'r' })).toBe(true)
@@ -103,6 +117,8 @@ describe('href', () => {
     expect(parseRoute(href.legalTerms, '')).toEqual({ kind: 'legal-terms' })
     expect(href.settings).toBe('/settings')
     expect(parseRoute(href.settings, '')).toEqual({ kind: 'settings' })
+    expect(href.connectorConsent).toBe('/connector/consent')
+    expect(parseRoute(href.connectorConsent, '?a=1')).toEqual({ kind: 'connector-consent', oauthQuery: 'a=1' })
     expect(href.billing).toBe('/billing')
     expect(parseRoute(href.billing, '?checkout=returned')).toEqual({ kind: 'billing', checkoutReturned: true })
     expect(href.bringForward).toBe('/bring-forward')

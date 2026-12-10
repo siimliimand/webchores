@@ -3,6 +3,7 @@ import type { Db } from '../db/client.js'
 import {
   accountSettings,
   aiUsage,
+  connectorDrafts,
   deviceWorkflowApprovals,
   devices,
   emailLog,
@@ -15,6 +16,7 @@ import {
   runs,
   scheduleRegistrations,
   session,
+  sharedRecordings,
   stepLogs,
   subscriptions,
   supportLog,
@@ -82,6 +84,14 @@ import { DEFAULT_OFFLINE_ALERT_DAYS } from '../settings.js'
  *   call the workflow, purpose, vendor, model, token counts and cost. No
  *   prompt or answer text exists in the table, so this section is usage
  *   metadata only.
+ * - `sharedRecordings` (add-chat-connector): the masked recordings the user
+ *   explicitly shared with their chat app — the ONLY content-bearing table
+ *   on the server (privacy spec: "Account export MUST include shared
+ *   recordings"). Short-lived by design, so usually empty; `deletedAt`
+ *   marks a recording inside its ack+1h fix window (the sweep hard-deletes
+ *   past it).
+ * - `connectorDrafts` (add-chat-connector): the chat-submitted workflow
+ *   documents awaiting (or past) device pickup — the raw jsonb, verbatim.
  * - `runs`: every run of the account's devices with its step logs nested.
  *
  * Every query is scoped by the accountId (directly, or via the account's
@@ -297,6 +307,41 @@ export async function* streamAccountExport(deps: ExportDeps, accountId: string, 
     .where(eq(workflowAudit.accountId, accountId))
     .orderBy(workflowAudit.at)
 
+  // Shared recordings (add-chat-connector): the masked route-D payloads the
+  // user chose to share with their chat app — the privacy spec's "Account
+  // export MUST include shared recordings". Selected with the exact column
+  // list the section documents (id, workflowClientId, name, text, createdAt,
+  // deletedAt): the internal workflow-row id is meaningless without the
+  // device's client id, which is what is exported.
+  const sharedRecordingRows = await db
+    .select({
+      id: sharedRecordings.id,
+      workflowClientId: sharedRecordings.workflowClientId,
+      name: sharedRecordings.name,
+      text: sharedRecordings.text,
+      createdAt: sharedRecordings.createdAt,
+      deletedAt: sharedRecordings.deletedAt,
+    })
+    .from(sharedRecordings)
+    .where(eq(sharedRecordings.accountId, accountId))
+    .orderBy(sharedRecordings.createdAt)
+
+  // Connector drafts (add-chat-connector): the chat-submitted workflow
+  // documents awaiting device pickup — the raw jsonb, verbatim, exactly what
+  // the device's pull endpoint would hand out (the device re-validates it;
+  // here it is the user's own data, returned to its owner).
+  const connectorDraftRows = await db
+    .select({
+      id: connectorDrafts.id,
+      recordingId: connectorDrafts.recordingId,
+      workflowClientId: connectorDrafts.workflowClientId,
+      document: connectorDrafts.document,
+      createdAt: connectorDrafts.createdAt,
+    })
+    .from(connectorDrafts)
+    .where(eq(connectorDrafts.accountId, accountId))
+    .orderBy(connectorDrafts.createdAt)
+
   const runRows =
     deviceIds.length > 0
       ? await db
@@ -354,6 +399,10 @@ export async function* streamAccountExport(deps: ExportDeps, accountId: string, 
         'Your hosted-AI usage ledger: per drafting/repair call the workflow, the purpose, the vendor, the model, the token counts and the computed cost. No conversation text exists in this data — the ledger holds usage metadata only.',
       watchChanges:
         'The change summaries your Watch workflows sent with their notices: the count of new items, the baseline marker, and — only when a workflow had changed lines turned on — the lines themselves. These are held only until each notice email is sent (at most 72 hours), so this section is normally empty.',
+      sharedRecordings:
+        'The recordings you shared with your connected chat app for drafting: the masked text you previewed and approved (exactly what the chat app can read), plus the workflow it belongs to and when. Short-lived — deleted within about an hour of your computer acknowledging the draft, when you delete it, or after 30 days — so this section is normally small or empty; a deletedAt timestamp means the recording is in its final grace window.',
+      connectorDrafts:
+        'The workflow drafts your chat app submitted: the raw document, the recording it drafted from, and when. They are deleted once your computer acknowledges them (picked up, or discarded with a reason) or after 30 days.',
     },
   }
   yield `{"about":${JSON.stringify(about)},`
@@ -469,6 +518,23 @@ export async function* streamAccountExport(deps: ExportDeps, accountId: string, 
   // metadata only (the table has no content columns to export).
   yield `"aiUsage":[`
   for (const [index, row] of aiUsageRows.entries()) {
+    yield `${index > 0 ? ',' : ''}${JSON.stringify(row)}`
+  }
+  yield `],`
+
+  // Shared recordings (add-chat-connector): chunked per row — `text` is the
+  // content-bearing column (the only one in the whole document), so a full
+  // account must never materialise this section as one string.
+  yield `"sharedRecordings":[`
+  for (const [index, row] of sharedRecordingRows.entries()) {
+    yield `${index > 0 ? ',' : ''}${JSON.stringify(row)}`
+  }
+  yield `],`
+
+  // Connector drafts (add-chat-connector): chunked per row like the
+  // recordings they reference, oldest first.
+  yield `"connectorDrafts":[`
+  for (const [index, row] of connectorDraftRows.entries()) {
     yield `${index > 0 ? ',' : ''}${JSON.stringify(row)}`
   }
   yield `],`

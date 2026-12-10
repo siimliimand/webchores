@@ -107,6 +107,26 @@ export interface DeviceSummary {
   status: string
 }
 
+/**
+ * GET /api/v1/connector/apps row (add-chat-connector task 3.1; the backend
+ * pins the shape in src/connector/settings.ts). Only clients holding a LIVE
+ * grant are listed — a revoked grant disappears from the list.
+ */
+export interface ConnectorAppSummary {
+  clientId: string
+  clientName: string
+  /** When the app connected (client registration instant; ISO). */
+  createdAt: string
+  /** Last verified connector request (ISO); null = never used. */
+  lastUsedAt: string | null
+}
+
+/** POST /api/auth/oauth2/consent response — follow `url` out of the SPA. */
+export interface ConsentRedirect {
+  redirect: boolean
+  url: string
+}
+
 /** POST /api/v1/devices/pairing-code response. */
 export interface PairingCode {
   code: string
@@ -437,6 +457,31 @@ export function parsePairingCode(data: unknown): PairingCode | null {
   return { code, expiresAt }
 }
 
+/** `{ apps: [...] }` (connector grants) → rows; null when the envelope is unrecognisable. */
+export function parseConnectorApps(data: unknown): ConnectorAppSummary[] | null {
+  const envelope = asRecord(data)
+  if (envelope === null || !Array.isArray(envelope.apps)) return null
+  const apps: ConnectorAppSummary[] = []
+  for (const entry of envelope.apps) {
+    const record = asRecord(entry)
+    if (record === null) return null
+    const clientId = asString(record.clientId)
+    const clientName = asString(record.clientName)
+    const createdAt = asString(record.createdAt)
+    if (clientId === null || clientName === null || createdAt === null) return null
+    apps.push({ clientId, clientName, createdAt, lastUsedAt: asString(record.lastUsedAt) })
+  }
+  return apps
+}
+
+/** `{ redirect: true, url }` (the consent answer); null when unrecognisable. */
+export function parseConsentRedirect(data: unknown): ConsentRedirect | null {
+  const record = asRecord(data)
+  if (record === null || record.redirect !== true) return null
+  const url = asString(record.url)
+  return url !== null && url !== '' ? { redirect: true, url } : null
+}
+
 /** `{ ok: true }` — the DELETE /devices/:id body; null otherwise. */
 export function parseOk(data: unknown): boolean | null {
   const record = asRecord(data)
@@ -585,6 +630,13 @@ export interface ApiClient {
    * (409, portal only). */
   startCheckout(priceGroup?: BillingPriceGroup): Promise<CheckoutUrl>
   openPortal(): Promise<PortalUrl>
+  /* add-chat-connector task 3.1: the Settings "Connected chat apps" list and
+   * revoke (session auth). Revoke answers 404 'connector-app-not-found' for
+   * unknown, foreign or already-revoked clients — the caller treats that as
+   * "already disconnected", not an error (privacy spec: revoked → next call
+   * refused). */
+  listConnectorApps(): Promise<ConnectorAppSummary[]>
+  revokeConnectorApp(clientId: string): Promise<void>
 }
 
 function buildQuery(query: ListRunsQuery | undefined): string {
@@ -725,8 +777,63 @@ export function createApiClient(deps: ApiClientDeps = {}): ApiClient {
       const response = await request('/billing/portal', { method: 'POST' }, parsePortalUrl)
       return parsePortalUrl(response)!
     },
+    async listConnectorApps(): Promise<ConnectorAppSummary[]> {
+      const body = await request('/connector/apps', { method: 'GET' }, parseConnectorApps)
+      return parseConnectorApps(body)!
+    },
+    async revokeConnectorApp(clientId: string): Promise<void> {
+      // A 404 here is the contract's "unknown / foreign / already revoked"
+      // and surfaces as a normal ApiError — the Settings section decides how
+      // honestly to phrase it (see lib/connectorConsent.ts).
+      await request(`/connector/apps/${encodeURIComponent(clientId)}`, { method: 'DELETE' }, parseOk)
+    },
   }
 }
 
 /** The app's singleton client (thin pages call this; tests build their own). */
 export const api = createApiClient()
+
+/**
+ * The better-auth base path — the OAuth consent endpoint lives under
+ * /api/auth (the @better-auth/mcp plugin mounts it there), NOT under the
+ * /api/v1 base the ApiClient uses.
+ */
+export const DEFAULT_AUTH_BASE = '/api/auth'
+
+/**
+ * POST /api/auth/oauth2/consent (add-chat-connector task 3.1, backend
+ * contract 2): carries the decision plus the consent URL's query string
+ * VERBATIM, authenticated by the session cookie. lib/authClient has no typed
+ * method for the provider's endpoint (the web client installs only the
+ * two-factor plugin), so this is the same shape of call as createApiClient's
+ * request(): same-origin credentials — the session cookie is a host-only
+ * cookie on this origin (see createApiClient), which for a same-origin
+ * request sends exactly what credentials:'include' would — network failures
+ * map to ApiError 'network-error', non-2xx bodies to their codes, and a body
+ * that is not `{ redirect: true, url }` is an honest 'invalid-response'.
+ * The returned url is the chat vendor's callback; the page follows it with
+ * window.location.assign.
+ */
+export async function postConsentDecision(
+  input: { accept: boolean; oauthQuery: string },
+  deps: { fetchImpl?: typeof fetch; base?: string } = {},
+): Promise<ConsentRedirect> {
+  const fetchImpl = deps.fetchImpl ?? ((...args: Parameters<typeof fetch>) => globalThis.fetch(...args))
+  const base = deps.base ?? DEFAULT_AUTH_BASE
+  let response: Response
+  try {
+    response = await fetchImpl(base + '/oauth2/consent', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ accept: input.accept, oauth_query: input.oauthQuery }),
+    })
+  } catch (cause) {
+    throw new ApiError(`Network request failed: ${cause instanceof Error ? cause.message : 'unknown error'}`, 0, 'network-error')
+  }
+  const body = await responseJson(response)
+  if (!response.ok) throw ApiError.fromResponse(response.status, body)
+  const redirect = parseConsentRedirect(body)
+  if (redirect === null) throw new ApiError('The server sent an unexpected response shape.', response.status, 'invalid-response')
+  return redirect
+}

@@ -4,11 +4,17 @@ import {
   accountSettings,
   aiUsage,
   billingEvents,
+  connectorDrafts,
   deletionLog,
   deviceWorkflowApprovals,
   devices,
   emailLog,
   expectedRuns,
+  oauthAccessToken,
+  oauthClient,
+  oauthClientResource,
+  oauthConsent,
+  oauthRefreshToken,
   pairingCodes,
   revokedDeviceTokens,
   runAttachments,
@@ -16,6 +22,7 @@ import {
   runFlags,
   runs,
   scheduleRegistrations,
+  sharedRecordings,
   stepLogs,
   subscriptions,
   user,
@@ -74,7 +81,20 @@ import type { AccountDeletionJob } from './payloads.js'
  *    run-scoped prefix ahead of runs, whose FK it carries, and so does
  *    run_change_lines (add-watch-workflows — the transient watch change
  *    lines) and run_flags (add-ratings-and-autonomy — the web-app flags,
- *    which die with their run). Every FK in the
+ *    which die with their run). connector_drafts and shared_recordings
+ *    (add-chat-connector) join ahead of workflows, whose FK
+ *    shared_recordings carries (drafts ahead of recordings, the FK order
+ *    between the two). The OAuth plugin tables (add-chat-connector: the
+ *    @better-auth/mcp provider) join as an explicit block too —
+ *    access tokens → refresh tokens → consents → client↔resource links →
+ *    clients — because a DCR-registered client row carries `user_id` NULL
+ *    (schema/auth.ts) and would otherwise OUTLIVE the account that granted
+ *    to it: the token/consent rows cascade on the user, but the client row
+ *    would linger, so the client ids bound to the account (registered by its
+ *    session OR granted to by one of its refresh rows, collected BEFORE the
+ *    token rows die) are removed explicitly — with one guard: a client that
+ *    still holds refresh rows for ANOTHER account is spared (the survivor's
+ *    grant must keep working). Every FK in the
  *    chain is ON DELETE CASCADE, so the order
  *    is not needed for correctness — it is needed for TESTABILITY (design
  *    decision 2): each table's count is captured via `.returning({ id })` and
@@ -148,6 +168,16 @@ export type AccountDeletionCounts = {
   aiUsage: number
   /** harden-for-public-launch: the account's workflow-audit rows. */
   workflowAudit: number
+  /** add-chat-connector: the account's chat-submitted connector drafts. */
+  connectorDrafts: number
+  /** add-chat-connector: the account's shared recordings (deleted after the drafts that reference them). */
+  sharedRecordings: number
+  /** add-chat-connector: the OAuth plugin's rows bound to the account, so no deleted account retains a working grant. */
+  oauthAccessTokens: number
+  oauthRefreshTokens: number
+  oauthConsents: number
+  oauthClientResources: number
+  oauthClients: number
   /** Pending better-auth verification rows (reset tokens carry the user id in `value`). */
   verifications: number
 }
@@ -223,6 +253,13 @@ export async function runAccountDeletion(
         subscriptions: 0,
         aiUsage: 0,
         workflowAudit: 0,
+        connectorDrafts: 0,
+        sharedRecordings: 0,
+        oauthAccessTokens: 0,
+        oauthRefreshTokens: 0,
+        oauthConsents: 0,
+        oauthClientResources: 0,
+        oauthClients: 0,
         verifications: 0,
       },
       revokedTokens: 0,
@@ -300,6 +337,13 @@ export async function runAccountDeletion(
     subscriptions: 0,
     aiUsage: 0,
     workflowAudit: 0,
+    connectorDrafts: 0,
+    sharedRecordings: 0,
+    oauthAccessTokens: 0,
+    oauthRefreshTokens: 0,
+    oauthConsents: 0,
+    oauthClientResources: 0,
+    oauthClients: 0,
     verifications: 0,
   }
 
@@ -368,6 +412,23 @@ export async function runAccountDeletion(
         .where(eq(workflowAudit.accountId, payload.accountId))
         .returning({ id: workflowAudit.id })
     ).length
+    // add-chat-connector: the connector tables join ahead of workflows,
+    // whose FK shared_recordings carries (drafts first, the FK order
+    // between the two). Both are account-scoped and FK-cascaded on the user
+    // row as well — the explicit deletes exist for the per-table counts,
+    // same discipline as workflow_audit above.
+    counts.connectorDrafts = (
+      await tx
+        .delete(connectorDrafts)
+        .where(eq(connectorDrafts.accountId, payload.accountId))
+        .returning({ id: connectorDrafts.id })
+    ).length
+    counts.sharedRecordings = (
+      await tx
+        .delete(sharedRecordings)
+        .where(eq(sharedRecordings.accountId, payload.accountId))
+        .returning({ id: sharedRecordings.id })
+    ).length
     counts.workflows = (
       await tx.delete(workflows).where(eq(workflows.accountId, payload.accountId)).returning({ id: workflows.id })
     ).length
@@ -415,6 +476,78 @@ export async function runAccountDeletion(
         .where(eq(aiUsage.accountId, payload.accountId))
         .returning({ id: aiUsage.id })
     ).length
+
+    // add-chat-connector: the OAuth plugin's rows bound to the account. The
+    // refresh-token/consent rows carry NOT NULL (or nullable-cascading)
+    // user FKs and would cascade anyway; the CLIENT rows would NOT always —
+    // a DCR registration carries user_id NULL and is bound to the account
+    // only through the grant rows, so it must be found via them and deleted
+    // explicitly (the spec's "no row referring to the account may remain":
+    // a surviving client row is a half-registered app keyed to a dead
+    // account). Candidates are collected BEFORE the token rows die.
+    const ownClientIds = await tx
+      .select({ clientId: oauthClient.clientId })
+      .from(oauthClient)
+      .where(eq(oauthClient.userId, payload.accountId))
+    const grantedClientIds = await tx
+      .select({ clientId: oauthRefreshToken.clientId })
+      .from(oauthRefreshToken)
+      .where(eq(oauthRefreshToken.userId, payload.accountId))
+    const candidateClientIds = [
+      ...new Set([...ownClientIds, ...grantedClientIds].map((row) => row.clientId)),
+    ]
+
+    counts.oauthAccessTokens = (
+      await tx
+        .delete(oauthAccessToken)
+        .where(eq(oauthAccessToken.userId, payload.accountId))
+        .returning({ id: oauthAccessToken.id })
+    ).length
+    counts.oauthRefreshTokens = (
+      await tx
+        .delete(oauthRefreshToken)
+        .where(eq(oauthRefreshToken.userId, payload.accountId))
+        .returning({ id: oauthRefreshToken.id })
+    ).length
+    counts.oauthConsents = (
+      await tx
+        .delete(oauthConsent)
+        .where(eq(oauthConsent.userId, payload.accountId))
+        .returning({ id: oauthConsent.id })
+    ).length
+    // Client↔resource links reference the CLIENT (not the user) — deleted
+    // by candidate ids, ahead of the client rows.
+    counts.oauthClientResources =
+      candidateClientIds.length > 0
+        ? (
+            await tx
+              .delete(oauthClientResource)
+              .where(inArray(oauthClientResource.clientId, candidateClientIds))
+              .returning({ id: oauthClientResource.id })
+          ).length
+        : 0
+    // Clients: among the candidates, only those left with NO refresh rows
+    // at all (any account) die — a DCR client two accounts granted to keeps
+    // its row while the survivor's grant lives; this account's rows for it
+    // are already gone above.
+    let doomedClientIds = candidateClientIds
+    if (doomedClientIds.length > 0) {
+      const stillGranted = await tx
+        .selectDistinct({ clientId: oauthRefreshToken.clientId })
+        .from(oauthRefreshToken)
+        .where(inArray(oauthRefreshToken.clientId, doomedClientIds))
+      const survivorSet = new Set(stillGranted.map((row) => row.clientId))
+      doomedClientIds = doomedClientIds.filter((clientId) => !survivorSet.has(clientId))
+    }
+    counts.oauthClients =
+      doomedClientIds.length > 0
+        ? (
+            await tx
+              .delete(oauthClient)
+              .where(inArray(oauthClient.clientId, doomedClientIds))
+              .returning({ clientId: oauthClient.clientId })
+          ).length
+        : 0
 
     // The better-auth verification rows: a pending password-reset token is a
     // row whose `value` IS the user id (identifier `reset-password:<token>`)

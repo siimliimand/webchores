@@ -409,3 +409,119 @@ export const draftingTurnBodySchema = z.strictObject({
 })
 
 export type DraftingTurnBody = z.infer<typeof draftingTurnBodySchema>
+
+// ---------------------------------------------------------------------------
+// Chat connector device endpoints (add-chat-connector, task 2.4). These are
+// the pinned wire contract with the extension's client — the other half of
+// every shape lives in apps/extension/src/lib/backend.ts
+// (shareRecording / listConnectorDrafts / ackConnectorDrafts /
+// deleteSharedRecording) and is already implemented; do not drift.
+// ---------------------------------------------------------------------------
+
+/**
+ * The route-D payload ceiling: masked route-D uploads measure ~285 KB worst
+ * case today; 1 M chars leaves >3× headroom while keeping one request from
+ * pushing unbounded content onto the server (privacy spec: recordings are
+ * the only content the backend ever holds, so the cap is part of the
+ * retention story). The POST route's `bodyLimit` only exists so the parser
+ * does not 413 a max-size multibyte payload before this schema rejects it —
+ * THIS cap is the binding limit.
+ */
+export const MAX_RECORDING_TEXT_CHARS = 1_000_000
+
+/**
+ * POST /api/v1/connector/recordings (contract 1): share one masked recording
+ * so the connected chat app can draft from it. `workflowClientId` is the
+ * DEVICE's workflow id (the same id schedules and heartbeats carry); `text`
+ * is the route-D payload EXACTLY as previewed (privacy-compliance spec: the
+ * stored recording is byte-identical to the previewed text). strictObject:
+ * any extra field is a 400 before handler logic runs.
+ */
+export const shareRecordingBodySchema = z.strictObject({
+  workflowClientId: z.string().min(1).max(200),
+  name: z.string().min(1).max(300),
+  text: z.string().min(1).max(MAX_RECORDING_TEXT_CHARS),
+})
+
+export type ShareRecordingBody = z.infer<typeof shareRecordingBodySchema>
+
+/**
+ * POST /api/v1/connector/drafts/ack (contract 3): acknowledge pulled drafts;
+ * the server DELETES each acknowledged row immediately (device-sync spec:
+ * "after which the server deletes it"). 1..50 ids per contact (the pull list
+ * is UI-sized). Unknown or FOREIGN ids are silently ignored — the device
+ * treats ack as idempotent. strictObject: any extra field is a 400.
+ */
+export const ackConnectorDraftsBodySchema = z.strictObject({
+  ids: z.array(z.uuid()).min(1).max(50),
+})
+
+export type AckConnectorDraftsBody = z.infer<typeof ackConnectorDraftsBodySchema>
+
+/**
+ * One entry of GET /api/v1/connector/drafts' `drafts` list (contract 2,
+ * pinned wire shape — ConnectorDraftWire on the extension side). `document`
+ * is the raw workflow document jsonb, verbatim from the chat; the device
+ * re-validates it before any import (design decision 5). The list carries
+ * the account's UNACKNOWLEDGED drafts only (acked rows are deleted by the
+ * ack endpoint), oldest first.
+ */
+export const connectorDraftEntrySchema = z.strictObject({
+  /** The ack handle the device echoes in the ack call (contract 3). */
+  id: z.uuid(),
+  /** The shared recording the chat drafted from (server-side linkage). */
+  recordingId: z.uuid(),
+  /** The workflow's CLIENT-side id the draft belongs to. */
+  workflowClientId: z.string().min(1),
+  /** The submitted workflow document — untrusted until device validation. */
+  document: z.unknown(),
+  /** When the chat submitted it (ISO). */
+  createdAt: isoInstant,
+})
+
+export type ConnectorDraftEntry = z.infer<typeof connectorDraftEntrySchema>
+
+/**
+ * The POST /api/v1/sync/heartbeat REPLY (documentation of the pinned
+ * additive wire contract — the extension consumes these fields exactly;
+ * see the comment block on the route in src/routes/sync.ts). NOT attached
+ * as a Fastify response schema on purpose: a response schema would let
+ * fastify strip unknown keys, and this contract grows additively (each wave
+ * extends it below the way `pendingDrafts` was added). Tests parse real
+ * replies against it so drift fails loudly.
+ */
+export const heartbeatReplySchema = z.strictObject({
+  /** Schedule-ownership withdrawals not yet acknowledged (harden-run-correctness decision 8). */
+  withdrawnWorkflows: z.array(
+    z.strictObject({
+      clientId: z.string().min(1),
+      name: z.string().min(1),
+      withdrawnAtIso: z.string().min(1),
+    }),
+  ),
+  /** This device's unacknowledged web-app run flags (add-ratings-and-autonomy decision 7). */
+  pendingFlags: z.array(pendingFlagSchema),
+  /** The account's plan, REPORTED (add-billing — heartbeats are never gated). */
+  plan: z.enum(['free', 'solo', 'pilot']),
+  /** Server-feature flags (add-billing; the full set while enforcement is off). */
+  entitlements: z.strictObject({
+    emailNotices: z.boolean(),
+    backup: z.boolean(),
+    attachments: z.boolean(),
+    watchEmails: z.boolean(),
+    hostedAi: z.boolean(),
+  }),
+  /** Whether the hosted drafting route is switched on (add-hosted-ai-drafting task 3.1). */
+  hostedAiAvailable: z.boolean(),
+  /**
+   * ADDITIVE (add-chat-connector task 2.4, contract 5, device-sync spec "The
+   * heartbeat reply MUST announce pending connector drafts"): how many
+   * UNACKNOWLEDGED connector drafts wait for this account (one COUNT — the
+   * ack endpoint deletes acknowledged rows, so every remaining row counts).
+   * `> 0` sends the device into the pull-and-acknowledge step right after
+   * the contact; a lagging backend's omission reads as undefined → no pull.
+   */
+  pendingDrafts: z.number().int().min(0),
+})
+
+export type HeartbeatReply = z.infer<typeof heartbeatReplySchema>

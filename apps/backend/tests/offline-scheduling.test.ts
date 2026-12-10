@@ -325,6 +325,8 @@ describe.skipIf(!hasTestDatabase)('offline-aware scheduling (integration)', () =
       entitlements: { emailNotices: true, backup: true, attachments: true, watchEmails: true, hostedAi: true },
       // add-hosted-ai-drafting (additive): the route is off in this test app.
       hostedAiAvailable: false,
+      // add-chat-connector (additive): no connector drafts for this account.
+      pendingDrafts: 0,
     })
     const fresh = alerts().sent.slice(alertsBefore)
     expect(fresh).toHaveLength(1)
@@ -352,6 +354,8 @@ describe.skipIf(!hasTestDatabase)('offline-aware scheduling (integration)', () =
       entitlements: { emailNotices: true, backup: true, attachments: true, watchEmails: true, hostedAi: true },
       // add-hosted-ai-drafting (additive): the route is off in this test app.
       hostedAiAvailable: false,
+      // add-chat-connector (additive): no connector drafts for this account.
+      pendingDrafts: 0,
     })
     expect(alerts().sent.length).toBe(beforeFull)
 
