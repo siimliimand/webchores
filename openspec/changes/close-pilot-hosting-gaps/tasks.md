@@ -2,7 +2,7 @@
 
 - [x] 1.1 Add `TRUST_PROXY` (comma-separated addresses/CIDRs, unset by default) to `env.ts`; pass it to `Fastify({ trustProxy })` in `server.ts`; log the trusted set at startup
 - [x] 1.2 Tests: pairing-failure limit keyed by forwarded client IP from a trusted peer; forwarded header ignored from an untrusted peer; two clients behind one edge address throttled independently
-- [ ] 1.3 Set `TRUST_PROXY=127.0.0.1` in production; confirm the nginx site forwards `X-Forwarded-For` built from the Cloudflare real-IP header; verify with a request from a known IP
+- [x] 1.3 Set `TRUST_PROXY=127.0.0.1` in production; confirm the nginx site forwards `X-Forwarded-For` built from the Cloudflare real-IP header; verify with a request from a known IP
 
 ## 2. Alerting
 
