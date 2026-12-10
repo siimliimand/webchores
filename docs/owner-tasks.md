@@ -10,7 +10,10 @@ file is the operator's queue and calendar.
 Updated 10 December 2026 when `add-hosted-ai-drafting` landed (§6.1 rewritten
 for the OpenRouter vendor switch, decision-log 017), and again after
 `add-launch-metrics` and `add-onboarding` landed and archived (§4 gate
-tooling is now live; §6.3 trimmed).
+tooling is now live; §6.3 trimmed), and again when `add-chat-connector`
+landed (§6.2 rewritten: only the manual production check remains) and
+`add-repair-flow` landed and archived (§4.2's repair split is live; §6.3
+extended).
 Every task cites its source so it can be re-verified; when a task is done,
 tick it here AND in its source (the source is authoritative).
 
@@ -69,7 +72,7 @@ configuration** checks, before anything is uploaded.
 ## 4. Pilots and gate reports (docs/pilot)
 
 - [ ] **4.1 Record every pilot** — `pilot-record.ts create` once per pilot (price group seen, converted price, deposit + date, start), payments and support time via `add-payment` / `add-correction` / support-log. The phase 2 gate's four numbers come from these rows; unrecorded facts are uncountable later. `docs/pilot/README.md`. [YOU, ongoing]
-- [ ] **4.2 Phase 2 gate report** — the tooling is LIVE (`add-launch-metrics` landed: `pnpm gate-report`); the repair self-applied/approved split arrives when `add-repair-flow` lands, the AI-cost line when the hosted route is switched on (§6.1). Decide the gate: ≥ half paying a second month, ≥ 70 % of workflows alive at four weeks, support time inside the price. [YOU + AI]
+- [ ] **4.2 Phase 2 gate report** — the tooling is LIVE (`add-launch-metrics` landed: `pnpm gate-report`); the repair self-applied/approved split is live too (`add-repair-flow` landed — provenance `repair` + `autoApplied`); the AI-cost line reads "not measured" until the hosted route is switched on (§6.1). Decide the gate: ≥ half paying a second month, ≥ 70 % of workflows alive at four weeks, support time inside the price. [YOU + AI]
 - [ ] **4.3 Phase 3 gate report** — hosted route: 7 of 10 new users working without help (`pnpm launch-report`, the hosted section; undecided rule = within one user). Final Plan 2.16. [YOU + AI]
 - [ ] **4.4 Write the pre-launch threshold check into the decision log** — verify decision-log 015's recorded threshold matches what you actually intend to enforce at the 3-month check (it is "fixed before launch and not moved afterwards" — Final Plan 2.15). One-time read-and-confirm. [YOU]
 
@@ -94,9 +97,14 @@ The two-week soak is the phase 1 exit gate ("three real Fetch workflows, two wee
   - [ ] Verify `google/gemini-3.5-flash` is on the **EU model list** (openrouter.ai/business/eu, refreshed hourly) and replay the recorded fixture set against it once (the quality criterion; a model off the EU list fails closed rather than leaving the region).
   - [ ] **Flip day:** deploy the legal pages FIRST (`/legal/subprocessors` must name OpenRouter before it handles data — decision 012's rule; the docs are written), then the `AI_*` block into `/etc/bwa/bwa.env` (`AI_VENDOR=openrouter`, key, model, the two per-MTok prices — verify current prices, they are stored per ledger row so later corrections never rewrite history — plus `AI_MONTHLY_CAP_USD=5`, `AI_WORKFLOW_DAILY_ATTEMPTS=10`), restart `bwa-api`, smoke: heartbeat `hostedAiAvailable: true` → one hosted draft end to end → `pnpm ai:costs` shows the row.
   - Never set `AI_VENDOR=scripted` in production (env validation refuses it at boot anyway).
-- [ ] **6.2 `add-chat-connector`** — task 1.1 (verify Claude/ChatGPT/Gemini connector requirements; decision-log entry; OAuth approach choice) needs a Claude developer account and your sign-off; task 5.3 is a manual check from a REAL Claude account on production, recorded in the decision log. The consent page (3.1) is legal wording you should read. [YOU]
-- [ ] **6.3 Landed and closed with no owner actions:** `add-onboarding` (landed + archived; its e2e golden path passed) and `add-launch-metrics` (landed + archived; the `pnpm gate-report` / `pnpm launch-report` commands of §4 are its deliverable).
-- [ ] **6.4 `add-repair-flow` (IN FLIGHT)** — no operator actions yet; noted so it is not forgotten at the launch gate: Final Plan 2.15 requires self-service repair working before public launch, and the phase 4 gate reads support minutes. The remaining active changes are `add-billing` (only §3's sandbox/launch tasks), `add-chat-connector` (§6.2), `add-core-runner` (§5's soak), `add-repair-flow`, `add-store-thin-build` (§1's submission chain) and `close-pilot-hosting-gaps` (§1.2's drill). [CALENDAR]
+- [ ] **6.2 `add-chat-connector` (LANDED 2026-12-10, commit fcc874a; 12 of 13 tasks done)** — engineering is DONE and green; the connector is LIVE on the next deploy (no new env: the hourly retention sweep's `JOBS_CONNECTOR_RETENTION_CRON` has a default, and the deploy's `pnpm db:migrate` applies migrations 0015 + 0016). What remains is yours: [YOU]
+  - [ ] **Read the consent wording** — `/connector/consent` (what the connector can and cannot do, the callback host, the retention sentence) and the privacy policy's "Drafting in your chat app" section are legal wording you should stand behind; `docs/connector/claude-setup.md` is the public setup guide.
+  - [ ] **Task 5.3 — the manual check from a REAL Claude account on production** (the change's own checklist): deploy, pair the extension, record the fixture-portal-style workflow, **Draft in my chat** → review the preview → share; in Claude: Settings → Connectors → Add custom connector → paste `https://bwa.pagepocket.app/mcp` → sign in (email + password + 2FA if on) → consent → Allow; ask Claude to draft from the shared recording; the draft arrives as an UNAPPROVED version — approve it in the panel; then confirm the retention promise (the recording is gone once the draft arrives — within the hour), confirm Settings → Connected chat apps shows the app with last use, and revoke it → its next call is refused.
+  - [ ] **Record the result in the decision log** (next entry, 019) — what worked, what Claude's side did differently from decision-log 018's verified facts; that log entry is the revisit trigger's baseline.
+  - After a pass: the change is ready to archive (same closeout as §6.3). Note the timing: route C ships in the reviewed build, so this check should pass BEFORE the store submission (§1.12's deployed-configuration re-run reads the C1–C14 rows against production).
+  - Not needed: no OAuth secrets, no vendor account — the chat vendor is the user's own account under their own agreement (decision-log 018); there is nothing to configure on our side beyond the deploy.
+- [ ] **6.3 Landed and closed with no owner actions:** `add-onboarding` (landed + archived; its e2e golden path passed), `add-launch-metrics` (landed + archived; the `pnpm gate-report` / `pnpm launch-report` commands of §4 are its deliverable) and `add-repair-flow` (landed + archived; the repair split in §4.2's gate report is its deliverable, and its `matchedName` step-log field is capped so no page text rides the wire).
+- [ ] **6.4 Remaining active changes:** `add-billing` (only §3's sandbox/launch tasks), `add-chat-connector` (§6.2 — only the manual check), `add-core-runner` (§5's soak), `add-store-thin-build` (§1's submission chain) and `close-pilot-hosting-gaps` (§1.2's drill). Launch-gate note unchanged: Final Plan 2.15 requires self-service repair working before public launch — `add-repair-flow` now satisfies it. [CALENDAR]
 
 ## 7. Recurring / calendar
 
