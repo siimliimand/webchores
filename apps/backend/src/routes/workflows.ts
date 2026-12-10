@@ -3,7 +3,7 @@ import { z } from 'zod'
 import type { FastifyInstance } from 'fastify'
 import type { Auth } from '../auth/auth.js'
 import type { Db } from '../db/client.js'
-import { runs, stepLogs, workflowVersions, workflows, expectedRuns } from '../db/schema.js'
+import { devices, runs, stepLogs, workflowAudit, workflowVersions, workflows, expectedRuns } from '../db/schema.js'
 import { httpError, requireUser } from './helpers.js'
 
 export interface WorkflowRoutesDeps {
@@ -29,6 +29,11 @@ export interface WorkflowRoutesDeps {
  *   LAST item's `startedAt` ISO instant from the previous page; runs at
  *   exactly that instant are excluded (two runs started at the same
  *   millisecond can straddle pages — acceptable for a history UI).
+ * - GET /api/v1/workflows/:id/audit → `{ audit: [WorkflowAuditEntry] }`
+ *   (harden-for-public-launch task 1.2) — the server-side change history,
+ *   newest first, metadata only: event, version, actor kind/id/name, time and
+ *   (for schedule moves) the from/to devices. Account-scoped like runs;
+ *   deleted workflows read 404 exactly like the runs route.
  * - GET  /api/v1/runs/:id → one RunWithLogs.
  *
  * RunWithLogs = `{ id, clientRunId, deviceId, status, triggerKind,
@@ -41,6 +46,9 @@ export interface WorkflowRoutesDeps {
 
 const DEFAULT_PAGE_LIMIT = 50
 const MAX_PAGE_LIMIT = 200
+
+/** The audit route's page cap — a UI-sized slice of the workflow's history. */
+const MAX_AUDIT_ROWS = 200
 
 /**
  * Cap on synthetic awaiting-device rows prepended to page 1 — a UI-sized
@@ -273,6 +281,80 @@ export function registerWorkflowRoutes(app: FastifyInstance, deps: WorkflowRoute
       }
 
       return reply.code(200).send({ runs: [...awaitingRows, ...(await runsWithLogs(deps.db, runRows))] })
+    },
+  )
+
+  // The workflow's server-side change history (harden-for-public-launch
+  // task 1.2): newest first, metadata only, account-scoped, device names
+  // resolved for device actors (the web History tab renders this verbatim).
+  app.get(
+    '/api/v1/workflows/:id/audit',
+    { preValidation: [requireUser(deps)] },
+    async (request, reply) => {
+      const accountId = request.account!.id
+      const rawId = (request.params as { id: string }).id
+      const id = z.uuid().safeParse(rawId)
+      if (!id.success) throw httpError(404, 'not-found')
+
+      const [workflow] = await deps.db
+        .select({ id: workflows.id })
+        .from(workflows)
+        .where(
+          and(
+            eq(workflows.id, id.data),
+            eq(workflows.accountId, accountId),
+            // Same world as the runs route: a deleted workflow's history is
+            // not reachable.
+            isNull(workflows.deletedAt),
+          ),
+        )
+        .limit(1)
+      if (!workflow) throw httpError(404, 'not-found')
+
+      const rows = await deps.db
+        .select({
+          id: workflowAudit.id,
+          event: workflowAudit.event,
+          version: workflowAudit.version,
+          actorKind: workflowAudit.actorKind,
+          actorId: workflowAudit.actorId,
+          detail: workflowAudit.detail,
+          at: workflowAudit.at,
+        })
+        .from(workflowAudit)
+        .where(eq(workflowAudit.workflowId, workflow.id))
+        .orderBy(desc(workflowAudit.at), desc(workflowAudit.version))
+        .limit(MAX_AUDIT_ROWS)
+
+      // Device actors read their display name (one indexed probe for the
+      // page's device ids); every other actor kind names itself.
+      const deviceIds = [...new Set(rows.filter((row) => row.actorKind === 'device').map((row) => row.actorId))]
+      const deviceNames = new Map<string, string>()
+      if (deviceIds.length > 0) {
+        const deviceRows = await deps.db
+          .select({ id: devices.id, name: devices.name })
+          .from(devices)
+          .where(inArray(devices.id, deviceIds))
+        for (const row of deviceRows) deviceNames.set(row.id, row.name)
+      }
+
+      return reply.code(200).send({
+        audit: rows.map((row) => ({
+          id: row.id,
+          event: row.event,
+          version: row.version,
+          actorKind: row.actorKind,
+          actorId: row.actorId,
+          actorName:
+            row.actorKind === 'device'
+              ? (deviceNames.get(row.actorId) ?? row.actorId)
+              : row.actorKind === 'session'
+                ? 'web'
+                : row.actorId,
+          detail: row.detail,
+          at: row.at.toISOString(),
+        })),
+      })
     },
   )
 

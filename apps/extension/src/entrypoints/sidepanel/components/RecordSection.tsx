@@ -18,9 +18,11 @@
  * Everything the user must read renders inline; no alert().
  */
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { browser } from '#imports'
 import { autoGrantOrRequest } from '../../../lib/e2eGrant'
+import { loadRestrictedSites, restrictedSiteFor, type RestrictedSite, type RestrictedSitesList } from '../../../lib/restrictedSites'
+import { resolveWebTermsUrl } from '../../../lib/config'
 import type { StatusSnapshot } from '../../../lib/protocol'
 import { toRecorderSessionView } from '../view-model'
 
@@ -41,6 +43,15 @@ interface InlineMessage {
   text: string
 }
 
+/** A pending restricted-site warning: what the user must confirm first. */
+interface RestrictedWarning {
+  site: RestrictedSite
+  host: string
+  name: string
+}
+
+const EMPTY_SITES: RestrictedSitesList = { updatedAt: null, sites: [] }
+
 export function RecordSection({ snapshot, onOpenRecording, onChanged }: RecordSectionProps) {
   const session = toRecorderSessionView(snapshot)
   const [host, setHost] = useState('')
@@ -49,6 +60,31 @@ export function RecordSection({ snapshot, onOpenRecording, onChanged }: RecordSe
   const [message, setMessage] = useState<InlineMessage | null>(null)
   // workflowId of the recording a successful stop produced (for the link).
   const [stoppedWorkflowId, setStoppedWorkflowId] = useState<string | null>(null)
+  // The bundled restricted-site list (harden-for-public-launch task 2.2):
+  // fetched ONCE at mount so the record click stays synchronous over cached
+  // state — the permission request must remain the click's first
+  // async-capable call (the user-gesture rule in the header comment).
+  const [restrictedSites, setRestrictedSites] = useState<RestrictedSitesList>(EMPTY_SITES)
+  // The warning awaiting Proceed/Cancel — set INSTEAD of requesting
+  // permission; Proceed's click is a fresh gesture that requests.
+  const [restrictedWarning, setRestrictedWarning] = useState<RestrictedWarning | null>(null)
+
+  useEffect(() => {
+    let cancelled = false
+    void loadRestrictedSites(
+      async (url) => {
+        const reply = await fetch(url)
+        if (!reply.ok) throw new Error(`HTTP ${reply.status}`)
+        return reply.text()
+      },
+      api.restrictedSitesUrl(),
+    ).then((list) => {
+      if (!cancelled) setRestrictedSites(list)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   /* ---------------------------------------------------------------- */
   /* The record click (user gesture — see the header comment)          */
@@ -63,21 +99,35 @@ export function RecordSection({ snapshot, onOpenRecording, onChanged }: RecordSe
       setMessage({ kind: 'error', text: form.error })
       return
     }
+    // Restricted-site warning (task 2.2): also PURE and synchronous, from
+    // the list cached at mount. When the site is listed, THIS click asks
+    // Proceed/Cancel instead of permission — a warning the user never sees
+    // because the request raced it would be worthless. Proceed's click is
+    // the fresh gesture that runs the request below.
+    const site = restrictedSiteFor(form.host, restrictedSites)
+    if (site !== null) {
+      setRestrictedWarning({ site, host: form.host, name: form.name })
+      return
+    }
+    requestAndStart(form.host, form.name)
+  }
+
+  const requestAndStart = (origin: string, workflowName: string): void => {
     const requestPromise =
       typeof browser.permissions?.request === 'function'
         ? // E2E auto-grant seam (lib/e2eGrant.ts), same as the approve click.
           autoGrantOrRequest(
-            { origins: recordOriginPair(form.host), permissions: [] },
+            { origins: recordOriginPair(origin), permissions: [] },
             (request) => browser.permissions.request(request as Parameters<typeof browser.permissions.request>[0]),
           )
         : Promise.resolve(true)
     void requestPromise.then(
       (granted) => {
         if (granted !== true) {
-          setMessage({ kind: 'error', text: `Chrome did not grant access to ${form.host} — recording was not started.` })
+          setMessage({ kind: 'error', text: `Chrome did not grant access to ${origin} — recording was not started.` })
           return
         }
-        void startAfterGrant(form.host, form.name)
+        void startAfterGrant(origin, workflowName)
       },
       (error: unknown) => {
         console.warn('[bwa/panel] recorder permission request failed', error)
@@ -151,6 +201,48 @@ export function RecordSection({ snapshot, onOpenRecording, onChanged }: RecordSe
   return (
     <section className="section" aria-label="Recorder">
       <h2 className="section-title">Record a workflow</h2>
+
+      {/* Restricted-site warning (harden-for-public-launch task 2.2): shown
+          INSTEAD of the permission request; Proceed is a fresh gesture.
+          Names the restriction, its public source, and links our terms. The
+          user may proceed — the terms of service make the customer
+          responsible for each site's rules. */}
+      {restrictedWarning !== null && session === null && (
+        <div className="card" data-restricted-warning={restrictedWarning.site.domain} role="alert">
+          <p className="notice notice--warn">
+            <strong>{restrictedWarning.site.domain}</strong> is on this extension's list of sites whose terms
+            restrict automated access — recording or running a workflow here may break that site's rules.
+            {restrictedWarning.site.note !== undefined && <> {restrictedWarning.site.note}</>}
+          </p>
+          <p className="muted">
+            Source:{' '}
+            <a href={restrictedWarning.site.source} target="_blank" rel="noreferrer">
+              {restrictedWarning.site.source}
+            </a>
+            {' · '}
+            <a href={resolveWebTermsUrl(undefined) ?? undefined} target="_blank" rel="noreferrer">
+              Read our terms of service
+            </a>
+          </p>
+          <div className="row-actions">
+            <button
+              type="button"
+              className="btn btn--primary btn--small"
+              onClick={() => {
+                const warning = restrictedWarning
+                setRestrictedWarning(null)
+                if (warning === null) return
+                requestAndStart(warning.host, warning.name)
+              }}
+            >
+              Record anyway
+            </button>
+            <button type="button" className="btn btn--small btn--hold" onClick={() => setRestrictedWarning(null)}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
 
       {session !== null ? (
         <div className="card recorder-live" data-recorder-status={session.suspended ? 'suspended-sign-in' : 'recording'}>

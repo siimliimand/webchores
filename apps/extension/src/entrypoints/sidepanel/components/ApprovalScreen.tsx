@@ -18,6 +18,8 @@ import { browser } from '#imports'
 import { useEffect, useState } from 'react'
 import type { WorkflowDocument } from '@bwa/workflow-schema'
 import { autoGrantOrRequest } from '../../../lib/e2eGrant'
+import { loadRestrictedSites, restrictedSiteFor, type RestrictedSite, type RestrictedSitesList } from '../../../lib/restrictedSites'
+import { resolveWebTermsUrl } from '../../../lib/config'
 import { effectAnnotationFor, type EffectByStep } from '../../../recorder/review'
 import {
   buildApprovalView,
@@ -105,6 +107,12 @@ export function ApprovalScreen({ workflowId, version, doc, effectByStep, baselin
   // Approve stays DISABLED while any saved test case fails or is still
   // running (`canApprove` false), and until the first answer lands.
   const [gateCanApprove, setGateCanApprove] = useState(false)
+  // The bundled restricted-site list (harden-for-public-launch task 2.2):
+  // fetched once at mount (a package file — never the network), matched
+  // against the document's sites; the warning renders as a notice and
+  // NEVER blocks — Approve (continue) and Decline (cancel) stay the
+  // decision.
+  const [restrictedSites, setRestrictedSites] = useState<RestrictedSitesList>({ updatedAt: null, sites: [] })
   const view = buildApprovalView(doc)
   const plan = planPermissionRequest(doc)
   // Task 2.2: the diff against the last version approved on this device.
@@ -129,6 +137,34 @@ export function ApprovalScreen({ workflowId, version, doc, effectByStep, baselin
       cancelled = true
     }
   }, [workflowId])
+
+  // The bundled restricted-site list (harden-for-public-launch task 2.2):
+  // fetched once at mount — a package file read, never a network fetch;
+  // warnings must not cost an await inside the approve click (the
+  // user-gesture rule in the header comment).
+  useEffect(() => {
+    let cancelled = false
+    void loadRestrictedSites(
+      async (url) => {
+        const reply = await fetch(url)
+        if (!reply.ok) throw new Error(`HTTP ${reply.status}`)
+        return reply.text()
+      },
+      api.restrictedSitesUrl(),
+    ).then((list) => {
+      if (!cancelled) setRestrictedSites(list)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  // The document's sites that sit on the bundled list (pure, over cached
+  // state — never an await in a click path).
+  const restrictedMatches: Array<{ host: string; site: RestrictedSite }> = view.sites.flatMap((site) => {
+    const entry = restrictedSiteFor(site, restrictedSites)
+    return entry !== null ? [{ host: site, site: entry }] : []
+  })
 
   // Happy end: approved + scheduled → back to the list (it now shows the
   // approved/scheduled chips from the next status poll).
@@ -265,6 +301,32 @@ export function ApprovalScreen({ workflowId, version, doc, effectByStep, baselin
           <li key={site}>{site}</li>
         ))}
       </ul>
+
+      {/* Restricted-site warning (harden-for-public-launch task 2.2): the
+          document may act on a site on the bundled list. ADVISORY — the
+          approve/decline buttons below remain the continue/cancel; the
+          warning names the restriction, its public source and our terms. */}
+      {restrictedMatches.length > 0 && (
+        <div data-restricted-warning role="alert">
+          <p className="notice notice--warn">
+            {restrictedMatches.length === 1
+              ? <>The site <strong>{restrictedMatches[0]!.host}</strong> is on this extension's list of sites whose terms restrict automated access — running this workflow there may break that site's rules.</>
+              : <>These sites are on this extension's list of sites whose terms restrict automated access — running this workflow there may break their rules: {restrictedMatches.map((match) => match.host).join(', ')}.</>}
+            {restrictedMatches[0]!.site.note !== undefined && <> {restrictedMatches[0]!.site.note}</>}
+          </p>
+          <p className="muted">
+            Source:{' '}
+            <a href={restrictedMatches[0]!.site.source} target="_blank" rel="noreferrer">
+              {restrictedMatches[0]!.site.source}
+            </a>
+            {' · '}
+            <a href={resolveWebTermsUrl(undefined) ?? undefined} target="_blank" rel="noreferrer">
+              Read our terms of service
+            </a>
+          </p>
+          <p className="muted">You can still approve — you are responsible for complying with each site's terms. Declining cancels.</p>
+        </div>
+      )}
 
       {/* Schedule (task 2.4 — design decisions 6/7): the effective catch-up
           policy and the late-run window in plain words, BEFORE the access

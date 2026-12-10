@@ -169,6 +169,27 @@ export const envSchema = z.object({
   JOBS_BILLING_RECONCILE_CRON: z.string().default('15 4 * * *'),
   /** Cron (pg-boss): lapsed-backup sweep (daily; add-billing design decision 7 — stamps lapsed plans, emails at lapse and 7 days before deletion, deletes backups after 90 days). */
   JOBS_BACKUP_LAPSE_CRON: z.string().default('25 4 * * *'),
+
+  // --- Security headers (change harden-for-public-launch, tasks 3.1/3.2) ---
+
+  /**
+   * The rollout switch for the app's content security policy (task 3.2):
+   * 'true' ships the policy under Content-Security-Policy-Report-Only —
+   * browsers evaluate it and POST violations to /api/v1/csp-report, which
+   * LOGS them — so one deploy reads the production violations before the
+   * policy is enforced. 'false' (the default for every environment after
+   * the rollout) enforces.
+   */
+  CSP_REPORT_ONLY: z
+    .enum(['true', 'false'])
+    .default('false')
+    .transform((v) => v === 'true'),
+  /**
+   * The payment provider's SCRIPT origin allowed (only) on the Billing
+   * page's CSP. Defaults to Paddle's CDN; a different merchant of record
+   * overrides it here instead of widening every page's policy.
+   */
+  PAYMENT_SCRIPT_ORIGIN: z.string().url().optional(),
 })
   // Cross-field rules: a half-configured Postmark mailer — or a production
   // deployment whose alerts would land nowhere a human reads — must fail at

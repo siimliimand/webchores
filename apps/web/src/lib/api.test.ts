@@ -20,6 +20,7 @@ import {
   parseRunFlag,
   parseRuns,
   parseSettings,
+  parseWorkflowAudit,
   parseWorkflows,
   type RunWithLogs,
   type WorkflowSummary,
@@ -224,6 +225,35 @@ describe('parseRunFlag', () => {
     expect(parseRunFlag({ ...flagRow, createdAt: 42 })).toBeNull()
     expect(parseRunFlag('junk')).toBeNull()
     expect(parseRunFlag(null)).toBeNull()
+  })
+})
+
+describe('parseWorkflowAudit', () => {
+  const auditRow = {
+    id: 'a-1',
+    event: 'version-backed-up',
+    version: 3,
+    actorKind: 'device',
+    actorId: 'device-uuid',
+    actorName: 'Work laptop',
+    detail: null,
+    at: '2026-12-10T09:00:00.000Z',
+  }
+
+  test('audit rows parse; version and detail are nullable', () => {
+    expect(parseWorkflowAudit({ audit: [auditRow] })).toEqual([auditRow])
+    expect(parseWorkflowAudit({ audit: [{ ...auditRow, version: null, detail: { fromDeviceId: 'd1', toDeviceId: 'd2' } }] })).toEqual([
+      { ...auditRow, version: null, detail: { fromDeviceId: 'd1', toDeviceId: 'd2' } },
+    ])
+    // A detail with only one id keeps only that id.
+    expect(parseWorkflowAudit({ audit: [{ ...auditRow, detail: { fromDeviceId: 'd1' } }] })?.[0]?.detail).toEqual({ fromDeviceId: 'd1' })
+  })
+
+  test('a missing id/event/actorKind/actorId/actorName/at fails the whole envelope', () => {
+    expect(parseWorkflowAudit({ audit: [{ ...auditRow, actorName: 42 }] })).toBeNull()
+    expect(parseWorkflowAudit({ workflows: [] })).toBeNull()
+    expect(parseWorkflowAudit('junk')).toBeNull()
+    expect(parseWorkflowAudit(null)).toBeNull()
   })
 })
 

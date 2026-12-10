@@ -23,6 +23,7 @@ import { BillingPage } from './pages/Billing'
 import { AccountDeletedPage } from './pages/AccountDeleted'
 import { LegalPrivacyPage } from './pages/LegalPrivacy'
 import { LegalSubprocessorsPage } from './pages/LegalSubprocessors'
+import { LegalTermsPage } from './pages/LegalTerms'
 import { DashboardPage } from './pages/Dashboard'
 import { WorkflowRunsPage } from './pages/WorkflowRuns'
 import { RunDetailPage } from './pages/RunDetail'
@@ -65,6 +66,8 @@ function RoutePage({ route }: { route: Route }) {
       return <LegalPrivacyPage />
     case 'legal-subprocessors':
       return <LegalSubprocessorsPage />
+    case 'legal-terms':
+      return <LegalTermsPage />
     case 'dashboard':
       return <DashboardPage />
     case 'workflow-runs':

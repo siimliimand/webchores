@@ -156,6 +156,21 @@ export interface RunFlag {
   createdAt: string
 }
 
+/** GET /api/v1/workflows/:id/audit row — the server-side change history
+ * (harden-for-public-launch task 1.2). Metadata only by contract. */
+export interface WorkflowAuditEntry {
+  id: string
+  event: string
+  version: number | null
+  actorKind: string
+  actorId: string
+  /** Device actors arrive with their display name; others name themselves. */
+  actorName: string
+  /** schedule-moved: `{ fromDeviceId, toDeviceId }`; absent elsewhere. */
+  detail: { fromDeviceId?: string; toDeviceId?: string } | null
+  at: string
+}
+
 /** The price groups the checkout body accepts; pilots are FORCED onto
  * `solo-pilot` server-side, so the group here is only a default (add-billing). */
 export type BillingPriceGroup = 'solo' | 'solo-pilot'
@@ -450,6 +465,46 @@ export function parseRunFlag(data: unknown): RunFlag | null {
   return { id, runId, workflowClientId, reason: asString(record.reason), createdAt }
 }
 
+/** `{ audit: [...] }` → rows; null when the envelope is unrecognisable. */
+export function parseWorkflowAudit(data: unknown): WorkflowAuditEntry[] | null {
+  const envelope = asRecord(data)
+  if (envelope === null || !Array.isArray(envelope.audit)) return null
+  const audit: WorkflowAuditEntry[] = []
+  for (const entry of envelope.audit) {
+    const record = asRecord(entry)
+    if (record === null) return null
+    const id = asString(record.id)
+    const event = asString(record.event)
+    const actorKind = asString(record.actorKind)
+    const actorId = asString(record.actorId)
+    const actorName = asString(record.actorName)
+    const at = asString(record.at)
+    if (id === null || event === null || actorKind === null || actorId === null || actorName === null || at === null) {
+      return null
+    }
+    const detailRecord = asRecord(record.detail)
+    const fromDeviceId = detailRecord === null ? null : asString(detailRecord.fromDeviceId)
+    const toDeviceId = detailRecord === null ? null : asString(detailRecord.toDeviceId)
+    audit.push({
+      id,
+      event,
+      version: asNumberOrNull(record.version),
+      actorKind,
+      actorId,
+      actorName,
+      detail:
+        detailRecord === null || (fromDeviceId === null && toDeviceId === null)
+          ? null
+          : {
+              ...(fromDeviceId !== null ? { fromDeviceId } : {}),
+              ...(toDeviceId !== null ? { toDeviceId } : {}),
+            },
+      at,
+    })
+  }
+  return audit
+}
+
 /** `{ checkoutUrl }`; null when unrecognisable. */
 export function parseCheckoutUrl(data: unknown): CheckoutUrl | null {
   const record = asRecord(data)
@@ -512,6 +567,7 @@ export interface ListRunsQuery {
 export interface ApiClient {
   listWorkflows(): Promise<WorkflowSummary[]>
   listWorkflowRuns(workflowId: string, query?: ListRunsQuery): Promise<RunWithLogs[]>
+  getWorkflowAudit(workflowId: string): Promise<WorkflowAuditEntry[]>
   getRun(runId: string): Promise<RunWithLogs>
   flagRun(runId: string, input?: FlagRunInput): Promise<RunFlag>
   listDevices(): Promise<DeviceSummary[]>
@@ -591,6 +647,10 @@ export function createApiClient(deps: ApiClientDeps = {}): ApiClient {
     async listWorkflowRuns(workflowId: string, query?: ListRunsQuery): Promise<RunWithLogs[]> {
       const body = await request(`/workflows/${encodeURIComponent(workflowId)}/runs${buildQuery(query)}`, { method: 'GET' }, parseRuns)
       return parseRuns(body)!
+    },
+    async getWorkflowAudit(workflowId: string): Promise<WorkflowAuditEntry[]> {
+      const body = await request(`/workflows/${encodeURIComponent(workflowId)}/audit`, { method: 'GET' }, parseWorkflowAudit)
+      return parseWorkflowAudit(body)!
     },
     async getRun(runId: string): Promise<RunWithLogs> {
       const body = await request(`/runs/${encodeURIComponent(runId)}`, { method: 'GET' }, parseRun)

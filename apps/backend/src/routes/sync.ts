@@ -9,6 +9,7 @@ import type { Alerts } from '../jobs/alerts.js'
 import { LogAlerts } from '../jobs/alerts.js'
 import { requireDevice, validateBody } from './helpers.js'
 import { loadEntitlements, planRequiredReply } from '../billing/resolve.js'
+import { writeAuditEntries } from '../sync/audit.js'
 import {
   heartbeatBodySchema,
   syncBackupBodySchema,
@@ -194,6 +195,36 @@ export function registerSyncRoutes(app: FastifyInstance, deps: SyncRoutesDeps): 
       return planRequiredReply(reply, 'backup')
     }
     const backup = await getAccountBackup(deps.db, { accountId: device.accountId })
+    // Audit (harden-for-public-launch task 1.2): a restore is the device
+    // FETCHING the account backup for import — the only honest read-side
+    // event the server can see, and exactly what the spec's "restored on a
+    // newly paired device" scenario asks the history to show. One
+    // `version-restored` entry per returned workflow, actor = the fetching
+    // device, in one small transaction of its own (the reads above are
+    // already committed snapshots).
+    if (backup.workflows.length > 0) {
+      await deps.db.transaction(async (tx) => {
+        await writeAuditEntries(
+          tx,
+          backup.workflows.flatMap((item) => {
+            const workflowId = backup.workflowIdByClientId[item.clientId]
+            if (workflowId === undefined) return [] // defensive: never audit an unlisted workflow
+            return [
+              {
+                accountId: device.accountId,
+                workflowId,
+                event: 'version-restored' as const,
+                ...(item.activeVersion !== null ? { version: item.activeVersion } : {}),
+                actorKind: 'device' as const,
+                actorId: device.id,
+              },
+            ]
+          }),
+          new Date(),
+        )
+      })
+      request.log.info(`[sync] restore account=${device.accountId} device=${device.id} audited=${backup.workflows.length}`)
+    }
     return reply.code(200).send(backup)
   })
 }

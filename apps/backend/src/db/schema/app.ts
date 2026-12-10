@@ -204,6 +204,74 @@ export const deviceWorkflowApprovals = pgTable(
 )
 
 /**
+ * The server-side workflow audit log (change harden-for-public-launch, task
+ * 1.1; privacy-compliance spec "Users can see the history of their workflows
+ * on the server"): one append-only row per server-side workflow change — a
+ * version backed up, restored (fetched for import by a device), approved as
+ * reported by a device, a schedule that moved devices, a workflow deleted —
+ * with the actor (device, web session, connector client or system) and the
+ * time. METADATA ONLY by design: no document content and no diff ever lands
+ * here (the "History has no content" scenario); the diff can always be
+ * recomputed from `workflow_versions` when a reader needs it.
+ *
+ * Every row is written by the SAME transaction as the change it describes
+ * (device-sync spec "Workflow changes on the server are recorded with the
+ * change"), so a change cannot exist without its event and a rolled-back
+ * change leaves no event behind. Rows live as long as their workflow (kept
+ * for the life of the workflow) and die with the account (cascade).
+ *
+ * `detail` is the one nullable escape hatch the spec needs: the
+ * `schedule-moved` entry must name BOTH devices ("one schedule-moved entry
+ * names both devices' ids") — the new owner is the actor (`actor_id`), the
+ * former owner rides in `detail.from_device_id`. Still metadata only.
+ */
+export type WorkflowAuditEvent =
+  | 'version-backed-up'
+  | 'version-restored'
+  | 'version-approved-on-device'
+  | 'workflow-deleted'
+  | 'schedule-moved'
+  // Wired by add-chat-connector when it lands (whichever of the two changes
+  // is implemented second adds the write site).
+  | 'connector-draft-submitted'
+
+export type WorkflowAuditActorKind = 'device' | 'session' | 'connector' | 'system'
+
+export interface WorkflowAuditDetail {
+  /** `schedule-moved`: the device that owned the schedule before the move. */
+  fromDeviceId?: string
+  /** `schedule-moved`: the device that owns it after the move (the actor). */
+  toDeviceId?: string
+}
+
+export const workflowAudit = pgTable(
+  'workflow_audit',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    accountId: text('account_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    workflowId: uuid('workflow_id')
+      .notNull()
+      .references(() => workflows.id, { onDelete: 'cascade' }),
+    /** The workflow version the event names; null for events without one. */
+    version: integer('version'),
+    event: text('event').$type<WorkflowAuditEvent>().notNull(),
+    actorKind: text('actor_kind').$type<WorkflowAuditActorKind>().notNull(),
+    /** The device id, session/user id or connector client id — opaque. */
+    actorId: text('actor_id').notNull(),
+    detail: jsonb('detail').$type<WorkflowAuditDetail>(),
+    at: timestamp('at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    // The History view reads one workflow's entries newest first.
+    index('workflow_audit_workflow_at_idx').on(table.workflowId, table.at),
+    // Account-scoped reads (export, account deletion).
+    index('workflow_audit_account_at_idx').on(table.accountId, table.at),
+  ],
+)
+
+/**
  * Run results ingested from devices. (deviceId, clientRunId) is the
  * idempotency key: re-delivery of the same entry is accepted once (9.6).
  * scheduledDueTime + occurrenceIdentity tie a run to its scheduled occurrence.

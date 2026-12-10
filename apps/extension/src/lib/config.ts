@@ -58,3 +58,41 @@ export function resolveWebBillingUrl(backendUrl: string | undefined): string | n
   }
   return url.protocol === 'https:' || url.protocol === 'http:' ? `${url.origin}/billing` : null
 }
+
+/**
+ * The WEB app's terms-of-service page (harden-for-public-launch tasks 2.2
+ * + 4.2): the restricted-site warnings ("A site on the bundled list asks
+ * you to check its terms") link here. Derived from the SAME
+ * `resolveBackendUrl` resolution as the billing link (decision 15: one
+ * origin serves API + web), so the two links can never disagree about the
+ * origin; null (no link rendered) when the URL cannot be parsed or is not
+ * http(s) — the placeholder origin still resolves, matching the billing
+ * link's behaviour.
+ */
+export function resolveWebTermsUrl(backendUrl: string | undefined): string | null {
+  let url: URL
+  try {
+    url = new URL(resolveBackendUrl(backendUrl))
+  } catch {
+    return null
+  }
+  return url.protocol === 'https:' || url.protocol === 'http:' ? `${url.origin}/legal/terms` : null
+}
+
+/**
+ * The WEB app's subprocessor list (add-hosted-ai-drafting task 3.2): the
+ * hosted route's first-use disclosure links here ("…to our AI vendor,
+ * named as a subprocessor" — privacy-compliance spec). Derived from the
+ * SAME `resolveBackendUrl` resolution as the billing and terms links
+ * (decision 15: one origin serves API + web); null (no link rendered) when
+ * the URL cannot be parsed or is not http(s).
+ */
+export function resolveWebSubprocessorsUrl(backendUrl: string | undefined): string | null {
+  let url: URL
+  try {
+    url = new URL(resolveBackendUrl(backendUrl))
+  } catch {
+    return null
+  }
+  return url.protocol === 'https:' || url.protocol === 'http:' ? `${url.origin}/legal/subprocessors` : null
+}

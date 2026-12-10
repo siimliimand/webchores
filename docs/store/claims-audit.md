@@ -141,6 +141,21 @@ short version must be re-audited against the new build.
 | A3 | The provider's API origin is an optional host permission, requested when the key is added and released when it is removed; never at install (same pattern as per-site access, L15) | Design decision 5 of `add-own-ai-drafting`; task 2.3; existing per-site optional-permission precedent (`lib/approval.ts`, `wxt` `optional_host_permissions`); privacy policy "Your own AI key" paragraph | Pending — ships with `add-own-ai-drafting` |
 | A4 | No remote logic is executed from an AI answer: the answer is a data document validated against the schema shipped in the package and executed only after on-device approval; nothing is fetched or executed from it; no AI in the background or during runs | Existing approval machinery the draft reuses: `packages/workflow-schema` `validateWorkflow`; `bg` `import-workflow` validate-before-store (L11); approval screen (L4, L12, L13); `wxt`/`manifest.test.ts` no-`background` (L18); design.md context + decision 3 of `add-own-ai-drafting`; reviewer notes "AI drafting" | Pending — the approval path is already shipped (L4/L11/L13); drafting lands with `add-own-ai-drafting` |
 
+## Site-terms warnings (`harden-for-public-launch`, shipped 2026-12-10)
+
+These rows cover the claims the site-terms feature introduces (the privacy
+policy and reviewer notes describe the bundled list; the terms of service
+carry the responsibility clause). They enter the mapped count when the next
+build is tagged — this audit is re-run against the tagged artefact at
+submission, per the deployed-configuration rule.
+
+| # | Claim | Shipped evidence | Status |
+| --- | --- | --- | --- |
+| S1 | "the product warns on sites known to restrict automation" (Final Plan 2.14; ToS §3) | `apps/extension/src/public/restricted-sites.json` (bundled, `src/public` → package root — the sample-workflow mechanism); `lib/restrictedSites.ts` (registrable-domain matching) + `restrictedSites.test.ts`; the record flow's warning with Proceed/Cancel (`panel/components/RecordSection.tsx`, `data-restricted-warning`) and the approval screen's advisory notice (`ApprovalScreen.tsx`) | Shipped (re-verify on the tagged build) |
+| S2 | "the list ships with the extension and is never fetched" (privacy policy / reviewer notes) | The file is a package file read via `runtime.getURL` only (`panel/api.ts restrictedSitesUrl`, `lib/restrictedSites.ts loadRestrictedSites`); no fetch of any remote list exists in the build; `bundle.test.ts` proves no remote script/data loading was added | Shipped (re-verify on the tagged build) |
+| S3 | "each entry records its public source; curated by hand; not exhaustive; the user may proceed" (ToS §3, reviewer notes) | Every entry in `restricted-sites.json` carries `source` + `addedAt` (`restrictedSites.test.ts` pins the shape and https sources); the warnings link the source and `/legal/terms`; the ToS clause (`docs/legal/terms-of-service.md` §3) states the customer's responsibility; reviewer-notes section "Site-terms warnings" | Shipped |
+| S4 | The terms of service are published at `/legal/terms` and carry the site-terms clause | `docs/legal/terms-of-service.md` rendered by `apps/web/src/pages/LegalTerms.tsx` (`?raw` import — cannot drift); route `/legal/terms` public (`lib/router.ts` + router tests); linked from both warnings via `resolveWebTermsUrl` | Shipped (URL live when the web dist deploys) |
+
 ## Result
 
 Mapped claims: 54 of 54 rows map to shipped code, tests or deployed state — with rows

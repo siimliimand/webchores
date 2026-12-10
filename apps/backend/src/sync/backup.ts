@@ -3,6 +3,7 @@ import type { Db } from '../db/client.js'
 import { deviceWorkflowApprovals, devices, scheduleRegistrations, workflowVersions, workflows } from '../db/schema.js'
 import { httpError } from '../routes/helpers.js'
 import type { SyncBackupBody } from '../routes/schemas.js'
+import { writeAuditEntries, type WorkflowAuditEntry } from './audit.js'
 
 /**
  * Account workflow backup (task 9.4) — POST/GET for /api/v1/sync/backup.
@@ -52,6 +53,18 @@ import type { SyncBackupBody } from '../routes/schemas.js'
  * - GET mirrors the POST wire shape (minus envelope internals), so a restore
  *   response can be POSTed back unchanged: `{ clientId, name, activeVersion,
  *   versions: { v: doc }, approvals: { v: { approvedAt } }, testCases }`.
+ * - AUDIT (change harden-for-public-launch, task 1.1): the POST writes
+ *   `workflow_audit` entries in the SAME transaction as the changes —
+ *   `version-backed-up` per NEW version, `version-approved-on-device` per
+ *   new/changed approval report (actor: the calling device),
+ *   `workflow-deleted` per soft-deleted workflow. GET does no writes; the
+ *   restore route writes the `version-restored` entries (see
+ *   `workflowIdByClientId` below).
+ * - GET additionally returns `workflowIdByClientId` (harden-for-public-launch
+ *   task 1.2): clientId → server workflow id for the returned rows — the
+ *   restore route's key for writing its `version-restored` audit entries. A
+ *   read-only sibling map like `scheduleOwnerByWorkflow`; never POSTed back
+ *   (POST-back stays `{ workflows: response.workflows }`).
  */
 
 /** Storage envelope written into workflow_versions.doc (see module doc). */
@@ -148,6 +161,9 @@ export async function replaceAccountBackup(db: Db, opts: ReplaceBackupOptions): 
 
   await db.transaction(async (tx) => {
     const handledIds: string[] = []
+    // Audit entries accumulated across the whole payload (task 1.1) and
+    // written ONCE, in this same transaction, before it commits.
+    const auditEntriesRef: WorkflowAuditEntry[] = []
 
     for (const item of opts.workflows) {
       // Upsert the workflow row (revive a soft-deleted clientId — the device
@@ -163,6 +179,44 @@ export async function replaceAccountBackup(db: Db, opts: ReplaceBackupOptions): 
       const workflowId = workflow!.id
       handledIds.push(workflowId)
       result.stored += 1
+
+      // Audit (task 1.1): which of the payload's versions are NEW here —
+      // only they are changes, and only they get a `version-backed-up` entry
+      // (a full-state re-push of unchanged versions must not flood the
+      // history). Read BEFORE the replace below.
+      const auditEntries: WorkflowAuditEntry[] = []
+      const storedVersions = await tx
+        .select({ version: workflowVersions.version })
+        .from(workflowVersions)
+        .where(eq(workflowVersions.workflowId, workflowId))
+      const storedVersionSet = new Set(storedVersions.map((row) => row.version))
+      for (const key of Object.keys(item.versions)) {
+        const version = Number.parseInt(key, 10)
+        if (storedVersionSet.has(version)) continue
+        auditEntries.push({
+          accountId: opts.accountId,
+          workflowId,
+          event: 'version-backed-up',
+          version,
+          actorKind: 'device',
+          actorId: opts.deviceId,
+        })
+      }
+
+      // Audit (task 1.1): which of the payload's approvals are NEW or
+      // CHANGED for this device — a reported approval the server has not
+      // seen (or saw at a different instant) gets a
+      // `version-approved-on-device` entry. Read BEFORE the replace below.
+      const storedApprovals = await tx
+        .select({ version: deviceWorkflowApprovals.version, approvedAt: deviceWorkflowApprovals.approvedAt })
+        .from(deviceWorkflowApprovals)
+        .where(
+          and(
+            eq(deviceWorkflowApprovals.deviceId, opts.deviceId),
+            eq(deviceWorkflowApprovals.workflowId, workflowId),
+          ),
+        )
+      const storedApprovalAt = new Map(storedApprovals.map((row) => [row.version, row.approvedAt.getTime()]))
 
       // Replace versions: drop rows the payload no longer carries, upsert the
       // rest with the envelope (doc verbatim + testCases + active marker).
@@ -218,13 +272,23 @@ export async function replaceAccountBackup(db: Db, opts: ReplaceBackupOptions): 
       for (const [key, approval] of Object.entries(item.approvals)) {
         const version = Number.parseInt(key, 10)
         if (item.versions[`${version}`] === undefined) continue
+        const approvedAtMs = new Date(approval.approvedAt).getTime()
+        if (storedApprovalAt.get(version) === approvedAtMs) continue // unchanged report — no event
+        auditEntries.push({
+          accountId: opts.accountId,
+          workflowId,
+          event: 'version-approved-on-device',
+          version,
+          actorKind: 'device',
+          actorId: opts.deviceId,
+        })
         await tx
           .insert(deviceWorkflowApprovals)
           .values({
             deviceId: opts.deviceId,
             workflowId,
             version,
-            approvedAt: new Date(approval.approvedAt),
+            approvedAt: new Date(approvedAtMs),
           })
           .onConflictDoUpdate({
             target: [
@@ -232,15 +296,23 @@ export async function replaceAccountBackup(db: Db, opts: ReplaceBackupOptions): 
               deviceWorkflowApprovals.workflowId,
               deviceWorkflowApprovals.version,
             ],
-            set: { approvedAt: new Date(approval.approvedAt) },
+            set: { approvedAt: new Date(approvedAtMs) },
           })
       }
+
+      // The device's own audit entries join the shared batch written once at
+      // the end of the transaction (below) — same tx as the changes.
+      auditEntriesRef.push(...auditEntries)
     }
 
     // Full-state: account workflows the payload does not mention are
     // soft-deleted (first deletion timestamp wins; already-deleted rows stay).
+    // Audit (task 1.1): one `workflow-deleted` entry per workflow this push
+    // deleted — the pushing device dropped them from its full state, so it
+    // is the change's actor.
+    let deletedRows: Array<{ id: string }> = []
     if (handledIds.length > 0) {
-      const deleted = await tx
+      deletedRows = await tx
         .update(workflows)
         .set({ deletedAt: now })
         .where(
@@ -251,15 +323,28 @@ export async function replaceAccountBackup(db: Db, opts: ReplaceBackupOptions): 
           ),
         )
         .returning({ id: workflows.id })
-      result.deleted = deleted.length
+      result.deleted = deletedRows.length
     } else {
-      const deleted = await tx
+      deletedRows = await tx
         .update(workflows)
         .set({ deletedAt: now })
         .where(and(eq(workflows.accountId, opts.accountId), isNull(workflows.deletedAt)))
         .returning({ id: workflows.id })
-      result.deleted = deleted.length
+      result.deleted = deletedRows.length
     }
+    for (const row of deletedRows) {
+      auditEntriesRef.push({
+        accountId: opts.accountId,
+        workflowId: row.id,
+        event: 'workflow-deleted',
+        actorKind: 'device',
+        actorId: opts.deviceId,
+      })
+    }
+
+    // Every audit entry lands in the SAME transaction as the changes it
+    // describes — a rolled-back backup leaves no entries behind.
+    await writeAuditEntries(tx, auditEntriesRef, now)
   })
 
   return result
@@ -272,17 +357,25 @@ export interface GetBackupOptions {
 /**
  * The account's restore payload: every live (non-deleted) workflow with all
  * versions, test cases and aggregated approval metadata, plus the schedule
- * owner map (see `ScheduleOwnerRef`). The `workflows` array shape mirrors the
+ * owner map (see `ScheduleOwnerRef`) and `workflowIdByClientId` — the
+ * clientId → server-id map the restore route writes its `version-restored`
+ * audit entries against (harden-for-public-launch task 1.2). The `workflows`
+ * array shape mirrors the
  * POST body so a restore response can be backed up again unchanged.
  */
-export async function getAccountBackup(db: Db, opts: GetBackupOptions): Promise<{ workflows: BackupWorkflowItem[]; scheduleOwnerByWorkflow: Record<string, ScheduleOwnerRef> }> {
+export async function getAccountBackup(db: Db, opts: GetBackupOptions): Promise<{
+  workflows: BackupWorkflowItem[]
+  scheduleOwnerByWorkflow: Record<string, ScheduleOwnerRef>
+  /** clientId → server workflow id, for the restore route's audit entries. */
+  workflowIdByClientId: Record<string, string>
+}> {
   const workflowRows = await db
     .select({ id: workflows.id, clientId: workflows.clientId, name: workflows.name })
     .from(workflows)
     .where(and(eq(workflows.accountId, opts.accountId), isNull(workflows.deletedAt)))
     .orderBy(workflows.clientId)
 
-  if (workflowRows.length === 0) return { workflows: [], scheduleOwnerByWorkflow: {} }
+  if (workflowRows.length === 0) return { workflows: [], scheduleOwnerByWorkflow: {}, workflowIdByClientId: {} }
   const workflowIds = workflowRows.map((row) => row.id)
 
   const versionRows = await db
@@ -386,5 +479,6 @@ export async function getAccountBackup(db: Db, opts: GetBackupOptions): Promise<
       }
     }),
     scheduleOwnerByWorkflow,
+    workflowIdByClientId: Object.fromEntries(workflowRows.map((row) => [row.clientId, row.id])),
   }
 }

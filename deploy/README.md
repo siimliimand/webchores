@@ -196,6 +196,43 @@ and both envs name exactly that — no CORS config exists anywhere by design.
 Do not add a second origin for the web app; if you ever split them, both
 origins must be added to the trusted list and the manifest.
 
+**Auth rate limits (harden-for-public-launch task 3.3)**: Better Auth's own
+limits key on the SAME client address as the pairing limiter above — the
+app hands Better Auth the server-resolved `request.ip` over an internal
+header (`x-bwa-client-ip`, client-supplied copies are dropped first). The
+pinned rules live in `apps/backend/src/auth/auth.ts`
+(`AUTH_RATE_LIMIT_RULES`): sign-in 5/min, password reset 3/15 min,
+verification-email resend 3/15 min, two-factor verify 10/5 min — each per
+client IP, each covered by a test (`tests/auth-rate-limit.test.ts`).
+
+## 3.5 CSP rollout — report-only, read violations, enforce (task 3.2)
+
+The app sends its own security headers (CSP, `frame-ancestors 'none'`,
+`Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`, HSTS)
+from Fastify — independent of nginx/Caddy (task 3.1). The CSP's rollout is
+three steps, all observable from this host:
+
+1. **Report-only deploy.** Set `CSP_REPORT_ONLY=true` in
+   `/etc/bwa/bwa.env` and restart: the policy ships under
+   `Content-Security-Policy-Report-Only` — browsers evaluate it but do not
+   block, and every violation is POSTed to `POST /api/v1/csp-report`,
+   which LOGS the report (`cspViolation` in the journal). The SPA and API
+   behave exactly as before.
+2. **Read the violations.** After one deploy-cycle of real traffic:
+   `sudo journalctl -u bwa-api | grep cspViolation | jq` (the report body
+   names `document-uri`, `violated-directive`, `blocked-uri`). Expected
+   content: none, or only the payment provider's script origin on
+   `/billing` (it is already allow-listed there). Any OTHER third-party or
+   inline script is either a bug to fix or, in the worst case, an XSS
+   attempt — investigate before enforcing.
+3. **Enforce.** Remove the `CSP_REPORT_ONLY` line (or set `false`) and
+   restart: the same policy ships enforced as `Content-Security-Policy`.
+   From here the header blocks what the report-only deploy showed.
+
+The violation sink stays registered after enforcement (reports then only
+arrive from browsers with extensions or oddities worth reading in the
+logs).
+
 ## 4. Backups (bwa-backup.timer) — age-encrypted at creation
 
 Daily (06:15 UTC by default, `OnCalendar` in the timer): `backup-run.sh`

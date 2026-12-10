@@ -17,6 +17,7 @@ import {
   subscriptions,
   supportLog,
   user,
+  workflowAudit,
   workflowVersions,
   workflows,
 } from '../db/schema.js'
@@ -69,6 +70,9 @@ import { DEFAULT_OFFLINE_ALERT_DAYS } from '../settings.js'
  * - `runFlags` (add-ratings-and-autonomy): the web-app "this run was wrong"
  *   marks — which run, when, the user's free-text reason and whether the
  *   device has acknowledged the flag yet.
+ * - `workflowAudit` (harden-for-public-launch, task 1.2): the server-side
+ *   workflow change history the web History tab shows — event, version,
+ *   actor and time per entry, never document content.
  * - `runs`: every run of the account's devices with its step logs nested.
  *
  * Every query is scoped by the accountId (directly, or via the account's
@@ -262,6 +266,16 @@ export async function* streamAccountExport(deps: ExportDeps, accountId: string, 
     .where(eq(supportLog.accountId, accountId))
     .orderBy(supportLog.happenedAt)
 
+  // The workflow audit log (harden-for-public-launch task 1.2): the
+  // server-side change history the web History tab shows, included here
+  // because it is data we hold ABOUT the account's actions. Metadata only —
+  // the table never carries document content.
+  const workflowAuditRows = await db
+    .select()
+    .from(workflowAudit)
+    .where(eq(workflowAudit.accountId, accountId))
+    .orderBy(workflowAudit.at)
+
   const runRows =
     deviceIds.length > 0
       ? await db
@@ -313,6 +327,8 @@ export async function* streamAccountExport(deps: ExportDeps, accountId: string, 
       runs: 'Every run result of your devices, oldest first, each with its per-step logs (checks results and metadata only — never page content).',
       runFlags:
         'The runs you flagged as wrong from the web app: which run, when, your optional free-text reason, and whether your computer has acknowledged the flag yet.',
+      workflowAudit:
+        'The server-side history of changes to your backed-up workflows, newest last: a version backed up or restored (fetched for import by one of your computers), an approval reported by a computer, a schedule that moved between computers, a workflow deleted. Each entry names the actor (a device id, the web session or a connector client) and the time — never any workflow content.',
       watchChanges:
         'The change summaries your Watch workflows sent with their notices: the count of new items, the baseline marker, and — only when a workflow had changed lines turned on — the lines themselves. These are held only until each notice email is sent (at most 72 hours), so this section is normally empty.',
     },
@@ -397,6 +413,14 @@ export async function* streamAccountExport(deps: ExportDeps, accountId: string, 
   // name — one free-text reason per flag, oldest first.
   yield `"runFlags":[`
   for (const [index, row] of runFlagRows.entries()) {
+    yield `${index > 0 ? ',' : ''}${JSON.stringify(row)}`
+  }
+  yield `],`
+
+  // Workflow audit (harden-for-public-launch): chunked per row — an active
+  // account can accumulate years of change entries.
+  yield `"workflowAudit":[`
+  for (const [index, row] of workflowAuditRows.entries()) {
     yield `${index > 0 ? ',' : ''}${JSON.stringify(row)}`
   }
   yield `],`

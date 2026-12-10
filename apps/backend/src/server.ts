@@ -21,6 +21,8 @@ import { registerAccountRoutes } from './routes/account.js'
 import { registerBillingRoutes } from './routes/billing.js'
 import { createPaddleProvider, cancelAtProvider, type BillingProvider } from './billing/index.js'
 import { registerStaticSpa, type StaticSpaHandle } from './static-spa.js'
+import { registerSecurityHeaders } from './security-headers.js'
+import { AUTH_IP_HEADER, type AuthRateLimitRules } from './auth/auth.js'
 import { LogAlerts, type Alerts } from './jobs/alerts.js'
 import { WebhookAlerts } from './jobs/alerts-webhook.js'
 import { EmailAlerts } from './jobs/alerts-email.js'
@@ -32,6 +34,8 @@ export interface BuildAppOptions {
   mailer?: Mailer
   /** Better Auth rate limiter; tests pass false for determinism. */
   authRateLimit?: boolean
+  /** Better Auth rate-limit rule override (tests inject small windows). */
+  authRateLimitRules?: AuthRateLimitRules
   /** Start pg-boss; defaults to env.JOBS_ENABLED. */
   jobs?: boolean
   /** Override the billing provider (tests stub checkout/portal/webhook verification). */
@@ -95,6 +99,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<AppHandle
     mailer,
     env,
     rateLimit: options.authRateLimit ?? true,
+    ...(options.authRateLimitRules !== undefined ? { rateLimitRules: options.authRateLimitRules } : {}),
   })
 
   // Static SPA serving (task 9.12, design 15): only when the dist directory
@@ -102,6 +107,17 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<AppHandle
   // the not-found handler is shaped below, so the SPA fallback can serve
   // dist/index.html through reply.sendFile.
   const staticSpa = registerStaticSpa(app, { webDist: env.WEB_DIST })
+
+  // Security headers (harden-for-public-launch tasks 3.1/3.2): EVERY
+  // response — SPA and API — gets the app's own CSP, HSTS, no-referrer,
+  // nosniff and frame denial, independent of the proxy. Report-only mode
+  // (CSP_REPORT_ONLY) is the one-deploy rollout that reads production
+  // violations from the logs (/api/v1/csp-report) before enforcement.
+  registerSecurityHeaders(app, {
+    reportOnly: env.CSP_REPORT_ONLY,
+    webDist: staticSpa.root,
+    paymentScriptOrigin: env.PAYMENT_SCRIPT_ORIGIN,
+  })
 
   // pg-boss behind env (JOBS_ENABLED=1): queues exist so later waves can send
   // immediately; when jobs are on, this wave's workers register too. The
@@ -137,7 +153,17 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<AppHandle
     url: '/api/auth/*',
     async handler(request, reply) {
       const url = new URL(request.url, `http://${request.headers.host}`)
+      // The rate-limit IP source (harden-for-public-launch task 3.3,
+      // design decision 5): Better Auth never sees Fastify's Request, so
+      // the resolved client address rides this INTERNAL header —
+      // Fastify's `request.ip`, which already honours TRUST_PROXY — and
+      // Better Auth is configured (advanced.ipAddress.ipAddressHeaders)
+      // to read exactly this header. Any client-supplied copy is dropped
+      // first: the value below is always the SERVER's resolution, so the
+      // auth limits and the pairing limits key on the same real client.
       const headers = fromNodeHeaders(request.headers)
+      headers.delete(AUTH_IP_HEADER)
+      headers.set(AUTH_IP_HEADER, request.ip)
       const req = new Request(url.toString(), {
         method: request.method,
         headers,

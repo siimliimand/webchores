@@ -131,6 +131,17 @@ export function sampleWorkflowUrl(): string {
   return browser.runtime.getURL('sample-workflow.json' as Parameters<typeof browser.runtime.getURL>[0])
 }
 
+/**
+ * The bundled restricted-sites list's package URL (harden-for-public-launch
+ * task 2.1): ships at the package root like the sample (src/public is
+ * copied verbatim). The panel fetches it once at mount for the
+ * restricted-site warnings — never fetched from the network, only from the
+ * package.
+ */
+export function restrictedSitesUrl(): string {
+  return browser.runtime.getURL('restricted-sites.json' as Parameters<typeof browser.runtime.getURL>[0])
+}
+
 export async function scheduleVersion(workflowId: string, version: number): Promise<OperationResult | null> {
   const reply = await send({ type: 'schedule-version', workflowId, version })
   return replyOf<OperationResult>(reply, 'operation-result')

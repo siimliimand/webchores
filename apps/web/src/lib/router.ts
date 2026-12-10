@@ -19,6 +19,8 @@ export type Route =
   | { kind: 'legal-privacy' }
   /** `/legal/subprocessors` — the published subprocessor list (public). */
   | { kind: 'legal-subprocessors' }
+  /** `/legal/terms` — the published terms of service (public). */
+  | { kind: 'legal-terms' }
   | { kind: 'signup' }
   /** `/verify-email` — landing for the verification link's token. */
   | { kind: 'verify-email'; token: string | null }
@@ -93,6 +95,8 @@ export function parseRoute(pathname: string, search: string): Route {
       return { kind: 'legal-privacy' }
     case '/legal/subprocessors':
       return { kind: 'legal-subprocessors' }
+    case '/legal/terms':
+      return { kind: 'legal-terms' }
     case '/signup':
       return { kind: 'signup' }
     case '/verify-email':
@@ -128,6 +132,7 @@ export const href = {
   accountDeleted: '/account-deleted',
   legalPrivacy: '/legal/privacy',
   legalSubprocessors: '/legal/subprocessors',
+  legalTerms: '/legal/terms',
   signup: '/signup',
   verifyEmail: '/verify-email',
   resetPassword: '/reset-password',

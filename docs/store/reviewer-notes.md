@@ -208,3 +208,17 @@ A reviewer test account with one backed-up workflow is provided.
   scheduler holds — information about planned local runs, not a remote trigger.
 - The optional `background` permission is **not requested** in this build: closing Chrome
   pauses all work, by design.
+
+## Site-terms warnings (bundled list)
+
+The extension ships a small, hand-curated file of sites whose public terms
+explicitly prohibit automated access (`restricted-sites.json` inside the
+package — each entry records the public terms it rests on, and the file is
+**never fetched from the network**; it ships with the build). When the user
+grants site access for a site on that list — while recording, or on the
+approval screen — the extension shows a warning naming the restriction and
+its source, with a link to our terms of service. The warning is **advisory**:
+it is not a legal clearance, the list is not exhaustive, and the user can
+proceed (our terms make the customer responsible for complying with each
+site's rules). Sites NOT on the list may still prohibit automation — the
+absence of a warning means nothing about a site's terms.

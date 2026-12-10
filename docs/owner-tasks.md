@@ -1,0 +1,98 @@
+# Owner tasks
+
+**What this is:** every task in the active changes, specs and store/legal
+docs that needs a human with accounts, production access or legal
+authority — the things code and the assistant cannot do alone. Engineering
+work is deliberately excluded (it lives in each change's `tasks.md`); this
+file is the operator's queue and calendar.
+
+**Compiled:** 10 December 2026, after `harden-for-public-launch` landed.
+Every task cites its source so it can be re-verified; when a task is done,
+tick it here AND in its source (the source is authoritative).
+
+**Legend:** [YOU] needs your accounts/access/authority · [AI] the assistant
+can do the bulk on request · [CALENDAR] time-bound, do not pull forward.
+
+---
+
+## 1. Before the Web Store submission (phase 1 gate)
+
+Ordered. The submission gate itself is `docs/store/claims-audit.md` — all
+gate blockers B1–B11 must be closed, including the **deployed
+configuration** checks, before anything is uploaded.
+
+- [ ] **1.1 Postmark go-live** — the biggest blocker (B11; `add-store-thin-build` 1.7; decision-log 012 item 4). [YOU]
+  DNS: DKIM TXT + Return-Path CNAME on the product domain → `POSTMARK_TOKEN` + `MAILER=postmark` + `ALERTS_EMAIL` into `/etc/bwa/bwa.env` → restart → `postmark-smoke.ts` → the three live-check emails (sign-up verification, run notice, missed-run) received in a real inbox. Runbook: `deploy/postmark-live-check.md` (exact records, tick-boxes).
+  Without this nobody outside the team can even sign up.
+- [ ] **1.2 Production alert drill** — one alert channel end to end (self-check failure → a human sees it). `close-pilot-hosting-gaps` 2.3; `deploy/README.md` §5. Depends on 1.1 (the chosen production channel is email). [YOU]
+- [ ] **1.3 Reviewer test account** — run `apps/backend/scripts/seed-reviewer-account.ts` against staging (one paired device, one backed-up workflow), verify restore-as-draft, then fill the credentials TODOs in `docs/store/reviewer-notes.md` and the claims audit's B5. `add-store-thin-build` 1.6. [YOU] (script is [AI]-ready)
+- [ ] **1.4 Sample workflow 3-machine manual pass** — the checklist exists (`docs/store/sample-test-checklist.md`); the machines have not been run. `add-store-thin-build` 1.1's outstanding half. [YOU]
+- [ ] **1.5 Decide the reviewer-notes delivery** — paste vs. link, and the notes URL (`docs/store/reviewer-notes.md` line 4; `docs/store/listing.md` line 90; blocker B8). [YOU]
+- [ ] **1.6 Produce the store assets** — icons are DONE (verified in the built manifest, B6); still missing: small promo 440×280, marquee 1400×560, and the four screenshots (exact shots + capture setup in `docs/store/store-assets.md`; blocker B6). [YOU] (shot list prep [AI])
+- [ ] **1.7 Privacy-policy publication TODOs** — effective date, support/contact email, hosting URL (`docs/store/privacy-policy.md` lines ~9 and ~26; blocker B7). The contact email ALSO resolves the terms of service §9 reference (`docs/legal/terms-of-service.md`) — one edit, both documents. [YOU]
+- [ ] **1.8 Pre-submission tool passes** — run the Extension Update Testing Tool and `getPermissionWarningsByManifest` on the store build; fix findings. `add-store-thin-build` 2.4. [YOU] (interpretation of findings [AI])
+- [ ] **1.9 Legal review of the terms of service** — `docs/legal/terms-of-service.md` was drafted in `harden-for-public-launch` and is live at `/legal/terms` once the web dist deploys. Have it checked (or rewrite it) before relying on it; §3 (site terms) is the clause the restricted-site warning rests on. [YOU]
+- [ ] **1.10 Review the bundled restricted-site list** — `apps/extension/src/public/restricted-sites.json`: five entries (linkedin.com, facebook.com, instagram.com, craigslist.org, indeed.com), each with a source URL. Confirm every entry is one you will stand behind before the build is tagged (the rule: only sites whose public terms explicitly prohibit automated access). Review again at each later release. `harden-for-public-launch` design decision 3. [YOU]
+- [ ] **1.11 Execute the walkthroughs on the tagged artefact** — Walkthroughs A and B end to end (blocker B10; weekly re-run during review, see §7). [YOU]
+- [ ] **1.12 Re-run the claims audit against the tagged artefact** — including the DEPLOYED configuration rule (`docs/store/claims-audit.md`; the S1–S4 rows from `harden-for-public-launch` count only on the tagged build). [AI] drafts, [YOU] confirms deployed state.
+- [ ] **1.13 Submit** — `add-store-thin-build` 3.1: tag `store/v<n>`, build with `PROD_WEB_ORIGIN=https://bwa.pagepocket.app BWA_DEFAULT_BACKEND_URL=https://bwa.pagepocket.app` (store-package.yml reads repo VARIABLES — set them before tagging), zip via `package:store`, upload **Unlisted**, fill the submission entry in `docs/store/submission-and-follow-up.md` §1, write the decision-log entry (NNN + date), send the support request (`docs/store/cws-support-request.md`, task 2.2). [YOU]
+- [ ] **1.14 Monitor and respond** — daily dashboard/email check; answer reviewer questions within 2 business days; every exchange into the exchange log; objections assessed against the two-week fix budget; keep the reviewer account and sample site healthy through the window. `add-store-thin-build` 3.2. [CALENDAR + YOU]
+- [ ] **1.15 On the verdict** — approval: tag the approved artefact. Objections: assess vs. the fix budget, appeal if misread, escalate rejection-after-appeal to the phase 1 gate as stop-rule input. `add-store-thin-build` 3.3. [CALENDAR + YOU]
+
+## 2. Security & production hardening (harden-for-public-launch + decision-log 010)
+
+- [ ] **2.1 CSP rollout: report-only → read violations → enforce** — the one open `harden-for-public-launch` task (3.2). Set `CSP_REPORT_ONLY=true` in `/etc/bwa/bwa.env`, restart, one deploy-cycle of traffic; read `sudo journalctl -u bwa-api | grep cspViolation`; then remove the line and restart. Runbook: `deploy/README.md` §3.5. [YOU]
+- [ ] **2.2 Encryption at rest** — decision-log 010 item 2, a `privacy-compliance` MUST. Confirm the VPS disk / Postgres volume is encrypted (scripts exist: `deploy/encrypt-postgres-luks.sh`, `deploy/verify-disk-encryption.sh`) or move the DB to managed EU (Ubicloud, Neon fallback). Then update the privacy policy's honest "unconfirmed" wording (claims audit B9). [YOU] (script output review [AI])
+- [ ] **2.3 Blast-radius revisit at the pilot gate** — the DB shares a host with another product (decision-log 010 item 5). Decide: acceptable for pilots, or migrate before the first pilot user's data lands. [CALENDAR + YOU]
+- [ ] **2.4 Third-party penetration test** — a phase 4 gate DISCUSSION item (Final Plan 2.16), not yet scheduled. Decide at the gate: commission one, or record why not. Open item in `docs/security/review-2026-12.md` §2. [CALENDAR + YOU]
+- [ ] **2.5 Re-verify the security review's runnable evidence** — `docs/security/review-2026-12.md` §5 at each launch gate (the commands are in the doc). [AI]
+
+## 3. Billing launch (add-billing; decision-log 014/015)
+
+- [ ] **3.1 Paddle sandbox credentials** — create the vendor account; obtain `PADDLE_API_KEY`, `PADDLE_WEBHOOK_SECRET`, the two price ids (`PADDLE_PRICE_ID_SOLO`, `PADDLE_PRICE_ID_SOLO_PILOT`) and `PADDLE_DEPOSIT_DISCOUNT_ID`. `add-billing` 5.2 TODO. [YOU]
+- [ ] **3.2 Sandbox end-to-end** — with the credentials: backend on `BILLING_ENFORCED=true` against Paddle test mode; checkout with the deposit credit; the invoice webhook applies; `pilot_payments` row lands (`provider:<invoiceId>`); gate report counts it. `add-billing` 5.2. [YOU + AI]
+- [ ] **3.3 Launch switch** — at public launch, set `BILLING_ENFORCED=true` in production (the boot refuses without the four Paddle values — that refusal is the safety). Enforcement stays OFF until launch (decision-log 011/015). [CALENDAR + YOU]
+- [ ] **3.4 Free-plan check at launch + 3 months** — run `pnpm launch-report`; read the free-plan section against the FIXED 2% threshold (decision-log 015; the threshold is not to be moved). If below: the workflow-limit decision is a product decision for you (and needs its own change to implement). Final Plan 2.15; `add-launch-metrics`. [CALENDAR + YOU]
+
+## 4. Pilots and gate reports (docs/pilot)
+
+- [ ] **4.1 Record every pilot** — `pilot-record.ts create` once per pilot (price group seen, converted price, deposit + date, start), payments and support time via `add-payment` / `add-correction` / support-log. The phase 2 gate's four numbers come from these rows; unrecorded facts are uncountable later. `docs/pilot/README.md`. [YOU, ongoing]
+- [ ] **4.2 Phase 2 gate report** — produce via the scripts + `docs/pilot/gate-report-template.md`; needs the repair self-applied/approved split and the AI-cost line (`add-launch-metrics` 2.1/2.3 wiring). Decide the gate: ≥ half paying a second month, ≥ 70 % of workflows alive at four weeks, support time inside the price. [YOU + AI]
+- [ ] **4.3 Phase 3 gate report** — hosted route: 7 of 10 new users working without help (`pnpm launch-report`, the hosted section; undecided rule = within one user). Final Plan 2.16; `add-launch-metrics`. [YOU + AI]
+- [ ] **4.4 Write the pre-launch threshold check into the decision log** — verify decision-log 015's recorded threshold matches what you actually intend to enforce at the 3-month check (it is "fixed before launch and not moved afterwards" — Final Plan 2.15). One-time read-and-confirm. [YOU]
+
+## 5. Soak and soak-driven decisions (add-core-runner 10.x — phase 1 gate)
+
+The two-week soak is the phase 1 exit gate ("three real Fetch workflows, two weeks, no silent failure"). All human-in-the-loop:
+
+- [ ] **5.1 Choose and hand-author the three real workflows** (10.1) — at least one monthly job across different months, one weekly/daily; `onFail: request_sign_in` + download checks; into `workflows/soak/`.
+- [ ] **5.2 Import, approve, schedule all three** (10.2) and confirm idempotency keys hold.
+- [ ] **5.3 Run the two-week soak** (10.3) with the no-silent-failure audit.
+- [ ] **5.4 Run the disruptive drills** (10.4) — the long list lives in `openspec/changes/add-core-runner/tasks.md` (kill service worker, close Chrome overnight, sleep through a due time, revoke site access, backend offline for a day, DOM change, working-by-hand coexistence, sign-out between runs, dedicated-profile single-session sites, long-weekend absence, late-window Chrome restart, ambiguity vs. `within`, cross-device approval move, deleted alarms, watchdog deletion).
+- [ ] **5.5 Triage findings; make the two measured decisions** (10.5): heartbeat 15 vs 30 minutes (decision-log 007's revisit trigger) and the offline-email cadence; update the per-site download-method and session-lifetime tables.
+- [ ] **5.6 Write the phase 1 gate report** (10.6) — soak results, reconciliation, session-lifetime data, limitations. [AI] drafts from the data, [YOU] supplies the observations and decides the gate.
+
+## 6. In-flight changes — owner actions when they land
+
+- [ ] **6.1 `add-hosted-ai-drafting`** — the vendor CONTRACT (DPA, zero-retention/no-training, EU data location, prices) is signed by you before production use; until then the route ships OFF (`AI_VENDOR` unset). When signed: subprocessor list + privacy policy updates, decision-log entry (016 already records the choice), and an `ai:costs` cost review habit. [YOU]
+- [ ] **6.2 `add-chat-connector`** — task 1.1 (verify Claude/ChatGPT/Gemini connector requirements; decision-log entry; OAuth approach choice) needs a Claude developer account and your sign-off; task 5.3 is a manual check from a REAL Claude account on production, recorded in the decision log. The consent page (3.1) is legal wording you should read. [YOU]
+- [ ] **6.3 `add-repair-flow` / `add-onboarding`** — no operator actions beyond the eventual e2e/manual passes; the phase 4 gate needs self-service repair working before launch (Final Plan 2.15) — tracked here so it is not forgotten at the launch gate. [CALENDAR]
+
+## 7. Recurring / calendar
+
+| Cadence | Task |
+| --- | --- |
+| Daily, during a CWS review window | Check the developer dashboard + developer-account email (§1.14) |
+| Weekly, during a review window | Re-run Walkthrough A on the tagged artefact (sample-site risk; B10) |
+| Each store release | Review `restricted-sites.json` (§1.10) |
+| Each gate (phase 1 → 4) | Gate report + gate meeting; §4/§5 above |
+| Launch + 3 months | Free-plan check against the fixed 2 % threshold (§3.4) |
+| At every submission attempt / verdict / provider change | Decision-log entry (the log is the product's memory; `docs/decision-log.md`) |
+| Phase 2 gate | Blast-radius + encryption-at-rest confirmation must already be DONE (decision-log 010: "before the first pilot user's data lands") — §2.2/§2.3 are deadline-bound, not optional |
+
+## 8. Things that look like owner tasks but are NOT
+
+- Paddle PRODUCTION keys → same flow as §3.1, only at launch enforcement.
+- `NODE_ENV=production` alert-channel boot refusal → already configured on the live host (decision-log 012 verified 2026-12-09); only the drill (§1.2) remains.
+- Heartbeat interval, thresholds, price changes → product decisions recorded in the decision log, implemented by the assistant.
+- Any test, build, lint, migration or doc edit → the assistant's work; if it appears here, it was deferred on purpose (e.g. §1.3's script is ready to run).

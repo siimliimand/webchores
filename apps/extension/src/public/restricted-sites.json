@@ -1,0 +1,35 @@
+{
+  "updatedAt": "2026-12-10",
+  "sites": [
+    {
+      "domain": "linkedin.com",
+      "source": "https://www.linkedin.com/legal/user-agreement",
+      "addedAt": "2026-12-10",
+      "note": "User Agreement (§8.2 Restrictions): use of bots or other automated methods to access the services is prohibited."
+    },
+    {
+      "domain": "facebook.com",
+      "source": "https://www.facebook.com/terms",
+      "addedAt": "2026-12-10",
+      "note": "Terms of Service: accessing or collecting data from the products using automated means (without prior permission) is not allowed."
+    },
+    {
+      "domain": "instagram.com",
+      "source": "https://help.instagram.com/581066165581870",
+      "addedAt": "2026-12-10",
+      "note": "Instagram Terms of Use: collecting data using automated means without prior permission is not allowed."
+    },
+    {
+      "domain": "craigslist.org",
+      "source": "https://www.craigslist.org/about/terms.of.use",
+      "addedAt": "2026-12-10",
+      "note": "Terms of Use: scraping, harvesting or crawling of the service is expressly prohibited absent written consent."
+    },
+    {
+      "domain": "indeed.com",
+      "source": "https://www.indeed.com/legal/eu-terms-of-service",
+      "addedAt": "2026-12-10",
+      "note": "Terms of Service: automated access, scraping and data harvesting are prohibited."
+    }
+  ]
+}

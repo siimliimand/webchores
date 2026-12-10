@@ -19,6 +19,7 @@ import {
   subscriptions,
   user,
   verification,
+  workflowAudit,
   workflowVersions,
   workflows,
 } from '../db/schema.js'
@@ -142,6 +143,8 @@ export type AccountDeletionCounts = {
   /** add-billing: the account's billing rows (deleted explicitly for the counts; FK-cascade too). */
   billingEvents: number
   subscriptions: number
+  /** harden-for-public-launch: the account's workflow-audit rows. */
+  workflowAudit: number
   /** Pending better-auth verification rows (reset tokens carry the user id in `value`). */
   verifications: number
 }
@@ -215,6 +218,7 @@ export async function runAccountDeletion(
         pairingCodes: 0,
         billingEvents: 0,
         subscriptions: 0,
+        workflowAudit: 0,
         verifications: 0,
       },
       revokedTokens: 0,
@@ -290,6 +294,7 @@ export async function runAccountDeletion(
     pairingCodes: 0,
     billingEvents: 0,
     subscriptions: 0,
+    workflowAudit: 0,
     verifications: 0,
   }
 
@@ -346,6 +351,17 @@ export async function runAccountDeletion(
         .delete(workflowVersions)
         .where(inArray(workflowVersions.workflowId, workflowIds))
         .returning({ id: workflowVersions.id })
+    ).length
+    // harden-for-public-launch: the workflow-audit rows are workflow-scoped
+    // (each names its workflow) — deleted here ahead of workflows, whose FK
+    // each row carries (same explicit-order discipline as workflow_versions
+    // above). The user-row cascade would remove them anyway; the explicit
+    // delete exists for the deletion_log count.
+    counts.workflowAudit = (
+      await tx
+        .delete(workflowAudit)
+        .where(eq(workflowAudit.accountId, payload.accountId))
+        .returning({ id: workflowAudit.id })
     ).length
     counts.workflows = (
       await tx.delete(workflows).where(eq(workflows.accountId, payload.accountId)).returning({ id: workflows.id })

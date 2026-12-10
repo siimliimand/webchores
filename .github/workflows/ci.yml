@@ -26,6 +26,9 @@ jobs:
           # are installed explicitly in the e2e job only.
           PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
 
+      - name: Audit production dependencies (fail on high or critical)
+        run: pnpm audit --prod --audit-level high
+
       - name: Typecheck
         run: pnpm typecheck
 
