@@ -1,7 +1,9 @@
 # Pilot instrumentation — operator guide
 
 How the operator records pilot facts, logs support time and produces the phase 2 gate report
-(`add-pilot-instrumentation`). Companions: `docs/pilot/gate-report-template.md`, `openspec/changes/add-pilot-instrumentation/`.
+(`add-pilot-instrumentation`). Companions: `docs/pilot/gate-report-template.md`,
+`docs/pilot/launch-report-template.md` (the launch report, `add-launch-metrics`),
+`openspec/changes/add-pilot-instrumentation/`.
 
 ## Purpose
 
@@ -119,6 +121,14 @@ with raw counts beside every share, thresholds ≥ 50% pay / ≥ 70% live, and a
 per paying customer per month (ongoing feeds the pricing gate, setup beside it); repairs per workflow
 per month; run outcomes by state and sign-in requests per site; and the per-pilot listing. Shape:
 `docs/pilot/gate-report-template.md`.
+
+The launch report (`add-launch-metrics`) is the sibling command for what comes after the pilot:
+the phase 3 gate per drafting route (new accounts, working Fetch workflows without our help,
+pending monthly jobs, the hosted route as the gate route) and the free-plan check three months
+after launch (decision 015) — the ever-paid share of active post-launch accounts against the 2%
+threshold, free accounts by AI route, support minutes by plan at the time of the entry, and the
+route A cost line. It prints the unpaired-devices blind spot. Shape:
+`docs/pilot/launch-report-template.md`.
 
 ## The definitions
 

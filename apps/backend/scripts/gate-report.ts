@@ -1,4 +1,6 @@
 import { writeFile } from 'node:fs/promises'
+import { pathToFileURL } from 'node:url'
+import { resolve } from 'node:path'
 import { and, eq, inArray } from 'drizzle-orm'
 import {
   fail,
@@ -21,11 +23,13 @@ import {
   user,
   workflowVersions,
   workflows,
+  parseVersionProvenance,
   type RunStatus,
+  type VersionProvenanceJson,
 } from '../src/db/schema.js'
 import { buildReport, type ReportModel } from '../src/pilot/report.js'
 import type { GroupKey, ReportInput } from '../src/pilot/types.js'
-import type { ShareVerdict } from '../src/pilot/metrics.js'
+import type { RepairVersion, ShareVerdict } from '../src/pilot/metrics.js'
 
 /**
  * Phase 2 gate report CLI (add-pilot-instrumentation task 2.3): one command
@@ -35,10 +39,18 @@ import type { ShareVerdict } from '../src/pilot/metrics.js'
  * the ledger. Totals and per price group ($15 / $39 / Total), raw counts
  * beside every share, and the last support entry date per account.
  *
+ * The repairs split (add-launch-metrics task 2.4): the Repairs table keeps
+ * the total authoritative and adds self-applied / approved columns — the
+ * split reads workflow_versions.provenance (source 'repair' with/without
+ * autoApplied); counted repair versions with unknown provenance are LISTED
+ * (workflow + version), never guessed. The repair definition itself is
+ * untouched.
+ *
  * ALL DEFINITIONS live in src/pilot (metrics.ts, pinned by fixture tests in
- * task 2.2; report.ts builds the model). This script only loads rows, maps
- * them into `ReportInput` and renders — no gate math here, so a report can
- * never quietly disagree with the tests.
+ * task 2.2 plus the task 2.4 repair-split tests; report.ts builds the
+ * model). This script only loads rows, maps them into `ReportInput` and
+ * renders — no gate math here, so a report can never quietly disagree with
+ * the tests.
  *
  * Group semantics follow buildReport: groups split by the price the pilot
  * PAYS (priceConverted); group metrics cover ACTIVE pilots; the pilot
@@ -165,17 +177,31 @@ async function loadReportInput(db: Db, reportEnd: Date): Promise<ReportInput> {
   const workflowRows = await db.select().from(workflows).where(inArray(workflows.accountId, accountIds))
   const workflowIds = workflowRows.map((row) => row.id)
 
-  // LATEST version per workflow → its declared sites (doc.permissions.domains).
+  // LATEST version per workflow → its declared sites (doc.permissions.domains);
+  // every version's provenance (add-launch-metrics task 1.2 column) → the
+  // repairs split (task 2.4). Provenance is parsed defensively here (the
+  // same parseVersionProvenance the sync path stores with), so a malformed
+  // value simply arrives absent → the split reads it as unknown.
   const versionRows = await db
-    .select({ workflowId: workflowVersions.workflowId, version: workflowVersions.version, doc: workflowVersions.doc })
+    .select({
+      workflowId: workflowVersions.workflowId,
+      version: workflowVersions.version,
+      doc: workflowVersions.doc,
+      provenance: workflowVersions.provenance,
+    })
     .from(workflowVersions)
     .where(inArray(workflowVersions.workflowId, workflowIds))
   const latestVersionByWorkflow = new Map<string, { version: number; doc: unknown }>()
+  const provenanceByWorkflowVersion: Record<string, Record<number, VersionProvenanceJson>> = {}
   for (const row of versionRows) {
     const current = latestVersionByWorkflow.get(row.workflowId)
     if (!current || row.version > current.version) {
       latestVersionByWorkflow.set(row.workflowId, { version: row.version, doc: row.doc })
     }
+    const provenance = parseVersionProvenance(row.provenance)
+    if (provenance === null) continue // unknown provenance — the split lists it, never guesses
+    const byVersion = (provenanceByWorkflowVersion[row.workflowId] ??= {})
+    byVersion[row.version] = provenance
   }
 
   // Approvals: devices duplicate them — reduce to the EARLIEST approvedAt per
@@ -282,6 +308,7 @@ async function loadReportInput(db: Db, reportEnd: Date): Promise<ReportInput> {
       triggerKind: row.triggerKind,
     })),
     signInRequests: signInRows.map((row) => ({ accountId: row.accountId, requestedAt: row.requestedAt })),
+    provenanceByWorkflowVersion,
     reportEnd,
   }
 }
@@ -315,7 +342,13 @@ function declaredSites(doc: unknown): string[] {
 /* Markdown renderer                                                   */
 /* ------------------------------------------------------------------ */
 
-function renderMarkdown(model: ReportModel): string {
+/**
+ * Exported for the fixture tests (add-launch-metrics task 2.4, like the
+ * task 2.2 tests that pin the model): the rendering is pure over the model,
+ * so the tests assert the Markdown shape without a database. Importing this
+ * module does NOT run the script — see the direct-run guard at the bottom.
+ */
+export function renderMarkdown(model: ReportModel): string {
   const lines: string[] = []
 
   const pilots = model.pilots
@@ -360,12 +393,25 @@ function renderMarkdown(model: ReportModel): string {
   }
   lines.push('')
 
+  // Repairs per workflow per month — the total stays authoritative; the
+  // self-applied / approved columns split it by version provenance (task
+  // 2.4), and unknown-provenance versions are listed, never guessed.
   lines.push('## Repairs per workflow per month', '')
-  lines.push('| Group | Repairs | Workflow months | Rate |')
-  lines.push('| --- | --- | --- | --- |')
+  lines.push('| Group | Repairs | Self-applied | Approved | Workflow months | Rate |')
+  lines.push('| --- | --- | --- | --- | --- | --- |')
   for (const key of GROUP_ORDER) {
     const group = model.groups[key]
-    lines.push(`| ${GROUP_CELL[key]} | ${group.repairs} | ${group.workflowMonths} | ${rate2(group.repairsPerWorkflowPerMonth)} |`)
+    lines.push(
+      `| ${GROUP_CELL[key]} | ${group.repairs} | ${group.repairsSelfApplied} | ${group.repairsApproved} | ` +
+        `${group.workflowMonths} | ${rate2(group.repairsPerWorkflowPerMonth)} |`,
+    )
+  }
+  const unknownVersions = model.groups.total.repairsUnknown
+  if (unknownVersions.length > 0) {
+    lines.push('')
+    lines.push(
+      `Unknown repair provenance (listed, not guessed): ${unknownVersions.map((version) => `${version.workflowId} v${version.version}`).join(', ')}`,
+    )
   }
   lines.push('')
 
@@ -467,7 +513,13 @@ function rate2(rate: number | null): string {
 
 const CSV_HEADER = 'section,item,metric,value,raw,threshold,verdict'
 
-function renderCsv(model: ReportModel): string {
+/** `workflowId#version` entries joined by `;` for the CSV `raw` column (csvField quotes on `;`). */
+function csvVersionList(versions: RepairVersion[]): string {
+  return versions.map((version) => `${version.workflowId}#${version.version}`).join(';')
+}
+
+/** Exported for the fixture tests (add-launch-metrics task 2.4) — pure over the model. */
+export function renderCsv(model: ReportModel): string {
   const lines: string[] = [CSV_HEADER]
 
   for (const key of GROUP_ORDER) {
@@ -478,6 +530,12 @@ function renderCsv(model: ReportModel): string {
     lines.push(csvLine(['support', item, 'ongoing-per-paying-customer-per-month', rateOrEmpty1(group.ongoingPerPayingCustomerPerMonth), `${group.ongoingMinutes}min/${group.payingCustomerMonths}mo`, '', '']))
     lines.push(csvLine(['support', item, 'setup-per-paying-customer-per-month', rateOrEmpty1(group.setupPerPayingCustomerPerMonth), `${group.setupMinutes}min/${group.payingCustomerMonths}mo`, '', '']))
     lines.push(csvLine(['repairs', item, 'repairs-per-workflow-per-month', rateOrEmpty2(group.repairsPerWorkflowPerMonth), `${group.repairs}/${group.workflowMonths}mo`, '', '']))
+    // The split (task 2.4) sits beside the repairs row: the total stays
+    // authoritative, unknown provenance carries the workflow#version list
+    // in `raw` (csvField quotes it — the separator is a semicolon).
+    lines.push(csvLine(['repairs', item, 'repairs-self-applied', String(group.repairsSelfApplied), String(group.repairsSelfApplied), '', '']))
+    lines.push(csvLine(['repairs', item, 'repairs-approved', String(group.repairsApproved), String(group.repairsApproved), '', '']))
+    lines.push(csvLine(['repairs', item, 'repairs-unknown-provenance', String(group.repairsUnknown.length), csvVersionList(group.repairsUnknown), '', '']))
     for (const status of RUN_STATUSES) {
       lines.push(csvLine(['outcome', item, status, String(group.outcomes[status]), '', '', '']))
     }
@@ -542,7 +600,13 @@ function rateOrEmpty2(rate: number | null): string {
 
 // Expected failures exit through fail() above; anything unexpected (a
 // database error, a bug) still surfaces as one readable line, not a trace.
-await main().catch((error: unknown) => {
-  console.error(`error: ${error instanceof Error ? error.message : String(error)}`)
-  process.exit(1)
-})
+// The guard keeps the script from running on IMPORT: the fixture tests
+// (add-launch-metrics task 2.4) import renderMarkdown/renderCsv from this
+// module and must not open the database — only a direct
+// `tsx scripts/gate-report.ts` invocation executes main().
+if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  await main().catch((error: unknown) => {
+    console.error(`error: ${error instanceof Error ? error.message : String(error)}`)
+    process.exit(1)
+  })
+}

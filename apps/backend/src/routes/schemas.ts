@@ -253,6 +253,18 @@ export const syncBackupBodySchema = z.strictObject({
        */
       autonomy: backupAutonomySchema.optional(),
       ratings: z.array(backupRatingEntrySchema).max(200).default([]),
+      /**
+       * ADDITIVE OPTIONAL (add-launch-metrics, task 1.2): per-version
+       * provenance — decimal version string → { source, route?, autoApplied? }
+       * (see VersionProvenanceJson in src/db/schema/app.ts). The map rides
+       * NEXT TO `versions` (it is metadata on the workflow_versions row, never
+       * part of the document). Deliberately NOT shape-validated here: a
+       * malformed entry stores null for that version instead of failing the
+       * push (per-value parse in src/sync/backup.ts) — a metrics field must
+       * never 400 a backup. Absent from payloads predating the field; those
+       * versions keep provenance = null.
+       */
+      provenance: z.record(z.string(), z.unknown()).optional(),
     }),
   ),
 })

@@ -6,6 +6,7 @@ import {
   devices,
   emailLog,
   expectedRuns,
+  parseVersionProvenance,
   pilotAccounts,
   pilotPayments,
   runChangeLines,
@@ -20,6 +21,7 @@ import {
   workflowAudit,
   workflowVersions,
   workflows,
+  type VersionProvenanceJson,
 } from '../db/schema.js'
 import { DEFAULT_OFFLINE_ALERT_DAYS } from '../settings.js'
 
@@ -45,7 +47,9 @@ import { DEFAULT_OFFLINE_ALERT_DAYS } from '../settings.js'
  * - `workflows`: every workflow (including soft-deleted ones — a data export
  *   is complete) with ALL of its versions' stored envelopes (`doc` verbatim +
  *   `testCases` + the `active` marker) — the same envelope shape the sync
- *   backup stores.
+ *   backup stores. Each workflow also carries its per-version `provenance`
+ *   map (add-launch-metrics, task 1.2 — the same map the backup restore
+ *   returns; absent when no version has one, i.e. for legacy rows).
  * - `emailLog`: every product email the backend sent (or tried to send) to
  *   the account — recipient address, kind, subject, delivery outcome.
  * - `schedules`: the device-held schedule state the backend mirrors — the
@@ -146,6 +150,7 @@ export async function* streamAccountExport(deps: ExportDeps, accountId: string, 
             version: workflowVersions.version,
             doc: workflowVersions.doc,
             importedAt: workflowVersions.importedAt,
+            provenance: workflowVersions.provenance,
           })
           .from(workflowVersions)
           .where(
@@ -314,7 +319,7 @@ export async function* streamAccountExport(deps: ExportDeps, accountId: string, 
       settings: 'Your account settings (the stored row, or the product defaults when you never changed them).',
       devices: 'The computers you paired, with status and presence metadata. Device token hashes are intentionally omitted.',
       workflows:
-        'Every workflow you backed up (including deleted ones, flagged with deletedAt) and ALL of its stored versions — each version is the verbatim document envelope the server stores: doc (the workflow document), testCases, and an active marker.',
+        'Every workflow you backed up (including deleted ones, flagged with deletedAt) and ALL of its stored versions — each version is the verbatim document envelope the server stores: doc (the workflow document), testCases, and an active marker. Each workflow also lists the provenance recorded per version (where it came from: recording, AI draft, repair, import, sample or restore) when the server holds one.',
       emailLog:
         'Every notification email we sent (or tried to send) to your address: when, what kind, the subject, and whether delivery succeeded.',
       schedules:
@@ -353,10 +358,23 @@ export async function* streamAccountExport(deps: ExportDeps, accountId: string, 
   yield `"devices":${JSON.stringify(deviceList)},`
 
   const versionsByWorkflow = new Map<string, Array<{ version: number; doc: unknown; importedAt: Date }>>()
+  // Per-workflow provenance map (add-launch-metrics, task 1.2): the SAME
+  // shape the sync backup restore returns — decimal version string →
+  // provenance, entries ONLY for versions whose stored value parses (null
+  // rows read as absent). A data export must show the account the metadata
+  // held next to its backed-up versions, so whatever the backend stores
+  // appears here too.
+  const provenanceByWorkflow = new Map<string, Record<string, VersionProvenanceJson>>()
   for (const row of versionRows) {
     const list = versionsByWorkflow.get(row.workflowId) ?? []
     list.push({ version: row.version, doc: row.doc, importedAt: row.importedAt })
     versionsByWorkflow.set(row.workflowId, list)
+    if (row.provenance == null) continue
+    const provenance = parseVersionProvenance(row.provenance)
+    if (provenance === null) continue
+    const map = provenanceByWorkflow.get(row.workflowId) ?? {}
+    map[`${row.version}`] = provenance
+    provenanceByWorkflow.set(row.workflowId, map)
   }
   const workflowList = workflowRows.map((row) => ({
     clientId: row.clientId,
@@ -368,6 +386,10 @@ export async function* streamAccountExport(deps: ExportDeps, accountId: string, 
       envelope: version.doc,
       importedAt: version.importedAt,
     })),
+    // Absent when no version of the workflow carries provenance (legacy rows).
+    ...(Object.keys(provenanceByWorkflow.get(row.id) ?? {}).length > 0
+      ? { provenance: provenanceByWorkflow.get(row.id) }
+      : {}),
   }))
   yield `"workflows":${JSON.stringify(workflowList)},`
 

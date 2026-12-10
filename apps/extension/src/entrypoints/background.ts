@@ -58,7 +58,7 @@ import { createChromeDownloadHooks, type DownloadsApiSlice } from '../adapter/do
 import { saveCapturedFile, type DownloadsSaverDeps } from '../adapter/downloadsSaver'
 import { readActiveRunSnapshot, readRunCorrelation } from '../adapter/runReaders'
 import { ensureOffscreenDocument } from '../offscreen/ensure'
-import { loadWorkflowRecord, importWorkflow, recordApproval, recordDecline, recordScheduleChange, resolveExportVersion, restoreVersion, setActiveVersion, newestVersionOf, captureTestCasesFromRun, loadAutonomyStates, loadRatingForRun, loadRatings, loadRunFlags, retireTestCase, saveAutonomyState, saveRating, saveTestCase, setRunFlag, STORAGE_KEYS, RATINGS_LIMIT, type RunRecord } from '../lib/stores'
+import { loadWorkflowRecord, importWorkflow, recordApproval, recordDecline, recordScheduleChange, resolveExportVersion, restoreVersion, setActiveVersion, newestVersionOf, captureTestCasesFromRun, loadAutonomyStates, loadRatingForRun, loadRatings, loadRunFlags, retireTestCase, saveAutonomyState, saveRating, saveTestCase, setRunFlag, setVersionProvenance, STORAGE_KEYS, RATINGS_LIMIT, type RunRecord } from '../lib/stores'
 import { StoreError } from '../lib/errors'
 // Drafting self-test loop (task 4.1): the stored report the runner's terminal
 // hook writes, plus the queue-entry shape the replay rides (kept as a
@@ -352,19 +352,23 @@ async function runDraftingSelfTest(workflowId: string, version: number): Promise
  * then the workflow-store-changed backup push (task 9.13). The record's
  * origin is 'ai' (decision 6 of add-readiness-check: fixed by the route
  * that created the FIRST version — `WorkflowOrigin` already carries the
- * member). Task 4.1: the self-test seam replays every stored draft against
- * the recording before the session may complete.
+ * member). add-launch-metrics task 1.1 (design decision 1): the version's
+ * provenance rides along — source 'ai' with the session's route
+ * (`own-key` on route B, `paste` on route D, `hosted` on route A —
+ * add-hosted-ai-drafting task 3.3), which the service derives
+ * from the session itself. Task 4.1: the self-test seam replays every
+ * stored draft against the recording before the session may complete.
  */
 const draftingService = createDraftingService({
   now: () => Date.now(),
-  onDraftValid: async (workflowId, doc) => {
+  onDraftValid: async (workflowId, doc, provenance) => {
     const validation = validateWorkflow(doc)
     if (!validation.ok) {
       // Unreachable through the service (processAnswer validated) — a
       // corrupted session's honest refusal, never a doomed version.
       throw new Error(`Draft for "${workflowId}" no longer validates: ${validation.errors[0]?.message ?? 'unknown error'}`)
     }
-    await importWorkflow(validation.doc, 'ai')
+    await importWorkflow(validation.doc, provenance)
     backupSync.onWorkflowsChanged()
     return { version: validation.doc.version, doc: validation.doc }
   },
@@ -754,7 +758,15 @@ async function restoreFromBackup(): Promise<RestoreResultReply> {
     ...plan.invalid.map((entry) => `Skipped ${entry.clientId} version ${entry.version}: ${entry.message}`),
   ]
   try {
-    for (const op of plan.ops) await importWorkflow(op.doc)
+    // Per-version provenance (add-launch-metrics task 1.1, design decision
+    // 1): a restored version KEEPS the provenance its backup carries; a
+    // version with no map entry becomes `restore`. The setter is
+    // WRITE-ONCE — a version this device already stores keeps its own
+    // provenance, whatever the backup says.
+    for (const op of plan.ops) {
+      await importWorkflow(op.doc)
+      await setVersionProvenance(op.clientId, op.version, op.provenance ?? { source: 'restore' })
+    }
     // AUTONOMY DATA (add-ratings-and-autonomy task 5.1, design decision 1):
     // the workflow's cases, ratings and LEVEL come back WITH it. Cases are
     // written through `saveTestCase` (the 10-active-case cap and the id
@@ -1009,7 +1021,10 @@ async function routePanelMessage(
       if (!validation.ok) {
         return { type: 'import-result', ok: false, errors: validation.errors.map((issue) => `${issue.code} at ${issue.path}: ${issue.message}`) }
       }
-      const record = await importWorkflow(raw.doc)
+      // add-launch-metrics task 1.1 (design decision 1): file imports are
+      // `import` provenance; the bundled sample's well-known id still wins
+      // inside the store, exactly as it always has for the record origin.
+      const record = await importWorkflow(raw.doc, { source: 'import' })
       // Task 9.13: the workflow store changed — the account backup push
       // must follow (fire-and-forget; the sync owns its retries).
       backupSync.onWorkflowsChanged()
@@ -1147,7 +1162,9 @@ async function routePanelMessage(
       // changed → the account backup push must follow (task 9.13).
       // `recording` marks the route that created the record (decision 6 of
       // add-readiness-check: the origin is fixed by the FIRST version and
-      // never changes afterwards).
+      // never changes afterwards). add-launch-metrics task 1.1 (design
+      // decision 1): the version's provenance records the same route
+      // write-once, next to `importedAt`.
       if (STORE_THIN || recorder === null) return { type: 'recorder-draft-result', ok: false, errors: [RECORDER_UNAVAILABLE_ERROR] }
       const recording = await loadRecording(raw.workflowId)
       if (recording === undefined) {
@@ -1167,7 +1184,7 @@ async function routePanelMessage(
       if (!draft.ok) {
         return { type: 'recorder-draft-result', ok: false, errors: draft.errors }
       }
-      const record = await importWorkflow(draft.doc, 'recording')
+      const record = await importWorkflow(draft.doc, { source: 'recording' })
       backupSync.onWorkflowsChanged()
       return { type: 'recorder-draft-result', ok: true, workflowId: record.id, version: draft.doc.version }
     }

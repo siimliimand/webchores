@@ -1,6 +1,14 @@
 import { and, eq, inArray, isNull, max, notInArray } from 'drizzle-orm'
 import type { Db } from '../db/client.js'
-import { deviceWorkflowApprovals, devices, scheduleRegistrations, workflowVersions, workflows } from '../db/schema.js'
+import {
+  deviceWorkflowApprovals,
+  devices,
+  parseVersionProvenance,
+  scheduleRegistrations,
+  workflowVersions,
+  workflows,
+  type VersionProvenanceJson,
+} from '../db/schema.js'
 import { httpError } from '../routes/helpers.js'
 import type { SyncBackupBody } from '../routes/schemas.js'
 import { writeAuditEntries, type WorkflowAuditEntry } from './audit.js'
@@ -36,6 +44,23 @@ import { writeAuditEntries, type WorkflowAuditEntry } from './audit.js'
  *   older rows (without them in the envelope) both keep working, and the
  *   whole workflow-level state still round-trips inside the one jsonb the
  *   schema already had.
+ * - ADDITIVE (add-launch-metrics, task 1.2): each backup item may carry a
+ *   `provenance` map — decimal version string →
+ *   `{ source, route?, autoApplied? }` (see VersionProvenanceJson) — stored
+ *   on the workflow_versions ROW (jsonb column), never inside the document
+ *   or the envelope: provenance cannot affect validation, the diff or
+ *   approval. Validation is DEFENSIVE: a malformed value (wrong source,
+ *   non-object, wrong route/autoApplied) stores null for that version — a
+ *   metrics field never fails a push — and a version without an entry keeps
+ *   null. The column follows the row's full-state replace (like `doc` and
+ *   `importedAt`): the device owns write-once-at-creation semantics and
+ *   re-sends its full state, so the server stores whatever valid value the
+ *   current payload carries. A version deleted from the payload loses its
+ *   provenance with its row. GET returns the map per workflow with entries
+ *   ONLY for versions whose stored provenance is non-null (legacy rows read
+ *   as absent; the restoring device falls back to source 'restore'), and the
+ *   whole map is absent when no version has one — payloads WITHOUT the map
+ *   remain fully valid, and a restore response is still POSTable unchanged.
  * - Approvals stay DEVICE-scoped: a second device's approvals are never
  *   touched. GET aggregates them across the account's devices per version
  *   (latest `approvedAt` wins) and returns them as METADATA ONLY — the
@@ -52,7 +77,8 @@ import { writeAuditEntries, type WorkflowAuditEntry } from './audit.js'
  *   read-only sibling keyed by the same clientIds.
  * - GET mirrors the POST wire shape (minus envelope internals), so a restore
  *   response can be POSTed back unchanged: `{ clientId, name, activeVersion,
- *   versions: { v: doc }, approvals: { v: { approvedAt } }, testCases }`.
+ *   versions: { v: doc }, approvals: { v: { approvedAt } }, testCases }` plus
+ *   the optional `provenance` map (see the add-launch-metrics bullet above).
  * - AUDIT (change harden-for-public-launch, task 1.1): the POST writes
  *   `workflow_audit` entries in the SAME transaction as the changes —
  *   `version-backed-up` per NEW version, `version-approved-on-device` per
@@ -114,6 +140,12 @@ export interface BackupWorkflowItem {
   ratings: unknown[]
   /** add-ratings-and-autonomy: absent when the workflow never reported a level. */
   autonomy?: { level: number }
+  /**
+   * add-launch-metrics (task 1.2): decimal version string → provenance, present
+   * only when at least one version has non-null stored provenance (legacy rows
+   * read as absent; the device falls back to source 'restore' for those).
+   */
+  provenance?: Record<string, VersionProvenanceJson>
 }
 
 export interface ReplaceBackupOptions {
@@ -220,6 +252,12 @@ export async function replaceAccountBackup(db: Db, opts: ReplaceBackupOptions): 
 
       // Replace versions: drop rows the payload no longer carries, upsert the
       // rest with the envelope (doc verbatim + testCases + active marker).
+      // Provenance (add-launch-metrics) rides the row, NOT the envelope:
+      // parsed per version key, defensively — a missing/malformed entry
+      // stores null and the push never fails over the metrics field. The
+      // upsert overwrites the column with what THIS payload carries, exactly
+      // like `doc` and `importedAt` (full-state replace; write-once is the
+      // device's job — it re-sends its full state, provenance included).
       const versionNumbers = Object.keys(item.versions).map((key) => Number.parseInt(key, 10))
       await tx
         .delete(workflowVersions)
@@ -242,12 +280,15 @@ export async function replaceAccountBackup(db: Db, opts: ReplaceBackupOptions): 
         if (item.activeVersion !== null && item.activeVersion === version) {
           envelope.active = true
         }
+        // Keys that are not decimal version strings cannot name a stored
+        // version — ignored, not rejected (defensive, like the values).
+        const provenance = parseVersionProvenance(item.provenance?.[`${version}`])
         await tx
           .insert(workflowVersions)
-          .values({ workflowId, version, doc: envelope, importedAt: now })
+          .values({ workflowId, version, doc: envelope, importedAt: now, provenance })
           .onConflictDoUpdate({
             target: [workflowVersions.workflowId, workflowVersions.version],
-            set: { doc: envelope, importedAt: now },
+            set: { doc: envelope, importedAt: now, provenance },
           })
       }
 
@@ -379,7 +420,12 @@ export async function getAccountBackup(db: Db, opts: GetBackupOptions): Promise<
   const workflowIds = workflowRows.map((row) => row.id)
 
   const versionRows = await db
-    .select({ workflowId: workflowVersions.workflowId, version: workflowVersions.version, doc: workflowVersions.doc })
+    .select({
+      workflowId: workflowVersions.workflowId,
+      version: workflowVersions.version,
+      doc: workflowVersions.doc,
+      provenance: workflowVersions.provenance,
+    })
     .from(workflowVersions)
     .where(inArray(workflowVersions.workflowId, workflowIds))
     .orderBy(workflowVersions.version)
@@ -429,6 +475,21 @@ export async function getAccountBackup(db: Db, opts: GetBackupOptions): Promise<
     versionsByWorkflow.set(row.workflowId, map)
   }
 
+  // Provenance (add-launch-metrics, task 1.2): per workflow, decimal version
+  // string → stored provenance. Entries ONLY for versions whose stored value
+  // parses (null rows and hand-edited garbage read as absent — the restoring
+  // device falls back to source 'restore' for those); a workflow with no
+  // entries gets NO map at all, so legacy rows round-trip exactly as before.
+  const provenanceByWorkflow = new Map<string, Record<string, VersionProvenanceJson>>()
+  for (const row of versionRows) {
+    if (row.provenance == null) continue
+    const provenance = parseVersionProvenance(row.provenance)
+    if (provenance === null) continue
+    const map = provenanceByWorkflow.get(row.workflowId) ?? {}
+    map[`${row.version}`] = provenance
+    provenanceByWorkflow.set(row.workflowId, map)
+  }
+
   // Schedule ownership (design decision 8 of harden-run-correctness): the
   // account's LIVE registrations name their owning device — at most one per
   // workflow (the ownership partial unique index), so a plain loop cannot
@@ -465,6 +526,7 @@ export async function getAccountBackup(db: Db, opts: GetBackupOptions): Promise<
       // back to the highest stored version when no marker exists.
       const activeVersion = markerVersion ?? highestVersion
       const activeEnvelope = activeVersion !== null ? envelopes.get(activeVersion) : undefined
+      const provenance = provenanceByWorkflow.get(row.id)
       return {
         clientId: row.clientId,
         name: row.name,
@@ -476,6 +538,9 @@ export async function getAccountBackup(db: Db, opts: GetBackupOptions): Promise<
         testCases: activeEnvelope?.testCases ?? [],
         ratings: activeEnvelope?.ratings ?? [],
         ...(activeEnvelope?.autonomy !== undefined ? { autonomy: activeEnvelope.autonomy } : {}),
+        // add-launch-metrics: the map only exists when at least one version
+        // has non-null provenance — legacy workflows read exactly as before.
+        ...(provenance !== undefined ? { provenance } : {}),
       }
     }),
     scheduleOwnerByWorkflow,

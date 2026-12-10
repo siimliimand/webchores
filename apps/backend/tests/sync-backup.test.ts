@@ -3,7 +3,7 @@ import { eq } from 'drizzle-orm'
 import { createTestDatabase, hasTestDatabase, type TestDatabase } from './helpers/test-db.js'
 import { createTestApp, withBearer, type TestApp } from './helpers/test-app.js'
 import { createVerifiedAccount, pairDevice, workflowDoc, type Account } from './helpers/sync-fixtures.js'
-import { workflowVersions } from '../src/db/schema.js'
+import { workflowVersions, workflows } from '../src/db/schema.js'
 
 /**
  * Backup/restore round trip (task 9.4): POST = full-state replace of the
@@ -11,6 +11,13 @@ import { workflowVersions } from '../src/db/schema.js'
  * GET = restore payload mirrored with the POST shape; approvals come back as
  * metadata only (the restoring device decides approval — restored versions
  * arrive unapproved on the new device).
+ *
+ * Version provenance (add-launch-metrics, task 1.2): the push may carry a
+ * per-workflow `provenance` map stored on the workflow_versions rows; GET
+ * returns it back per workflow with entries only for non-null versions. The
+ * validation is defensive — malformed values store null and never fail the
+ * push — and legacy payloads without the map keep working (rows stay null,
+ * the GET item reads exactly as before).
  */
 
 const BACKUP = '/api/v1/sync/backup'
@@ -287,5 +294,204 @@ describe.skipIf(!hasTestDatabase)('sync backup/restore', () => {
 
     const unauthed = await app.app.inject({ method: 'GET', url: BACKUP })
     expect(unauthed.statusCode).toBe(401)
+  })
+
+  // ---------------------------------------------------------------------------
+  // Version provenance (add-launch-metrics, task 1.2)
+  // ---------------------------------------------------------------------------
+
+  it('stores the provenance map per version row and returns it on GET (round trip)', async () => {
+    const doc1 = workflowDoc('wf-prov', 1, 'Provenance full')
+    const doc2 = workflowDoc('wf-prov', 2, 'Provenance full v2')
+    const recording = { source: 'recording' }
+    const aiHosted = { source: 'ai', route: 'hosted', autoApplied: true }
+    const post = await app.app.inject({
+      method: 'POST',
+      url: BACKUP,
+      headers: withBearer(deviceA.token),
+      payload: backupBody([
+        {
+          clientId: 'wf-prov',
+          name: 'Provenance full',
+          versions: { '1': doc1, '2': doc2 },
+          activeVersion: 2,
+          approvals: {},
+          testCases: [],
+          provenance: { '1': recording, '2': aiHosted },
+        },
+      ]),
+    })
+    expect(post.statusCode).toBe(200)
+
+    // Rows store the exact JSON on the workflow_versions row (metadata next
+    // to the document, never inside it — the envelope stays untouched).
+    const [workflow] = await db.db.select({ id: workflows.id }).from(workflows).where(eq(workflows.clientId, 'wf-prov')).limit(1)
+    const rows = await db.db
+      .select({ version: workflowVersions.version, provenance: workflowVersions.provenance })
+      .from(workflowVersions)
+      .where(eq(workflowVersions.workflowId, workflow!.id))
+      .orderBy(workflowVersions.version)
+    expect(rows.map((r) => [r.version, r.provenance])).toEqual([
+      [1, recording],
+      [2, aiHosted],
+    ])
+
+    const get = await app.app.inject({ method: 'GET', url: BACKUP, headers: withBearer(deviceA.token) })
+    expect(get.statusCode).toBe(200)
+    const payload = get.json() as { workflows: Array<Record<string, unknown>> }
+    const wf = payload.workflows.find((w) => w.clientId === 'wf-prov')!
+    expect(wf.provenance).toEqual({ '1': recording, '2': aiHosted })
+
+    // A restore response can still be POSTed back unchanged (the map is part
+    // of the mirrored item shape).
+    const repost = await app.app.inject({
+      method: 'POST',
+      url: BACKUP,
+      headers: withBearer(deviceA.token),
+      payload: backupBody([wf]),
+    })
+    expect(repost.statusCode).toBe(200)
+    const getAgain = await app.app.inject({ method: 'GET', url: BACKUP, headers: withBearer(deviceA.token) })
+    const payloadAgain = getAgain.json() as { workflows: Array<Record<string, unknown>> }
+    expect(payloadAgain.workflows.find((w) => w.clientId === 'wf-prov')!.provenance).toEqual({
+      '1': recording,
+      '2': aiHosted,
+    })
+  })
+
+  it('legacy payload without the map stores null provenance and the GET item reads as before', async () => {
+    const post = await app.app.inject({
+      method: 'POST',
+      url: BACKUP,
+      headers: withBearer(deviceA.token),
+      payload: backupBody([
+        {
+          clientId: 'wf-legacy',
+          name: 'Provenance legacy',
+          versions: { '1': workflowDoc('wf-legacy', 1, 'Provenance legacy') },
+          activeVersion: 1,
+          approvals: {},
+          testCases: [],
+        },
+      ]),
+    })
+    expect(post.statusCode).toBe(200)
+
+    const rows = await db.db
+      .select({ provenance: workflowVersions.provenance })
+      .from(workflowVersions)
+      .where(eq(workflowVersions.workflowId, (
+        await db.db.select({ id: workflows.id }).from(workflows).where(eq(workflows.clientId, 'wf-legacy')).limit(1)
+      )[0]!.id))
+    expect(rows).toHaveLength(1)
+    expect(rows[0]!.provenance).toBeNull()
+
+    const get = await app.app.inject({ method: 'GET', url: BACKUP, headers: withBearer(deviceA.token) })
+    const payload = get.json() as { workflows: Array<Record<string, unknown>> }
+    const wf = payload.workflows.find((w) => w.clientId === 'wf-legacy')!
+    // Omitted entirely, so legacy rows read as absent (the device falls back
+    // to source 'restore' for those versions).
+    expect('provenance' in wf).toBe(false)
+  })
+
+  it('malformed provenance values store null per version and never fail the push', async () => {
+    const doc = (v: number): Record<string, unknown> => workflowDoc('wf-bad', v, `Provenance bad v${v}`)
+    const post = await app.app.inject({
+      method: 'POST',
+      url: BACKUP,
+      headers: withBearer(deviceA.token),
+      payload: backupBody([
+        {
+          clientId: 'wf-bad',
+          name: 'Provenance bad',
+          versions: { '1': doc(1), '2': doc(2), '3': doc(3), '4': doc(4), '5': doc(5) },
+          activeVersion: 5,
+          approvals: {},
+          testCases: [],
+          provenance: {
+            '1': { source: 'nope' }, // unknown source
+            '2': 'garbage', // not an object
+            '3': { source: 'recording', route: 'carrier-pigeon' }, // unknown route
+            '4': { source: 'recording', autoApplied: 'yes' }, // non-boolean autoApplied
+            '5': { source: 'import' }, // the ONE valid entry
+            '99': { source: 'recording' }, // no such version — ignored, harmless
+          },
+        },
+      ]),
+    })
+    // A metrics field never 400s a backup.
+    expect(post.statusCode).toBe(200)
+
+    const [workflow] = await db.db.select({ id: workflows.id }).from(workflows).where(eq(workflows.clientId, 'wf-bad')).limit(1)
+    const rows = await db.db
+      .select({ version: workflowVersions.version, provenance: workflowVersions.provenance })
+      .from(workflowVersions)
+      .where(eq(workflowVersions.workflowId, workflow!.id))
+      .orderBy(workflowVersions.version)
+    expect(rows.map((r) => [r.version, r.provenance])).toEqual([
+      [1, null],
+      [2, null],
+      [3, null],
+      [4, null],
+      [5, { source: 'import' }],
+    ])
+
+    // GET mirrors the same defensive read: only the valid entry comes back.
+    const get = await app.app.inject({ method: 'GET', url: BACKUP, headers: withBearer(deviceA.token) })
+    const payload = get.json() as { workflows: Array<Record<string, unknown>> }
+    expect(payload.workflows.find((w) => w.clientId === 'wf-bad')!.provenance).toEqual({ '5': { source: 'import' } })
+  })
+
+  it('a version removed from a later push loses its row and provenance with it', async () => {
+    const post = await app.app.inject({
+      method: 'POST',
+      url: BACKUP,
+      headers: withBearer(deviceA.token),
+      payload: backupBody([
+        {
+          clientId: 'wf-shrink',
+          name: 'Provenance shrink',
+          versions: { '1': workflowDoc('wf-shrink', 1), '2': workflowDoc('wf-shrink', 2) },
+          activeVersion: 2,
+          approvals: {},
+          testCases: [],
+          provenance: { '1': { source: 'sample' }, '2': { source: 'recording' } },
+        },
+      ]),
+    })
+    expect(post.statusCode).toBe(200)
+
+    // Later full-state push carries only version 1: version 2's row (and its
+    // provenance) is gone; version 1 keeps its stored provenance.
+    const shrink = await app.app.inject({
+      method: 'POST',
+      url: BACKUP,
+      headers: withBearer(deviceA.token),
+      payload: backupBody([
+        {
+          clientId: 'wf-shrink',
+          name: 'Provenance shrink',
+          versions: { '1': workflowDoc('wf-shrink', 1) },
+          activeVersion: 1,
+          approvals: {},
+          testCases: [],
+          provenance: { '1': { source: 'sample' } },
+        },
+      ]),
+    })
+    expect(shrink.statusCode).toBe(200)
+
+    const [workflow] = await db.db.select({ id: workflows.id }).from(workflows).where(eq(workflows.clientId, 'wf-shrink')).limit(1)
+    const rows = await db.db
+      .select({ version: workflowVersions.version, provenance: workflowVersions.provenance })
+      .from(workflowVersions)
+      .where(eq(workflowVersions.workflowId, workflow!.id))
+    expect(rows).toHaveLength(1)
+    expect(rows[0]!.version).toBe(1)
+    expect(rows[0]!.provenance).toEqual({ source: 'sample' })
+
+    const get = await app.app.inject({ method: 'GET', url: BACKUP, headers: withBearer(deviceA.token) })
+    const payload = get.json() as { workflows: Array<Record<string, unknown>> }
+    expect(payload.workflows.find((w) => w.clientId === 'wf-shrink')!.provenance).toEqual({ '1': { source: 'sample' } })
   })
 })

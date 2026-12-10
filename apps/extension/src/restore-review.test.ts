@@ -27,7 +27,7 @@ import { readFileSync } from 'node:fs'
 import { beforeEach, describe, expect, test } from 'vitest'
 import { validateWorkflow, type WorkflowDocument } from '@bwa/workflow-schema'
 import { MemoryDriver, setStorageDriver } from './lib/storage'
-import { importWorkflow, loadRunHistory, loadRunQueue, loadSchedules, loadWorkflows, recordApproval, restoreVersion, setActiveVersion } from './lib/stores'
+import { importWorkflow, loadRunHistory, loadRunQueue, loadSchedules, loadWorkflows, recordApproval, restoreVersion, setActiveVersion, setVersionProvenance } from './lib/stores'
 import { computeApprovalRequest } from './lib/approval'
 import type { BackupRestorePayload } from './lib/backend'
 import { planRestore, restoreSummary } from './lib/restore'
@@ -88,10 +88,13 @@ function reviewPayload(): BackupRestorePayload {
   }
 }
 
-/** The background handler's exact composition: plan, then import every op. */
+/** The background handler's exact composition: plan, then import every op and attach its provenance write-once (add-launch-metrics task 1.1). */
 async function restoreLikeTheBackgroundDoes(payload: BackupRestorePayload): Promise<ReturnType<typeof planRestore>> {
   const plan = planRestore(payload)
-  for (const op of plan.ops) await importWorkflow(op.doc)
+  for (const op of plan.ops) {
+    await importWorkflow(op.doc)
+    await setVersionProvenance(op.clientId, op.version, op.provenance ?? { source: 'restore' })
+  }
   return plan
 }
 
@@ -133,6 +136,12 @@ describe('the reviewer restores the test account (task 1.6)', () => {
     // (importWorkflow, the store path the executor uses) — `restored` is a
     // DIFFERENT action: rolling back to an earlier already-approved version.
     expect(record?.changeLog.at(-1)).toMatchObject({ kind: 'imported', version: 1 })
+
+    // add-launch-metrics task 1.1: the payload carries NO provenance map,
+    // and the sample's well-known id overrides the executor's `restore`
+    // fallback inside the store — the same rule the record origin applies
+    // (an ordinary workflow would land as `{ source: 'restore' }`).
+    expect(record?.versions[1]?.provenance).toEqual({ source: 'sample' })
   })
 
   test('the invalid version never reaches the store: validation gates the only import path', async () => {

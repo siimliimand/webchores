@@ -65,7 +65,13 @@ and fully skippable. If you pair, the following reaches our server:
   waiting, a run was missed). Every notice category is about your own workflows.
 - **Backups of your workflow documents**, so you can restore your own workflows on another
   computer. Restoring is something you click; a restored workflow always arrives on the
-  new device as an unapproved draft that must be approved there before it can run.
+  new device as an unapproved draft that must be approved there before it can run. Each
+  backed-up workflow version also carries a small record of where that version came from —
+  recorded, AI-drafted (and by which drafting route), a repair, an import, the bundled
+  sample or a restore — stored with the version on the server, and never part of the
+  workflow document itself.
+  <!-- The provenance record ships with the add-launch-metrics build; until it lands,
+  the server stores versions without it. -->
 - **Schedule metadata**: which schedules this device holds and the next due time of each
   (a small "heartbeat" contact about every 15 minutes while Chrome runs, plus the device's
   last-seen time). This lets the server know your computer is off rather than broken, and

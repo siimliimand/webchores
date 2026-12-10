@@ -229,10 +229,50 @@ export interface VersionEvidence {
   effectConfirmedStepIds?: string[]
 }
 
+/*
+ * VERSION PROVENANCE (add-launch-metrics task 1.1, design decision 1):
+ * where ONE stored version came from. It lives on the version ENTRY next to
+ * `importedAt`, deliberately OUTSIDE the workflow document, so it can never
+ * affect validation, the diff or the approval screen. It is WRITE-ONCE: set
+ * when the version is created and never changed afterwards (the setter
+ * refuses to overwrite; a re-imported version keeps the provenance it was
+ * created with). Sources `repair` and routes `hosted`/`connector` are
+ * written by their own changes (add-repair-flow, add-hosted-ai-drafting,
+ * add-chat-connector) — the vocabulary is complete from day one so the
+ * launch reports can rely on it.
+ */
+
+/** What produced the version. */
+export type VersionProvenanceSource = 'recording' | 'ai' | 'repair' | 'import' | 'sample' | 'restore'
+
+/**
+ * How an AI draft reached the device, present only on `ai` (and later
+ * `repair`) versions: route B = the user's own stored API key, route D = the
+ * user copy-pasting the conversation; the hosted and connector routes belong
+ * to their own changes.
+ */
+export type VersionProvenanceRoute = 'paste' | 'own-key' | 'hosted' | 'connector'
+
+export interface VersionProvenance {
+  source: VersionProvenanceSource
+  route?: VersionProvenanceRoute
+  /** add-repair-flow: the repair was applied automatically, not user-approved. */
+  autoApplied?: boolean
+}
+
 /** One validated workflow version. `doc.version` is the record key. */
 export interface WorkflowVersionEntry {
   doc: WorkflowDocument
   importedAt: string
+  /**
+   * Where THIS version came from (add-launch-metrics design decision 1):
+   * write-once metadata next to `importedAt`, outside the document — set
+   * once at the version's creation, never overwritten, never part of
+   * validation, the diff or approval. Absent on entries stored before the
+   * field existed; `loadWorkflows()` migrates those on every read (version
+   * 1 from the record's origin, any later version `import`).
+   */
+  provenance?: VersionProvenance
   /**
    * Readiness evidence for THIS version (add-readiness-check, design
    * decision 5): absent = no evidence yet — a new version's natural state.
@@ -546,6 +586,20 @@ export async function loadWorkflows(): Promise<WorkflowStore> {
   // a `withStoreLock`ed mutation and clobber it.
   for (const record of Object.values(workflows)) {
     if (record.origin === undefined) record.origin = workflowOrigin(record)
+    // Read-time migration of the per-version `provenance` field
+    // (add-launch-metrics design decision 1), in the same pattern as the
+    // origin migration above: the FIRST version takes the record's origin —
+    // a legacy `ai` origin deliberately yields NO route, the route wave did
+    // not exist when it was stored — and any later version is an import
+    // into an already-existing record (`import`; pre-field backup restores
+    // were indistinguishable from imports). Write-once by construction:
+    // entries that already carry provenance are skipped, and this read
+    // path itself never writes — the value rides out with the next
+    // ordinary write, like the origin above.
+    for (const [versionKey, entry] of Object.entries(record.versions)) {
+      if (entry.provenance !== undefined) continue
+      entry.provenance = Number(versionKey) === 1 ? { source: workflowOrigin(record) } : { source: 'import' }
+    }
   }
   return workflows
 }
@@ -592,6 +646,24 @@ export function resolveExportVersion(record: WorkflowRecord, requested?: number)
 }
 
 /**
+ * The `WorkflowOrigin` member a provenance source stands for, or undefined
+ * for the sources outside the origin vocabulary (`restore`, `repair`): a
+ * record created by such a version keeps the plain-import origin — the
+ * route a backup restore always produced before provenance existed.
+ */
+function originOfProvenance(provenance: VersionProvenance): WorkflowOrigin | undefined {
+  switch (provenance.source) {
+    case 'recording':
+    case 'ai':
+    case 'import':
+    case 'sample':
+      return provenance.source
+    default:
+      return undefined
+  }
+}
+
+/**
  * Import (or re-import) a VALIDATED document: upserts `versions[doc.version]`,
  * sets id/name from the doc, appends an `imported` entry. Validation is the
  * caller's job (background, task 4.4) — this store trusts its input.
@@ -602,24 +674,71 @@ export function resolveExportVersion(record: WorkflowRecord, requested?: number)
  * `'recording'`; file imports and backup restores default to `'import'`;
  * the bundled sample is recognised by its id and marks `'sample'`.
  */
-export async function importWorkflow(doc: WorkflowDocument, origin?: WorkflowOrigin): Promise<WorkflowRecord> {
+export async function importWorkflow(doc: WorkflowDocument, provenance?: VersionProvenance): Promise<WorkflowRecord> {
   return withStoreLock(STORAGE_KEYS.workflows, async () => {
     const workflows = await loadWorkflows()
     const existing = workflows[doc.id]
+    const originSource = provenance !== undefined ? originOfProvenance(provenance) : undefined
     const record: WorkflowRecord = existing ?? {
       id: doc.id,
       name: doc.name,
       versions: {},
       approvals: {},
       changeLog: [],
-      origin: doc.id === SAMPLE_WORKFLOW_ID ? 'sample' : (origin ?? 'import'),
+      origin: doc.id === SAMPLE_WORKFLOW_ID ? 'sample' : (originSource ?? 'import'),
     }
     record.name = doc.name
-    record.versions[doc.version] = { doc, importedAt: nowIso() }
+    // Write-once provenance (add-launch-metrics design decision 1): the
+    // sample's well-known id wins over whatever the route supplies (the
+    // rule the record origin has always applied), the caller's provenance
+    // follows, and a re-imported version keeps what it was created with.
+    const previous = record.versions[doc.version]
+    const entryProvenance: VersionProvenance | undefined =
+      previous?.provenance ?? (doc.id === SAMPLE_WORKFLOW_ID ? { source: 'sample' } : provenance)
+    record.versions[doc.version] = {
+      doc,
+      importedAt: nowIso(),
+      ...(entryProvenance !== undefined ? { provenance: entryProvenance } : {}),
+    }
     record.changeLog.push({ at: nowIso(), kind: 'imported', version: doc.version })
     workflows[doc.id] = record
     await getStorageDriver().set(STORAGE_KEYS.workflows, workflows)
     return record
+  })
+}
+
+/**
+ * The WRITE-ONCE provenance setter (add-launch-metrics design decision 1):
+ * attaches provenance to a stored version entry — and REFUSES to overwrite:
+ * an entry that already carries provenance is left untouched (the honest
+ * no-op the restore path relies on when a backup version collides with one
+ * this device already holds — the local version's provenance stands). This
+ * is the store path the backup RESTORE uses for the per-version provenance
+ * that arrives alongside the document, and the seam the repair flow's
+ * writers (add-repair-flow 4.3) plug into.
+ *
+ * Reads the stored map DIRECTLY, not through the migrating `loadWorkflows`,
+ * on purpose: the read-time migration would fill an unstamped entry with
+ * its inferred value before this setter could record the real answer, and
+ * write-once would then rightly refuse. Skipping the migration here also
+ * leaves sibling records untouched — they migrate on their own next read.
+ */
+export async function setVersionProvenance(
+  workflowId: string,
+  version: number,
+  provenance: VersionProvenance,
+): Promise<void> {
+  await withStoreLock(STORAGE_KEYS.workflows, async () => {
+    const driver = getStorageDriver()
+    const workflows = (await driver.get<WorkflowStore>(STORAGE_KEYS.workflows)) ?? {}
+    const record = workflows[workflowId]
+    if (record === undefined) throw new StoreError('workflow-not-found', `No workflow record for ${workflowId}.`)
+    const entry = record.versions[version]
+    if (entry === undefined)
+      throw new StoreError('version-not-found', `Workflow ${record.id} has no version ${version}.`)
+    if (entry.provenance !== undefined) return // write-once: the first provenance stands
+    entry.provenance = provenance
+    await driver.set(STORAGE_KEYS.workflows, workflows)
   })
 }
 

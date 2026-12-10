@@ -49,7 +49,7 @@
 import type { StepLogEntry as StoredStepLogEntry } from '@bwa/interpreter'
 import type { ScheduleTrigger } from '@bwa/workflow-schema'
 import { DEFAULT_BACKEND_URL } from './config'
-import { isRunResultOutboxEntry, type OutboxEntry, type RunResultOutboxEntry } from './stores'
+import { isRunResultOutboxEntry, type OutboxEntry, type RunResultOutboxEntry, type VersionProvenance } from './stores'
 
 /* ------------------------------------------------------------------ */
 /* Wire types — the pinned API contract (exact field names)             */
@@ -202,6 +202,17 @@ export interface BackupWorkflowWire {
   autonomy?: BackupAutonomyWire
   /** The workflow's ratings, oldest first; [] for legacy payloads. */
   ratings?: BackupRatingWire[]
+  /**
+   * Per-version provenance keyed by the DECIMAL VERSION STRING
+   * (add-launch-metrics task 1.1 — the pinned wire contract): an ADDITIVE
+   * OPTIONAL sibling of `versions` (that shape stays UNCHANGED), riding BOTH
+   * ways — the push payload and the restore response. Values are
+   * `{ source, route?, autoApplied? }` in camelCase. Versions absent from
+   * the map are unknown/legacy; the device OMITS the map (or an entry)
+   * rather than sending nulls. On restore, a version with no map entry
+   * becomes source `restore` on the restoring device.
+   */
+  provenance?: Record<string, VersionProvenance>
 }
 
 /** The backed-up autonomy level (`add-ratings-and-autonomy`, design decision 1). */

@@ -85,7 +85,7 @@ describe('firstExtractedValues', () => {
 describe('recordTrialOutcome', () => {
   test('stores the succeeded trial per version, unanswered, with prompt evidence', async () => {
     setStorageDriver(new MemoryDriver())
-    await importWorkflow(trialDoc(), 'recording')
+    await importWorkflow(trialDoc(), { source: 'recording' })
     const files: StoredAttachmentRef[] = [
       { runId: 'run-trial-1', stepId: 'grab', filename: 'statement.pdf', mime: 'application/pdf', sizeBytes: 48_213 },
     ]
@@ -104,7 +104,7 @@ describe('recordTrialOutcome', () => {
 
   test('a failed trial is recorded as evidence too (never a prompt)', async () => {
     setStorageDriver(new MemoryDriver())
-    await importWorkflow(trialDoc(), 'recording')
+    await importWorkflow(trialDoc(), { source: 'recording' })
     await recordTrialOutcome(trialState({ status: 'failed-and-notified', failure: { code: 'EXPECT_MISMATCH', message: 'not met' } }), trialDoc(), clock.now())
     const record = (await loadTrialRuns('wf_trial', 1))[0]
     expect(record?.succeeded).toBe(false)
@@ -115,7 +115,7 @@ describe('recordTrialOutcome', () => {
 
   test('runs without the trial marker store nothing', async () => {
     setStorageDriver(new MemoryDriver())
-    await importWorkflow(trialDoc(), 'recording')
+    await importWorkflow(trialDoc(), { source: 'recording' })
     const { trial: _trial, ...plain } = trialState()
     void _trial
     await recordTrialOutcome(plain, trialDoc(), clock.now())
@@ -126,7 +126,7 @@ describe('recordTrialOutcome', () => {
 describe('setTrialConfirmation', () => {
   test('the confirm answer lands on the stored record', async () => {
     setStorageDriver(new MemoryDriver())
-    await importWorkflow(trialDoc(), 'recording')
+    await importWorkflow(trialDoc(), { source: 'recording' })
     await recordTrialOutcome(trialState(), trialDoc(), clock.now())
     const result = await setTrialConfirmation('wf_trial', 1, 'run-trial-1', true)
     expect(result).toEqual({ ok: true })
@@ -137,7 +137,7 @@ describe('setTrialConfirmation', () => {
 
   test('a reject answer is stored too (the report names the run)', async () => {
     setStorageDriver(new MemoryDriver())
-    await importWorkflow(trialDoc(), 'recording')
+    await importWorkflow(trialDoc(), { source: 'recording' })
     await recordTrialOutcome(trialState(), trialDoc(), clock.now())
     const result = await setTrialConfirmation('wf_trial', 1, 'run-trial-1', false)
     expect(result).toEqual({ ok: true })
@@ -146,7 +146,7 @@ describe('setTrialConfirmation', () => {
 
   test('an unknown run id is refused (a stale prompt creates no orphan record)', async () => {
     setStorageDriver(new MemoryDriver())
-    await importWorkflow(trialDoc(), 'recording')
+    await importWorkflow(trialDoc(), { source: 'recording' })
     const result = await setTrialConfirmation('wf_trial', 1, 'run-gone', true)
     expect(result).toEqual({ ok: false, error: expect.stringContaining('not a stored trial') })
     expect(await loadTrialRuns('wf_trial', 1)).toEqual([])

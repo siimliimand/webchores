@@ -19,10 +19,11 @@
  *   as an attempt — teaching-loop spec). draft_valid → the standing answers
  *   are injected into the doc (decision 4: the model cannot drop them), the
  *   doc goes to the draft-entry callback (background: validate →
- *   `importWorkflow(doc, 'ai')` → `backupSync.onWorkflowsChanged()`) and the
- *   session enters `self_testing`: the injected `runSelfTest` dep replays
- *   the stored version against the recording. PASS → complete (the panel
- *   opens the approval screen). FAIL → the masked report is kept, the core's
+ *   `importWorkflow(doc, { source: 'ai', route: 'own-key' })` →
+ *   `backupSync.onWorkflowsChanged()`) and the session enters
+ *   `self_testing`: the injected `runSelfTest` dep replays the stored
+ *   version against the recording. PASS → complete (the panel opens the
+ *   approval screen). FAIL → the masked report is kept, the core's
  *   `buildSelfTestFeedback` becomes the next user turn and is auto-sent
  *   within the budget (each send an attempt).
  * - ROUTE D (manual, NO network): the pending user-turn content IS the copy
@@ -50,7 +51,7 @@ import {
   type StandingAnswers,
 } from '@bwa/drafting'
 import { NOTHING_FOUND_ACTIONS, SEVERAL_ACTIONS } from '@bwa/workflow-schema'
-import type { SelfTestReport } from '../lib/stores'
+import type { SelfTestReport, VersionProvenance } from '../lib/stores'
 import { DraftingApiError, type DraftingErrorKind } from './errors'
 import { getDraftingKey } from './keys'
 import { createAnthropicProvider } from './anthropic'
@@ -80,9 +81,12 @@ export interface DraftingServiceDeps {
    * The draft entry on draft_valid (background wiring): store the doc as an
    * unapproved draft version and return its version + the stored doc. The
    * service does NOT store versions itself (the core never stores —
-   * design.md decision 1).
+   * design.md decision 1). The third argument is the version's PROVENANCE
+   * (add-launch-metrics design decision 1): source `ai` on both routes,
+   * with the route the session ran — `own-key` on route B (the user's own
+   * stored API key), `paste` on route D (the user copy-pasting).
    */
-  onDraftValid?: (workflowId: string, doc: unknown) => Promise<{ version: number; doc: unknown }>
+  onDraftValid?: (workflowId: string, doc: unknown, provenance: VersionProvenance) => Promise<{ version: number; doc: unknown }>
   /**
    * The readiness self-test seam (task 4.1): replays the stored version
    * against its recording and resolves with the stored report. The
@@ -280,6 +284,17 @@ export function createDraftingService(deps: DraftingServiceDeps = {}): DraftingS
     return { outcome, status }
   }
 
+  /**
+   * The provenance the session's route dictates (add-launch-metrics
+   * design decision 1): source `ai` on both routes — `paste` on route D
+   * (the user copy-pasting), `own-key` on route B (the user's own stored
+   * API key). Route A records route `hosted` via add-hosted-ai-drafting.
+   */
+  function provenanceOf(session: DraftingSessionState): VersionProvenance {
+    if (session.provider === 'manual') return { source: 'ai', route: 'paste' }
+    return { source: 'ai', route: 'own-key' }
+  }
+
   /** One provider send + answer processing, with the attempt recorded first. */
   async function sendAndProcess(session: DraftingSessionState, provider: DraftingProviderId): Promise<DraftingFlowResult> {
     await consumeAttempt(session)
@@ -334,7 +349,7 @@ export function createDraftingService(deps: DraftingServiceDeps = {}): DraftingS
       // several are overwritten, its cases.item is kept for the validator.
       const workflow =
         session.standingAnswers === undefined ? result.workflow : applyStandingAnswers(result.workflow, session.standingAnswers)
-      const stored = await onDraftValid(session.workflowId, workflow)
+      const stored = await onDraftValid(session.workflowId, workflow, provenanceOf(session))
       session.lastDraft = stored.doc
       session.lastVersion = stored.version
       session.pendingTurn = null

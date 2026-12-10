@@ -584,6 +584,66 @@ describe.skipIf(!hasTestDatabase)('account data rights', () => {
     expect(JSON.stringify(parsed.pilot)).not.toContain(account2.userId)
   })
 
+  it('export includes the per-version provenance map the backup stores (add-launch-metrics)', async () => {
+    const account1 = await createVerifiedAccount(app, db, 'export-provenance@example.com')
+    const device1 = await pairDevice(app, account1)
+
+    // One workflow with provenance (mirrors the push the extension sends),
+    // one legacy workflow without the map.
+    const doc = workflowDoc('wf-export-prov', 1, 'With provenance')
+    const withProvenance = await app.app.inject({
+      method: 'POST',
+      url: '/api/v1/sync/backup',
+      headers: withBearer(device1.token),
+      payload: {
+        workflows: [
+          {
+            clientId: 'wf-export-prov',
+            name: 'With provenance',
+            versions: { '1': doc, '2': workflowDoc('wf-export-prov', 2, 'With provenance v2') },
+            activeVersion: 2,
+            approvals: {},
+            testCases: [],
+            provenance: {
+              '1': { source: 'ai', route: 'paste', autoApplied: false },
+              '2': { source: 'recording' },
+            },
+          },
+          {
+            clientId: 'wf-export-noprov',
+            name: 'Without provenance',
+            versions: { '1': workflowDoc('wf-export-noprov', 1, 'Without provenance') },
+            activeVersion: 1,
+            approvals: {},
+            testCases: [],
+          },
+        ],
+      },
+    })
+    expect(withProvenance.statusCode).toBe(200)
+
+    const res = await app.app.inject({
+      method: 'POST',
+      url: '/api/v1/account/export',
+      headers: { cookie: account1.sessionCookie },
+      payload: { password: PASSWORD },
+    })
+    expect(res.statusCode).toBe(200)
+
+    const parsed = JSON.parse(res.body) as {
+      workflows: Array<{ clientId: string; provenance?: Record<string, { source: string; route?: string; autoApplied?: boolean }> }>
+    }
+    const withMap = parsed.workflows.find((wf) => wf.clientId === 'wf-export-prov')!
+    expect(withMap.provenance).toEqual({
+      '1': { source: 'ai', route: 'paste', autoApplied: false },
+      '2': { source: 'recording' },
+    })
+    // The legacy workflow (no stored provenance) carries no map at all —
+    // absent, not an empty object, mirroring the restore response.
+    const withoutMap = parsed.workflows.find((wf) => wf.clientId === 'wf-export-noprov')!
+    expect('provenance' in withoutMap).toBe(false)
+  })
+
   it('export answers the defaults when the account never saved settings', async () => {
     const account1 = await createVerifiedAccount(app, db, 'export-defaults@example.com')
     const res = await app.app.inject({

@@ -251,6 +251,52 @@ async function buildPayloadFromStores(): Promise<SyncBackupWirePayload> {
     expect('autonomy' in wire).toBe(false)
   })
 
+  test('the per-version provenance rides the payload keyed by the decimal string (add-launch-metrics task 1.1)', async () => {
+    const v1 = fetchDoc('wf_prov', 1)
+    const v2 = makeDoc({ ...structuredClone(v1), version: 2, name: 'Fetch wf_prov v2' })
+    await importWorkflow(v1, { source: 'recording' })
+    await importWorkflow(v2, { source: 'ai', route: 'own-key' })
+
+    const payload = await buildPayloadFromStores()
+
+    const wire = payload.workflows[0] as BackupWorkflowWire
+    // camelCase values, decimal-string keys — the pinned wire contract the
+    // backend mirrors (`{ source, route?, autoApplied? }`).
+    expect(wire.provenance).toEqual({ '1': { source: 'recording' }, '2': { source: 'ai', route: 'own-key' } })
+    // The `versions` shape is UNCHANGED — docs verbatim, no provenance mixed in.
+    expect(wire.versions['1']).toEqual(v1)
+    expect(wire.versions['2']).toEqual(v2)
+  })
+
+  test('versions without provenance are absent from the map; a map with no entries is OMITTED (never nulls)', () => {
+    // The builder is a pure function of its inputs — hand-build the store
+    // snapshot exactly as a pre-provenance device would hold it.
+    const doc1 = fetchDoc('wf_mixed', 1)
+    const doc2 = makeDoc({ ...structuredClone(doc1), version: 2, name: 'Fetch wf_mixed v2' })
+    const record: WorkflowRecord = {
+      id: 'wf_mixed',
+      name: doc2.name,
+      versions: {
+        1: { doc: doc1, importedAt: '2026-01-01T00:00:00.000Z', provenance: { source: 'recording' } },
+        2: { doc: doc2, importedAt: '2026-01-02T00:00:00.000Z' },
+      },
+      approvals: {},
+      changeLog: [],
+    }
+    const mixed = buildBackupPayload({ wf_mixed: record }, { ratings: {}, testCases: {}, autonomyStates: {} })
+    expect((mixed.workflows[0] as BackupWorkflowWire).provenance).toEqual({ '1': { source: 'recording' } })
+
+    const legacy: WorkflowRecord = {
+      id: 'wf_legacy',
+      name: doc1.name,
+      versions: { 1: { doc: doc1, importedAt: '2026-01-01T00:00:00.000Z' } },
+      approvals: {},
+      changeLog: [],
+    }
+    const none = buildBackupPayload({ wf_legacy: legacy }, { ratings: {}, testCases: {}, autonomyStates: {} })
+    expect('provenance' in (none.workflows[0] as BackupWorkflowWire)).toBe(false)
+  })
+
   test('an empty workflow store builds an honest empty payload', () => {
     expect(buildBackupPayload({}, { ratings: {}, testCases: {}, autonomyStates: {} })).toEqual({ workflows: [] })
   })

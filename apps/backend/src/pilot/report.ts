@@ -9,15 +9,15 @@ import type {
   SupportEntryInput,
   WorkflowInfoInput,
 } from './types.js'
-import type { ShareVerdict, SignInSiteReport } from './metrics.js'
+import type { RepairSplit, RepairVersion, ShareVerdict, SignInSiteReport } from './metrics.js'
 import * as metrics from './metrics.js'
 
 /**
  * Pure report-model builder for the phase 2 gate report (task 2.1 of
- * add-pilot-instrumentation). The CLI renderer (task 2.3) turns the model
- * into Markdown and CSV. Every gate number is computed by one of the pinned
- * functions in `metrics.ts` — nothing is re-implemented here. No DB, no
- * env, no clock.
+ * add-pilot-instrumentation; the repairs split is add-launch-metrics task
+ * 2.4). The CLI renderer (task 2.3) turns the model into Markdown and CSV.
+ * Every gate number is computed by one of the pinned functions in
+ * `metrics.ts` — nothing is re-implemented here. No DB, no env, no clock.
  *
  * Group semantics (spec scenario "Groups reported separately"): every
  * number appears for the $15 group, the $39 group and the total. Groups
@@ -27,7 +27,13 @@ import * as metrics from './metrics.js'
  * flag.
  */
 
-/** One pilot workflow in the report, with its liveness and repair counts. */
+/**
+ * One pilot workflow in the report, with its liveness and repair counts.
+ * `repairs` is the repair TOTAL (the authoritative frozen number);
+ * `repairSplit` classifies exactly those repairs by provenance
+ * (add-launch-metrics task 2.4) — repairs always equals selfApplied +
+ * approved + unknown.length, both here and in every aggregate.
+ */
 export interface WorkflowRow {
   workflowId: string
   name: string
@@ -35,6 +41,7 @@ export interface WorkflowRow {
   eligible: boolean
   live: boolean
   repairs: number
+  repairSplit: RepairSplit
 }
 
 /** One pilot in the listing: everyone appears, group metrics use active only. */
@@ -83,6 +90,11 @@ export interface GroupMetrics {
   ongoingPerPayingCustomerPerMonth: number | null
   setupPerPayingCustomerPerMonth: number | null
   repairs: number
+  /** The same repairs split by how they were applied (task 2.4): repairs = selfApplied + approved + unknown.length. */
+  repairsSelfApplied: number
+  repairsApproved: number
+  /** The group's counted repair versions with unknown provenance, sorted by workflow + version. */
+  repairsUnknown: RepairVersion[]
   /** Σ accountMonths over each eligible workflow's ACCOUNT (once per eligible workflow). */
   workflowMonths: number
   repairsPerWorkflowPerMonth: number | null
@@ -170,6 +182,9 @@ function aggregateGroup(
     ongoingPerPayingCustomerPerMonth: null,
     setupPerPayingCustomerPerMonth: null,
     repairs: 0,
+    repairsSelfApplied: 0,
+    repairsApproved: 0,
+    repairsUnknown: [],
     workflowMonths: 0,
     repairsPerWorkflowPerMonth: null,
     outcomes: metrics.outcomesByState([]),
@@ -192,6 +207,9 @@ function aggregateGroup(
       }
       if (workflow.live) group.liveWorkflows++
       group.repairs += workflow.repairs
+      group.repairsSelfApplied += workflow.repairSplit.selfApplied
+      group.repairsApproved += workflow.repairSplit.approved
+      group.repairsUnknown.push(...workflow.repairSplit.unknown)
     }
     group.ongoingMinutes += row.ongoingMinutes
     group.setupMinutes += row.setupMinutes
@@ -241,6 +259,11 @@ function aggregateGroup(
     allWorkflows.filter((workflow) => accountIds.has(workflow.accountId)),
     allRequests.filter((request) => accountIds.has(request.accountId)),
   )
+  // Deterministic unknown listing regardless of input row order (the report
+  // lists unknown provenance by workflow + version, never guesses).
+  group.repairsUnknown.sort(
+    (a, b) => (a.workflowId < b.workflowId ? -1 : a.workflowId > b.workflowId ? 1 : a.version - b.version),
+  )
   return group
 }
 
@@ -272,13 +295,22 @@ export function buildReport(input: ReportInput): ReportModel {
         const expectedRuns = expectedRunsByWorkflow.get(workflow.workflowId) ?? []
         const schedule =
           (schedulesByWorkflow.get(workflow.workflowId) ?? [])[0] ?? { workflowId: workflow.workflowId, live: false }
+        // The split classifies exactly the counted repair versions, so the
+        // total derives from its parts: repairs can never disagree with
+        // selfApplied + approved + unknown (task 2.4 invariant).
+        const repairSplit = metrics.splitRepairs(
+          approvalsByWorkflow.get(workflow.workflowId) ?? [],
+          account.pilotStartAt,
+          input.provenanceByWorkflowVersion,
+        )
         workflowRows.push({
           workflowId: workflow.workflowId,
           name: workflow.name,
           sites: workflow.sites,
           eligible: metrics.isWorkflowEligible(expectedRuns, schedule, window.start, window.end),
           live: metrics.isWorkflowLive(expectedRuns, schedule, window.start, window.end),
-          repairs: metrics.countRepairs(approvalsByWorkflow.get(workflow.workflowId) ?? [], account.pilotStartAt),
+          repairs: repairSplit.selfApplied + repairSplit.approved + repairSplit.unknown.length,
+          repairSplit,
         })
       }
     }

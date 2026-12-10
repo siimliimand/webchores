@@ -388,10 +388,10 @@ const clock = new FakeClock('2026-12-10T08:00:00.000Z')
 describe('startSelfTestRun', () => {
   test('enqueues an on-demand entry of the pinned version, marked selfTest, with the recorded values', async () => {
     setStorageDriver(new MemoryDriver())
-    await importWorkflow(makeDraft(), 'recording')
+    await importWorkflow(makeDraft(), { source: 'recording' })
     const doc = makeDraft()
     doc.version = 1
-    await importWorkflow({ ...doc, version: 1 }, 'recording')
+    await importWorkflow({ ...doc, version: 1 }, { source: 'recording' })
     const enqueued: Array<Record<string, unknown>> = []
     const result = await startSelfTestRun('wf_selftest', 1, {
       recordings: { load: async (workflowId) => (workflowId === 'wf_selftest' ? makeRecording() : undefined) },
@@ -412,7 +412,7 @@ describe('startSelfTestRun', () => {
 
   test('refuses honestly when no recording exists (nothing to compare against)', async () => {
     setStorageDriver(new MemoryDriver())
-    await importWorkflow(makeDraft(), 'recording')
+    await importWorkflow(makeDraft(), { source: 'recording' })
     const result = await startSelfTestRun('wf_selftest', 1, {
       recordings: { load: async () => undefined },
       mappingEntries: async () => ({}),
@@ -437,7 +437,7 @@ describe('startSelfTestRun', () => {
 describe('recordSelfTestOutcome', () => {
   test('stores the evaluated report under (workflow, version)', async () => {
     setStorageDriver(new MemoryDriver())
-    await importWorkflow(makeDraft(), 'recording')
+    await importWorkflow(makeDraft(), { source: 'recording' })
     const doc = makeDraft()
     const state = {
       runId: 'run-st-1',
@@ -467,7 +467,7 @@ describe('recordSelfTestOutcome', () => {
 
   test('a failed replay stores a failing report naming the run failure', async () => {
     setStorageDriver(new MemoryDriver())
-    await importWorkflow({ ...makeDraft(), version: 2, changeNote: 'a reworded locator' }, 'recording')
+    await importWorkflow({ ...makeDraft(), version: 2, changeNote: 'a reworded locator' }, { source: 'recording' })
     const state = {
       runId: 'run-st-2',
       workflowId: 'wf_selftest',
@@ -497,7 +497,7 @@ describe('recordSelfTestOutcome', () => {
 
   test('runs without the marker store nothing', async () => {
     setStorageDriver(new MemoryDriver())
-    await importWorkflow(makeDraft(), 'recording')
+    await importWorkflow(makeDraft(), { source: 'recording' })
     const state = {
       runId: 'run-plain',
       workflowId: 'wf_selftest',
@@ -519,9 +519,9 @@ describe('recordSelfTestOutcome', () => {
 describe('the evidence a new version starts with', () => {
   test('a new version entry has no evidence (design decision 5)', async () => {
     setStorageDriver(new MemoryDriver())
-    await importWorkflow(makeDraft(), 'recording')
+    await importWorkflow(makeDraft(), { source: 'recording' })
     const doc = { ...makeDraft(), version: 2, changeNote: 'one locator reworded' }
-    await importWorkflow(doc, 'recording')
+    await importWorkflow(doc, { source: 'recording' })
     expect(await getSelfTestResult('wf_selftest', 2)).toBeUndefined()
     // ...while version 1 keeps its own.
     const state = {

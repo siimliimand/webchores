@@ -28,13 +28,20 @@
 
 import { validateWorkflow, type WorkflowDocument } from '@bwa/workflow-schema'
 import type { BackupRatingWire, BackupRestorePayload } from './backend'
-import type { AutonomyState, RatingRecord, TestCaseRecord } from './stores'
+import type { AutonomyState, RatingRecord, TestCaseRecord, VersionProvenance, VersionProvenanceRoute, VersionProvenanceSource } from './stores'
 
-/** One planned import: `importWorkflow(doc)` upserts exactly this version. */
+/**
+ * One planned import: `importWorkflow(doc)` upserts exactly this version.
+ * `provenance` is the version's backed-up provenance (add-launch-metrics
+ * task 1.1, design decision 1) — the executor hands it to the write-once
+ * setter after the import; ABSENT when the backup carries no map entry (or
+ * a malformed one), where the restoring device marks the version `restore`.
+ */
 export interface RestoreImportOp {
   clientId: string
   doc: WorkflowDocument
   version: number
+  provenance?: VersionProvenance
 }
 
 export interface RestoreInvalidEntry {
@@ -91,6 +98,28 @@ function versionKeys(versions: Record<string, unknown>): number[] {
 
 const RATING_VERDICTS = ['good', 'needs-fix', 'wrong'] as const
 const CASE_ORIGINS = ['failed-run', 'needs-fix', 'wrong'] as const
+const PROVENANCE_SOURCES: readonly VersionProvenanceSource[] = ['recording', 'ai', 'repair', 'import', 'sample', 'restore']
+const PROVENANCE_ROUTES: readonly VersionProvenanceRoute[] = ['paste', 'own-key', 'hosted', 'connector']
+
+/**
+ * A pragmatic structural guard for one wire provenance entry
+ * (add-launch-metrics task 1.1): the `source` must be in the vocabulary,
+ * the `route` (when present) in its own, `autoApplied` (when present) a
+ * boolean. An entry that does not carry the shape is SKIPPED — honest
+ * absence (the restoring device then marks the version `restore`), never a
+ * coerced lie.
+ */
+function isVersionProvenanceLike(value: unknown): value is VersionProvenance {
+  if (typeof value !== 'object' || value === null) return false
+  const record = value as Record<string, unknown>
+  return (
+    typeof record.source === 'string' &&
+    (PROVENANCE_SOURCES as readonly string[]).includes(record.source) &&
+    (record.route === undefined ||
+      (typeof record.route === 'string' && (PROVENANCE_ROUTES as readonly string[]).includes(record.route))) &&
+    (record.autoApplied === undefined || typeof record.autoApplied === 'boolean')
+  )
+}
 
 /** A pragmatic structural guard for a wire test-case record (the wire type is `unknown[]`). */
 function isTestCaseRecordLike(value: unknown): value is TestCaseRecord {
@@ -221,7 +250,17 @@ export function planRestore(payload: BackupRestorePayload): RestorePlan {
         })
         continue
       }
-      ops.push({ clientId: workflow.clientId, doc: workflow.versions[String(version)] as WorkflowDocument, version })
+      // The backed-up per-version provenance (add-launch-metrics task 1.1):
+      // carried through the plan when it carries the wire shape; a missing
+      // or malformed map entry stays absent and the executor's `restore`
+      // fallback applies (design decision 1).
+      const wireProvenance = workflow.provenance?.[String(version)]
+      ops.push({
+        clientId: workflow.clientId,
+        doc: workflow.versions[String(version)] as WorkflowDocument,
+        version,
+        ...(isVersionProvenanceLike(wireProvenance) ? { provenance: wireProvenance } : {}),
+      })
       plannable = true
     }
     if (plannable) {

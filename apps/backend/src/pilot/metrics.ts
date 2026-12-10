@@ -9,14 +9,15 @@ import type {
   SupportEntryInput,
   WorkflowInfoInput,
 } from './types.js'
-import type { RunStatus } from '../db/schema.js'
+import type { RunStatus, VersionProvenanceJson } from '../db/schema.js'
 
 /**
  * Pure metric functions for the phase 2 gate (task 2.1 of
- * add-pilot-instrumentation). Each function pins ONE gate definition and
- * cites where it comes from; the fixture tests (task 2.2) pin the numbers,
- * so a later code change cannot silently move a gate number. No DB, no env,
- * no clock — everything is derived from the rows passed in.
+ * add-pilot-instrumentation; the repairs split is add-launch-metrics task
+ * 2.4). Each function pins ONE gate definition and cites where it comes
+ * from; the fixture tests (task 2.2) pin the numbers, so a later code change
+ * cannot silently move a gate number. No DB, no env, no clock — everything
+ * is derived from the rows passed in.
  */
 
 /**
@@ -169,8 +170,25 @@ export function accountMonths(pilotStartAt: Date, reportEnd: Date): number {
  * happened during the pilot — a workflow built mid-pilot had no setup
  * period before it; its first approval IS the setup (spec scenario "Setup
  * versions are not repairs"). 0 approvals → 0.
+ *
+ * One counted repair is exactly one entry of repairVersions (below);
+ * countRepairs is its length, and the task 2.4 split (splitRepairs)
+ * classifies the SAME set — so the total can never disagree with the sum
+ * of its parts.
  */
-export function countRepairs(approvals: ApprovalInput[], pilotStartAt: Date): number {
+
+/** One counted repair version: the workflow id and its approved version number. */
+export interface RepairVersion {
+  workflowId: string
+  version: number
+}
+
+/**
+ * The COUNTED repair versions, in input order: every (workflow, version)
+ * approved after the workflow's first approval and after the pilot start
+ * (see countRepairs — this is the frozen definition, stated as a set).
+ */
+export function repairVersions(approvals: ApprovalInput[], pilotStartAt: Date): RepairVersion[] {
   const byWorkflow = new Map<string, ApprovalInput[]>()
   for (const approval of approvals) {
     const list = byWorkflow.get(approval.workflowId)
@@ -178,8 +196,8 @@ export function countRepairs(approvals: ApprovalInput[], pilotStartAt: Date): nu
     else byWorkflow.set(approval.workflowId, [approval])
   }
   const startAt = pilotStartAt.getTime()
-  let repairs = 0
-  for (const list of byWorkflow.values()) {
+  const repairs: RepairVersion[] = []
+  for (const [workflowId, list] of byWorkflow) {
     // Earliest approval instant per workflow = its first (setup) approval.
     let firstIndex = -1
     let earliest = Number.POSITIVE_INFINITY
@@ -192,10 +210,57 @@ export function countRepairs(approvals: ApprovalInput[], pilotStartAt: Date): nu
     })
     list.forEach((approval, index) => {
       if (index === firstIndex) return
-      if (approval.approvedAt.getTime() > startAt) repairs++
+      if (approval.approvedAt.getTime() > startAt) repairs.push({ workflowId, version: approval.version })
     })
   }
   return repairs
+}
+
+export function countRepairs(approvals: ApprovalInput[], pilotStartAt: Date): number {
+  return repairVersions(approvals, pilotStartAt).length
+}
+
+/**
+ * How a counted repair was applied (add-launch-metrics task 2.4, spec
+ * requirement "Repairs are split by how they were applied"): source
+ * 'repair' with autoApplied → self-applied, source 'repair' without it →
+ * approved. Everything else on a COUNTED repair version — provenance null
+ * or missing, unparsable (it never arrives — the defensive parse stores
+ * null), or a non-repair source such as the legacy 'ai' — is UNKNOWN: the
+ * report lists those versions, it never guesses. The definition of WHAT
+ * counts as a repair is untouched; this only classifies the already-counted
+ * versions, so repairs = selfApplied + approved + unknown.length holds by
+ * construction (pinned by the fixture tests).
+ */
+export interface RepairSplit {
+  selfApplied: number
+  approved: number
+  /** Counted repair versions with unknown provenance — listed, not guessed. */
+  unknown: RepairVersion[]
+}
+
+/**
+ * Split the counted repairs (repairVersions — the exact set countRepairs
+ * counts) by how they were applied, reading the plain per-(workflow,
+ * version) provenance lookup the script passes in (ReportInput).
+ */
+export function splitRepairs(
+  approvals: ApprovalInput[],
+  pilotStartAt: Date,
+  provenanceByWorkflowVersion?: Record<string, Record<number, VersionProvenanceJson>>,
+): RepairSplit {
+  const split: RepairSplit = { selfApplied: 0, approved: 0, unknown: [] }
+  for (const version of repairVersions(approvals, pilotStartAt)) {
+    const provenance = provenanceByWorkflowVersion?.[version.workflowId]?.[version.version]
+    if (provenance === undefined || provenance === null || provenance.source !== 'repair') {
+      split.unknown.push(version)
+    } else if (provenance.autoApplied === true) {
+      split.selfApplied++
+    } else {
+      split.approved++
+    }
+  }
+  return split
 }
 
 /** All eight run states, present with 0 default, so the report cannot drop a state. */

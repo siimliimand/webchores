@@ -43,6 +43,7 @@ import {
   type AutonomyState,
   type RatingRecord,
   type TestCaseRecord,
+  type VersionProvenance,
   type WorkflowStore,
 } from '../lib/stores'
 import type { AlarmsDep } from './types'
@@ -92,8 +93,15 @@ export function buildBackupPayload(workflows: WorkflowStore, data: BackupAutonom
   const out: BackupWorkflowWire[] = []
   for (const record of Object.values(workflows)) {
     const versions: Record<string, unknown> = {}
+    // add-launch-metrics task 1.1: the per-version provenance rides the
+    // item as the pinned ADDITIVE OPTIONAL map keyed by the decimal version
+    // string (the `versions` shape stays UNCHANGED). Entries without
+    // provenance are simply absent from the map, and the map itself is
+    // OMITTED when no version carries one — never nulls.
+    const provenance: Record<string, VersionProvenance> = {}
     for (const [versionKey, entry] of Object.entries(record.versions)) {
       versions[versionKey] = entry.doc
+      if (entry.provenance !== undefined) provenance[versionKey] = entry.provenance
     }
     const approvals: Record<string, { approvedAt: string }> = {}
     for (const [versionKey, approval] of Object.entries(record.approvals)) {
@@ -123,6 +131,9 @@ export function buildBackupPayload(workflows: WorkflowStore, data: BackupAutonom
       ratings,
       // Absent when never stored — the store default must not be invented.
       ...(storedAutonomy !== undefined ? { autonomy: { level: storedAutonomy.level } } : {}),
+      // add-launch-metrics task 1.1: absent entirely when no version of
+      // this workflow carries provenance (a hand-seeded legacy store).
+      ...(Object.keys(provenance).length > 0 ? { provenance } : {}),
     })
   }
   return { workflows: out }

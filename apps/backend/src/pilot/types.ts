@@ -1,10 +1,11 @@
-import type { ExpectedRunState, RunStatus } from '../db/schema.js'
+import type { ExpectedRunState, RunStatus, VersionProvenanceJson } from '../db/schema.js'
 
 /**
  * Input row types for the pilot gate report (tasks 2.1/2.2 of
- * add-pilot-instrumentation). Plain data, no DB: the CLI scripts (task 2.3)
- * read the tables and pass rows in, so the metric functions stay pure and
- * testable from fixtures alone.
+ * add-pilot-instrumentation; the repair provenance lookup is add-launch-metrics
+ * task 2.4). Plain data, no DB: the CLI scripts (task 2.3) read the tables and
+ * pass rows in, so the metric functions stay pure and testable from fixtures
+ * alone.
  */
 
 /** The two price groups the demand test distinguishes (spec: groups reported separately). */
@@ -128,5 +129,14 @@ export interface ReportInput {
   approvals: ApprovalInput[]
   runs: RunOutcomeInput[]
   signInRequests: SignInRequestInput[]
+  /**
+   * Recorded provenance per (workflowId, version) (add-launch-metrics task
+   * 2.4): the script joins the workflow_versions.provenance column, already
+   * defensively parsed (a malformed value arrives absent, exactly what
+   * parseVersionProvenance stores). A missing entry reads as UNKNOWN
+   * provenance for the repairs split — the report lists it, never guesses.
+   * Optional so existing fixtures stay valid.
+   */
+  provenanceByWorkflowVersion?: Record<string, Record<number, VersionProvenanceJson>>
   reportEnd: Date
 }

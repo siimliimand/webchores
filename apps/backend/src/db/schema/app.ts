@@ -164,6 +164,38 @@ export const workflows = pgTable(
   (table) => [unique('workflows_account_client_unique').on(table.accountId, table.clientId)],
 )
 
+/**
+ * Where one workflow version came from (change add-launch-metrics, task 1.2).
+ * Set ONCE at version creation on the device and never changed (design
+ * decision 1: write-once) — the backend only stores and returns it.
+ *
+ * - `source`: which flow created the version. `repair` and the routes
+ *   `hosted`/`connector` are written by their own (not-yet-landed) changes;
+ *   the backend stores whatever valid value arrives.
+ * - `route`: for `ai`-drafted versions, which AI route drafted it.
+ * - `autoApplied`: whether the device applied the draft without user review.
+ *
+ * This is METADATA on the workflow_versions row, NEVER part of the workflow
+ * document — so it cannot affect validation, the diff or approval. camelCase
+ * JSON, exactly the wire shape the backup carries.
+ */
+export type VersionProvenanceSource =
+  | 'recording'
+  | 'ai'
+  | 'repair'
+  | 'import'
+  | 'sample'
+  | 'restore'
+
+/** How an `ai`-source version was drafted (see VersionProvenanceJson). */
+export type VersionProvenanceRoute = 'paste' | 'own-key' | 'hosted' | 'connector'
+
+export interface VersionProvenanceJson {
+  source: VersionProvenanceSource
+  route?: VersionProvenanceRoute
+  autoApplied?: boolean
+}
+
 /** Every version of every workflow (full-version backup, all versions kept). */
 export const workflowVersions = pgTable(
   'workflow_versions',
@@ -176,9 +208,41 @@ export const workflowVersions = pgTable(
     /** The validated workflow document (JSON). */
     doc: jsonb('doc').notNull(),
     importedAt: timestamp('imported_at', { withTimezone: true }).notNull().defaultNow(),
+    /**
+     * Version provenance (add-launch-metrics, task 1.2) — see
+     * VersionProvenanceJson. Nullable: legacy rows (and rows pushed without a
+     * provenance entry, or with a malformed one) have null, and a null reads
+     * as "unknown" (the device falls back to source 'restore' for those).
+     */
+    provenance: jsonb('provenance').$type<VersionProvenanceJson>(),
   },
   (table) => [unique('workflow_versions_workflow_version_unique').on(table.workflowId, table.version)],
 )
+
+/**
+ * Defensive parse of one wire provenance value (add-launch-metrics task 1.2):
+ * valid when it is an object whose `source` is one of the six strings, whose
+ * `route` (if present) is one of the four strings and whose `autoApplied` (if
+ * present) is a boolean. Anything else — non-object, wrong source, wrong
+ * route, wrong autoApplied — parses to null. The backup push NEVER fails over
+ * a metrics field (a malformed entry stores null for that version); the same
+ * parse guards the restore/export reads, so a hand-edited row cannot leak a
+ * broken value either.
+ */
+export function parseVersionProvenance(value: unknown): VersionProvenanceJson | null {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return null
+  const candidate = value as { source?: unknown; route?: unknown; autoApplied?: unknown }
+  const sources: VersionProvenanceSource[] = ['recording', 'ai', 'repair', 'import', 'sample', 'restore']
+  const routes: VersionProvenanceRoute[] = ['paste', 'own-key', 'hosted', 'connector']
+  if (!sources.includes(candidate.source as VersionProvenanceSource)) return null
+  if (candidate.route !== undefined && !routes.includes(candidate.route as VersionProvenanceRoute)) return null
+  if (candidate.autoApplied !== undefined && typeof candidate.autoApplied !== 'boolean') return null
+  return {
+    source: candidate.source as VersionProvenanceSource,
+    ...(candidate.route !== undefined ? { route: candidate.route as VersionProvenanceRoute } : {}),
+    ...(candidate.autoApplied !== undefined ? { autoApplied: candidate.autoApplied } : {}),
+  }
+}
 
 /**
  * Approvals are DEVICE-scoped, not account-scoped: a restored workflow arrives
@@ -789,6 +853,71 @@ export const revokedDeviceTokens = pgTable('revoked_device_tokens', {
   /** Past this instant the row is purgeable and no longer answers 410. */
   expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
 })
+
+// ---------------------------------------------------------------------------
+// Hosted AI cost ledger (change add-hosted-ai-drafting). `ai_usage` is the
+// "AI cost is recorded and capped from the first day" baseline item: one row
+// per hosted drafting/repair call, attributable to the account, the workflow
+// and the purpose. PRIVACY SHAPE: the table has NO CONTENT COLUMNS — no
+// prompt, answer or any other free text can rest here (teaching-loop spec
+// "MUST NOT record any prompt or answer text", pinned by the redaction
+// test). The only text-ish columns are categorical enums/ids: purpose,
+// vendor and the model id (from the pinned tested-model list).
+//
+// Reservation semantics (design decision 4): the cap check INSERTS the row
+// with the worst-case token counts under the per-account advisory lock
+// (the reservation), and the route UPDATES it with the vendor's actual
+// usage after the call settles (`settledAt` then set). A failed vendor call
+// settles to zeros — the attempt still counts toward the workflow's daily
+// cap (a modified client cannot flood through error paths), but records no
+// cost it never incurred.
+// ---------------------------------------------------------------------------
+
+/** What a hosted AI call was for. 'repair' arrives through add-repair-flow; phase 5 may add more. */
+export type AiUsagePurpose = 'draft' | 'repair'
+
+/** The vendor id stored on ai_usage rows ('scripted' is the test fake, never in production). */
+export type AiVendorId = 'google' | 'openrouter' | 'scripted'
+
+/**
+ * One hosted AI call's cost row. `workflowId` resolves the device's workflow
+ * client id to this account's workflows row (resolve-or-create in the relay
+ * — the daily cap counts these rows, so every request must have one). Set
+ * null on workflow deletion: the cost history survives the workflow.
+ */
+export const aiUsage = pgTable(
+  'ai_usage',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    accountId: text('account_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    workflowId: uuid('workflow_id').references(() => workflows.id, { onDelete: 'set null' }),
+    purpose: text('purpose').$type<AiUsagePurpose>().notNull(),
+    /** The device's drafting-session id (uuid, validated at the relay). */
+    sessionId: uuid('session_id').notNull(),
+    vendor: text('vendor').$type<AiVendorId>().notNull(),
+    /** The model id (categorical — the pinned tested-model list), never content. */
+    model: text('model').notNull(),
+    inputTokens: integer('input_tokens').notNull(),
+    outputTokens: integer('output_tokens').notNull(),
+    /** The exact prices used (micro-USD per million tokens) — the price version, per row (design decision 3). */
+    inputPriceMicroUsdPerMtok: integer('input_price_micro_usd_per_mtok').notNull(),
+    outputPriceMicroUsdPerMtok: integer('output_price_micro_usd_per_mtok').notNull(),
+    /** in × in-price + out × out-price, at settle time (the reservation's worst case until then). */
+    costMicroUsd: integer('cost_micro_usd').notNull(),
+    /** Set when the vendor call settled (success or failure); null = the reservation is still open. */
+    settledAt: timestamp('settled_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    // The monthly cap sums cost per account from month start; the operator
+    // report reads the same span.
+    index('ai_usage_account_created_idx').on(table.accountId, table.createdAt),
+    // The daily attempt cap counts rows per workflow in a rolling day.
+    index('ai_usage_workflow_created_idx').on(table.workflowId, table.createdAt),
+  ],
+)
 
 // ---------------------------------------------------------------------------
 // Billing (change add-billing). `subscriptions` is the live subscription

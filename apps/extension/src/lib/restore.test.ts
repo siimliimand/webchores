@@ -22,6 +22,7 @@ import {
   recordApproval,
   saveAutonomyState,
   saveTestCase,
+  setVersionProvenance,
   STORAGE_KEYS,
   RATINGS_LIMIT,
   type RatingRecord,
@@ -111,6 +112,88 @@ describe('planRestore', () => {
     expect(record?.versions[3]?.doc).toEqual(doc)
     expect(record?.name).toBe('Fetch wf_fresh v3')
     expect(record?.changeLog.some((entry) => entry.kind === 'imported' && entry.version === 3)).toBe(true)
+  })
+
+  test('the backed-up per-version provenance rides each op (a hosted-drafted version plans as ai/hosted)', () => {
+    const v1 = fetchDoc('wf_hosted', 1)
+    const plan = planRestore({
+      workflows: [
+        wireWorkflow({
+          clientId: 'wf_hosted',
+          versions: { '1': v1 },
+          // A version key without a doc is simply never looked up.
+          provenance: { '1': { source: 'ai', route: 'hosted' }, '9': { source: 'recording' } },
+        }),
+      ],
+    })
+    expect(plan.ops[0]?.provenance).toEqual({ source: 'ai', route: 'hosted' })
+  })
+
+  test('a version without a map entry (or with a malformed one) plans WITHOUT provenance', () => {
+    const v1 = fetchDoc('wf_plain', 1)
+    const v2 = makeDoc({ ...structuredClone(v1), version: 2, name: 'Fetch wf_plain v2' })
+    const plan = planRestore({
+      workflows: [
+        wireWorkflow({
+          clientId: 'wf_plain',
+          versions: { '1': v1, '2': v2 },
+          // A null (the contract says the device never sends nulls, but a
+          // hand-edited backup can) and an out-of-vocabulary source are
+          // both honest absences — never coerced.
+          provenance: { '1': null, '2': { source: 'nope' } } as unknown as BackupRestorePayload['workflows'][number]['provenance'],
+        }),
+      ],
+    })
+    expect(plan.ops[0]?.provenance).toBeUndefined()
+    expect(plan.ops[1]?.provenance).toBeUndefined()
+  })
+
+  test('the executor composition keeps the backup provenance; a version with no map entry becomes restore', async () => {
+    const v1 = fetchDoc('wf_hosted2', 1)
+    const v2 = makeDoc({ ...structuredClone(v1), version: 2, name: 'Fetch wf_hosted2 v2' })
+    const plan = planRestore({
+      workflows: [
+        wireWorkflow({
+          clientId: 'wf_hosted2',
+          versions: { '1': v1, '2': v2 },
+          // The spec scenario: the hosted-drafted version is restored on a
+          // NEW device and still says source ai, route hosted.
+          provenance: { '1': { source: 'ai', route: 'hosted' } },
+        }),
+      ],
+    })
+    // The background handler's exact composition: import the doc, then the
+    // WRITE-ONCE setter with the `restore` fallback (add-launch-metrics
+    // design decision 1).
+    for (const op of plan.ops) {
+      await importWorkflow(op.doc)
+      await setVersionProvenance(op.clientId, op.version, op.provenance ?? { source: 'restore' })
+    }
+
+    const record = (await loadWorkflows())['wf_hosted2']
+    expect(record?.versions[1]?.provenance).toEqual({ source: 'ai', route: 'hosted' })
+    expect(record?.versions[2]?.provenance).toEqual({ source: 'restore' })
+  })
+
+  test('restoring a version the device already stores never flips its provenance (write-once)', async () => {
+    // The device already knows wf_conflict v1, recorded from a capture.
+    await importWorkflow(fetchDoc('wf_conflict', 1), { source: 'recording' })
+    const plan = planRestore({
+      workflows: [
+        wireWorkflow({
+          clientId: 'wf_conflict',
+          versions: { '1': fetchDoc('wf_conflict', 1) },
+          provenance: { '1': { source: 'ai', route: 'hosted' } },
+        }),
+      ],
+    })
+    for (const op of plan.ops) {
+      await importWorkflow(op.doc)
+      await setVersionProvenance(op.clientId, op.version, op.provenance ?? { source: 'restore' })
+    }
+
+    // The local version's provenance stands — the setter refuses.
+    expect(((await loadWorkflows())['wf_conflict'])?.versions[1]?.provenance).toEqual({ source: 'recording' })
   })
 
   test('a clientId conflict upserts versions and leaves the existing approval state untouched', async () => {

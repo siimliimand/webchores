@@ -70,6 +70,7 @@ import {
   setActiveRun,
   setActiveVersion,
   setOutboxEnqueuedListener,
+  setVersionProvenance,
   updateDevFlags,
   updateSettings,
   workflowOrigin,
@@ -375,8 +376,8 @@ describe('workflow origin', () => {
     expect(imported.origin).toBe('import')
     expect(workflowOrigin(imported)).toBe('import')
 
-    // The recorder's create-draft handler passes 'recording' explicitly.
-    const recorded = await importWorkflow(makeDoc(1, 'wf_rec'), 'recording')
+    // The recorder's create-draft handler passes the recording provenance.
+    const recorded = await importWorkflow(makeDoc(1, 'wf_rec'), { source: 'recording' })
     expect(recorded.origin).toBe('recording')
 
     // The bundled sample file arrives through the ordinary import path —
@@ -387,11 +388,11 @@ describe('workflow origin', () => {
   })
 
   test('origin never changes on later version upserts (decision 6)', async () => {
-    await importWorkflow(makeDoc(1, 'wf_rec'), 'recording')
+    await importWorkflow(makeDoc(1, 'wf_rec'), { source: 'recording' })
     // A later file import / backup restore of the same workflow passes no
     // origin; even an explicit different route must not flip the field.
     await importWorkflow(makeDoc(2, 'wf_rec'))
-    await importWorkflow(makeDoc(3, 'wf_rec'), 'import')
+    await importWorkflow(makeDoc(3, 'wf_rec'), { source: 'import' })
 
     const record = await loadWorkflowRecord('wf_rec')
     expect(record?.origin).toBe('recording')
@@ -427,6 +428,174 @@ describe('workflow origin', () => {
     // The total accessor fills the legacy value in for hand-built records too.
     expect(workflowOrigin({ id: 'wf_old', name: '', versions: {}, approvals: {}, changeLog: [] })).toBe('import')
     expect(workflowOrigin({ id: SAMPLE_WORKFLOW_ID, name: '', versions: {}, approvals: {}, changeLog: [] })).toBe('sample')
+  })
+})
+
+/* ------------------------------------------------------------------ */
+/* Version provenance (add-launch-metrics task 1.1, design decision 1) */
+/* ------------------------------------------------------------------ */
+
+describe('version provenance', () => {
+  test('each call site stamps its provenance on the version entry: recording, ai+own-key, ai+paste, import, sample', async () => {
+    await importWorkflow(makeDoc(1, 'wf_rec'), { source: 'recording' })
+    await importWorkflow(makeDoc(1, 'wf_own'), { source: 'ai', route: 'own-key' })
+    await importWorkflow(makeDoc(1, 'wf_paste'), { source: 'ai', route: 'paste' })
+    await importWorkflow(makeDoc(1, 'wf_imp'), { source: 'import' })
+    // The bundled sample rides the ordinary import path; its well-known id
+    // overrides what the path supplies — the rule the record origin has
+    // always applied.
+    await importWorkflow(makeDoc(1, SAMPLE_WORKFLOW_ID), { source: 'import' })
+
+    const workflows = await loadWorkflows()
+    expect(workflows['wf_rec']?.versions[1]?.provenance).toEqual({ source: 'recording' })
+    expect(workflows['wf_own']?.versions[1]?.provenance).toEqual({ source: 'ai', route: 'own-key' })
+    expect(workflows['wf_paste']?.versions[1]?.provenance).toEqual({ source: 'ai', route: 'paste' })
+    expect(workflows['wf_imp']?.versions[1]?.provenance).toEqual({ source: 'import' })
+    expect(workflows[SAMPLE_WORKFLOW_ID]?.versions[1]?.provenance).toEqual({ source: 'sample' })
+  })
+
+  test('a plain caller passing no provenance leaves the entry unstamped; the read-time migration answers', async () => {
+    const driver = new MemoryDriver()
+    setStorageDriver(driver)
+    await importWorkflow(makeDoc(1, 'wf_plain'))
+
+    // RAW storage holds the entry WITHOUT provenance — the store does not
+    // invent one at write time (the migration is the single source of the
+    // inferred value, exactly like the record origin).
+    const stored = await driver.get<Record<string, import('./stores').WorkflowRecord>>(STORAGE_KEYS.workflows)
+    expect(stored?.['wf_plain']?.versions['1']?.provenance).toBeUndefined()
+
+    // The next read migrates in place: version 1 from the record origin.
+    expect((await loadWorkflowRecord('wf_plain'))?.versions[1]?.provenance).toEqual({ source: 'import' })
+  })
+
+  test('write-once: a re-imported version keeps its provenance, even against an explicit different route', async () => {
+    await importWorkflow(makeDoc(1, 'wf_rec'), { source: 'recording' })
+    await importWorkflow(makeDoc(1, 'wf_rec'), { source: 'ai', route: 'paste' }) // same version re-imported
+
+    const record = await loadWorkflowRecord('wf_rec')
+    expect(record?.versions[1]?.provenance).toEqual({ source: 'recording' })
+    // The upsert itself still ran — the change log records the re-import —
+    // only the provenance stayed.
+    expect(record?.changeLog.filter((entry) => entry.kind === 'imported')).toHaveLength(2)
+  })
+
+  test('creating the first version keeps record.origin in sync from the provenance source; restore/repair fall back to import', async () => {
+    const hosted = await importWorkflow(makeDoc(1, 'wf_hosted'), { source: 'ai', route: 'hosted' })
+    expect(hosted.origin).toBe('ai')
+    expect(workflowOrigin(hosted)).toBe('ai')
+
+    // `restore` and `repair` are outside the WorkflowOrigin vocabulary: the
+    // record keeps the plain-import origin (the route a backup restore has
+    // always produced), the VERSION still carries the true provenance.
+    const restored = await importWorkflow(makeDoc(1, 'wf_restored'), { source: 'restore' })
+    expect(restored.origin).toBe('import')
+    expect(workflowOrigin(restored)).toBe('import')
+    expect((await loadWorkflowRecord('wf_restored'))?.versions[1]?.provenance).toEqual({ source: 'restore' })
+  })
+
+  test('setVersionProvenance is write-once: it fills an unstamped entry and refuses to overwrite', async () => {
+    const driver = new MemoryDriver()
+    setStorageDriver(driver)
+    const doc = makeDoc(1, 'wf_legacy')
+    // Seed the raw pre-field shape (the state a restore creates between the
+    // import and the setter): a version entry with no provenance.
+    await driver.set(STORAGE_KEYS.workflows, {
+      wf_legacy: {
+        id: 'wf_legacy',
+        name: doc.name,
+        versions: { '1': { doc, importedAt: '2026-01-01T00:00:00.000Z' } },
+        approvals: {},
+        changeLog: [],
+      },
+    })
+
+    await setVersionProvenance('wf_legacy', 1, { source: 'ai', route: 'hosted' })
+    expect((await loadWorkflowRecord('wf_legacy'))?.versions[1]?.provenance).toEqual({ source: 'ai', route: 'hosted' })
+
+    // A second writer (a re-delivered restore) is refused: the first
+    // provenance stands, no error — the honest no-op.
+    await setVersionProvenance('wf_legacy', 1, { source: 'restore' })
+    expect((await loadWorkflowRecord('wf_legacy'))?.versions[1]?.provenance).toEqual({ source: 'ai', route: 'hosted' })
+
+    // Unknown workflow / version are the typed errors.
+    await expect(setVersionProvenance('wf_missing', 1, { source: 'restore' })).rejects.toMatchObject({
+      name: 'StoreError',
+      code: 'workflow-not-found',
+    })
+    await expect(setVersionProvenance('wf_legacy', 9, { source: 'restore' })).rejects.toMatchObject({
+      name: 'StoreError',
+      code: 'version-not-found',
+    })
+  })
+
+  test('read-time migration: a legacy record gets version 1 from its origin and later versions import', async () => {
+    const driver = new MemoryDriver()
+    setStorageDriver(driver)
+    const doc1 = makeDoc(1, 'wf_old')
+    // Seed the raw pre-field shape exactly as old JSON storage holds it
+    // (numeric version keys serialised to strings, no `provenance`).
+    await driver.set(STORAGE_KEYS.workflows, {
+      wf_old: {
+        id: 'wf_old',
+        name: doc1.name,
+        versions: {
+          '1': { doc: doc1, importedAt: '2026-01-01T00:00:00.000Z' },
+          '2': { doc: makeDoc(2, 'wf_old'), importedAt: '2026-01-02T00:00:00.000Z' },
+        },
+        approvals: {},
+        changeLog: [],
+        origin: 'recording',
+      },
+    })
+
+    const record = await loadWorkflowRecord('wf_old')
+    expect(record?.versions[1]?.provenance).toEqual({ source: 'recording' })
+    expect(record?.versions[2]?.provenance).toEqual({ source: 'import' })
+  })
+
+  test('a legacy ai origin yields source ai with NO route (the route wave did not exist yet)', async () => {
+    const driver = new MemoryDriver()
+    setStorageDriver(driver)
+    const doc = makeDoc(1, 'wf_ai_legacy')
+    await driver.set(STORAGE_KEYS.workflows, {
+      wf_ai_legacy: {
+        id: 'wf_ai_legacy',
+        name: doc.name,
+        versions: { '1': { doc, importedAt: '2026-01-01T00:00:00.000Z' } },
+        approvals: {},
+        changeLog: [],
+        origin: 'ai',
+      },
+    })
+
+    expect((await loadWorkflowRecord('wf_ai_legacy'))?.versions[1]?.provenance).toEqual({ source: 'ai' })
+  })
+
+  test('a legacy record without origin migrates version 1 through the total accessor: import, sample for the bundled id', async () => {
+    const driver = new MemoryDriver()
+    setStorageDriver(driver)
+    const doc = makeDoc(1, 'wf_old')
+    const sampleDoc = makeDoc(1, SAMPLE_WORKFLOW_ID)
+    await driver.set(STORAGE_KEYS.workflows, {
+      wf_old: {
+        id: 'wf_old',
+        name: doc.name,
+        versions: { '1': { doc, importedAt: '2026-01-01T00:00:00.000Z' } },
+        approvals: {},
+        changeLog: [],
+      },
+      [SAMPLE_WORKFLOW_ID]: {
+        id: SAMPLE_WORKFLOW_ID,
+        name: sampleDoc.name,
+        versions: { '1': { doc: sampleDoc, importedAt: '2026-01-01T00:00:00.000Z' } },
+        approvals: {},
+        changeLog: [],
+      },
+    })
+
+    expect((await loadWorkflowRecord('wf_old'))?.versions[1]?.provenance).toEqual({ source: 'import' })
+    expect((await loadWorkflowRecord(SAMPLE_WORKFLOW_ID))?.versions[1]?.provenance).toEqual({ source: 'sample' })
   })
 })
 

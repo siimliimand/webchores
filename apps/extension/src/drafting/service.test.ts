@@ -17,8 +17,8 @@ import {
 } from '@bwa/drafting'
 import { NOTHING_FOUND_ACTIONS, SEVERAL_ACTIONS } from '@bwa/workflow-schema'
 import { MemoryDriver, setStorageDriver } from '../lib/storage'
-import type { SelfTestReport } from '../lib/stores'
-import { ATTEMPT_STORAGE_KEYS, draftingSessionStore, type DraftingSessionState } from './attempts'
+import type { SelfTestReport, VersionProvenance } from '../lib/stores'
+import { ATTEMPT_STORAGE_KEYS, draftingSessionStore, type DraftingRoute, type DraftingSessionState } from './attempts'
 import { saveDraftingKey } from './keys'
 import { applyStandingAnswers, createDraftingService, selfTestFailureReportFrom, type DraftingSelfTestRun, type DraftingServiceDeps } from './service'
 import { DraftingApiError } from './errors'
@@ -70,7 +70,7 @@ const REQUEST: Omit<DraftingRequestInput, 'schemaGuide'> = {
 }
 
 let driver: MemoryDriver
-let entries: Array<{ workflowId: string; doc: unknown }>
+let entries: Array<{ workflowId: string; doc: unknown; provenance: VersionProvenance }>
 let scripted: ScriptedDraftingProvider
 let providerConstructed: number
 
@@ -82,9 +82,9 @@ function makeService(overrides: Partial<DraftingServiceDeps> = {}) {
       if (overrides.createProvider !== undefined) return overrides.createProvider(provider)
       return scripted
     },
-    onDraftValid: async (workflowId, doc) => {
+    onDraftValid: async (workflowId, doc, provenance) => {
       const version = (doc as { version: number }).version
-      entries.push({ workflowId, doc })
+      entries.push({ workflowId, doc, provenance })
       return { version, doc }
     },
     ...overrides,
@@ -286,6 +286,34 @@ describe('route D — manual copy/paste', () => {
     await service.start({ workflowId: 'wf_ai', provider: 'manual', request: REQUEST })
     const result = await service.submitAnswer('wf_ai', questionsAnswer(['q1', 'q2', 'q3', 'q4', 'q5']))
     expect(result.outcome).toEqual({ kind: 'needs_answers', questions: ['q1', 'q2', 'q3'], questionsTruncated: true })
+  })
+})
+
+/* ------------------------------------------------------------------ */
+/* Draft provenance (add-launch-metrics task 1.1, design decision 1)   */
+/* ------------------------------------------------------------------ */
+
+describe('the draft entry carries the route provenance', () => {
+  test('route B — the user’s own stored API key — drafts over own-key', async () => {
+    await saveDraftingKey('anthropic', { apiKey: API_KEY, model: 'claude-sonnet-5-5' })
+    scripted = new ScriptedDraftingProvider([draftAnswer()])
+    const service = makeService()
+    const result = await service.start({ workflowId: 'wf_ai', provider: 'anthropic', request: REQUEST })
+
+    expect(result.outcome).toMatchObject({ kind: 'draft_valid' })
+    expect(entries).toHaveLength(1)
+    expect(entries[0]?.provenance).toEqual({ source: 'ai', route: 'own-key' })
+  })
+
+  test('route D — copy-paste — drafts over paste, with NO provider ever constructed', async () => {
+    const service = makeService({ createProvider: async () => { throw new Error('route D must never construct a provider') } })
+    await service.start({ workflowId: 'wf_ai', provider: 'manual', request: REQUEST })
+    const result = await service.submitAnswer('wf_ai', draftAnswer())
+
+    expect(result.outcome).toMatchObject({ kind: 'draft_valid' })
+    expect(entries).toHaveLength(1)
+    expect(entries[0]?.provenance).toEqual({ source: 'ai', route: 'paste' })
+    expect(providerConstructed).toBe(0)
   })
 })
 
