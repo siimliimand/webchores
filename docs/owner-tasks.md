@@ -7,11 +7,23 @@ work is deliberately excluded (it lives in each change's `tasks.md`); this
 file is the operator's queue and calendar.
 
 **Compiled:** 10 December 2026, after `harden-for-public-launch` landed.
+Updated 10 December 2026 when `add-hosted-ai-drafting` landed (§6.1 rewritten
+for the OpenRouter vendor switch, decision-log 017), and again after
+`add-launch-metrics` and `add-onboarding` landed and archived (§4 gate
+tooling is now live; §6.3 trimmed).
 Every task cites its source so it can be re-verified; when a task is done,
 tick it here AND in its source (the source is authoritative).
 
 **Legend:** [YOU] needs your accounts/access/authority · [AI] the assistant
 can do the bulk on request · [CALENDAR] time-bound, do not pull forward.
+
+**Start here — the five in front of you** (details at the § references):
+
+1. Postmark go-live (§1.1) — nothing else works for real users until email is live.
+2. Production alert drill (§1.2) — needs 1.
+3. CSP rollout: report-only → read violations → enforce (§2.1) — the one open `harden-for-public-launch` item.
+4. Legal review of the ToS (§1.9) + sign-off on the bundled restricted-site list (§1.10).
+5. Privacy-policy contact address (§1.7) — one edit that also completes the ToS.
 
 ---
 
@@ -57,8 +69,8 @@ configuration** checks, before anything is uploaded.
 ## 4. Pilots and gate reports (docs/pilot)
 
 - [ ] **4.1 Record every pilot** — `pilot-record.ts create` once per pilot (price group seen, converted price, deposit + date, start), payments and support time via `add-payment` / `add-correction` / support-log. The phase 2 gate's four numbers come from these rows; unrecorded facts are uncountable later. `docs/pilot/README.md`. [YOU, ongoing]
-- [ ] **4.2 Phase 2 gate report** — produce via the scripts + `docs/pilot/gate-report-template.md`; needs the repair self-applied/approved split and the AI-cost line (`add-launch-metrics` 2.1/2.3 wiring). Decide the gate: ≥ half paying a second month, ≥ 70 % of workflows alive at four weeks, support time inside the price. [YOU + AI]
-- [ ] **4.3 Phase 3 gate report** — hosted route: 7 of 10 new users working without help (`pnpm launch-report`, the hosted section; undecided rule = within one user). Final Plan 2.16; `add-launch-metrics`. [YOU + AI]
+- [ ] **4.2 Phase 2 gate report** — the tooling is LIVE (`add-launch-metrics` landed: `pnpm gate-report`); the repair self-applied/approved split arrives when `add-repair-flow` lands, the AI-cost line when the hosted route is switched on (§6.1). Decide the gate: ≥ half paying a second month, ≥ 70 % of workflows alive at four weeks, support time inside the price. [YOU + AI]
+- [ ] **4.3 Phase 3 gate report** — hosted route: 7 of 10 new users working without help (`pnpm launch-report`, the hosted section; undecided rule = within one user). Final Plan 2.16. [YOU + AI]
 - [ ] **4.4 Write the pre-launch threshold check into the decision log** — verify decision-log 015's recorded threshold matches what you actually intend to enforce at the 3-month check (it is "fixed before launch and not moved afterwards" — Final Plan 2.15). One-time read-and-confirm. [YOU]
 
 ## 5. Soak and soak-driven decisions (add-core-runner 10.x — phase 1 gate)
@@ -74,9 +86,17 @@ The two-week soak is the phase 1 exit gate ("three real Fetch workflows, two wee
 
 ## 6. In-flight changes — owner actions when they land
 
-- [ ] **6.1 `add-hosted-ai-drafting`** — the vendor CONTRACT (DPA, zero-retention/no-training, EU data location, prices) is signed by you before production use; until then the route ships OFF (`AI_VENDOR` unset). When signed: subprocessor list + privacy policy updates, decision-log entry (016 already records the choice), and an `ai:costs` cost review habit. [YOU]
+- [ ] **6.1 `add-hosted-ai-drafting` (LANDED 2026-12-10; vendor switched to OpenRouter — decision-log 017)** — engineering is DONE and green; the route ships OFF (`AI_VENDOR` unset → picker hidden, relay answers `503 hosted-ai-off`) until you complete the vendor gate. In order: [YOU]
+  - [ ] OpenRouter workspace on the **Business plan** (self-serve, no minimum) — EU in-region routing (`eu.openrouter.ai`) requires it.
+  - [ ] **Accept the DPA** (openrouter.ai/assets/data-processing-agreement.pdf, published 2026-12-02) and note the acceptance date in the decision log.
+  - [ ] **Lock the workspace privacy settings**: ZDR only (excludes the "Safety Retention" tier); prompt/output logging OFF; do NOT enable the inputs/outputs-for-discount trade. These ARE the zero-retention/no-training contract (decision-log 017).
+  - [ ] Create a spend-limited **API key**.
+  - [ ] Verify `google/gemini-3.5-flash` is on the **EU model list** (openrouter.ai/business/eu, refreshed hourly) and replay the recorded fixture set against it once (the quality criterion; a model off the EU list fails closed rather than leaving the region).
+  - [ ] **Flip day:** deploy the legal pages FIRST (`/legal/subprocessors` must name OpenRouter before it handles data — decision 012's rule; the docs are written), then the `AI_*` block into `/etc/bwa/bwa.env` (`AI_VENDOR=openrouter`, key, model, the two per-MTok prices — verify current prices, they are stored per ledger row so later corrections never rewrite history — plus `AI_MONTHLY_CAP_USD=5`, `AI_WORKFLOW_DAILY_ATTEMPTS=10`), restart `bwa-api`, smoke: heartbeat `hostedAiAvailable: true` → one hosted draft end to end → `pnpm ai:costs` shows the row.
+  - Never set `AI_VENDOR=scripted` in production (env validation refuses it at boot anyway).
 - [ ] **6.2 `add-chat-connector`** — task 1.1 (verify Claude/ChatGPT/Gemini connector requirements; decision-log entry; OAuth approach choice) needs a Claude developer account and your sign-off; task 5.3 is a manual check from a REAL Claude account on production, recorded in the decision log. The consent page (3.1) is legal wording you should read. [YOU]
-- [ ] **6.3 `add-repair-flow` / `add-onboarding`** — no operator actions beyond the eventual e2e/manual passes; the phase 4 gate needs self-service repair working before launch (Final Plan 2.15) — tracked here so it is not forgotten at the launch gate. [CALENDAR]
+- [ ] **6.3 Landed and closed with no owner actions:** `add-onboarding` (landed + archived; its e2e golden path passed) and `add-launch-metrics` (landed + archived; the `pnpm gate-report` / `pnpm launch-report` commands of §4 are its deliverable).
+- [ ] **6.4 `add-repair-flow` (IN FLIGHT)** — no operator actions yet; noted so it is not forgotten at the launch gate: Final Plan 2.15 requires self-service repair working before public launch, and the phase 4 gate reads support minutes. The remaining active changes are `add-billing` (only §3's sandbox/launch tasks), `add-chat-connector` (§6.2), `add-core-runner` (§5's soak), `add-repair-flow`, `add-store-thin-build` (§1's submission chain) and `close-pilot-hosting-gaps` (§1.2's drill). [CALENDAR]
 
 ## 7. Recurring / calendar
 
@@ -87,6 +107,8 @@ The two-week soak is the phase 1 exit gate ("three real Fetch workflows, two wee
 | Each store release | Review `restricted-sites.json` (§1.10) |
 | Each gate (phase 1 → 4) | Gate report + gate meeting; §4/§5 above |
 | Launch + 3 months | Free-plan check against the fixed 2 % threshold (§3.4) |
+| Monthly, once the hosted route is live | `pnpm ai:costs` cost review; tune `AI_MONTHLY_CAP_USD` from data (decision-log 016's revisit trigger — §6.1) |
+| At each OpenRouter renewal / DPA or terms change | Re-check the EU-routing boundary, ZDR terms and fees; watch their status/blog for ZDR incidents (decision-log 017's revisit trigger — §6.1) |
 | At every submission attempt / verdict / provider change | Decision-log entry (the log is the product's memory; `docs/decision-log.md`) |
 | Phase 2 gate | Blast-radius + encryption-at-rest confirmation must already be DONE (decision-log 010: "before the first pilot user's data lands") — §2.2/§2.3 are deadline-bound, not optional |
 
