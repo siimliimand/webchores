@@ -323,16 +323,21 @@ export function planAtInstant(events: LaunchBillingEventInput[], at: Date): 'fre
 }
 
 /**
- * The AI route of an account's LATEST DRAFTED version: the highest-version
- * row (importedAt breaks same-version ties across workflows) — when THAT
- * version is an AI draft with a route, its route; any other latest draft
- * (recorded, imported, the sample, a restore) → 'no-ai', the template's
- * "no AI-drafted version" row (an account whose latest draft is not AI has
- * no route even if an older version was AI).
+ * The AI route of an account's LATEST AI-DRAFTED version: among the versions
+ * whose provenance is an AI draft with a route (`source === 'ai'`), the
+ * highest-version row (importedAt breaks same-version ties across
+ * workflows) — its route. Versions with any other provenance (recorded,
+ * imported, the sample, a restore, a REPAIR) are not drafts and never mask
+ * the AI draft: a workflow drafted on the hosted route and later repaired
+ * still counts as 'hosted'. No AI-drafted version at all → 'no-ai', the
+ * template's "no AI-drafted version" row. Callers pass every version of ALL
+ * the account's workflows, so this is per account.
  */
 export function latestDraftRoute(versions: LaunchVersionInput[]): AiRoute | 'no-ai' {
   let latest: LaunchVersionInput | null = null
   for (const row of versions) {
+    const provenance = row.provenance
+    if (provenance === null || provenance.source !== 'ai' || provenance.route === undefined) continue
     if (
       latest === null ||
       row.version > latest.version ||
@@ -341,9 +346,7 @@ export function latestDraftRoute(versions: LaunchVersionInput[]): AiRoute | 'no-
       latest = row
     }
   }
-  if (latest === null) return 'no-ai'
-  const provenance = latest.provenance
-  return provenance !== null && provenance.source === 'ai' && provenance.route !== undefined ? provenance.route : 'no-ai'
+  return latest?.provenance?.route ?? 'no-ai'
 }
 
 // ---------------------------------------------------------------------------

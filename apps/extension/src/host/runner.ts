@@ -276,9 +276,10 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
    * `noticeWanted: false`; the backend applies results last-write-wins per
    * (device, runId), so the later terminal entry wins.
    */
-  async function recordOutcome(state: RunState, doc?: WorkflowDocument): Promise<void> {
+  async function recordOutcome(state: RunState, doc?: WorkflowDocument, noticeWanted?: boolean): Promise<void> {
     await recordRunOutcome(state, {
       now: deps.now(),
+      ...(noticeWanted !== undefined ? { noticeWanted } : {}),
       ...(doc !== undefined ? { workflowName: doc.name } : {}),
     })
   }
@@ -308,6 +309,19 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
       startedAt: iso,
       endedAt: iso,
       warnings: ['stopped by user'],
+    }
+  }
+
+  /** The closing log entry of a run the repair restart superseded. Never page content. */
+  function supersededByRestartEntry(stepId: string): StepLogEntry {
+    const iso = deps.now().toISOString()
+    return {
+      stepId,
+      type: 'restart',
+      status: 'skipped',
+      startedAt: iso,
+      endedAt: iso,
+      warnings: ['superseded by the restart with the repaired version'],
     }
   }
 
@@ -697,6 +711,13 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
     const state = queuedRunState(entry)
     const rejected: RunState = {
       ...state,
+      // A rejected DIAGNOSTIC entry (replay / case replay) keeps its marker so
+      // the outcome record treats it as diagnostic: no autonomy demotion, no
+      // failed-run test case, no failure notice (queuedRunState carries no
+      // markers). No verdict is ever cached for a pre-start rejection —
+      // `recordCaseReplayOutcome` runs only from `finalizeTerminal`.
+      ...(entry.replay === true ? { replay: true as const } : {}),
+      ...(entry.caseReplay !== undefined ? { caseReplay: entry.caseReplay } : {}),
       status,
       failure,
     }
@@ -1083,11 +1104,35 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
     if ((await loadActiveRun()) !== null) {
       return { ok: false, error: 'Another run is active — the restart was not started; try again when the device is free.' }
     }
-    await removeWaitingRun(runId)
+    if (!(await removeWaitingRun(runId))) return { ok: false, error: 'The run is not waiting anymore — nothing to restart.' }
     await clearSignInExpiry(deps.alarms, runId) // the late-window alarm dies with the wait
     await removeRepairSnapshot(runId)
     await removeRepairRunContext(runId)
     waveTouched.delete(runId)
+    // The ORIGINAL run ends in an explicit terminal state (run-observability:
+    // every run ends terminal) — `skipped-superseded`, the honest existing
+    // state: the restart (a fresh runId, same occurrence) replaced it.
+    // Backend evidence (ingest/apply.ts): the original's FIRST report (the
+    // waiting one) already matched its expected run (`expected` → `received`
+    // is conditional and fires once), so this terminal re-delivery — a
+    // last-write-wins upsert per (device, runId) — touches no expected-run
+    // row, the restart's result matches nothing either, and nothing is
+    // reopened or marked missed. No `supersededBy` is sent (the superseding
+    // occurrence IS this one — naming it would claim a different occurrence
+    // won). It never emails: only `failed-and-notified` always does, and the
+    // notice flag is forced off; the autonomy engine ignores superseded
+    // states (no extra demotion); no succeeded key is recorded; no failed
+    // case is captured.
+    await recordOutcome(
+      clearResumedOnce({
+        ...run,
+        status: 'skipped-superseded',
+        waiting: undefined,
+        log: [...run.log, supersededByRestartEntry(run.waiting?.stepId ?? context.stepId)],
+      }),
+      undefined,
+      false,
+    )
     // The old tab belongs to the ended run; the restart opens its own.
     await automation.closeRunTab(runId)
     await signIn.detachRun(runId)

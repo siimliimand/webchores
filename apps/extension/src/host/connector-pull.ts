@@ -56,8 +56,12 @@ export interface ConnectorPullOutcome {
   pulled: number
   /** Imported as a NEW unapproved version (including new workflow records). */
   imported: number
-  /** Skipped: the (workflowClientId, version) already exists locally — acked only. */
+  /** Skipped: the SAME document is already stored at that (id, version) — a re-delivered draft after a lost ack; acked only. */
   skipped: number
+  /** Not imported: the document's id differs from the shared recording's workflow id — acked, notice written. */
+  mismatched: number
+  /** Not imported: a DIFFERENT document already holds that version number — acked, notice written. */
+  versionTaken: number
   /** Failed device validation: acked, not imported, notice written. */
   invalid: number
 }
@@ -93,6 +97,16 @@ export function connectorDraftInvalidReason(
   return `A draft for “${workflowName}” from your chat app failed validation on this device and was not imported: ${first.code} at ${first.path}${step}: ${first.message}`
 }
 
+/** The id-mismatch notice (the chat wrote a different workflow id than the shared recording's). */
+export function connectorDraftIdMismatchReason(workflowName: string): string {
+  return `A draft from your chat app for “${workflowName}” was not imported: its workflow id does not match the recording you shared. Ask the chat to resubmit using the id it was given.`
+}
+
+/** The version-collision notice (that version number already exists locally with different content). */
+export function connectorDraftVersionTakenReason(workflowName: string, version: number): string {
+  return `A draft from your chat app for “${workflowName}” was not imported: version ${version} already exists on this device. Ask the chat to resubmit with a higher version number.`
+}
+
 /**
  * The pull-and-acknowledge step. Throws on wire failure (the heartbeat
  * distinguishes 401/410 from the retryable rest); returns the per-draft
@@ -100,7 +114,7 @@ export function connectorDraftInvalidReason(
  */
 export async function pullConnectorDrafts(deps: ConnectorPullDeps): Promise<ConnectorPullOutcome> {
   const { drafts } = await deps.backend.listConnectorDrafts()
-  const outcome: ConnectorPullOutcome = { pulled: drafts.length, imported: 0, skipped: 0, invalid: 0 }
+  const outcome: ConnectorPullOutcome = { pulled: drafts.length, imported: 0, skipped: 0, mismatched: 0, versionTaken: 0, invalid: 0 }
   if (drafts.length === 0) return outcome
 
   const workflows = await (deps.loadWorkflowStore ?? loadWorkflows)()
@@ -132,12 +146,38 @@ export async function pullConnectorDrafts(deps: ConnectorPullDeps): Promise<Conn
       outcome.invalid += 1
       continue
     }
-    // The (id, version) dedupe (soak finding 5): an already-stored version
-    // stays exactly as it is (its provenance, importedAt and change log are
-    // untouched) — only the ack follows.
-    if (workflows[draft.workflowClientId]?.versions[validation.doc.version] !== undefined) {
+    // Defence in depth for the server's id check: a document whose own id
+    // is not the shared recording's workflow would create a new workflow or
+    // add an unapproved version to an UNRELATED one (importWorkflow keys on
+    // doc.id). Never imported; the user is told, the draft acked.
+    if (validation.doc.id !== draft.workflowClientId) {
+      const workflowName = workflows[draft.workflowClientId]?.name ?? validation.doc.name
+      await writeNotice(connectorDraftIdMismatchReason(workflowName), draft.workflowClientId, workflowName)
       acknowledged.push(draft.id)
-      outcome.skipped += 1
+      outcome.mismatched += 1
+      continue
+    }
+    // The (id, version) dedupe (soak finding 5): the SAME document already
+    // stored there is a re-delivered draft (lost ack) — a silent no-op,
+    // only the ack follows. A DIFFERENT document at that version must NOT
+    // vanish silently (the chat was told "sent to your extension"): the
+    // version is never overwritten and never renumbered (the document is
+    // what the chat wrote; the repair flow likewise refuses a wrong version
+    // rather than rewriting it) — a notice asks for a higher version.
+    const stored = workflows[draft.workflowClientId]?.versions[validation.doc.version]
+    if (stored !== undefined) {
+      if (JSON.stringify(stored.doc) === JSON.stringify(validation.doc)) {
+        outcome.skipped += 1
+      } else {
+        const workflowName = workflows[draft.workflowClientId]?.name ?? validation.doc.name
+        await writeNotice(
+          connectorDraftVersionTakenReason(workflowName, validation.doc.version),
+          draft.workflowClientId,
+          workflowName,
+        )
+        outcome.versionTaken += 1
+      }
+      acknowledged.push(draft.id)
       continue
     }
     // Task 4.3: the provenance rides the SAME importWorkflow parameter the

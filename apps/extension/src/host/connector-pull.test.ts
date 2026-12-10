@@ -95,7 +95,7 @@ describe('pullConnectorDrafts', () => {
 
     const outcome = await pullConnectorDrafts({ backend: backend.backend, now: () => new Date('2026-12-10T08:01:00.000Z') })
 
-    expect(outcome).toEqual({ pulled: 1, imported: 1, skipped: 0, invalid: 0 })
+    expect(outcome).toEqual({ pulled: 1, imported: 1, skipped: 0, mismatched: 0, versionTaken: 0, invalid: 0 })
     const workflows = await loadWorkflows()
     const record = workflows['wf_portal']
     expect(record?.versions[2]?.doc.name).toBe('Portal — from chat')
@@ -113,7 +113,7 @@ describe('pullConnectorDrafts', () => {
 
     const outcome = await pullConnectorDrafts({ backend: backend.backend, now: () => new Date() })
 
-    expect(outcome).toEqual({ pulled: 1, imported: 1, skipped: 0, invalid: 0 })
+    expect(outcome).toEqual({ pulled: 1, imported: 1, skipped: 0, mismatched: 0, versionTaken: 0, invalid: 0 })
     const record = (await loadWorkflows())['wf_fresh']
     expect(record).toBeDefined()
     expect(record?.name).toBe('Fresh from chat')
@@ -134,7 +134,7 @@ describe('pullConnectorDrafts', () => {
 
     const outcome = await pullConnectorDrafts({ backend: backend.backend, now: () => new Date('2026-12-10T08:01:00.000Z') })
 
-    expect(outcome).toEqual({ pulled: 1, imported: 0, skipped: 0, invalid: 1 })
+    expect(outcome).toEqual({ pulled: 1, imported: 0, skipped: 0, mismatched: 0, versionTaken: 0, invalid: 1 })
     // Acked anyway: the server must stop holding a draft the device refused.
     expect(backend.ackCalls).toEqual([['d_bad']])
     // Nothing was stored.
@@ -162,13 +162,49 @@ describe('pullConnectorDrafts', () => {
 
     const outcome = await pullConnectorDrafts({ backend: backend.backend, now: () => new Date('2026-12-10T09:00:00.000Z') })
 
-    expect(outcome).toEqual({ pulled: 1, imported: 0, skipped: 1, invalid: 0 })
+    expect(outcome).toEqual({ pulled: 1, imported: 0, skipped: 1, mismatched: 0, versionTaken: 0, invalid: 0 })
     expect(backend.ackCalls).toEqual([['d_dup']])
     // Nothing changed: the write-once provenance keeps the route that
     // created the version, `importedAt` is untouched, no change-log churn.
     const after = (await loadWorkflows())['wf_portal']?.versions[2]
     expect(after?.importedAt).toBe(before?.importedAt)
     expect(after?.provenance).toEqual({ source: 'ai', route: 'own-key' })
+  })
+
+  test('a draft whose document id differs from the shared recording is NOT imported: notice + ack, unrelated workflow untouched', async () => {
+    await importWorkflow(makeDoc('wf_portal', 1, 'Portal'))
+    await importWorkflow(makeDoc('wf_other', 1, 'Other'))
+    backend.drafts = [draft('d_mis', makeDoc('wf_other', 2, 'Hijack'), 'wf_portal')]
+
+    const outcome = await pullConnectorDrafts({ backend: backend.backend, now: () => new Date('2026-12-10T08:01:00.000Z') })
+
+    expect(outcome).toEqual({ pulled: 1, imported: 0, skipped: 0, mismatched: 1, versionTaken: 0, invalid: 0 })
+    expect(backend.ackCalls).toEqual([['d_mis']])
+    const workflows = await loadWorkflows()
+    expect(workflows['wf_other']?.versions[2]).toBeUndefined()
+    expect(workflows['wf_portal']?.versions[2]).toBeUndefined()
+    const notices = await loadDeviceNotices()
+    expect(notices).toHaveLength(1)
+    expect(notices[0]?.kind).toBe('connector-draft-invalid')
+    expect(notices[0]?.workflowId).toBe('wf_portal')
+    expect(notices[0]?.text).toContain('does not match')
+  })
+
+  test('a DIFFERENT document at an existing version is not dropped silently: notice + ack, stored version untouched', async () => {
+    await importWorkflow(makeDoc('wf_portal', 1, 'Portal'))
+    await importWorkflow(makeDoc('wf_portal', 2, 'Portal v2'), { source: 'ai', route: 'own-key' })
+    backend.drafts = [draft('d_clash', makeDoc('wf_portal', 2, 'Portal — chat version'))]
+
+    const outcome = await pullConnectorDrafts({ backend: backend.backend, now: () => new Date('2026-12-10T08:01:00.000Z') })
+
+    expect(outcome).toEqual({ pulled: 1, imported: 0, skipped: 0, mismatched: 0, versionTaken: 1, invalid: 0 })
+    expect(backend.ackCalls).toEqual([['d_clash']])
+    expect((await loadWorkflows())['wf_portal']?.versions[2]?.doc.name).toBe('Portal v2')
+    const notices = await loadDeviceNotices()
+    expect(notices).toHaveLength(1)
+    expect(notices[0]?.kind).toBe('connector-draft-invalid')
+    expect(notices[0]?.text).toContain('version 2 already exists')
+    expect(notices[0]?.text).toContain('higher version')
   })
 
   test('a mixed batch imports/skips/rejects each draft and acks every id in ONE call', async () => {
@@ -183,13 +219,13 @@ describe('pullConnectorDrafts', () => {
 
     const outcome = await pullConnectorDrafts({ backend: backend.backend, now: () => new Date() })
 
-    expect(outcome).toEqual({ pulled: 3, imported: 1, skipped: 1, invalid: 1 })
+    expect(outcome).toEqual({ pulled: 3, imported: 1, skipped: 1, mismatched: 0, versionTaken: 0, invalid: 1 })
     expect(backend.ackCalls).toEqual([['d_new', 'd_dup', 'd_bad']])
   })
 
   test('an empty draft list acks nothing and touches nothing', async () => {
     const outcome = await pullConnectorDrafts({ backend: backend.backend, now: () => new Date() })
-    expect(outcome).toEqual({ pulled: 0, imported: 0, skipped: 0, invalid: 0 })
+    expect(outcome).toEqual({ pulled: 0, imported: 0, skipped: 0, mismatched: 0, versionTaken: 0, invalid: 0 })
     expect(backend.ackCalls).toEqual([])
     expect(await loadDeviceNotices()).toEqual([])
   })
@@ -224,7 +260,7 @@ describe('pullConnectorDrafts', () => {
     // then hits the (id, version) dedupe and only re-acks.
     backend.ackError = null
     const outcome = await pullConnectorDrafts({ backend: backend.backend, now: () => new Date() })
-    expect(outcome).toEqual({ pulled: 1, imported: 0, skipped: 1, invalid: 0 })
+    expect(outcome).toEqual({ pulled: 1, imported: 0, skipped: 1, mismatched: 0, versionTaken: 0, invalid: 0 })
     expect(backend.ackCalls).toEqual([['d1']])
   })
 

@@ -5,7 +5,7 @@ import { startSession } from '@bwa/drafting'
 import { createTestDatabase, hasTestDatabase, type TestDatabase } from './helpers/test-db.js'
 import { createTestApp, type TestApp } from './helpers/test-app.js'
 import { createVerifiedAccount, obtainConnectorGrant, type ConnectorGrant } from './helpers/connector-grant.js'
-import { connectorDrafts, sharedRecordings, user } from '../src/db/schema.js'
+import { connectorDrafts, sharedRecordings, user, workflowAudit } from '../src/db/schema.js'
 
 /**
  * The remote MCP server at /mcp (add-chat-connector task 2.3), driven with
@@ -272,6 +272,67 @@ describe.skipIf(!hasTestDatabase)('chat connector MCP server (SDK client, task 2
     }
   })
 
+  it('refuses a document whose id differs from the recording\'s workflow id: stored nothing, no audit row, no budget spent', async () => {
+    const client = await connectClient(grantA.accessToken)
+    try {
+      const recording = await seedRecording(accountA.userId, { name: 'Identity check', workflowClientId: 'wf_identity' })
+      const result = await client.callTool({
+        name: 'submit_draft',
+        arguments: { recordingId: recording.id, document: validWorkflow('wf_someone_else', 'Hijack') },
+      })
+      expect(result.isError).not.toBe(true)
+      const answer = textOf(result)
+      expect(answer).toContain('nothing was stored')
+      expect(answer).toContain('"wf_identity"')
+      expect(answer).toContain('"wf_someone_else"')
+      expect(await db.db.select().from(connectorDrafts).where(eq(connectorDrafts.recordingId, recording.id))).toHaveLength(0)
+      const [budget] = await db.db
+        .select({ count: sharedRecordings.submitCountDay })
+        .from(sharedRecordings)
+        .where(eq(sharedRecordings.id, recording.id))
+      expect(budget!.count).toBe(0)
+
+      // get_recording tells the chat which id to use.
+      const got = await client.callTool({ name: 'get_recording', arguments: { recordingId: recording.id } })
+      const body = JSON.parse(textOf(got)) as { workflowId: string; draftingNote: string }
+      expect(body.workflowId).toBe('wf_identity')
+      expect(body.draftingNote).toContain('"wf_identity"')
+    } finally {
+      await client.close()
+    }
+  })
+
+  it('writes exactly one connector-draft-submitted audit row per stored draft (metadata only), none on refusals', async () => {
+    const client = await connectClient(grantA.accessToken)
+    try {
+      const recording = await seedRecording(accountA.userId, { name: 'Audit walk', workflowClientId: 'wf_audit' })
+      const auditRows = () =>
+        db.db.select().from(workflowAudit).where(and(eq(workflowAudit.accountId, accountA.userId), eq(workflowAudit.event, 'connector-draft-submitted')))
+      const before = (await auditRows()).length
+
+      // Refusals first: invalid document, wrong id, exhausted day budget.
+      await client.callTool({ name: 'submit_draft', arguments: { recordingId: recording.id, document: invalidWorkflow() } })
+      await client.callTool({ name: 'submit_draft', arguments: { recordingId: recording.id, document: validWorkflow('wf_other') } })
+      await db.db.update(sharedRecordings).set({ submitDayKey: utcDayKey(), submitCountDay: 20 }).where(eq(sharedRecordings.id, recording.id))
+      await client.callTool({ name: 'submit_draft', arguments: { recordingId: recording.id, document: validWorkflow('wf_audit') } })
+      expect(await auditRows()).toHaveLength(before)
+
+      await db.db.update(sharedRecordings).set({ submitDayKey: '', submitCountDay: 0 }).where(eq(sharedRecordings.id, recording.id))
+      const ok = await client.callTool({ name: 'submit_draft', arguments: { recordingId: recording.id, document: validWorkflow('wf_audit', 'Audited') } })
+      expect(textOf(ok)).toContain('sent to your extension')
+      const rows = await auditRows()
+      expect(rows).toHaveLength(before + 1)
+      const row = rows.find((r) => r.actorId === grantA.clientId)
+      expect(row).toBeTruthy()
+      expect(row!.actorKind).toBe('connector')
+      expect(row!.version).toBe(1)
+      expect(row!.detail).toBeNull()
+      expect(JSON.stringify(row)).not.toContain('Audited')
+    } finally {
+      await client.close()
+    }
+  })
+
   it('replaces the oldest pending draft after five and refuses the 21st submit of a day', async () => {
     const client = await connectClient(grantA.accessToken)
     try {
@@ -282,7 +343,7 @@ describe.skipIf(!hasTestDatabase)('chat connector MCP server (SDK client, task 2
       for (let i = 1; i <= 6; i += 1) {
         const result = await client.callTool({
           name: 'submit_draft',
-          arguments: { recordingId: target, document: validWorkflow(`wf_${i}`, `Draft ${i}`) },
+          arguments: { recordingId: target, document: validWorkflow('wf_1', `Draft ${i}`) },
         })
         expect(result.isError).not.toBe(true)
       }
@@ -293,7 +354,7 @@ describe.skipIf(!hasTestDatabase)('chat connector MCP server (SDK client, task 2
         .orderBy(asc(connectorDrafts.createdAt))
       expect(pending).toHaveLength(5)
       // The oldest (wf_1) was replaced; wf_2..wf_6 remain.
-      expect(pending.map((row) => (row.document as { id: string }).id)).toEqual(['wf_2', 'wf_3', 'wf_4', 'wf_5', 'wf_6'])
+      expect(pending.map((row) => (row.document as { name: string }).name)).toEqual(['Draft 2', 'Draft 3', 'Draft 4', 'Draft 5', 'Draft 6'])
 
       // The day budget, set directly so the walk stays fast: 20 spent today.
       await db.db
@@ -302,7 +363,7 @@ describe.skipIf(!hasTestDatabase)('chat connector MCP server (SDK client, task 2
         .where(eq(sharedRecordings.id, target))
       const refused = await client.callTool({
         name: 'submit_draft',
-        arguments: { recordingId: target, document: validWorkflow('wf_21', 'Draft 21') },
+        arguments: { recordingId: target, document: validWorkflow('wf_1', 'Draft 21') },
       })
       expect(refused.isError).not.toBe(true)
       const refusal = textOf(refused)
@@ -319,7 +380,7 @@ describe.skipIf(!hasTestDatabase)('chat connector MCP server (SDK client, task 2
         .where(eq(sharedRecordings.id, target))
       const afterReset = await client.callTool({
         name: 'submit_draft',
-        arguments: { recordingId: target, document: validWorkflow('wf_new_day', 'New day') },
+        arguments: { recordingId: target, document: validWorkflow('wf_1', 'New day') },
       })
       expect(afterReset.isError).not.toBe(true)
       const [row] = await db.db

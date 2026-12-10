@@ -66,6 +66,8 @@ export type WaitingRunStatus = (typeof WAITING_RUN_STATUSES)[number]
  *   ends while the run still waits.
  * - waiting → `failed-and-notified` covers a watchdog deadline firing during a
  *   wait, or the sign-in flow giving up with a report.
+ * - `ask-human` → `skipped-superseded` covers a page-changed wait the repair
+ *   restart replaced with a fresh run of the same occurrence (add-repair-flow).
  * - `queued` → `stopped-by-user` covers the user cancelling a held run.
  * - `queued` → `skipped-superseded` covers a missed occurrence that a newer one
  *   superseded (policy `latest`, design decision 6 of
@@ -91,7 +93,7 @@ export const TRANSITIONS: Record<RunStatus, readonly RunStatus[]> = {
     'ask-human',
   ],
   'sign-in-requested': ['running', 'failed-and-notified', 'expired-missed', 'stopped-by-user'],
-  'ask-human': ['running', 'failed-and-notified', 'expired-missed', 'stopped-by-user'],
+  'ask-human': ['running', 'failed-and-notified', 'expired-missed', 'stopped-by-user', 'skipped-superseded'],
   succeeded: [],
   'failed-and-notified': [],
   'expired-missed': [],

@@ -164,7 +164,7 @@ export async function listConnectorApps(db: Db, accountId: string): Promise<Conn
   })
 }
 
-export interface RegisterConnectorRoutesDeps extends ConnectorRoutesDeps {}
+export type RegisterConnectorRoutesDeps = ConnectorRoutesDeps
 
 /**
  * Registers everything this task owns on the Fastify app (called from

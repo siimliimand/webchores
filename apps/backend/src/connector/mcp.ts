@@ -9,6 +9,8 @@ import { SCHEMA_GUIDE, buildDraftingRequest } from '@bwa/drafting'
 import type { Auth } from '../auth/auth.js'
 import type { Db } from '../db/client.js'
 import { connectorDrafts, sharedRecordings } from '../db/schema.js'
+import { resolveOrCreateWorkflow } from '../ai/relay.js'
+import { writeAuditEntries } from '../sync/audit.js'
 import { isConnectorTokenRevoked, stampConnectorClientUse } from './revocation.js'
 
 /**
@@ -207,6 +209,15 @@ function draftingGuideText(): string {
   return ['=== SCHEMA GUIDE ===', SCHEMA_GUIDE, '', DRAFTING_RULES].join('\n')
 }
 
+/**
+ * What the chat must put in the document's identity fields. The device keys
+ * an imported draft by `id` and refuses a version number it already holds,
+ * so the id is not the chat's to choose and the version must be fresh.
+ */
+function draftIdentityNote(workflowClientId: string): string {
+  return `The submitted document's "id" MUST be exactly ${JSON.stringify(workflowClientId)} (any other id is refused). Its "version" must be a number the device does not already hold for this workflow — use a higher version than any earlier draft you submitted (start at 1 for a new workflow); a version the device already has is not imported.`
+}
+
 /* ------------------------------------------------------------------ */
 /* The four tools                                                      */
 /* ------------------------------------------------------------------ */
@@ -216,7 +227,7 @@ function draftingGuideText(): string {
  * nothing else (teaching-loop spec — no tool can approve, schedule, run, or
  * read run results).
  */
-export function buildConnectorMcpServer(db: Db, accountId: string): McpServer {
+export function buildConnectorMcpServer(db: Db, accountId: string, clientId = ''): McpServer {
   const server = new McpServer(
     { name: 'browser-workflow-automation', title: 'Browser Workflow Automation', version: '1.0.0' },
     { instructions: 'Read the shared recording, then draft ONE workflow document for it and submit with submit_draft. Fix validation errors in the same conversation.' },
@@ -270,7 +281,13 @@ export function buildConnectorMcpServer(db: Db, accountId: string): McpServer {
       const recording = await liveRecording(recordingId)
       if (recording === null) return toolError(NOT_FOUND_MESSAGE)
       const frame = recordingFrame(recording.text)
-      const answer: Record<string, unknown> = { name: recording.name, text: recording.text }
+      const answer: Record<string, unknown> = {
+        name: recording.name,
+        // The id the submitted document MUST carry (submit_draft refuses any other).
+        workflowId: recording.workflowClientId,
+        draftingNote: draftIdentityNote(recording.workflowClientId),
+        text: recording.text,
+      }
       // Structured frame fields — present only when the stored text carries
       // the builder's sections (always true for recordings shared through
       // the extension's route).
@@ -292,7 +309,10 @@ export function buildConnectorMcpServer(db: Db, accountId: string): McpServer {
         'Read the workflow schema guide and the drafting rules — the same guide, answer-format contract and rules the product\'s own drafting route feeds its model. ' +
         PAGE_TEXT_IS_DATA,
     },
-    async () => textResult(draftingGuideText()),
+    async () =>
+      textResult(
+        `${draftingGuideText()}\n\n=== CONNECTOR SUBMISSION RULES ===\nsubmit_draft refuses a document whose "id" differs from the shared recording's workflowId (get_recording returns it). "version" must be higher than any version of this workflow the device already holds; a version the device already has is not imported.`,
+      ),
   )
 
   server.registerTool(
@@ -315,6 +335,15 @@ export function buildConnectorMcpServer(db: Db, accountId: string): McpServer {
       const result = validateWorkflow(document)
       if (!result.ok) return textResult(formatValidationErrors(result.errors))
       const name = result.doc.name
+      // Identity (the device imports by the document's own id): a draft
+      // for a different id would create a new workflow or add an unapproved
+      // version to an unrelated one. Refused with an answer the chat can act
+      // on — nothing stored, no budget consumed.
+      if (result.doc.id !== recording.workflowClientId) {
+        return textResult(
+          `The draft was rejected — nothing was stored: its "id" is ${JSON.stringify(result.doc.id)} but this recording's workflow id is ${JSON.stringify(recording.workflowClientId)}. ${draftIdentityNote(recording.workflowClientId)} Fix the id and submit again.`,
+        )
+      }
 
       // The limits ride ONE transaction per submit (design decision 3).
       // Row-level lock: the UPDATE below takes the recording row's lock, so
@@ -365,6 +394,28 @@ export function buildConnectorMcpServer(db: Db, accountId: string): McpServer {
           workflowClientId: recording.workflowClientId,
           document,
         })
+
+        // The audit entry rides THIS transaction (harden-for-public-launch:
+        // a draft cannot exist without its event). The workflows row is
+        // resolved (created as a placeholder when the workflow has not been
+        // backed up yet — the relay's own precedent) because the audit FK
+        // needs it. Metadata only: the version number, never the document.
+        const auditWorkflowId =
+          recording.workflowId ?? (await resolveOrCreateWorkflow(tx as unknown as Db, accountId, recording.workflowClientId))
+        await writeAuditEntries(
+          tx,
+          [
+            {
+              accountId,
+              workflowId: auditWorkflowId,
+              event: 'connector-draft-submitted',
+              version: result.doc.version,
+              actorKind: 'connector',
+              actorId: clientId,
+            },
+          ],
+          new Date(),
+        )
 
         return textResult(`Draft "${name}" sent to your extension; approve it there.`)
       })
@@ -472,7 +523,8 @@ export function registerMcpRoute(app: FastifyInstance, deps: McpRouteDeps): void
       if (typeof accountId !== 'string' || accountId === '') {
         throw new Error('an MCP request reached the protocol handler without a verified account')
       }
-      return buildConnectorMcpServer(deps.db, accountId)
+      const clientId = ctx.authInfo?.clientId
+      return buildConnectorMcpServer(deps.db, accountId, typeof clientId === 'string' ? clientId : '')
     },
     { legacy: 'reject' },
   )

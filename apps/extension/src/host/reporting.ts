@@ -44,6 +44,12 @@ export interface RecordOutcomeOptions {
   now: Date
   /** The workflow's display name when the caller has the doc; loaded from the workflow store otherwise. */
   workflowName?: string
+  /**
+   * Overrides the built-in notice flag of a NON-success state (a success's
+   * flag is the autonomy level's decision). The repair restart records its
+   * superseded original with `false`: the restart reports the outcome.
+   */
+  noticeWanted?: boolean
 }
 
 /**
@@ -319,7 +325,7 @@ export async function recordRunOutcome(state: RunState, opts: RecordOutcomeOptio
       }
     }
   }
-  const noticeWanted = await successNoticeDecision(state, recordedAt)
+  const noticeWanted = opts.noticeWanted ?? (await successNoticeDecision(state, recordedAt))
   const entry = buildRunResultEntry(state, {
     workflowName,
     recordedAt,

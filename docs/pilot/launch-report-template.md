@@ -51,7 +51,7 @@ _Active = a heartbeat in the last 30 days; post-launch = the account was created
 | connector             | <n>           | <share> |
 | no AI-drafted version | <n>           | <share> |
 
-_The route is the provenance route of the account's latest drafted version. An account whose latest draft was not AI (recorded, imported, the sample, a restore) has no route and lands in the last row._
+_The route is the provenance route of the account's latest AI-drafted version across all its workflows (a later repair, import or restore does not change it). An account with no AI-drafted version (recorded, imported, the sample) has no route and lands in the last row._
 
 ## Support minutes — free versus paid accounts
 

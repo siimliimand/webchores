@@ -91,7 +91,6 @@ export interface ConnectorRevocationVerdict {
 export async function connectorTokenRevocation(
   db: Db,
   claims: ConnectorTokenClaims,
-  opts: { now?: Date } = {},
 ): Promise<ConnectorRevocationVerdict> {
   const clientId = typeof claims.azp === 'string' && claims.azp !== '' ? claims.azp : typeof claims.client_id === 'string' && claims.client_id !== '' ? claims.client_id : null
   const accountId = typeof claims.sub === 'string' && claims.sub !== '' ? claims.sub : null

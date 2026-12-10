@@ -14,7 +14,11 @@
  * `onboarding/` freely because it is NOT rendered by tests.
  */
 
+import { useEffect, useState } from 'react'
 import { browser } from '#imports'
+import { resolveWebTermsUrl } from '../../../lib/config'
+import { loadRestrictedSites, type RestrictedSitesList } from '../../../lib/restrictedSites'
+import * as api from '../api'
 import { autoGrantOrRequest } from '../../../lib/e2eGrant'
 import { onboardingSitePair } from '../../../onboarding/firstSite'
 import { OnboardingView } from './OnboardingView'
@@ -27,6 +31,26 @@ export interface OnboardingGuideProps {
 }
 
 export function OnboardingGuide({ startCard, onDone }: OnboardingGuideProps) {
+  // The bundled list is fetched ONCE at mount (an extension-internal file,
+  // not the network) so the first-site click stays synchronous over cached
+  // state — the permission request must be the click's first call.
+  const [restrictedSites, setRestrictedSites] = useState<RestrictedSitesList>({ updatedAt: null, sites: [] })
+  useEffect(() => {
+    let cancelled = false
+    void loadRestrictedSites(
+      async (url) => {
+        const reply = await fetch(url)
+        if (!reply.ok) throw new Error(`HTTP ${reply.status}`)
+        return reply.text()
+      },
+      api.restrictedSitesUrl(),
+    ).then((list) => {
+      if (!cancelled) setRestrictedSites(list)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [])
   const requestSiteAccess = (host: string): Promise<boolean> =>
     typeof browser.permissions?.request === 'function'
       ? // E2E auto-grant seam (lib/e2eGrant.ts), same as the record click.
@@ -38,5 +62,13 @@ export function OnboardingGuide({ startCard, onDone }: OnboardingGuideProps) {
         // so report granted like RecordSection does — nothing runs either way
         // until a workflow for the site is approved.
         Promise.resolve(true)
-  return <OnboardingView startCard={startCard} onDone={onDone} requestSiteAccess={requestSiteAccess} />
+  return (
+    <OnboardingView
+      startCard={startCard}
+      onDone={onDone}
+      requestSiteAccess={requestSiteAccess}
+      restrictedSites={restrictedSites}
+      termsUrl={resolveWebTermsUrl(undefined) ?? undefined}
+    />
+  )
 }

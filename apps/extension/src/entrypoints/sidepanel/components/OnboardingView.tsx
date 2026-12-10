@@ -39,6 +39,7 @@
 
 import { useState } from 'react'
 import { onboardingCopy as copy } from '../../../onboarding/copy'
+import { restrictedSiteFor, type RestrictedSitesList } from '../../../lib/restrictedSites'
 import { normalizeOnboardingHost, onboardingSiteError } from '../../../onboarding/firstSite'
 import { markOnboardingSeen } from '../../../onboarding/state'
 
@@ -66,6 +67,15 @@ export interface OnboardingViewProps {
    * (normalizeOnboardingHost).
    */
   requestSiteAccess?: (host: string) => Promise<boolean>
+  /**
+   * The bundled restricted-site list, loaded by the wrapper at mount (the
+   * view stays free of `#imports`/api). When the typed host is on it, the
+   * card shows the warning BEFORE any request and the Continue click is the
+   * user gesture that requests access (no awaits before the request).
+   */
+  restrictedSites?: RestrictedSitesList
+  /** Link to our terms of service for the warning (resolved by the wrapper). */
+  termsUrl?: string
 }
 
 /** One inline message of the first-site card (the RecordSection shape). */
@@ -74,7 +84,7 @@ interface SiteMessage {
   text: string
 }
 
-export function OnboardingView({ startCard, onDone, requestSiteAccess }: OnboardingViewProps) {
+export function OnboardingView({ startCard, onDone, requestSiteAccess, restrictedSites, termsUrl }: OnboardingViewProps) {
   const [cardIndex, setCardIndex] = useState<number>(
     startCard === 'whatVersion1CanDo' ? CARDS.indexOf('whatVersion1CanDo') : 0,
   )
@@ -83,6 +93,13 @@ export function OnboardingView({ startCard, onDone, requestSiteAccess }: Onboard
   const [profileAnswer, setProfileAnswer] = useState<'dedicated' | 'normal' | null>(null)
   const [siteInput, setSiteInput] = useState('')
   const [siteMessage, setSiteMessage] = useState<SiteMessage | null>(null)
+
+  // Restricted-site warning: PURE and synchronous over the list cached at
+  // mount, derived from the typed host — so by the time the user clicks, the
+  // warning is already on screen and the click can request immediately.
+  const siteHost = normalizeOnboardingHost(siteInput)
+  const restrictedSite =
+    restrictedSites !== undefined && onboardingSiteError(siteInput) === null ? restrictedSiteFor(siteHost, restrictedSites) : null
 
   const card: GuideCard = CARDS[cardIndex] ?? 'intro'
   const isLast = cardIndex === CARDS.length - 1
@@ -208,9 +225,44 @@ export function OnboardingView({ startCard, onDone, requestSiteAccess }: Onboard
               onChange={(event) => setSiteInput(event.target.value)}
             />
             <button type="button" className="btn btn--primary btn--small" onClick={onAllowSite}>
-              {copy.firstSite.buttonLabel}
+              {restrictedSite !== null ? 'Allow anyway' : copy.firstSite.buttonLabel}
             </button>
+            {restrictedSite !== null && (
+              <button
+                type="button"
+                className="btn btn--small btn--hold"
+                onClick={() => {
+                  setSiteInput('')
+                  setSiteMessage(null)
+                }}
+              >
+                Cancel
+              </button>
+            )}
           </div>
+          {restrictedSite !== null && (
+            <div data-restricted-warning={restrictedSite.domain} role="alert">
+              <p className="notice notice--warn">
+                <strong>{restrictedSite.domain}</strong> is on this extension's list of sites whose terms restrict
+                automated access — running a workflow here may break that site's rules.
+                {restrictedSite.note !== undefined && <> {restrictedSite.note}</>}
+              </p>
+              <p className="muted">
+                Source:{' '}
+                <a href={restrictedSite.source} target="_blank" rel="noreferrer">
+                  {restrictedSite.source}
+                </a>
+                {termsUrl !== undefined && (
+                  <>
+                    {' · '}
+                    <a href={termsUrl} target="_blank" rel="noreferrer">
+                      Read our terms of service
+                    </a>
+                  </>
+                )}
+              </p>
+            </div>
+          )}
           <p className="muted">{copy.firstSite.helperText}</p>
           {siteMessage !== null && (
             <p className={`notice notice--${siteMessage.kind === 'error' ? 'error' : 'ok'}`} role="status">

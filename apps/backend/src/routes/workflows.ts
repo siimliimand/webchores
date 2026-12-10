@@ -350,7 +350,9 @@ export function registerWorkflowRoutes(app: FastifyInstance, deps: WorkflowRoute
               ? (deviceNames.get(row.actorId) ?? row.actorId)
               : row.actorKind === 'session'
                 ? 'web'
-                : row.actorId,
+                : row.actorKind === 'connector'
+                  ? 'Chat app'
+                  : row.actorId,
           detail: row.detail,
           at: row.at.toISOString(),
         })),

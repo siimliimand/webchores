@@ -51,6 +51,8 @@ export function auditLine(entry: WorkflowAuditEntry): string | null {
       // send.
       return `The schedule moved${to}${from}.${versionSuffix(entry.version)}`
     }
+    case 'connector-draft-submitted':
+      return `A draft from your chat app was sent to your extension, awaiting your approval there.${versionSuffix(entry.version)}`
     case 'workflow-deleted':
       return 'Deleted from the server backup.'
     default:

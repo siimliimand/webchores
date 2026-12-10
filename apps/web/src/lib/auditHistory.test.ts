@@ -29,6 +29,14 @@ describe('auditLine', () => {
     expect(auditLine(entry({ event: 'workflow-deleted', version: null }))).toBe('Deleted from the server backup.')
   })
 
+  it('describes a chat-connector draft and keeps the framing honest for a connector-only history', () => {
+    const connector = entry({ event: 'connector-draft-submitted', actorKind: 'connector', actorName: 'Chat app', version: 2 })
+    expect(auditLine(connector)).toBe(
+      'A draft from your chat app was sent to your extension, awaiting your approval there. Version 2.',
+    )
+    expect(historyFraming([connector])).toBe('Changes recorded on the server.')
+  })
+
   it('names both devices on a schedule move', () => {
     const line = auditLine(
       entry({

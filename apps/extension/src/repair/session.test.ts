@@ -359,6 +359,48 @@ describe('the self-apply gate (canSelfApply wiring)', () => {
     await saveDraftingKey('anthropic', { apiKey: 'sk-ant-repair-test', model: 'claude-sonnet-5-5' })
   })
 
+  test('active cases replay against a STORED version and a passing replay self-applies', async () => {
+    const { doc, runId } = await seedWaitingRun({ locators: ['css=.export-btn'] })
+    await appendRunRecord({
+      runId: 'run-past',
+      workflowId: 'wf_repair',
+      recordedAt: ISO,
+      state: {
+        ...waitingRun('wf_repair', 'run-past'),
+        status: 'succeeded',
+        failure: undefined,
+        waiting: undefined,
+        log: [{ stepId: 's2', type: 'click', status: 'passed', locatorMatched: 'css=.export-btn', matchedRole: 'button', matchedName: 'Export', startedAt: ISO, endedAt: ISO }],
+      },
+    })
+    await saveTestCase({
+      id: 'run-1:failed-run',
+      workflowId: 'wf_repair',
+      runId: 'run-1',
+      version: 1,
+      createdAt: ISO,
+      dueTimeIso: null,
+      origin: 'failed-run',
+      problem: 'Run run-1 failed: the page changed.',
+      inputs: {},
+      outcome: { status: 'failed-and-notified' },
+      expect: { mustSucceed: true },
+      active: true,
+    })
+    let storedAtReplay = false
+    scripted = new ScriptedDraftingProvider([answer(repairedDoc(doc, ['css=.export-btn-v2']))])
+    const service = makeService({
+      runCaseReplays: async (workflowId, version) => {
+        storedAtReplay = (await loadWorkflowRecord(workflowId))?.versions[version]?.doc !== undefined
+        return true
+      },
+    })
+    const result = await service.startRepair({ runId, provider: 'anthropic' })
+    expect(storedAtReplay).toBe(true)
+    expect(result.status?.lastProposal?.selfApply).toEqual({ ok: true })
+    expect((await loadWorkflowRecord('wf_repair'))?.versions[2]?.provenance).toEqual({ source: 'repair' })
+  })
+
   test('the run history role/name substitutes when the doc has no role locator (design decision 4)', async () => {
     // The active doc's s2 carries NO role= locator; the last passed run's
     // step log records role/name — that pair is what the gate compares.
@@ -475,6 +517,9 @@ describe('the self-apply gate (canSelfApply wiring)', () => {
     const service = makeService({
       runCaseReplays: async (workflowId, version) => {
         replays.push([workflowId, version])
+        // The gate's queue entries read the workflow STORE: the version must
+        // already be there (a missing doc is rejected pre-start).
+        expect((await loadWorkflowRecord(workflowId))?.versions[version]?.doc).toBeDefined()
         return false
       },
     })
@@ -483,6 +528,9 @@ describe('the self-apply gate (canSelfApply wiring)', () => {
     expect(replays).toEqual([['wf_repair', 2]])
     expect(result.status?.lastProposal?.selfApply).toMatchObject({ ok: false, reason: 'a saved test case failed on replay' })
     expect((await loadWorkflowRecord('wf_repair'))?.versions[2]?.provenance).toEqual({ source: 'repair' })
+
+    // Imported exactly once (provenance write-once, not re-imported).
+    expect(Object.keys((await loadWorkflowRecord('wf_repair'))?.versions ?? {}).sort()).toEqual(['1', '2'])
 
     // Without the seam at all, active cases refuse the self-apply honestly.
     const runId2 = 'run-2'

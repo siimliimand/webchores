@@ -23,6 +23,8 @@ import {
   loadActiveRun,
   loadDeviceNotices,
   loadRepairFailures,
+  isRunResultOutboxEntry,
+  loadResultOutbox,
   loadRunHistory,
   loadSchedules,
   loadWaitingRuns,
@@ -190,6 +192,17 @@ describe('restartRepair (task 3.2 — restart, not resume)', () => {
     expect(active?.trigger).toBe('scheduled')
     expect(active?.runId).not.toBe('run-restart')
     expect(active?.status).toBe('running')
+
+    // The ORIGINAL run ended in an explicit terminal state, in history and
+    // the outbox (the backend's last-write-wins replaces its waiting row);
+    // quiet (no notice), no failure detail, a closing log entry, no
+    // demotion beyond the waiting one.
+    const original = (await loadRunHistory()).filter((record) => record.runId === 'run-restart').at(-1)
+    expect(original?.state.status).toBe('skipped-superseded')
+    expect(original?.state.log.at(-1)?.warnings).toEqual(['superseded by the restart with the repaired version'])
+    const reported = (await loadResultOutbox()).filter(isRunResultOutboxEntry).filter((entry) => entry.runId === 'run-restart')
+    expect(reported.at(-1)).toMatchObject({ summary: { status: 'skipped-superseded' }, noticeWanted: false })
+    expect(reported.at(-1)).not.toHaveProperty('supersededBy')
 
     // The page-changed pause resumed; enabledAt re-set, the reason cleared.
     const schedule = (await loadSchedules())[doc.id]

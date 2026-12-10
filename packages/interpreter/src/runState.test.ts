@@ -69,6 +69,7 @@ describe('transition table', () => {
     ['ask-human', 'failed-and-notified'],
     ['ask-human', 'expired-missed'],
     ['ask-human', 'stopped-by-user'],
+    ['ask-human', 'skipped-superseded'],
   ]
 
   test('TRANSITIONS contains exactly the legal pairs', () => {

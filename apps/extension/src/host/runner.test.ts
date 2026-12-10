@@ -824,6 +824,12 @@ describe('test-case gate replays (add-ratings-and-autonomy task 3.3)', () => {
     // No verdict was cached: the hook only runs for STARTED runs, so the
     // case honestly reads as pending (never as answered) in the gate.
     expect(await loadCaseReplayResult(9, 'c1')).toBeUndefined()
+    // The rejected replay is DIAGNOSTIC: it carries the markers, so it sends
+    // no failure notice, feeds no autonomy demotion and captures no case.
+    expect(record?.state.replay).toBe(true)
+    expect(record?.state.caseReplay).toEqual({ caseId: 'c1', version: 9 })
+    const outbox = (await loadResultOutbox()).filter(isRunResultOutboxEntry).filter((entry) => entry.runId === 'run-gate-9')
+    expect(outbox.at(-1)).toMatchObject({ noticeWanted: false })
   })
 
   test('a write-workflow version refuses the case-replay gate — read-only by design', async () => {

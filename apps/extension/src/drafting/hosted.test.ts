@@ -19,6 +19,15 @@ const TURNS: readonly DraftingTurn[] = [
   { role: 'assistant', content: 'earlier answer' },
 ]
 
+/** The error a rejecting `provider.send` raised, narrowed to the real contract (never a string). */
+async function draftingError(send: Promise<string>): Promise<DraftingApiError> {
+  const outcome = await send.catch((error: unknown) => error)
+  if (!(outcome instanceof DraftingApiError)) {
+    throw new Error(`expected a DraftingApiError, got ${typeof outcome === 'string' ? 'a successful answer' : String(outcome)}`)
+  }
+  return outcome
+}
+
 function deps(overrides: Partial<Parameters<typeof createHostedProvider>[0]> = {}) {
   return {
     getToken: async () => 'device-token',
@@ -72,7 +81,7 @@ describe('hosted drafting provider', () => {
     const provider = createHostedProvider(
       deps({ fetch: fetchJson(429, { error: 'ai-cap', scope: 'workflow', resetsAt: '2026-12-11T08:00:00.000Z' }) }),
     )
-    const error = await provider.send(TURNS).catch((error: unknown) => error as DraftingApiError)
+    const error = await draftingError(provider.send(TURNS))
     expect(error.kind).toBe('ai_cap')
     expect(error.capScope).toBe('workflow')
     expect(error.resetsAt).toBe('2026-12-11T08:00:00.000Z')
@@ -83,7 +92,7 @@ describe('hosted drafting provider', () => {
     const provider = createHostedProvider(
       deps({ fetch: fetchJson(429, { error: 'ai-cap', scope: 'month', resetsAt: '2027-01-01T00:00:00.000Z' }) }),
     )
-    const error = await provider.send(TURNS).catch((error: unknown) => error as DraftingApiError)
+    const error = await draftingError(provider.send(TURNS))
     expect(error.kind).toBe('ai_cap')
     expect(error.capScope).toBe('month')
     expect(error.message).toContain('monthly')
@@ -91,7 +100,7 @@ describe('hosted drafting provider', () => {
 
   test('maps 503 hosted-ai-off to provider with the honest switched-off text', async () => {
     const provider = createHostedProvider(deps({ fetch: fetchJson(503, { error: 'hosted-ai-off' }) }))
-    const error = await provider.send(TURNS).catch((error: unknown) => error as DraftingApiError)
+    const error = await draftingError(provider.send(TURNS))
     expect(error.kind).toBe('provider')
     expect(error.message).toContain('switched off')
   })

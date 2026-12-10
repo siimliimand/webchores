@@ -23,6 +23,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { MemoryDriver, setStorageDriver } from '../../../lib/storage'
 import { onboardingCopy as copy } from '../../../onboarding/copy'
+import type { RestrictedSitesList } from '../../../lib/restrictedSites'
 import { loadOnboardingSeen } from '../../../onboarding/state'
 import { OnboardingView } from './OnboardingView'
 
@@ -177,6 +178,51 @@ describe('OnboardingView', () => {
     await clickButton(copy.firstSite.buttonLabel)
     expect(container.textContent).toContain('Chrome did not grant access to portal.supplier.example')
     expect(container.textContent).not.toContain('Chrome granted access')
+  })
+
+  describe('restricted sites', () => {
+    const SITES: RestrictedSitesList = {
+      updatedAt: '2026-12-10',
+      sites: [{ domain: 'linkedin.com', source: 'https://www.linkedin.com/legal/user-agreement', addedAt: '2026-12-10', note: 'No bots.' }],
+    }
+    const TERMS = 'https://web.example/terms'
+
+    test('a restricted host shows the warning first; Cancel requests nothing', async () => {
+      const requestSiteAccess = vi.fn(async () => true)
+      render(<OnboardingView onDone={vi.fn()} requestSiteAccess={requestSiteAccess} restrictedSites={SITES} termsUrl={TERMS} />)
+      await gotoFirstSiteCard()
+      await setInput('Site to allow', 'www.linkedin.com')
+      const warning = container.querySelector('[data-restricted-warning="linkedin.com"]')
+      expect(warning).not.toBeNull()
+      expect(warning?.textContent).toContain('No bots.')
+      expect(warning?.querySelector('a[href="https://www.linkedin.com/legal/user-agreement"]')).not.toBeNull()
+      expect(warning?.querySelector(`a[href="${TERMS}"]`)).not.toBeNull()
+      expect(requestSiteAccess).not.toHaveBeenCalled()
+      await clickButton('Cancel')
+      expect(requestSiteAccess).not.toHaveBeenCalled()
+      expect(container.querySelector('[data-restricted-warning]')).toBeNull()
+    })
+
+    test('Continue (Allow anyway) requests access for the restricted host', async () => {
+      const requestSiteAccess = vi.fn(async () => true)
+      render(<OnboardingView onDone={vi.fn()} requestSiteAccess={requestSiteAccess} restrictedSites={SITES} termsUrl={TERMS} />)
+      await gotoFirstSiteCard()
+      await setInput('Site to allow', 'www.linkedin.com')
+      expect(buttonsWith(copy.firstSite.buttonLabel)).toHaveLength(0)
+      await clickButton('Allow anyway')
+      expect(requestSiteAccess).toHaveBeenCalledTimes(1)
+      expect(requestSiteAccess).toHaveBeenCalledWith('www.linkedin.com')
+    })
+
+    test('an unrestricted host shows no warning and requests as before', async () => {
+      const requestSiteAccess = vi.fn(async () => true)
+      render(<OnboardingView onDone={vi.fn()} requestSiteAccess={requestSiteAccess} restrictedSites={SITES} termsUrl={TERMS} />)
+      await gotoFirstSiteCard()
+      await setInput('Site to allow', 'portal.supplier.example')
+      expect(container.querySelector('[data-restricted-warning]')).toBeNull()
+      await clickButton(copy.firstSite.buttonLabel)
+      expect(requestSiteAccess).toHaveBeenCalledWith('portal.supplier.example')
+    })
   })
 
   test('Skip on card 1 ends the guide AND marks it seen through the driver', async () => {

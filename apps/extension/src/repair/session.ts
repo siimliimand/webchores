@@ -591,6 +591,16 @@ export function createRepairService(deps: RepairServiceDeps = {}) {
     const activeCases = await loadActiveTestCasesFor(session.workflowId)
 
     let selfApply: RepairProposal['selfApply']
+    // The version is imported EXACTLY ONCE, on every path: before the case
+    // replays when they run (the gate's queue entries read the workflow
+    // store, so an unstored version would be rejected pre-start), else
+    // after the gate decision below.
+    let imported = false
+    const importOnce = async (): Promise<void> => {
+      if (imported) return
+      imported = true
+      await importWorkflow(newDoc, { source: 'repair' })
+    }
     if (liveSession === null) {
       selfApply = { ok: false, reason: 'the automation tab is gone, so the repaired target could not be checked on the live page' }
     } else if (activeCases.length > 0 && deps.runCaseReplays === undefined) {
@@ -606,7 +616,7 @@ export function createRepairService(deps: RepairServiceDeps = {}) {
       // final — the cases conjunct can only turn ok into not-ok, never the
       // reverse), then the replay verdict for the remainder. The replays
       // need the version STORED (the gate queue entries read the workflow
-      // store), so the import happens between the phases — see below.
+      // store), so the import happens between the phases.
       const headless = await canSelfApply({
         oldDoc: activeDoc,
         newDoc,
@@ -620,8 +630,12 @@ export function createRepairService(deps: RepairServiceDeps = {}) {
       } else if (activeCases.length === 0) {
         selfApply = { ok: true }
       } else {
-        // The real replay (the version gate's queue entries + the cached
-        // verdicts); false on any failure — an unproven case never passes.
+        // The replays need the version STORED: import it now (provenance
+        // `repair` only; the autoApplied stamp comes at the apply click),
+        // then run the real replay (the version gate's queue entries + the
+        // cached verdicts); false on any failure — an unproven case never
+        // passes.
+        await importOnce()
         const casesPass = await deps.runCaseReplays!(session.workflowId, newDoc.version)
         selfApply = casesPass ? { ok: true } : { ok: false, reason: 'a saved test case failed on replay' }
       }
@@ -635,7 +649,7 @@ export function createRepairService(deps: RepairServiceDeps = {}) {
     // itself", so `applyProposal` stamps it one-way at the apply click
     // (`stampRepairAutoApplied`). A gate-refused or scope-widened proposal
     // can never receive the stamp.
-    await importWorkflow(newDoc, { source: 'repair' })
+    await importOnce()
     session.lastProposal = {
       version: newDoc.version,
       doc: newDoc,

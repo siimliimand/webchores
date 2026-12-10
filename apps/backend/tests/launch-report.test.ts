@@ -350,8 +350,14 @@ describe('latestDraftRoute — the route share of FREE accounts', () => {
     expect(latestDraftRoute([version(aiPaste, 1), version(aiHosted, 2)])).toBe('hosted')
   })
 
-  it('the template rule: a latest draft that is NOT AI (recorded, imported, sample, restore) has no route even when an older version was AI', () => {
-    expect(latestDraftRoute([version(aiPaste, 1), version({ source: 'recording' }, 2)])).toBe('no-ai')
+  it('only the latest AI-DRAFTED version counts: a later repair, recording or import does not mask it', () => {
+    expect(latestDraftRoute([version(aiHosted, 1), version({ source: 'repair', route: 'hosted' }, 2)])).toBe('hosted')
+    expect(latestDraftRoute([version(aiPaste, 1), version({ source: 'repair', route: 'hosted' }, 2)])).toBe('paste')
+    expect(latestDraftRoute([version(aiPaste, 1), version({ source: 'recording' }, 2)])).toBe('paste')
+  })
+
+  it('no AI-drafted version at all (recorded, imported) is no-ai', () => {
+    expect(latestDraftRoute([version({ source: 'recording' }, 1), version({ source: 'import' }, 2)])).toBe('no-ai')
     expect(latestDraftRoute([version({ source: 'import' }, 1)])).toBe('no-ai')
   })
 
@@ -542,6 +548,8 @@ describe.skipIf(!hasTestDatabase)('launch report — phase 3, free plan and cost
       email: 'free-hosted@example.com',
       createdAt: freeCreatedAt,
       provenance: aiHosted,
+      // A later hosted repair (source 'repair') must not mask the AI draft → still hosted.
+      repair: { provenance: { source: 'repair', route: 'hosted' }, approvedAt: d('2027-01-20T00:00:00Z') },
       device: activeHeartbeat,
     })
     await seedScenario(db, {
@@ -550,7 +558,7 @@ describe.skipIf(!hasTestDatabase)('launch report — phase 3, free plan and cost
       provenance: null,
       // v1 was AI/paste but the LATEST draft (v2) is a recording → 'no-ai'.
       versions: [
-        { version: 1, provenance: aiPaste, importedAt: d('2027-01-16T00:00:00Z') },
+        { version: 1, provenance: { source: 'import' }, importedAt: d('2027-01-16T00:00:00Z') },
         { version: 2, provenance: { source: 'recording' }, importedAt: d('2027-01-18T00:00:00Z') },
       ],
       device: activeHeartbeat,
@@ -706,7 +714,7 @@ describe.skipIf(!hasTestDatabase)('launch report — phase 3, free plan and cost
     const model = buildLaunchReport(await loadLaunchInput(db.db, { since: SINCE, end: END, launch: LAUNCH }))
     const byRoute = new Map(model.freeRoutes.map((row) => [row.route, row]))
     // Free = active − ever-paid = 5: free-paste (paste), free-ownkey (own-key),
-    // free-hosted (hosted), free-wasai (latest draft recorded → no-ai), paid-deposit (no versions → no-ai).
+    // free-hosted (hosted), free-wasai (no AI-drafted version → no-ai), paid-deposit (no versions → no-ai).
     expect(byRoute.get('paste')).toEqual({ route: 'paste', count: 1, share: 0.2 })
     expect(byRoute.get('own-key')).toEqual({ route: 'own-key', count: 1, share: 0.2 })
     expect(byRoute.get('hosted')).toEqual({ route: 'hosted', count: 1, share: 0.2 })
