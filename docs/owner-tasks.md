@@ -547,7 +547,9 @@ still placeholder skeletons.
 
 - [ ] **6.3 ChatGPT connector (route C, second vendor): flip `CONNECTOR_VENDORS`, then manual check from a real ChatGPT Business workspace** [YOU] — source: `openspec/changes/archive/2026-12-11-add-chatgpt-connector/tasks.md` 4.1/4.2, decision-log 019, `docs/connector/chatgpt-setup.md`
 
-  **Before:** the connector build is deployed (done 2026-12-11, `6d5f207`); §6.2's Claude check has run
+  **Before:** the build that contains the ChatGPT connector is deployed
+  (`ebbedc8` or later — deploy first; production was last verified at
+  `6d5f207`); §6.2's Claude check has run
   (the shared route-C machinery is proven there). Read the consent page
   wording at `https://bwa.pagepocket.app/connector/consent` and
   `docs/connector/chatgpt-setup.md` — the ChatGPT claims are legal text you
