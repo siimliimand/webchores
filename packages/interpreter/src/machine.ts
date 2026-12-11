@@ -1467,10 +1467,11 @@ async function savePageExecutor(ctx: StepContext): Promise<StepOutcome> {
   // absolute path Chrome reports). fix-save-page-visible-text (design
   // decision 4; file-capture "a text copy reports what it left out"): when
   // the outcome carries non-zero capture stats, the SAME note names them —
-  // `page saved: <filename> — <parts joined with ', '>` — so the pinned
-  // `page saved: <filename>` prefix (which the e2e suite asserts with
-  // toContain) stays intact and the log explains a size drop. Absent stats
-  // or all-zero counters leave the note exactly as before.
+  // `page saved: <filename> — <parts joined with ', '>` — so the log
+  // explains a size drop. Every assertion of this note (interpreter unit
+  // tests AND the e2e suite) pins the FULL string including the suffix;
+  // absent stats or all-zero counters leave the note exactly
+  // `page saved: <filename>`.
   const stats = outcome.metadata.captureStats
   const scripts = stats?.scriptsRemoved ?? 0
   const hidden = stats?.hiddenSkipped ?? 0

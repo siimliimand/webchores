@@ -211,7 +211,10 @@ function renderStep(step: WorkflowStep, doc: WorkflowDocument): string {
         step.saveAs === undefined ? '' : ` and save it as "${renderValue(step.saveAs, doc)}"`
       }${expectText === '' ? '' : `; expect ${expectText}`}.`
     case 'save_page':
-      return `Save the current page${step.kind === 'text' ? ' as plain text' : ''}${
+      // A `text` save keeps only what the page shows (fix-save-page-visible-text),
+      // so the sentence says so; `html`, explicit or the schema default, is the
+      // whole-page copy.
+      return `${step.kind === 'text' ? "Save the page's visible text" : 'Save the current page'}${
         step.saveAs === undefined ? '' : ` as "${renderValue(step.saveAs, doc)}"`
       }.`
     case 'compare': {

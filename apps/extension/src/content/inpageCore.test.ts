@@ -4,14 +4,18 @@
  * locator library (including open shadow roots), plain-event application
  * semantics (mirroring the engine's fake adapter so engine tests and
  * reality agree), the observer wait (immediate / observer-met / deadline
- * with an injected timer — never a poll loop) and the honest captcha
+ * with an injected timer — never a poll loop), the honest captcha
  * heuristic (positive: recaptcha iframe, "I'm not a robot", captcha id;
- * negative: a clean page).
+ * negative: a clean page) and the visible-text walker for `kind: 'text'`
+ * page saves (fix-save-page-visible-text task 1.2, against the shared
+ * fixture page from `fixtures/pages`).
  */
 
-import { describe, expect, test } from 'vitest'
+import { afterEach, describe, expect, test } from 'vitest'
+import { saveTextFramePage, saveTextPage } from 'fixtures/pages'
 import {
   applyEvent,
+  extractVisibleText,
   fetchUrlInPage,
   hasSignInSignalInDocument,
   isCaptchaPresentInDocument,
@@ -20,6 +24,7 @@ import {
   serializePageInDocument,
   waitForInDocument,
   type InpageTimer,
+  type PageCaptureStats,
 } from './inpageCore'
 
 function docWith(html: string): Document {
@@ -522,13 +527,19 @@ describe('serializePageInDocument', () => {
     }
   }
 
-  test('text kind: title plus whitespace-normalized body text', async () => {
+  test('text kind: visible text with a blank line between blocks (fix-save-page-visible-text)', async () => {
     const doc = docAt('<main><h1>Statement</h1>  <p>Amount   100</p>\t<p>Next</p></main>')
     const result = await serializePageInDocument(doc, 'text')
     expect(result.ok).toBe(true)
     if (!result.ok || result.kind !== 'text') return
-    expect(result.text).toBe('Statements\n\nStatement Amount 100 Next')
+    // Blocks are separated by ONE blank line (walker: \n before AND after
+    // each block, 3+ newlines collapse to two); whitespace runs inside a
+    // line collapse to one space; the h1 is a block inside main and gets
+    // its own blank-line rhythm. Hidden text and scripts stay out (the
+    // full exclusion scenarios live in the extractVisibleText describe).
+    expect(result.text).toBe('Statements\n\nStatement\n\nAmount 100\n\nNext')
     expect(result.mime).toBe('text/plain')
+    expect(result.stats).toMatchObject({ scriptsRemoved: 0, hiddenSkipped: 0, framesSkipped: 0 })
   })
 
   test('html kind: same-origin stylesheets become inline styles; @import is skipped and counted', async () => {
@@ -621,6 +632,265 @@ describe('serializePageInDocument', () => {
     expect(called).toBe(0)
     expect(result.stats).toMatchObject({ imagesInlined: 0, imagesSkipped: 0 })
     expect(result.html).toContain('data:image/gif;base64,R0lGOD')
+  })
+})
+
+/* ------------------------------------------------------------------ */
+/* extractVisibleText — the visible-text walker                         */
+/* (fix-save-page-visible-text task 1.2; the fixture is the shared      */
+/* save-text page from `fixtures/pages`, task 1.1 — single source of    */
+/* truth with the e2e. Every scenario is asserted through BOTH          */
+/* entrances: the walker and the production serializer.)                */
+/* ------------------------------------------------------------------ */
+
+describe('extractVisibleText (fix-save-page-visible-text task 1.2)', () => {
+  /**
+   * Derived from the walker rules (design decision 1), marker by marker —
+   * every block emits \n before AND after, adjacent markers give \n\n, a br
+   * gives one \n, text nodes contribute their raw text (the fixture is
+   * pretty-printed, so between elements sits a whitespace-only text node
+   * whose newline survives the pipeline), and the final pipeline collapses
+   * 3+ newlines to two and trims:
+   *   title          → 'Visible text fixture' + '\n\n'
+   *   h1 block       → \n 'Quarterly report' \n
+   *   p1 block       → \n 'Amount 100 euro' \n          (strong stays inline)
+   *   p2 block       → \n 'Line one' \n 'line two' \n   (br = one \n)
+   *   inter-element text node → \n (the fixture's indentation)
+   *   span (inline)  → 'inline tail'                    (no markers)
+   *   host div block → \n [shadow p block: \n 'Price: 42 kr' \n] \n
+   *   iframe block   → \n [p \n 'Frame paragraph one' \n] [p \n 'Frame paragraph two' \n] \n
+   *   cross iframe   → skipped (framesSkipped 1)
+   * Junctions: 'Quarterly report' \n\n 'Amount 100 euro' (h1 closing + p1
+   * opening markers); 'line two' \n\n 'inline tail' (p2's closing marker +
+   * the indentation text node's newline); 'inline tail' \n\n 'Price: 42 kr'
+   * (the indentation node + the host's opening marker + the shadow p's
+   * opening marker — the shadow p is a block visited with the same walker);
+   * 'Price: 42 kr' \n\n 'Frame paragraph one' (the p's and host's closing
+   * markers + the indentation node + the iframe's opening marker = 5
+   * newlines, collapsed to two); leading/trailing newlines trimmed.
+   */
+  const PINNED_TEXT =
+    'Visible text fixture\n\nQuarterly report\n\nAmount 100 euro\n\nLine one\nline two\n\ninline tail\n\nPrice: 42 kr\n\nFrame paragraph one\n\nFrame paragraph two'
+
+  afterEach(() => {
+    // The fixture tests build inside the LIVE jsdom document (see
+    // saveTextDoc for why); hand it back clean for the other describes.
+    document.title = ''
+    document.body.innerHTML = ''
+  })
+
+  /**
+   * Builds the save-text fixture INSIDE the live jsdom document: only a
+   * document with a view resolves computed styles, and the walker's
+   * `display: none` / `visibility: hidden` exclusions (design decision 1)
+   * must actually fire in tests — DOMParser- and implementation-created
+   * documents have no view, and jsdom answers '' for every computed value
+   * there. jsdom never executes inline scripts, so the page's own script
+   * effects (the open shadow root with the price, and the same-origin
+   * frame's paragraphs) are recreated programmatically, exactly as Chrome
+   * would have left them after the page ran.
+   */
+  function saveTextDoc(): Document {
+    const parsed = new DOMParser().parseFromString(saveTextPage(), 'text/html')
+    document.title = 'Visible text fixture'
+    document.body.innerHTML = parsed.body.innerHTML
+    const host = document.getElementById('host')
+    if (host !== null) host.attachShadow({ mode: 'open' }).innerHTML = '<p>Price: 42 kr</p>'
+    const frame = document.getElementById('frame-same') as HTMLIFrameElement | null
+    // jsdom does not load frame resources: the content document exists but
+    // is unparsed (body null) — write the frame page like the navigation
+    // would have delivered it.
+    frame?.contentDocument?.write(saveTextFramePage())
+    return document
+  }
+
+  /**
+   * Asserts every scenario through BOTH entrances (task 1.2): the walker
+   * and the production serializer must agree exactly.
+   */
+  async function extractTwice(doc: Document): Promise<{ text: string; stats: PageCaptureStats }> {
+    const walker = extractVisibleText(doc)
+    const saved = await serializePageInDocument(doc, 'text')
+    expect(saved).toMatchObject({ ok: true, kind: 'text', mime: 'text/plain' })
+    if (!saved.ok || saved.kind !== 'text') throw new Error('the text serialization failed')
+    expect(saved.text).toBe(walker.text)
+    expect(saved.stats).toEqual(walker.stats)
+    return walker
+  }
+
+  /** A small fixture page placed in the live document (frame-level scenarios). */
+  function liveBodyDoc(title: string, bodyHtml: string): Document {
+    document.title = title
+    document.body.innerHTML = bodyHtml
+    return document
+  }
+
+  /** Fakes the Chrome-only rendered-text capability on jsdom's live window (task 1.3). */
+  function fakeInnerTextWorld(run: () => void): void {
+    const view = document.defaultView
+    if (view === null) throw new Error('the live jsdom document has no view')
+    const proto = view.Element.prototype as unknown as Record<string, unknown>
+    proto.checkVisibility = () => true
+    Object.defineProperty(view.Element.prototype, 'innerText', {
+      configurable: true,
+      get(this: Element) {
+        return `INNER[${this.id !== '' ? this.id : this.tagName.toLowerCase()}]`
+      },
+    })
+    try {
+      run()
+    } finally {
+      delete proto.checkVisibility
+      delete (view.Element.prototype as unknown as Record<string, unknown>).innerText
+    }
+  }
+
+  test('the inline state script is excluded and counted (the soak finding)', async () => {
+    const { text, stats } = await extractTwice(saveTextDoc())
+    expect(text).not.toContain('STATE-SECRET-MARKER')
+    expect(text).not.toContain('INITIAL_STATE')
+    // 2 scripts + noscript + template — the fixture has no <style>/<link>,
+    // so the count names exactly the four unrendered elements.
+    expect(stats.scriptsRemoved).toBe(4)
+  })
+
+  test('hidden content is excluded; the top-most hidden element counts', async () => {
+    const { text, stats } = await extractTwice(saveTextDoc())
+    expect(text).not.toContain('internal id 42')
+    expect(text).not.toContain('hidden paragraph secret')
+    expect(text).not.toContain('visibility secret')
+    // display:none div + [hidden] p + visibility:hidden p.
+    expect(stats.hiddenSkipped).toBe(3)
+  })
+
+  test('a hidden element counts ONCE even when its subtree hides more (no recursion)', async () => {
+    const doc = liveBodyDoc('hidden', '<p>visible</p><div hidden><p hidden>nested</p><span>inner text</span></div>')
+    const { text, stats } = await extractTwice(doc)
+    expect(text).toBe('hidden\n\nvisible')
+    expect(stats.hiddenSkipped).toBe(1)
+  })
+
+  test('the open shadow root is included at its document place and counted nowhere', async () => {
+    const { text, stats } = await extractTwice(saveTextDoc())
+    expect(text.indexOf('Price: 42 kr')).toBeGreaterThan(text.indexOf('inline tail'))
+    // The shadow content rides no counter: same exclusions as the light DOM.
+    expect(stats).toMatchObject({ scriptsRemoved: 4, hiddenSkipped: 3, framesSkipped: 1 })
+  })
+
+  test('a srcless same-origin frame is included as a block with its own block rhythm', async () => {
+    const doc = liveBodyDoc('frame host', '<p>before</p><iframe id="f"></iframe>')
+    const frame = document.getElementById('f') as HTMLIFrameElement
+    // The srcless rule counts as same-origin (about:blank inherits the
+    // parent origin); jsdom created the about:blank document on insertion.
+    if (frame.contentDocument?.body === null || frame.contentDocument === null) throw new Error('fixture broken')
+    frame.contentDocument.body.innerHTML = '<p>Frame paragraph one</p><p>Frame paragraph two</p>'
+    const { text, stats } = await extractTwice(doc)
+    expect(text).toContain('Frame paragraph one')
+    expect(text).toContain('Frame paragraph two')
+    // The frame is a block and the frame document's paragraphs are blocks.
+    expect(text).toContain('Frame paragraph one\n\nFrame paragraph two')
+    expect(stats.framesSkipped).toBe(0)
+  })
+
+  test('the /save/frame src is same-origin by URL resolution against the base href', async () => {
+    const doc = liveBodyDoc('frame host', '<iframe id="f" src="/save/frame"></iframe>')
+    const frame = document.getElementById('f') as HTMLIFrameElement
+    frame.contentDocument?.write(saveTextFramePage())
+    const { text, stats } = await extractTwice(doc)
+    expect(text).toContain('Frame paragraph one')
+    expect(text).toContain('Frame paragraph two')
+    expect(stats.framesSkipped).toBe(0)
+  })
+
+  test('a cross-origin frame is skipped, counted, and its document never read', async () => {
+    const doc = liveBodyDoc('frame host', '<iframe id="f" src="https://frames.cross-origin.example/embed.html"></iframe>')
+    const frame = document.getElementById('f') as HTMLIFrameElement
+    // Populate the frame's document: the walker must NOT read it.
+    frame.contentDocument?.write('<html><body><p>cross-origin payload</p></body></html>')
+    const { text, stats } = await extractTwice(doc)
+    expect(text).not.toContain('cross-origin payload')
+    expect(stats.framesSkipped).toBe(1)
+  })
+
+  test('the fixture page extracts to the pinned line structure with the full stats', async () => {
+    const { text, stats } = await extractTwice(saveTextDoc())
+    expect(text).toBe(PINNED_TEXT)
+    expect(stats).toEqual({
+      stylesheetsInlined: 0,
+      stylesheetsKept: 0,
+      stylesheetsFailed: 0,
+      importsSkipped: 0,
+      imagesInlined: 0,
+      imagesSkipped: 0,
+      scriptsRemoved: 4,
+      hiddenSkipped: 3,
+      framesSkipped: 1,
+    })
+  })
+
+  test('noscript and template text never appears; an inline element does not break the line', async () => {
+    const { text } = await extractTwice(saveTextDoc())
+    expect(text).not.toContain('noscript fallback text')
+    expect(text).not.toContain('template payload text')
+    expect(text).toContain('Amount 100 euro')
+  })
+
+  test('serializePageInDocument answers the full text wire shape with the pinned text', async () => {
+    const saved = await serializePageInDocument(saveTextDoc(), 'text')
+    expect(saved).toEqual({
+      ok: true,
+      kind: 'text',
+      text: PINNED_TEXT,
+      mime: 'text/plain',
+      stats: {
+        stylesheetsInlined: 0,
+        stylesheetsKept: 0,
+        stylesheetsFailed: 0,
+        importsSkipped: 0,
+        imagesInlined: 0,
+        imagesSkipped: 0,
+        scriptsRemoved: 4,
+        hiddenSkipped: 3,
+        framesSkipped: 1,
+      },
+    })
+  })
+
+  test('an empty title leaves no leading blank line', async () => {
+    const doc = saveTextDoc()
+    doc.title = ''
+    const { text } = await extractTwice(doc)
+    expect(text.startsWith('Quarterly report')).toBe(true)
+  })
+
+  test('the Chrome path (probe true) answers a clean subtree with ONE innerText call; shadow content still comes from the recursion (task 1.3)', () => {
+    fakeInnerTextWorld(() => {
+      document.title = 'chrome'
+      document.body.innerHTML = '<div id="clean"><p id="p1">visible a</p><p id="p2">visible b</p></div><div id="host"></div>'
+      const host = document.getElementById('host')
+      if (host !== null) host.attachShadow({ mode: 'open' }).innerHTML = '<p>Price: 42 kr</p>'
+      const { text } = extractVisibleText(document)
+      // The clean div answered with one innerText call (its text nodes were
+      // never descended into); the host is NOT clean even though
+      // querySelectorAll sees nothing inside it — the shadow's content
+      // arrives only through the structural recursion.
+      expect(text).toBe('chrome\n\nINNER[clean]\n\nINNER[p]')
+      expect(text).not.toContain('visible a')
+      expect(text).not.toContain('INNER[host]')
+    })
+  })
+
+  test('the Chrome path: a body with no shadow hosts and no iframes is one body.innerText call (task 1.3)', () => {
+    fakeInnerTextWorld(() => {
+      document.title = 'chrome'
+      document.body.innerHTML = '<p>whole</p><div>page</div>'
+      const { text, stats } = extractVisibleText(document)
+      expect(text).toBe('chrome\n\nINNER[body]')
+      // One call means the walker never descended below the body: the
+      // exclusion counters stay at zero (innerText excludes hidden content
+      // by itself — CSS the walker cannot see).
+      expect(stats).toMatchObject({ scriptsRemoved: 0, hiddenSkipped: 0, framesSkipped: 0 })
+    })
   })
 })
 

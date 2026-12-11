@@ -350,12 +350,35 @@ export interface PageCaptureRequest {
 }
 
 /**
+ * Log-safe exclusion counters a page capture reports (fix-save-page-visible-text,
+ * design decision 4): how many script/style elements were left out, how many
+ * not-rendered elements were skipped, how many cross-origin frames were
+ * skipped. Numbers only — never page content.
+ */
+export interface PageCaptureStats {
+  /**
+   * Script/style elements left out. ONE log wording for both capture kinds:
+   * a `text` save counts script + style + noscript + template elements, an
+   * `html` save counts scripts only (the snapshot already drops them).
+   */
+  scriptsRemoved?: number
+  /** Elements skipped because they are not rendered (hidden, display none, visibility hidden). */
+  hiddenSkipped?: number
+  /** Cross-origin frames the capture could not enter. */
+  framesSkipped?: number
+}
+
+/**
  * What a page capture produced. The download outcome's philosophy (decision
  * 11): a resolved ok outcome reports a file ALREADY ON DISK — the adapter
  * owns capture AND delivery to disk, and the engine never sees the bytes.
+ * A resolved ok outcome MAY carry the capture's exclusion counters
+ * (`captureStats`, fix-save-page-visible-text design decision 4) so the step
+ * log can explain a size drop (file-capture spec: "A text copy reports what
+ * it left out").
  */
 export type PageCaptureOutcome =
-  | { ok: true; metadata: { filename: string; mimeType: string; bytes: number } }
+  | { ok: true; metadata: { filename: string; mimeType: string; bytes: number; captureStats?: PageCaptureStats } }
   | { ok: false; reason: 'deadline' | 'interrupted' | 'cancelled'; message?: string }
 
 /**

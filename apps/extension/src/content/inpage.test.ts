@@ -168,16 +168,20 @@ describe('the save-page command in startInpage (task 7.7)', () => {
       expect(keepOpen).toBe(true) // the serialization is async
       await new Promise((resolve) => setTimeout(resolve, 5))
       expect(holder.reply).toMatchObject({ type: 'save-page-result', ok: true, kind: 'html', mime: 'text/html' })
-      const reply = holder.reply as { html?: string; stats?: { scriptsRemoved?: number } }
+      const reply = holder.reply as { html?: string; stats?: { scriptsRemoved?: number; hiddenSkipped?: number; framesSkipped?: number } }
       expect(reply.html).toContain('<h1>Snapshot</h1>')
       expect(reply.html).not.toContain('<script')
       expect(reply.stats?.scriptsRemoved).toBe(1)
+      // fix-save-page-visible-text (task 1.3): the html snapshot keeps
+      // everything, so the exclusion counters ride as zeros.
+      expect(reply.stats?.hiddenSkipped).toBe(0)
+      expect(reply.stats?.framesSkipped).toBe(0)
     } finally {
       globalThis.fetch = originalFetch
     }
   })
 
-  test('the text kind answers with the plain text serialization', async () => {
+  test('the text kind answers with the visible-text serialization and its stats', async () => {
     const runtime = new FakeRuntime()
     const doc = document.implementation.createHTMLDocument('Statements')
     doc.body.innerHTML = '<p>Month   Amount</p>'
@@ -190,7 +194,26 @@ describe('the save-page command in startInpage (task 7.7)', () => {
       })
     }
     await new Promise((resolve) => setTimeout(resolve, 5)) // the async reply
-    expect(holder.reply).toEqual({ type: 'save-page-result', ok: true, kind: 'text', text: 'Statements\n\nMonth Amount', mime: 'text/plain' })
+    // fix-save-page-visible-text (task 1.3): the text reply carries the
+    // stats like the html reply does (this page has nothing to exclude).
+    expect(holder.reply).toEqual({
+      type: 'save-page-result',
+      ok: true,
+      kind: 'text',
+      text: 'Statements\n\nMonth Amount',
+      mime: 'text/plain',
+      stats: {
+        stylesheetsInlined: 0,
+        stylesheetsKept: 0,
+        stylesheetsFailed: 0,
+        importsSkipped: 0,
+        imagesInlined: 0,
+        imagesSkipped: 0,
+        scriptsRemoved: 0,
+        hiddenSkipped: 0,
+        framesSkipped: 0,
+      },
+    })
   })
 })
 

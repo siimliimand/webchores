@@ -748,7 +748,20 @@ export function createChromePageAdapter(deps: ChromePageAdapterDeps): ChromePage
         const saved = await save(`${DOWNLOAD_SUBFOLDER}/${opts.filename}`, bytes, mime)
         return {
           ok: true,
-          metadata: { filename: saved.filename, mimeType: mime, bytes: bytes.length },
+          metadata: {
+            filename: saved.filename,
+            mimeType: mime,
+            bytes: bytes.length,
+            // fix-save-page-visible-text (task 1.3): BOTH kinds now carry
+            // stats on the reply — the html counters (stylesheets, images)
+            // stay adapter-side, but the exclusion counters the step log
+            // explains size drops with ride through as captureStats.
+            captureStats: {
+              scriptsRemoved: reply.stats.scriptsRemoved,
+              hiddenSkipped: reply.stats.hiddenSkipped,
+              framesSkipped: reply.stats.framesSkipped,
+            },
+          },
         }
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error)

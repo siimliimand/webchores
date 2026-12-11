@@ -749,7 +749,7 @@ describe('capturePage', () => {
       kind: 'html',
       html,
       mime: 'text/html',
-      stats: { stylesheetsInlined: 1, stylesheetsKept: 0, stylesheetsFailed: 0, importsSkipped: 0, imagesInlined: 2, imagesSkipped: 1, scriptsRemoved: 3 },
+      stats: { stylesheetsInlined: 1, stylesheetsKept: 0, stylesheetsFailed: 0, importsSkipped: 0, imagesInlined: 2, imagesSkipped: 1, scriptsRemoved: 3, hiddenSkipped: 0, framesSkipped: 0 },
     })
     const saved: Array<{ name: string; text: string; mime: string }> = []
     h.adapter.attachPageCaptureSaver(async (name, bytes, mime) => {
@@ -763,15 +763,29 @@ describe('capturePage', () => {
     expect(h.bus.sentOf('save-page').map((entry) => entry.frameId)).toEqual([0])
     // The adapter owns the subfolder (same discipline as the download hooks).
     expect(saved).toEqual([{ name: `${DOWNLOAD_SUBFOLDER}/statement.html`, text: html, mime: 'text/html;charset=utf-8' }])
-    // A resolved outcome reports a file already on disk (decision 11).
+    // A resolved outcome reports a file already on disk (decision 11) — and
+    // maps the reply's exclusion counters into metadata.captureStats
+    // (fix-save-page-visible-text task 1.3).
     expect(outcome).toEqual({
       ok: true,
-      metadata: { filename: `/home/u/Downloads/${DOWNLOAD_SUBFOLDER}/statement.html`, mimeType: 'text/html;charset=utf-8', bytes: new TextEncoder().encode(html).length },
+      metadata: {
+        filename: `/home/u/Downloads/${DOWNLOAD_SUBFOLDER}/statement.html`,
+        mimeType: 'text/html;charset=utf-8',
+        bytes: new TextEncoder().encode(html).length,
+        captureStats: { scriptsRemoved: 3, hiddenSkipped: 0, framesSkipped: 0 },
+      },
     })
   })
 
   test('the text kind saves with the text/plain mime and the serialized text', async () => {
-    const { h, session } = await sessionWith({ type: 'save-page-result', ok: true, kind: 'text', text: 'Statements\n\nMonth Amount', mime: 'text/plain' })
+    const { h, session } = await sessionWith({
+      type: 'save-page-result',
+      ok: true,
+      kind: 'text',
+      text: 'Statements\n\nMonth Amount',
+      mime: 'text/plain',
+      stats: { stylesheetsInlined: 0, stylesheetsKept: 0, stylesheetsFailed: 0, importsSkipped: 0, imagesInlined: 0, imagesSkipped: 0, scriptsRemoved: 4, hiddenSkipped: 3, framesSkipped: 1 },
+    })
     const saved: Array<{ name: string; mime: string }> = []
     h.adapter.attachPageCaptureSaver(async (name, _bytes, mime) => {
       saved.push({ name, mime })
@@ -779,11 +793,18 @@ describe('capturePage', () => {
     })
     const outcome = await session.capturePage({ kind: 'text', filename: 'statement.txt' })
     expect(saved).toEqual([{ name: `${DOWNLOAD_SUBFOLDER}/statement.txt`, mime: 'text/plain;charset=utf-8' }])
-    expect(outcome).toMatchObject({ ok: true })
+    expect(outcome).toMatchObject({ ok: true, metadata: { captureStats: { scriptsRemoved: 4, hiddenSkipped: 3, framesSkipped: 1 } } })
   })
 
   test('no saver attached → cancelled before anything reaches the page', async () => {
-    const { h, session } = await sessionWith({ type: 'save-page-result', ok: true, kind: 'text', text: 'x', mime: 'text/plain' })
+    const { h, session } = await sessionWith({
+      type: 'save-page-result',
+      ok: true,
+      kind: 'text',
+      text: 'x',
+      mime: 'text/plain',
+      stats: { stylesheetsInlined: 0, stylesheetsKept: 0, stylesheetsFailed: 0, importsSkipped: 0, imagesInlined: 0, imagesSkipped: 0, scriptsRemoved: 0, hiddenSkipped: 0, framesSkipped: 0 },
+    })
     const outcome = await session.capturePage({ kind: 'text', filename: 'page.txt' })
     expect(outcome).toMatchObject({ ok: false, reason: 'cancelled' })
     expect(h.bus.sentOf('save-page')).toEqual([])
@@ -829,7 +850,7 @@ describe('capturePage', () => {
     const pending = h.adapter.openPage('https://portal.example/statements')
     h.runtime.notify(100, 0, 'https://portal.example/statements')
     const session = await pending
-    h.bus.addFrame(100, savePageFrame(0, 'https://portal.example/statements', { type: 'save-page-result', ok: true, kind: 'html', html: '<html></html>', mime: 'text/html', stats: { stylesheetsInlined: 0, stylesheetsKept: 0, stylesheetsFailed: 0, importsSkipped: 0, imagesInlined: 0, imagesSkipped: 0, scriptsRemoved: 0 } }))
+    h.bus.addFrame(100, savePageFrame(0, 'https://portal.example/statements', { type: 'save-page-result', ok: true, kind: 'html', html: '<html></html>', mime: 'text/html', stats: { stylesheetsInlined: 0, stylesheetsKept: 0, stylesheetsFailed: 0, importsSkipped: 0, imagesInlined: 0, imagesSkipped: 0, scriptsRemoved: 0, hiddenSkipped: 0, framesSkipped: 0 } }))
 
     const interruptedError = new Error('download 3 was interrupted')
     ;(interruptedError as Error & { code?: string }).code = 'download-interrupted'
@@ -844,6 +865,30 @@ describe('capturePage', () => {
       throw otherError
     })
     expect(await session.capturePage({ kind: 'html', filename: 'b.html' })).toMatchObject({ ok: false, reason: 'cancelled' })
+  })
+
+  test('both kinds map the reply stats into metadata.captureStats (fix-save-page-visible-text task 1.3)', async () => {
+    const h = makeHarness()
+    const pending = h.adapter.openPage('https://portal.example/statements')
+    h.runtime.notify(100, 0, 'https://portal.example/statements')
+    const session = await pending
+    h.adapter.attachPageCaptureSaver(async (name) => ({ filename: name, downloadId: 1 }))
+
+    // html: only scriptsRemoved can be non-zero (the snapshot keeps every
+    // element, so nothing is hidden-skipped or frame-skipped).
+    h.bus.addFrame(100, savePageFrame(0, 'https://portal.example/statements', { type: 'save-page-result', ok: true, kind: 'html', html: '<html></html>', mime: 'text/html', stats: { stylesheetsInlined: 0, stylesheetsKept: 0, stylesheetsFailed: 0, importsSkipped: 0, imagesInlined: 0, imagesSkipped: 0, scriptsRemoved: 2, hiddenSkipped: 0, framesSkipped: 0 } }))
+    expect(await session.capturePage({ kind: 'html', filename: 'a.html' })).toMatchObject({
+      ok: true,
+      metadata: { captureStats: { scriptsRemoved: 2, hiddenSkipped: 0, framesSkipped: 0 } },
+    })
+
+    // text: the exclusion counters are exactly what the step log explains
+    // the size drop with (design decision 4).
+    h.bus.addFrame(100, savePageFrame(0, 'https://portal.example/statements', { type: 'save-page-result', ok: true, kind: 'text', text: 'Statements\n\nMonth Amount', mime: 'text/plain', stats: { stylesheetsInlined: 0, stylesheetsKept: 0, stylesheetsFailed: 0, importsSkipped: 0, imagesInlined: 0, imagesSkipped: 0, scriptsRemoved: 4, hiddenSkipped: 3, framesSkipped: 1 } }))
+    expect(await session.capturePage({ kind: 'text', filename: 'b.txt' })).toMatchObject({
+      ok: true,
+      metadata: { captureStats: { scriptsRemoved: 4, hiddenSkipped: 3, framesSkipped: 1 } },
+    })
   })
 })
 

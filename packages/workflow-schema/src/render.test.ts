@@ -195,6 +195,40 @@ describe('renderWorkflow', () => {
     expect(rendered.steps[0]).toBe('Save the result as a local file at "Archive/result.txt".')
   })
 
+  test('a save_page sentence names what each kind saves (fix-save-page-visible-text task 2.2)', () => {
+    const textWithSaveAs = [
+      { id: 's1', type: 'save_page', kind: 'text', saveAs: 'Archive/page.txt' },
+    ] as WorkflowStep[]
+    expect(renderWorkflow({ ...allTypesDoc, steps: textWithSaveAs } as WorkflowDocument).steps[0]).toBe(
+      "Save the page's visible text as \"Archive/page.txt\".",
+    )
+    const textWithoutSaveAs = [{ id: 's1', type: 'save_page', kind: 'text' }] as WorkflowStep[]
+    expect(renderWorkflow({ ...allTypesDoc, steps: textWithoutSaveAs } as WorkflowDocument).steps[0]).toBe(
+      "Save the page's visible text.",
+    )
+
+    const htmlWithSaveAs = [
+      { id: 's1', type: 'save_page', kind: 'html', saveAs: 'Archive/page.html' },
+    ] as WorkflowStep[]
+    expect(renderWorkflow({ ...allTypesDoc, steps: htmlWithSaveAs } as WorkflowDocument).steps[0]).toBe(
+      'Save the current page as "Archive/page.html".',
+    )
+    const htmlWithoutSaveAs = [{ id: 's1', type: 'save_page', kind: 'html' }] as WorkflowStep[]
+    expect(renderWorkflow({ ...allTypesDoc, steps: htmlWithoutSaveAs } as WorkflowDocument).steps[0]).toBe(
+      'Save the current page.',
+    )
+
+    // Absent kind means html (the schema default): the same whole-page sentence.
+    const defaultKindWithSaveAs = [{ id: 's1', type: 'save_page', saveAs: 'Archive/page.html' }] as WorkflowStep[]
+    expect(renderWorkflow({ ...allTypesDoc, steps: defaultKindWithSaveAs } as WorkflowDocument).steps[0]).toBe(
+      'Save the current page as "Archive/page.html".',
+    )
+    const defaultKindWithoutSaveAs = [{ id: 's1', type: 'save_page' }] as WorkflowStep[]
+    expect(renderWorkflow({ ...allTypesDoc, steps: defaultKindWithoutSaveAs } as WorkflowDocument).steps[0]).toBe(
+      'Save the current page.',
+    )
+  })
+
   test('a compare sentence says what is watched and how items are identified (add-watch-workflows task 1.3)', () => {
     const extract: WorkflowStep = {
       id: 's1',

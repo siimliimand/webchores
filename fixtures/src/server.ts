@@ -18,6 +18,8 @@ import {
   noticesPage,
   parseNoticesCount,
   parseStatementsDrifts,
+  saveTextFramePage,
+  saveTextPage,
   signinPage,
   statementFileName,
   statementPdfTitle,
@@ -294,6 +296,21 @@ export function createApp(options: CreateAppOptions = {}): Express {
 
     router.get('/captcha', (req, res) => {
       sendPage(res, captchaPage())
+    })
+
+    /**
+     * The save_page visible-text fixture (fix-save-page-visible-text task
+     * 1.1). No session requirement — the text-capture paths exercise the
+     * page's structure, not sign-in (same reasoning as /trusted and
+     * /captcha). /save/frame is the page's same-origin iframe document; the
+     * cross-origin iframe points outside the portal and is never served.
+     */
+    router.get('/save', (req, res) => {
+      sendPage(res, saveTextPage())
+    })
+
+    router.get('/save/frame', (req, res) => {
+      sendPage(res, saveTextFramePage())
     })
 
     return router

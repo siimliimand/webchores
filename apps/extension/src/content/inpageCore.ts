@@ -786,25 +786,292 @@ export interface PageCaptureStats {
   imagesInlined: number
   /** Images left as-is: over the cap, cross-origin, or a failed fetch. */
   imagesSkipped: number
-  /** `<script>` elements removed (v1 runs are read-only snapshots). */
+  /**
+   * For `html` saves: `<script>` elements removed (v1 runs are read-only
+   * snapshots). For `text` saves (fix-save-page-visible-text task 1.3): the
+   * script/style/noscript/template elements the visible-text copy left out.
+   */
   scriptsRemoved: number
+  /**
+   * fix-save-page-visible-text (task 1.3, design decision 4): elements the
+   * text copy skipped because the page does not render them — the `hidden`
+   * attribute, computed `display: none` or `visibility: hidden`. The
+   * TOP-MOST skipped element counts (its descendants are never visited, so
+   * they cannot double-count). 0 for `html` saves: the snapshot keeps
+   * everything.
+   */
+  hiddenSkipped: number
+  /**
+   * fix-save-page-visible-text (task 1.3, design decision 4): cross-origin
+   * (or unparseable-src) iframes the text copy skipped — their
+   * contentDocument is never read. 0 for `html` saves: the snapshot keeps
+   * the frame elements as they are.
+   */
+  framesSkipped: number
 }
 
 export type SerializePageResult =
   | { ok: true; kind: 'html'; html: string; mime: string; stats: PageCaptureStats }
-  | { ok: true; kind: 'text'; text: string; mime: string }
+  | { ok: true; kind: 'text'; text: string; mime: string; stats: PageCaptureStats }
   | { ok: false; error: string }
 
 export type SavePageCommand = { type: 'save-page'; runId: string; stepId: string; kind: 'html' | 'text' }
 
 export type SavePageReply =
   | { type: 'save-page-result'; ok: true; kind: 'html'; html: string; mime: string; stats: PageCaptureStats }
-  | { type: 'save-page-result'; ok: true; kind: 'text'; text: string; mime: string }
+  | { type: 'save-page-result'; ok: true; kind: 'text'; text: string; mime: string; stats: PageCaptureStats }
   | { type: 'save-page-result'; ok: false; error: string }
 
 export function isSavePageCommand(value: unknown): value is SavePageCommand {
   if (typeof value !== 'object' || value === null) return false
   return (value as { type?: unknown }).type === 'save-page'
+}
+
+/* ------------------------------------------------------------------ */
+/* Visible-text extraction (fix-save-page-visible-text tasks 1.2/1.3)   */
+/*                                                                     */
+/* The walker IS the specification (design decision 1): the same rules  */
+/* run in Chrome (as the fallback around shadow roots and frames) and   */
+/* in the jsdom unit tests. Chrome additionally takes `innerText` per   */
+/* clean subtree — see the capability probe below.                      */
+/* ------------------------------------------------------------------ */
+
+/** Elements whose CONTENT is never visible page text; each counts in `scriptsRemoved`. */
+const UNRENDERED_TAGS: ReadonlySet<string> = new Set(['script', 'style', 'noscript', 'template'])
+
+/**
+ * Block-level elements: a newline before AND after (design decision 1).
+ * The pinned set from the design — inline elements (`span`, `strong`, `a`,
+ * `br` handled separately) contribute no line breaks of their own, so a
+ * paragraph's line stays one line.
+ */
+const BLOCK_TAGS: ReadonlySet<string> = new Set([
+  'address',
+  'article',
+  'aside',
+  'blockquote',
+  'dd',
+  'div',
+  'dl',
+  'dt',
+  'fieldset',
+  'figcaption',
+  'figure',
+  'footer',
+  'form',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+  'header',
+  'hgroup',
+  'hr',
+  'li',
+  'main',
+  'nav',
+  'ol',
+  'p',
+  'pre',
+  'section',
+  'table',
+  'tbody',
+  'td',
+  'tfoot',
+  'th',
+  'thead',
+  'tr',
+  'ul',
+])
+
+/**
+ * Rendered-text capability (task 1.3, design decision 1): Chrome implements
+ * `Element.prototype.checkVisibility` (105+), jsdom does not. This is the
+ * honest jsdom/Chrome switch, NOT a user option — when true, the walker
+ * answers clean subtrees with one `innerText` call each (innerText also
+ * handles CSS the walker cannot); when false, the walker's own rules decide
+ * everything, which is what the unit tests pin.
+ */
+function renderedTextAvailable(doc: Document): boolean {
+  return typeof doc.defaultView?.Element?.prototype?.checkVisibility === 'function'
+}
+
+/**
+ * A subtree whose shadow-including descendants hold NO shadow hosts and NO
+ * iframes ("clean"): in Chrome its rendered text is exactly one `innerText`
+ * call. The element ITSELF is checked first — `querySelectorAll` cannot see
+ * into shadow roots (or template content), so a light-empty shadow host
+ * would otherwise look clean and innerText (which must not be trusted to
+ * pierce roots) would silently drop the shadow's text. Shadow roots and
+ * iframes are never inside a clean subtree by construction, so their
+ * content arrives only through the structural recursion — no double-count
+ * regardless of whether Chrome's innerText pierces shadow roots.
+ */
+function isCleanSubtree(el: Element): boolean {
+  if (el.shadowRoot !== null) return false
+  for (const inner of Array.from(el.querySelectorAll('*'))) {
+    if (inner.tagName === 'IFRAME') return false
+    if (inner.shadowRoot !== null) return false
+  }
+  return true
+}
+
+/**
+ * An element the page does not render (design decision 1): the `hidden`
+ * attribute, computed `display: none`, or computed `visibility: hidden`.
+ * Without a view (jsdom documents created outside a browsing context answer
+ * `''` for every computed value) only the attribute rule applies — the
+ * fixture unit tests therefore build inside the live jsdom document, which
+ * is exactly where a real page sits (its window always exists).
+ */
+function isNotRendered(el: Element, view: Window | null): boolean {
+  if (el.hasAttribute('hidden')) return true
+  if (view === null || typeof view.getComputedStyle !== 'function') return false
+  const style = view.getComputedStyle(el)
+  return style.display === 'none' || style.visibility === 'hidden'
+}
+
+/**
+ * Same-origin check BY URL (design decision 1): resolve the `src` attribute
+ * against the document base; an empty or `about:` src counts as same-origin
+ * (about:blank inherits the parent origin), anything else must parse AND
+ * match the page origin (the `originOfBase` pattern). Unparseable srcs
+ * count as cross-origin — the walker never touches a contentDocument it
+ * cannot vouch for.
+ */
+function isSameOriginFrame(frame: Element, doc: Document): boolean {
+  const src = frame.getAttribute('src') ?? ''
+  if (src === '' || src.startsWith('about:')) return true
+  let absolute: URL
+  try {
+    absolute = new URL(src, doc.baseURI)
+  } catch {
+    return false
+  }
+  const pageOrigin = originOfBase(doc)
+  return pageOrigin !== undefined && absolute.origin === pageOrigin
+}
+
+/**
+ * The final pipeline on the assembled raw string (design decision 1):
+ * collapse whitespace runs EXCLUDING newlines, strip spaces around
+ * newlines, collapse runs of 3+ newlines to two (adjacent block markers
+ * become ONE blank line between blocks), trim.
+ */
+function finishVisibleText(raw: string): string {
+  return raw
+    .replace(/[^\S\n]+/g, ' ')
+    .replace(/[^\S\n]*\n[^\S\n]*/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+}
+
+export interface VisibleTextExtraction {
+  text: string
+  stats: PageCaptureStats
+}
+
+/**
+ * The visible-text walker (fix-save-page-visible-text task 1.2, design
+ * decision 1) — the SPECIFICATION for `kind: 'text'` saves:
+ *
+ * - skip `script`/`style`/`noscript`/`template` → `scriptsRemoved`;
+ * - skip elements the page does not render (the `hidden` attribute,
+ *   computed `display: none` or `visibility: hidden`) → `hiddenSkipped`,
+ *   TOP-MOST only (no recursion, so descendants cannot double-count);
+ * - `br` → one newline; block-level elements (`BLOCK_TAGS`) → a newline
+ *   before AND after;
+ * - text nodes → their raw text (the pipeline handles whitespace);
+ * - open shadow roots → the shadow's children are visited IN PLACE at the
+ *   element, before the element's light-DOM children;
+ * - same-origin iframes → treated as a block and their contentDocument's
+ *   body children are visited; cross-origin (or unparseable-src) iframes →
+ *   `framesSkipped`, never read.
+ *
+ * In Chrome (capability probe true) the walker changes ONE thing: a subtree
+ * with no shadow hosts and no iframes answers with a single `innerText`
+ * call instead of descending into text nodes — for a fully clean body that
+ * is literally `body.innerText`. Chrome's innerText emits one newline per
+ * rendered line, the walker a blank line between blocks: same content
+ * lines, different rhythm — "identical in meaning" (design decision 1).
+ * The result carries the document title (then a blank line) before the
+ * body text; no body means an empty body.
+ */
+export function extractVisibleText(doc: Document): VisibleTextExtraction {
+  const stats: PageCaptureStats = {
+    stylesheetsInlined: 0,
+    stylesheetsKept: 0,
+    stylesheetsFailed: 0,
+    importsSkipped: 0,
+    imagesInlined: 0,
+    imagesSkipped: 0,
+    scriptsRemoved: 0,
+    hiddenSkipped: 0,
+    framesSkipped: 0,
+  }
+  const parts: string[] = []
+  const innerTextWorld = renderedTextAvailable(doc)
+  const visit = (parent: ParentNode, view: Window | null): void => {
+    for (const node of Array.from(parent.childNodes)) {
+      if (node.nodeType === node.TEXT_NODE) {
+        parts.push(node.nodeValue ?? '')
+        continue
+      }
+      if (node.nodeType !== node.ELEMENT_NODE) continue
+      const el = node as Element
+      const tag = el.tagName.toLowerCase()
+      // Exclusion checks BEFORE the fast path, exactly as in the walker.
+      if (UNRENDERED_TAGS.has(tag)) {
+        stats.scriptsRemoved++
+        continue
+      }
+      if (isNotRendered(el, view)) {
+        stats.hiddenSkipped++
+        continue
+      }
+      if (tag === 'br') {
+        parts.push('\n')
+        continue
+      }
+      const block = BLOCK_TAGS.has(tag)
+      if (block) parts.push('\n')
+      if (tag === 'iframe') {
+        // Design decision 2: frames are appended in document order, as a
+        // block. Cross-origin content is never read.
+        if (isSameOriginFrame(el, doc)) {
+          const frameDoc = (el as HTMLIFrameElement).contentDocument
+          if (frameDoc !== null && frameDoc.body !== null) {
+            visit(frameDoc.body, frameDoc.defaultView ?? view)
+          }
+        } else {
+          stats.framesSkipped++
+        }
+      } else if (innerTextWorld && isCleanSubtree(el)) {
+        // Chrome fast path (task 1.3): one rendered-text call for a clean
+        // subtree — it also sees CSS-driven visibility the walker cannot.
+        parts.push((el as HTMLElement).innerText ?? '')
+      } else {
+        const shadowRoot = el.shadowRoot
+        if (shadowRoot !== null) visit(shadowRoot, view)
+        visit(el, view)
+      }
+      if (block) parts.push('\n')
+    }
+  }
+  const body = doc.body
+  if (body !== null) {
+    if (innerTextWorld && isCleanSubtree(body)) {
+      // Whole-document fast path (task 1.3): a body with no shadow hosts
+      // and no iframes is one innerText call for the entire page.
+      parts.push(body.innerText)
+    } else {
+      visit(body, doc.defaultView)
+    }
+  }
+  const title = (doc.title ?? '').trim()
+  const text = finishVisibleText(parts.join(''))
+  return { text: title === '' ? text : `${title}\n\n${text}`, stats }
 }
 
 export interface SerializePageOptions {
@@ -837,11 +1104,16 @@ function isSameOrigin(absolute: URL, pageOrigin: string | undefined): boolean {
  *   as skipped), as do cross-origin and unfetchable images. `<script>`
  *   elements are REMOVED: v1 runs are read-only snapshots, and a saved page
  *   must not execute code when reopened. Everything else stays intact.
- * - `text`: the document title plus the body's textContent with whitespace
- *   runs collapsed. jsdom's innerText is approximate, and visibility-aware
- *   text extraction is not worth a second implementation here — the engine
- *   documents this as textContent semantics, NOT rendered innerText (hidden
- *   elements' text IS included).
+ * - `text`: the page's VISIBLE text (fix-save-page-visible-text, design
+ *   decision 1) — the title, then the rendered body text with line breaks
+ *   at block boundaries. Script/style/noscript/template contents and
+ *   elements the page does not render are left out (counted in `stats`);
+ *   open shadow roots and same-origin iframes are included in document
+ *   order, cross-origin frames skipped and counted. Two worlds, one
+ *   meaning: in Chrome the walker answers clean subtrees with `innerText`
+ *   (one newline per rendered line), in jsdom tests its own DOM-walk rules
+ *   emit a blank line between blocks — same content lines, different
+ *   rhythm. See `extractVisibleText` for the full rule set.
  */
 export async function serializePageInDocument(
   doc: Document,
@@ -852,14 +1124,8 @@ export async function serializePageInDocument(
   const cap = opts.imageCapBytes ?? INLINE_IMAGE_MAX_BYTES
 
   if (kind === 'text') {
-    const title = (doc.title ?? '').trim()
-    const body = (doc.body?.textContent ?? '').replace(/\s+/g, ' ').trim()
-    return {
-      ok: true,
-      kind: 'text',
-      text: title === '' ? body : `${title}\n\n${body}`,
-      mime: 'text/plain',
-    }
+    const { text, stats } = extractVisibleText(doc)
+    return { ok: true, kind: 'text', text, mime: 'text/plain', stats }
   }
 
   const pageOrigin = originOfBase(doc)
@@ -871,6 +1137,11 @@ export async function serializePageInDocument(
     imagesInlined: 0,
     imagesSkipped: 0,
     scriptsRemoved: 0,
+    // fix-save-page-visible-text (task 1.3): the html snapshot keeps every
+    // element, so nothing is hidden-skipped or frame-skipped — the zeros
+    // ride every capture so the step log has one stats shape for both kinds.
+    hiddenSkipped: 0,
+    framesSkipped: 0,
   }
   try {
     const root = doc.documentElement.cloneNode(true) as HTMLElement

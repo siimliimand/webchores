@@ -136,6 +136,9 @@ export function startInpage(runtime: InpageRuntime, doc: Document = document): (
             kind: 'text',
             text: result.text,
             mime: result.mime,
+            // fix-save-page-visible-text (task 1.3): both kinds report what
+            // the capture left out — the adapter maps it into the step log.
+            stats: result.stats,
           })
         }
       })

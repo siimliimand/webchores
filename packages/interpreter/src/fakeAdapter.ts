@@ -547,6 +547,11 @@ class FakePageSession implements PageSession {
    * masking is the host's move (the recorder's mapping), the adapter only
    * reports the page. An empty page yields empty text (never null — the
    * url still rides).
+   *
+   * fix-save-page-visible-text: one non-empty whitespace-collapsed line per
+   * present element — the same line rules the page-side visible-text walker
+   * uses (visible-only, collapsed lines, empty lines dropped), so the fake's
+   * text semantics stay honest against the real capture.
    */
   async capturePageText(): Promise<{ url: string; text: string } | null> {
     const present = this.presentElements()

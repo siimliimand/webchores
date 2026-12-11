@@ -15,6 +15,7 @@ export {
   type NoticesPageOptions,
   parseNoticesCount,
 } from './notices.js'
+export { saveTextFramePage, saveTextPage } from './save-text.js'
 export { signinPage, type SigninPageOptions } from './signin.js'
 export {
   DRIFTED_BUTTON_CLASS,

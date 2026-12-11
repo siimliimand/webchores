@@ -25,6 +25,7 @@
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "@wxt-dev/module-react": "^1.2.2",
+    "fixtures": "workspace:*",
     "jsdom": "^31.0.1",
     "typescript": "^5.9.3",
     "vite": "^8.3.8",

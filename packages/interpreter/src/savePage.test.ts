@@ -245,6 +245,65 @@ describe('save_page executor: assertions', () => {
 })
 
 /* ------------------------------------------------------------------ */
+/* Capture stats in the step log (fix-save-page-visible-text)          */
+/* ------------------------------------------------------------------ */
+
+describe('the step log reports what the capture left out', () => {
+  test('non-zero capture stats append the exclusion counts to the save note', async () => {
+    const { adapter } = makeAdapterWithDownloads()
+    adapter.armCaptureOutcome({
+      ok: true,
+      metadata: {
+        filename: 'page.txt',
+        mimeType: 'text/plain;charset=utf-8',
+        bytes: 300,
+        captureStats: { scriptsRemoved: 4, hiddenSkipped: 3, framesSkipped: 1 },
+      },
+    })
+    // The note carries the STEP's save name (02/2026-statement.html from the
+    // interpolated saveAs), not the adapter-reported metadata filename — the
+    // same discipline as the mime-failure test above.
+    const state = await startSavePageRun(makeSavePageDoc({ expect: { mime: 'text/plain' } }), adapter)
+
+    expect(state.status).toBe('succeeded')
+    const entry = state.log.find((e) => e.stepId === 'archive')
+    expect(entry?.status).toBe('passed')
+    expect(entry?.warnings).toContain(
+      'page saved: 02/2026-statement.html — 4 script/style elements removed, 3 hidden elements skipped, 1 frame skipped',
+    )
+  })
+
+  test('singular counters, and zero counters are omitted from the note', async () => {
+    const { adapter } = makeAdapterWithDownloads()
+    adapter.armCaptureOutcome({
+      ok: true,
+      metadata: {
+        filename: 'page.txt',
+        mimeType: 'text/plain;charset=utf-8',
+        bytes: 300,
+        captureStats: { scriptsRemoved: 1, hiddenSkipped: 0, framesSkipped: 1 },
+      },
+    })
+    const state = await startSavePageRun(makeSavePageDoc({ expect: { mime: 'text/plain' } }), adapter)
+
+    expect(state.status).toBe('succeeded')
+    const entry = state.log.find((e) => e.stepId === 'archive')
+    expect(entry?.warnings).toContain(
+      'page saved: 02/2026-statement.html — 1 script/style element removed, 1 frame skipped',
+    )
+  })
+
+  test('an outcome without capture stats leaves the note exactly as before', async () => {
+    const { adapter } = makeAdapterWithDownloads()
+    const state = await startSavePageRun(makeSavePageDoc(), adapter)
+
+    expect(state.status).toBe('succeeded')
+    const entry = state.log.find((e) => e.stepId === 'archive')
+    expect(entry?.warnings).toEqual(['page saved: 02/2026-statement.html'])
+  })
+})
+
+/* ------------------------------------------------------------------ */
 /* Failure outcomes + refusal                                          */
 /* ------------------------------------------------------------------ */
 
