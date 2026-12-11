@@ -78,7 +78,9 @@ journalctl -u bwa-api -n 20        # boots clean; env validation in src/env.ts
 Before the three natural emails, verify transport alone:
 
 ```sh
-cd /opt/bwa   # the server checkout
+cd /var/www/ai-browser-automation   # the live server checkout (agents.md)
+export POSTMARK_TOKEN="$(sudo sed -n 's/^POSTMARK_TOKEN=//p' /etc/bwa/bwa.env)"   # do not `source` bwa.env:
+export POSTMARK_FROM="$(sudo sed -n 's/^POSTMARK_FROM=//p' /etc/bwa/bwa.env)"     # its <…> From value breaks bash
 pnpm --filter @bwa/backend exec tsx scripts/postmark-smoke.ts \
   --to <your-real-inbox> --yes
 ```
@@ -94,9 +96,8 @@ fix DNS/reputation before submitting.
 
 Each natural path below uses REAL product behaviour — no test hooks. After
 each, verify BOTH sides: the inbox (inbox, not spam) and the server
-(`sudo -u postgres psql "$DATABASE_URL" -c "select kind, recipient, status, failure_reason, created_at from email_log order by created_at desc limit 10;"` —
-get `DATABASE_URL` from `/etc/bwa/bwa.env`; on managed Postgres prefix
-accordingly). A `sent` row plus an inbox delivery is the pass mark.
+(Postgres runs in Docker on the live host: `docker exec -it bwa-postgres psql -U <user> <db> -c "select kind, recipient, status, failure_reason, created_at from email_log order by created_at desc limit 10;"` —
+user and database name from `DATABASE_URL` in `/etc/bwa/bwa.env`). A `sent` row plus an inbox delivery is the pass mark.
 
 - [ ] **Sign-up verification** — create a brand-new account through the web
   app (`https://bwa.pagepocket.app`) using a real inbox; the verification
