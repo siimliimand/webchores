@@ -59,11 +59,11 @@ can do the bulk on request · [CALENDAR] time-bound, do not pull forward.
 
 ## Start here — in this order
 
-1. **§1.7 one-step finish** — verify the Gmail address as an Email Routing destination in the Cloudflare dashboard (add `siim.liimand@gmail.com` under Email → Email Routing → Destination addresses, then click the verification mail Cloudflare sends). Without it `support@webchores.com` mail does not deliver.
-2. **§1.1 Postmark go-live** — approval requested 2026-12-11, waiting on Postmark's review; after approval the smoke + three live-check emails remain (`deploy/postmark-live-check.md` §4–§5). Nobody outside the team can sign up until email works.
-3. **§2.1 CSP rollout** — report-only armed 2026-12-11; just use the app normally for ~a week, then read violations and flip enforcement.
+1. **§1.1 Postmark go-live** — approval requested 2026-12-11, waiting on Postmark's review; after approval the smoke + three live-check emails remain (`deploy/postmark-live-check.md` §4–§5). Nobody outside the team can sign up until email works.
+2. **§2.1 CSP rollout** — report-only armed 2026-12-11; just use the app normally for ~a week, then read violations and flip enforcement.
+3. **§1.6 Store assets** — the biggest remaining pre-submission chunk that doesn't depend on Postmark: promo tiles + four screenshots per `store-assets.md` (capture prep: [AI]).
 
-Done since this list was written: §1.2 (alert drill, Telegram), §6.2 (Claude connector check), §1.7 (contact address; pending the one verification click above), §1.10 (restricted-site sign-off, decision-log 023).
+Done since this list was written: §1.2 (alert drill, Telegram), §6.2 (Claude connector check), §1.7 (contact address — live and delivery-verified), §1.10 (restricted-site sign-off, decision-log 023).
 
 ---
 
@@ -207,7 +207,7 @@ anything is uploaded. Open today: B3, B5 (account), B6, B7, B8, B10, B11.
      the same session; store them next to the notes.
   4. Tick B6.
 
-- [x] **1.7 Contact address for the privacy policy and terms** [YOU] — source: claims audit B7, `docs/store/privacy-policy.md` line 26, `docs/legal/terms-of-service.md` §9 <!-- DONE 2026-12-11: support@webchores.com chosen by the owner; privacy policy Contact line + terms §9 (by reference) updated, B7 cleared. Address is a Cloudflare Email Routing forward to the operator's Gmail: zone routing enabled + MX/SPF added + rule created via API. ONE STEP OUTSTANDING: verify the destination address in the Cloudflare dashboard (Email → Email Routing → Destination addresses → add siim.liimand@gmail.com → click the verification mail) — until then forwarding does not deliver. -->
+- [x] **1.7 Contact address for the privacy policy and terms** [YOU] — source: claims audit B7, `docs/store/privacy-policy.md` line 26, `docs/legal/terms-of-service.md` §9 <!-- DONE 2026-12-11: support@webchores.com chosen by the owner; privacy policy Contact line + terms §9 (by reference) updated, B7 cleared. Address is a Cloudflare Email Routing forward to the operator's Gmail: zone routing enabled + MX/SPF added + rule created via API; the owner verified the destination address AND delivery (forwarding tested working) the same day. -->
 
   **Already done:** hosting URL (`/legal/privacy`) and effective date — the page has been live since 2026-12-09.
   **Steps:**
