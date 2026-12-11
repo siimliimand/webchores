@@ -17,7 +17,13 @@ type GateState =
   | { kind: 'auth' }
   | { kind: 'error'; message: string }
 
-export function RequireSession({ children }: { children: ReactNode }) {
+/**
+ * `anonymous`, when given, replaces the /signin redirect: visitors without a
+ * session see it instead (the public landing page at `/`), and the loading
+ * state renders nothing so neither audience sees a flash of the other page.
+ * A failed session check also shows `anonymous` rather than an error.
+ */
+export function RequireSession({ children, anonymous }: { children: ReactNode; anonymous?: ReactNode }) {
   const navigate = useNavigate()
   const [state, setState] = useState<GateState>({ kind: 'loading' })
 
@@ -42,8 +48,14 @@ export function RequireSession({ children }: { children: ReactNode }) {
   }, [])
 
   useEffect(() => {
-    if (state.kind === 'anon') navigate(href.signin, { replace: true })
-  }, [state, navigate])
+    if (state.kind === 'anon' && anonymous === undefined) navigate(href.signin, { replace: true })
+  }, [state, navigate, anonymous])
+
+  if (anonymous !== undefined) {
+    // A failed session check on the public page still shows the public page.
+    if (state.kind === 'anon' || state.kind === 'error') return <>{anonymous}</>
+    if (state.kind === 'loading') return null
+  }
 
   if (state.kind === 'auth') {
     return (

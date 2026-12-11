@@ -28,6 +28,7 @@ import { LegalTermsPage } from './pages/LegalTerms'
 import { DashboardPage } from './pages/Dashboard'
 import { WorkflowRunsPage } from './pages/WorkflowRuns'
 import { RunDetailPage } from './pages/RunDetail'
+import { LandingPage } from './pages/Landing'
 import { Link } from './nav'
 
 function NotFoundPage() {
@@ -109,8 +110,10 @@ export function App() {
     [hrefText],
   )
 
+  // `/` is the dashboard for signed-in users and the public landing page
+  // for everyone else (no redirect to /signin there).
   const content = isProtectedRoute(route) ? (
-    <RequireSession>
+    <RequireSession anonymous={route.kind === 'dashboard' ? <LandingPage /> : undefined}>
       <RoutePage route={route} />
     </RequireSession>
   ) : (
@@ -120,7 +123,7 @@ export function App() {
   return (
     <NavigateProvider navigate={navigate}>
       {content}
-      {route.kind !== 'bring-forward' && (
+      {route.kind !== 'bring-forward' && route.kind !== 'dashboard' && (
         <footer className="app-footer">
           <Link to={href.bringForward}>Bring-forward landing page</Link>
         </footer>
