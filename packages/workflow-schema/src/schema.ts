@@ -103,6 +103,15 @@ export const FAILURE_THENS = ['pause_and_notify', 'stop'] as const
 export type FailureThen = (typeof FAILURE_THENS)[number]
 
 /**
+ * How a version was built (add-guided-builder task 1.1). Optional so every
+ * schema-1 document authored before the field stays valid; a guided session's
+ * draft declares `guided` and validation refuses anything outside this
+ * vocabulary (the error message names the field).
+ */
+export const BUILD_MODES = ['guided', 'recorded', 'imported'] as const
+export type BuildMode = (typeof BUILD_MODES)[number]
+
+/**
  * Catch-up policies for occurrences missed while the machine was off (design
  * decision 6 of add-offline-aware-scheduling): `each` runs every missed
  * occurrence inside its late-run window, oldest first; `latest` runs only the
@@ -587,6 +596,12 @@ export const workflowDocumentSchema = z.strictObject({
     .string()
     .max(CHANGE_NOTE_MAX_LENGTH, { error: () => `changeNote must be at most ${CHANGE_NOTE_MAX_LENGTH} characters` })
     .optional(),
+  /**
+   * How this version was built (add-guided-builder task 1.1): a version
+   * records its own provenance. Optional so pre-field documents stay valid;
+   * a value outside `BUILD_MODES` fails here, naming the field.
+   */
+  buildMode: z.enum(BUILD_MODES, { error: () => 'buildMode must be "guided", "recorded" or "imported"' }).optional(),
   steps: z.array(stepSchema).min(1),
   onFailure: onFailureSchema.optional(),
   /**

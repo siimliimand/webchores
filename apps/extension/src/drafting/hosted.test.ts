@@ -131,4 +131,28 @@ describe('hosted drafting provider', () => {
     // An unpaired MemoryDriver answers settings {} → getToken refuses without a fetch.
     await expect(provider.send(TURNS)).rejects.toMatchObject({ kind: 'plan_required' })
   })
+
+  test('the outline SIZE rides the body when provided and is omitted when absent (task 6.1)', async () => {
+    const calls: string[] = []
+    const withOutline = createHostedProvider(deps({ outline: { entries: 42, chars: 23800 }, fetch: fetchJson(200, { text: 'x' }, calls) }))
+    await withOutline.send(TURNS)
+    expect(calls[0]).toContain('"outlineEntries":42')
+    expect(calls[0]).toContain('"outlineChars":23800')
+    // Counts only — never the entries themselves.
+    expect(calls[0]).not.toContain('"nearby"')
+    const without = createHostedProvider(deps({ fetch: fetchJson(200, { text: 'x' }, calls) }))
+    await without.send(TURNS)
+    expect(calls[1]).not.toContain('outlineEntries')
+    expect(calls[1]).not.toContain('outlineChars')
+  })
+
+  test('the relay 429 trial-capacity body maps to trial_capacity with its reset instant (add-guided-builder decision 9)', async () => {
+    const provider = createHostedProvider(deps({ fetch: fetchJson(429, { error: 'trial-capacity', resetsAt: '2026-12-12T00:00:00.000Z' }) }))
+    const error = await draftingError(provider.send(TURNS))
+    expect(error.kind).toBe('trial_capacity')
+    expect(error.resetsAt).toBe('2026-12-12T00:00:00.000Z')
+    // The trial cap has no ai-cap scope on the error — the builder maps the kind to 'trial'.
+    expect(error.capScope).toBeUndefined()
+    expect(error.message).not.toContain('device-token')
+  })
 })

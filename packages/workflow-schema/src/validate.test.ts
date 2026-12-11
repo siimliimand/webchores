@@ -109,6 +109,28 @@ describe('named structural errors', () => {
   })
 })
 
+describe('buildMode (task 1.1, add-guided-builder)', () => {
+  test('a guided session draft declaring buildMode guided validates', () => {
+    const result = validateWorkflow(baseDoc({ buildMode: 'guided' }))
+    if (!result.ok) throw new Error(JSON.stringify(result.errors))
+    expect(result.doc.buildMode).toBe('guided')
+  })
+
+  test('buildMode "chat" fails validation naming the field (spec scenario)', () => {
+    const errors = expectReject(baseDoc({ buildMode: 'chat' }))
+    const issue = errors.find((entry) => entry.path === 'buildMode')
+    expect(issue, 'an issue at path buildMode').toBeDefined()
+    expect(issue?.message).toContain('buildMode')
+    expect(issue?.message).toContain('guided')
+  })
+
+  test('an absent buildMode stays valid (documents authored before the field)', () => {
+    const result = validateWorkflow(baseDoc())
+    if (!result.ok) throw new Error(JSON.stringify(result.errors))
+    expect(result.doc.buildMode).toBeUndefined()
+  })
+})
+
 describe('named semantic errors', () => {
   test('COMPARE_INVALID when a fetch document contains a compare step, naming the step (add-watch-workflows)', () => {
     const errors = expectReject(

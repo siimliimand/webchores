@@ -24,18 +24,31 @@
  *
  * NO new permission is needed: the backend origin is the same one the
  * paired device already talks to (the proposal's impact note).
+ *
+ * Task 6.1: when the session carries an outline's SIZE (entries + JSON
+ * characters — counts only), the relay body gains the additive
+ * `outlineEntries`/`outlineChars` ledger attribution (the backend schema
+ * accepts both optionally; the row insert's persistence is the backend
+ * slice's follow-up). The response carries the answer text only, so the
+ * device's own usage row records null tokens/cost for hosted calls — the
+ * server's ledger owns them.
  */
 
 import type { DraftingProvider, DraftingTurn } from '@bwa/drafting'
 import { DEFAULT_BACKEND_URL } from '../lib/config'
 import { isPairedSettings, loadSettings } from '../lib/stores'
+import type { BuilderUsageOutline } from '../builder/usage'
 import { DraftingApiError, networkError, type DraftingCapScope } from './errors'
 
 /** The fetch seam (lib/backend.ts `FetchLike` shape); tests inject a fake. */
 export type HostedFetch = (input: string, init?: RequestInit) => Promise<Response>
 
-/** Why the session calls the relay — the ledger's purpose column. */
-export type HostedPurpose = 'draft' | 'repair'
+/**
+ * Why the session calls the relay — the ledger's purpose column.
+ * add-guided-builder (decision 9): a guided session sends EVERY model turn as
+ * `build-step`; a guided EDIT session sends its turns as `edit`.
+ */
+export type HostedPurpose = 'draft' | 'repair' | 'build-step' | 'edit'
 
 export interface HostedProviderDeps {
   /** Reads the stored device token at SEND time (an unpaired device sends nothing). */
@@ -48,6 +61,14 @@ export interface HostedProviderDeps {
   sessionId: string
   /** draft | repair — repair arrives through add-repair-flow. */
   purpose: HostedPurpose
+  /**
+   * Task 6.1: the CURRENT outline's size (entries + JSON characters —
+   * counts only, never the entries), sent as the relay body's
+   * `outlineEntries`/`outlineChars` ledger attribution. Absent → the fields
+   * are omitted (old backends' strictObject body stays valid, and a
+   * pre-outline send carries nothing to report).
+   */
+  outline?: BuilderUsageOutline | null
   /** Injectable fetch (tests). Default: the ambient fetch. */
   fetch?: HostedFetch
 }
@@ -67,6 +88,12 @@ function readCap(body: unknown): { scope: DraftingCapScope; resetsAt: string } |
     return resetsAt !== undefined ? { scope, resetsAt } : { scope, resetsAt: '' }
   }
   return undefined
+}
+
+/** The scope-less cap payload (`429 trial-capacity`): just the reset instant. */
+function readCapless(body: unknown): { resetsAt: string } | undefined {
+  const resetsAt = readStringField(body, 'resetsAt')
+  return resetsAt !== undefined ? { resetsAt } : undefined
 }
 
 export function createHostedProvider(deps: HostedProviderDeps): DraftingProvider {
@@ -92,6 +119,11 @@ export function createHostedProvider(deps: HostedProviderDeps): DraftingProvider
             workflowClientId: deps.workflowClientId,
             purpose: deps.purpose,
             sessionId: deps.sessionId,
+            // Task 6.1's ledger attribution — counts only (builder/usage.ts);
+            // omitted when the session has no outline yet.
+            ...(deps.outline !== undefined && deps.outline !== null
+              ? { outlineEntries: deps.outline.entries, outlineChars: deps.outline.chars }
+              : {}),
             turns: turns.map((turn) => ({ role: turn.role, content: turn.content })),
           }),
         })
@@ -105,8 +137,17 @@ export function createHostedProvider(deps: HostedProviderDeps): DraftingProvider
           throw new DraftingApiError('plan_required', 'AI drafting through our hosted service needs the Solo plan.')
         }
         if (response.status === 429) {
-          // The pinned cap answer: { error: 'ai-cap', scope, resetsAt }.
-          const cap = readCap(parseJson(raw))
+          // The relay's two cap answers: the pinned `{ error: 'ai-cap',
+          // scope, resetsAt }` per-account/workflow caps, and the GLOBAL
+          // daily trial cap `{ error: 'trial-capacity', resetsAt }`
+          // (add-guided-builder decision 9 — the panel offers the own-key
+          // route either way).
+          const body = parseJson(raw)
+          const trial = readStringField(body, 'error') === 'trial-capacity' ? readCapless(body) : undefined
+          if (trial !== undefined) {
+            throw new DraftingApiError('trial_capacity', 'The hosted AI trial cap for your account is reached (the global daily trial limit).', trial)
+          }
+          const cap = readCap(body)
           throw new DraftingApiError(
             'ai_cap',
             cap?.scope === 'month'
@@ -167,6 +208,8 @@ export async function defaultHostedProvider(context: {
   workflowId: string
   sessionId: string
   purpose: HostedPurpose
+  /** Task 6.1: the current outline's size for the relay body (see HostedProviderDeps). */
+  outline?: BuilderUsageOutline | null
 }): Promise<DraftingProvider> {
   const settings = await loadSettings()
   return createHostedProvider({
@@ -175,6 +218,7 @@ export async function defaultHostedProvider(context: {
     workflowClientId: context.workflowId,
     sessionId: context.sessionId,
     purpose: context.purpose,
+    ...(context.outline !== undefined ? { outline: context.outline } : {}),
   })
 }
 

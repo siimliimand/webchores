@@ -130,6 +130,14 @@
       "type": "string",
       "maxLength": 500
     },
+    "buildMode": {
+      "type": "string",
+      "enum": [
+        "guided",
+        "recorded",
+        "imported"
+      ]
+    },
     "steps": {
       "minItems": 1,
       "type": "array",

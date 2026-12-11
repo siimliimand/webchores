@@ -304,3 +304,66 @@ describe('offscreen guards accept the masked-screenshot bridge', () => {
     expect(isOffscreenToBackground({ type: 'mask-screenshot' })).toBe(false)
   })
 })
+
+describe('the builder usage guards accept the add-guided-builder task 6.1 debug seam', () => {
+  test('builder-get-usage passes isPanelToBackground; builder-usage passes isBackgroundToPanel', () => {
+    expect(isPanelToBackground({ type: 'builder-get-usage' })).toBe(true)
+    expect(isPanelToBackground({ type: 'builder-get-usage', sessionId: '7e6b1c60-5b6f-4d5a-9a2e-1a1b2c3d4e5f' })).toBe(true)
+    expect(
+      isBackgroundToPanel({
+        type: 'builder-usage',
+        rows: [{ at: '2026-12-11T10:00:00.000Z', purpose: 'build-step', route: 'hosted', provider: 'hosted', model: null, sessionId: 's', stepIndex: 1, inputTokens: null, outputTokens: null, costMicroUsd: null, outlineEntries: 4, outlineChars: 1200 }],
+        totals: { calls: 1, inputTokens: 0, outputTokens: 0, costMicroUsd: 0 },
+      }),
+    ).toBe(true)
+    expect(
+      isBackgroundToPanel({
+        type: 'builder-usage',
+        sessionId: 's',
+        rows: [],
+        totals: { calls: 0, inputTokens: 0, outputTokens: 0, costMicroUsd: 0 },
+      }),
+    ).toBe(true)
+    expect(isBackgroundToPanel({ type: 'builder-usage-result' })).toBe(false)
+    expect(isPanelToBackground({ type: 'builder-usage' })).toBe(false) // the reply type is not a request
+  })
+})
+
+describe('the guided-builder session/protocol guards accept the new messages', () => {
+  test('builder-send-request / workflow-rename / drafting-test-key pass isPanelToBackground; the edit start fields pass too', () => {
+    const messages: unknown[] = [
+      // The privacy gate's Send (the session holds in 'first-request' until it).
+      { type: 'builder-send-request' },
+      // Gap 4: the DIRECT rename control (no AI anywhere on the path).
+      { type: 'workflow-rename', workflowId: 'wf_1', name: 'Monthly statements' },
+      // Gap 5: the key test button (the background reads the STORED key).
+      { type: 'drafting-test-key', provider: 'anthropic', model: 'claude-sonnet-5-5' },
+      { type: 'drafting-test-key', provider: 'google', model: 'gemini-3.5-flash' },
+      // Gap 1: the guided EDIT start (goal omitted; workflowId + editRequest present).
+      {
+        type: 'builder-start',
+        name: 'Fetch invoices',
+        provider: 'hosted',
+        standingAnswers: { nothingFound: 'ask', several: 'ask' },
+        workflowId: 'wf_edit',
+        editRequest: 'Add a download step',
+      },
+      // The old build shape stays valid (goal present, no edit fields).
+      {
+        type: 'builder-start',
+        goal: 'download the monthly statement',
+        name: 'Fetch invoices',
+        provider: 'hosted',
+        standingAnswers: { nothingFound: 'ask', several: 'ask' },
+      },
+    ]
+    for (const message of messages) expect(isPanelToBackground(message)).toBe(true)
+  })
+
+  test('the drafting-test-key reply passes isBackgroundToPanel; unknown shapes still fail', () => {
+    expect(isBackgroundToPanel({ type: 'drafting-test-key-result', ok: true, model: 'claude-sonnet-5-5' })).toBe(true)
+    expect(isBackgroundToPanel({ type: 'drafting-test-key-result', ok: false, error: 'Anthropic rejected the API key (401): invalid x-api-key' })).toBe(true)
+    expect(isBackgroundToPanel({ type: 'drafting-test-key', ok: true })).toBe(false) // the request type is not a reply
+    expect(isPanelToBackground({ type: 'drafting-test-key-result' })).toBe(false) // the reply type is not a request
+  })
+})

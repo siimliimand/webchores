@@ -154,6 +154,28 @@ export const STORAGE_KEYS = {
    * repair-provenance active version is a failed repair. Device-only.
    */
   repairFixed: 'repairFixed',
+  /**
+   * The ONE live guided-builder session (add-guided-builder task 3.1), the
+   * recorder session's write-through pattern: every accepted model turn /
+   * confirmed step lands here immediately, so a service-worker death loses
+   * at most the turn in flight. DEVICE-ONLY conversational state — masked
+   * page text and placeholders only, never a masking mapping (those live in
+   * the recorder mapping store keyed by the session's workflow id) and never
+   * read by the backup/export builders (keys-exclusion.test.ts).
+   */
+  builderSession: 'builderSession',
+  /**
+   * The guided builder's per-call AI usage rows (add-guided-builder task
+   * 6.1), ONE ROW PER BUILDER AI SEND: purpose/session/step, the provider's
+   * token counts and the informative own-key cost, plus the outline's
+   * entry/character counts. COUNTS AND SIZES ONLY — no prompt, answer or
+   * outline text ever enters a row (the same privacy shape as the server's
+   * `ai_usage` ledger; the hosted rows' tokens/cost stay null because the
+   * server owns them). Newest 500 rows kept (builder/usage.ts
+   * BUILDER_USAGE_LIMIT); device-only, never read by the backup/export
+   * builders (keys-exclusion.test.ts).
+   */
+  builderUsage: 'builderUsage',
 } as const
 
 /* ------------------------------------------------------------------ */
@@ -1249,6 +1271,73 @@ async function requireRecord(id: string): Promise<WorkflowRecord> {
   const record = await loadWorkflowRecord(id)
   if (record === undefined) throw new StoreError('workflow-not-found', `No workflow record for ${id}.`)
   return record
+}
+
+/*
+ * add-guided-builder (session/protocol task, Gaps 1 + 4): two small
+ * workflow-store helpers the guided builder's edit sessions and the
+ * settings' rename control read/mutate through. Both are additive over the
+ * record shape — the rename mutates only `record.name` (a direct control,
+ * no AI call anywhere), and the edit loader picks the latest APPROVED
+ * version as the edit session's baseline document.
+ */
+
+/** The rename result: `{ ok: false, error }` names the honest refusal. */
+export type RenameWorkflowResult = { ok: true } | { ok: false; error: string }
+
+/** The longest workflow name the rename control accepts (the panel's input cap too). */
+export const WORKFLOW_NAME_MAX_LENGTH = 120
+
+/**
+ * Renames one workflow record (add-guided-builder task 4.3): a DIRECT
+ * settings control — no AI call anywhere on this path. The name is trimmed,
+ * must be non-empty and at most `WORKFLOW_NAME_MAX_LENGTH` characters
+ * (plain text — the record's display name; the version documents' own
+ * `name` fields are history and stay untouched). Unknown workflow →
+ * `{ ok: false }` with the honest error, never a throw.
+ */
+export async function renameWorkflow(id: string, name: string): Promise<RenameWorkflowResult> {
+  const trimmed = name.trim()
+  if (trimmed === '') return { ok: false, error: 'Give the workflow a name.' }
+  if (trimmed.length > WORKFLOW_NAME_MAX_LENGTH) {
+    return { ok: false, error: `The name is too long — at most ${WORKFLOW_NAME_MAX_LENGTH} characters.` }
+  }
+  return withStoreLock(STORAGE_KEYS.workflows, async () => {
+    const workflows = await loadWorkflows()
+    const record = workflows[id]
+    if (record === undefined) return { ok: false, error: `No workflow record for ${id}.` }
+    record.name = trimmed
+    await getStorageDriver().set(STORAGE_KEYS.workflows, workflows)
+    return { ok: true } satisfies RenameWorkflowResult
+  })
+}
+
+/** The edit session's baseline: the latest APPROVED version's doc + the next free version. */
+export type LatestApprovedDoc = { doc: WorkflowDocument; nextVersion: number }
+
+/**
+ * Loads the workflow's latest APPROVED version document (design decision 8:
+ * the guided EDIT session opens on an approved version) together with the
+ * next free version number (the NEWEST version + 1, so the edit draft never
+ * overwrites an existing — even unapproved — version). Null when the
+ * workflow is unknown or no version was ever approved on this device.
+ */
+export async function loadLatestApprovedWorkflowDoc(id: string): Promise<LatestApprovedDoc | null> {
+  const record = await loadWorkflowRecord(id)
+  if (record === undefined) return null
+  let latestApproved: number | undefined
+  let newest: number | undefined
+  for (const key of Object.keys(record.versions)) {
+    const version = Number(key)
+    if (newest === undefined || version > newest) newest = version
+    if (record.approvals[version] === undefined) continue
+    if (record.versions[version] === undefined) continue
+    if (latestApproved === undefined || version > latestApproved) latestApproved = version
+  }
+  if (latestApproved === undefined || newest === undefined) return null
+  const doc = record.versions[latestApproved]?.doc
+  if (doc === undefined) return null
+  return { doc, nextVersion: newest + 1 }
 }
 
 function requireVersion(record: WorkflowRecord, version: number): void {
@@ -2759,6 +2848,13 @@ export interface PlanCache {
    * backend omitted it (the previous value is then kept as is).
    */
   hostedAiAvailable?: boolean
+  /**
+   * add-guided-builder (task 4.4): the account's hosted-AI trial snapshot
+   * for the builder's route picker ("your first workflow is free" /
+   * "in progress, <cost> used" / "used"). Optional the same way — a
+   * lagging backend's omission keeps the previous value as is.
+   */
+  trial?: { state: 'unused' | 'in-progress' | 'used'; costUsd: number }
 }
 
 /** What the panel and the gates read: the pairing state + the effective plan/entitlements. */
@@ -2782,6 +2878,13 @@ export interface ResolvedPlan {
    * hosted-ai-off` as the honest backstop.
    */
   hostedAiAvailable: boolean
+  /**
+   * add-guided-builder (task 4.4): the trial snapshot, when a matching
+   * cache carried it. Undefined = unknown (unpaired, never heartbeated, or
+   * a lagging backend) — the panel then renders the honest unknown line
+   * rather than guessing a state.
+   */
+  trial?: { state: 'unused' | 'in-progress' | 'used'; costUsd: number }
 }
 
 /**
@@ -2809,6 +2912,9 @@ export function resolvePlan(settings: DeviceSettings, cache: PlanCache | undefin
     entitlements: valid ? cache.entitlements : NO_ENTITLEMENTS,
     // Only a matching cache that explicitly says false hides the route.
     hostedAiAvailable: !(valid && cache.hostedAiAvailable === false),
+    // Trial snapshot (add-guided-builder 4.4): only a matching cache that
+    // carried it (a stale pairing's cache never shows for a new one).
+    ...(valid && cache.trial !== undefined ? { trial: cache.trial } : {}),
   }
 }
 
@@ -2835,17 +2941,21 @@ export async function savePlanCache(
   plan: PlanName,
   entitlements: PlanEntitlements,
   at: string,
-  extras: { hostedAiAvailable?: boolean } = {},
+  extras: { hostedAiAvailable?: boolean; trial?: { state: 'unused' | 'in-progress' | 'used'; costUsd: number } } = {},
 ): Promise<void> {
   const existing = await getStorageDriver().get<PlanCache>(STORAGE_KEYS.planCache)
   const hostedAiAvailable =
     extras.hostedAiAvailable !== undefined ? extras.hostedAiAvailable : (existing?.hostedAiAvailable ?? undefined)
+  // Trial (add-guided-builder 4.4): same keep-as-is rule — an omission from
+  // a lagging backend never blanks the cached snapshot.
+  const trial = extras.trial !== undefined ? extras.trial : existing?.trial
   await getStorageDriver().set(STORAGE_KEYS.planCache, {
     deviceId,
     plan,
     entitlements,
     at,
     ...(hostedAiAvailable !== undefined ? { hostedAiAvailable } : {}),
+    ...(trial !== undefined ? { trial } : {}),
   } satisfies PlanCache)
   const cleared: PlanEntitlementName[] = []
   const notice = (await loadSettings()).planUpgradeNotice

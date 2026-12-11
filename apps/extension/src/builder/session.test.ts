@@ -1,0 +1,1267 @@
+/*
+ * The guided-builder session service's tests (tasks 3.1–3.6), plain Node
+ * over MemoryDriver + scripted providers + a scripted frame — the drafting
+ * service.test.ts pattern. Covered:
+ *
+ * - the loop's shape: outline turn → proposal → auto-run → checks →
+ *   confirm → the step-result turn → the next model turn (decision 1 + 3);
+ * - approval-first for form-control targets (decision 2) and the
+ *   pre-run rejection that never runs anything;
+ * - the money block (nothing runs, the notice rides the status);
+ * - the unknown-id refusal feeding buildUnknownIdTurn back;
+ * - the data-sent hold (decision 2): the effect question, show-only keeps
+ *   the step, changes withdraws it;
+ * - rejected steps NEVER enter the log (decision 6);
+ * - the ≤3-questions hold and the answers turn;
+ * - the value hold (a bare input name asks the user; the typed value lands
+ *   in the device-only mapping store only);
+ * - the done gate (task 3.5): refused when no goal evidence; accepted →
+ *   the standing questions → the draft (buildMode guided, origin ai) → the
+ *   cold replay pass; the failure report kept and fed back (decision 7);
+ * - the attempt budget (3 per session, 10 per day, recorded before sends);
+ * - privacy: the masking mapping never reaches the persisted session.
+ */
+
+import { beforeEach, describe, expect, test } from 'vitest'
+import { MemoryDriver, setStorageDriver } from '../lib/storage'
+import { STORAGE_KEYS, type VersionProvenance } from '../lib/stores'
+import type { WorkflowDocument } from '@bwa/workflow-schema'
+import { validateWorkflow } from '@bwa/workflow-schema'
+import type { DraftingProvider, DraftingTurn } from '@bwa/drafting'
+import type { BuilderToContent } from '../lib/protocol'
+import { loadMappingEntries, saveMappingEntry, saveRecording, loadRecording } from '../recorder/store'
+import { canAttempt, recordAttempt, attemptsRemaining } from '../drafting/attempts'
+import { DraftingApiError } from '../drafting/errors'
+import { createBuilderSession, type BuilderSessionDeps, type BuilderRunOutcome } from './session'
+import { loadBuilderSession, type BuilderSessionState } from './store'
+import { loadBuilderUsage } from './usage'
+import type { DraftingSelfTestRun } from '../drafting/service'
+
+const NOW = 1_800_000_000_000
+
+/* ------------------------------------------------------------------ */
+/* The scripted frame + world                                          */
+/* ------------------------------------------------------------------ */
+
+const START_URL = 'https://portal.example/home'
+
+function outlineEntries() {
+  return [
+    { id: 'e1', role: 'link', name: 'Reports', nearby: '' },
+    { id: 'e2', role: 'button', name: 'Search', nearby: 'Invoices | {{v1}}' },
+    { id: 'e3', role: 'link', name: 'Payment history', nearby: '' },
+    { id: 'e4', role: 'textbox', name: 'Query', nearby: '{{v1}}' },
+  ]
+}
+
+/** What the scripted frame answers, per command type. */
+interface FrameScript {
+  runOutcomes: BuilderRunOutcome[]
+  dataSent: boolean[]
+  highlightMissing: string[]
+  hrefs: Record<string, string | undefined>
+}
+
+function proposalAnswer(target: string, kind: string, say = 'Proposing', extra = ''): string {
+  return ['```json', `{ "say": "${say}", "action": { "kind": "${kind}", "target": "${target}"${extra}} }`, '```'].join('\n')
+}
+
+const QUESTIONS_ANSWER = ['```json', '{ "say": "Let me ask", "questions": ["Which month?"] }', '```'].join('\n')
+const DONE_ANSWER = ['```json', '{ "say": "All done", "done": true }', '```'].join('\n')
+
+/* ------------------------------------------------------------------ */
+/* The harness                                                         */
+/* ------------------------------------------------------------------ */
+
+interface Harness {
+  service: ReturnType<typeof createBuilderSession>
+  /** Builds ANOTHER service over the SAME storage (the worker-restart shape: fresh module state). */
+  rebuild(depsOverrides?: Partial<BuilderSessionDeps>): ReturnType<typeof createBuilderSession>
+  sent: BuilderToContent[]
+  answers: string[]
+  sentTurnLists: DraftingTurn[][]
+  imports: Array<{ doc: WorkflowDocument; provenance: VersionProvenance }>
+  replays: Array<{ workflowId: string; version: number }>
+  statuses: unknown[]
+  frame: FrameScript
+  runCalls: Array<{ kind: string; locators: string[]; value?: string; url?: string }>
+  driver: MemoryDriver
+  /** The edit session's scripted baseline (design decision 8); null = nothing approved. */
+  editBaseline: import('../lib/stores').LatestApprovedDoc | null
+}
+
+function harness(overrides: Partial<BuilderSessionDeps> = {}, frame: FrameScript = { runOutcomes: [], dataSent: [], highlightMissing: [], hrefs: {} }): Harness {
+  const driver = new MemoryDriver()
+  setStorageDriver(driver)
+  const sent: BuilderToContent[] = []
+  const sentTurnLists: DraftingTurn[][] = []
+  const imports: Harness['imports'] = []
+  const replays: Harness['replays'] = []
+  const statuses: unknown[] = []
+  const runCalls: Harness['runCalls'] = []
+
+  const h: Harness = {
+    sent,
+    answers: [],
+    sentTurnLists,
+    imports,
+    replays,
+    statuses,
+    frame,
+    runCalls,
+    driver,
+    editBaseline: null,
+    service: null as unknown as ReturnType<typeof createBuilderSession>,
+    rebuild: (depsOverrides: Partial<BuilderSessionDeps> = {}) => createBuilderSession({ ...deps, ...depsOverrides }),
+  }
+
+  const deps: BuilderSessionDeps = {
+    now: () => new Date(NOW),
+    tabs: {
+      query: async () => [{ id: 7, url: START_URL, windowId: 3 }],
+      get: async (tabId) => ({ id: tabId, url: START_URL, windowId: 3 }),
+      update: async () => ({}),
+    },
+    permissions: { contains: async () => true },
+    scripting: {
+      registerContentScripts: async () => {},
+      unregisterContentScripts: async () => {},
+    },
+    sendToTab: async (_tab, message) => {
+      sent.push(message)
+      switch (message.type) {
+        case 'builder-outline':
+          return {
+            type: 'builder-outline-result',
+            outline: { entries: outlineEntries(), truncated: false },
+            masking: [{ placeholderName: 'v1', type: 'text', value: 'Acme Ltd' }],
+            url: START_URL,
+          }
+        case 'builder-outline-more':
+        case 'builder-outline-region':
+          return { type: `${message.type}-result`, outline: { entries: outlineEntries(), truncated: false } }
+        case 'builder-highlight-proposal': {
+          if (frame.highlightMissing.includes(message.id)) return { type: 'builder-highlight-proposal-result', ok: false, reason: 'unknown-id' }
+          const entries = outlineEntries()
+          const entry = entries.find((candidate) => candidate.id === message.id) ?? entries[0]
+          return {
+            type: 'builder-highlight-proposal-result',
+            ok: true,
+            entry,
+            locators: [{ locator: `css=#${message.id}`, matches: 1 }],
+            ...(frame.hrefs[message.id] !== undefined ? { href: frame.hrefs[message.id] } : message.id === 'e1' ? { href: 'https://portal.example/reports' } : {}),
+          }
+        }
+        case 'builder-highlight-locator':
+          return { type: 'builder-highlight-locator-result', matched: true, matches: 2 }
+        case 'builder-clear-highlight':
+          return { type: 'builder-clear-highlight-result' }
+        case 'builder-pick-start':
+          return { type: 'builder-pick-start-result', ok: true }
+        case 'builder-pick-stop':
+          return { type: 'builder-pick-stop-result' }
+        case 'builder-run-step':
+          return frame.runOutcomes.length > 0
+            ? { type: 'builder-run-step-result', url: 'https://portal.example/reports', ...(frame.runOutcomes.shift() as object) }
+            : { type: 'builder-run-step-result', ok: true, matchCount: 1, url: 'https://portal.example/reports', checks: [{ check: 'elementPresent', passed: true }] }
+        case 'builder-check-expect':
+          return { type: 'builder-check-expect-result', checks: [{ check: 'elementPresent', passed: true }], url: 'https://portal.example/reports' }
+        case 'builder-data-sent-since':
+          return { type: 'builder-data-sent-since-result', sent: frame.dataSent.shift() ?? false }
+        case 'builder-field-rects':
+          return { type: 'builder-field-rects-result', rects: [{ x: 1, y: 2, width: 3, height: 4 }] }
+        case 'builder-page-status':
+          return { type: 'builder-page-status-result', url: 'https://portal.example/reports', ready: true }
+        default:
+          return null
+      }
+    },
+    runStep: async (_tab, request) => {
+      runCalls.push({ kind: request.kind, locators: request.locators, ...(request.value !== undefined ? { value: request.value } : {}), ...(request.url !== undefined ? { url: request.url } : {}) })
+      return { ok: true, matchCount: 1, url: 'https://portal.example/reports', checks: [{ check: 'textVisible', passed: true, expected: 'Monthly reports' }] }
+    },
+    dataSentSince: async () => frame.dataSent.shift() ?? false,
+    emit: (status) => statuses.push(status),
+    createProvider: async () => ({
+      send: async (turns) => {
+        sentTurnLists.push(turns.map((turn) => ({ ...turn })))
+        return h.answers.length > 0 ? (h.answers.shift() as string) : QUESTIONS_ANSWER
+      },
+    }),
+    canAttempt: (workflowId, sessionAttempts, now) => canAttempt(workflowId, sessionAttempts, now),
+    recordAttempt: (workflowId, now) => recordAttempt(workflowId, now),
+    attemptsRemaining: (workflowId, sessionAttempts, now) => attemptsRemaining(workflowId, sessionAttempts, now),
+    saveMappingEntry: (workflowId, name, entry) => saveMappingEntry(workflowId, name, entry),
+    loadMappingEntries: (workflowId) => loadMappingEntries(workflowId),
+    saveRecording: (recording) => saveRecording(recording),
+    // The edit seam (design decision 8): scripted per test via `h.editBaseline`.
+    loadWorkflowDoc: async () => h.editBaseline,
+    importDraft: async (doc, provenance) => {
+      imports.push({ doc, provenance })
+      return { version: doc.version }
+    },
+    runColdReplay: async (workflowId, version) => {
+      replays.push({ workflowId, version })
+      return { ok: true, report: { ranAt: new Date(NOW).toISOString(), version, passed: true, runStatus: 'succeeded', steps: [] } }
+    },
+    ...overrides,
+  }
+  h.service = createBuilderSession(deps)
+  return h
+}
+
+/** The session-start input the panel sends. */
+function startInput() {
+  return { goal: 'download last month’s invoice PDF', name: 'Fetch invoices', provider: 'hosted' as const, standingAnswers: { nothingFound: 'ask' as const, several: 'ask' as const } }
+}
+
+/** Waits until the persisted session reaches the predicate (the drive loop is async). */
+async function waitForState(predicate: (state: BuilderSessionState | null) => boolean, what: string): Promise<BuilderSessionState> {
+  const deadline = Date.now() + 2_000
+  for (;;) {
+    const state = await loadBuilderSession()
+    if (predicate(state)) return state as BuilderSessionState
+    if (Date.now() > deadline) throw new Error(`the session never reached "${what}" (status: ${state?.status ?? 'none'})`)
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  }
+}
+
+async function startSession(h: Harness): Promise<void> {
+  const result = await h.service.start(startInput())
+  expect(result.ok).toBe(true)
+  await waitForState((state) => state !== null && state.outline !== null, 'the first outline')
+  // The first-request gate (privacy spec): the composed first turn waits
+  // for the panel's Send before anything goes out.
+  const sent = await h.service.sendRequest()
+  expect(sent.ok).toBe(true)
+}
+
+/**
+ * Waits until the drive loop has STOPPED (every scripted sequence ends at an
+ * external wait — confirm/approval/questions/…), so a test never hands a
+ * live loop to the next test's storage driver.
+ */
+async function settled(): Promise<void> {
+  const deadline = Date.now() + 2_000
+  for (;;) {
+    const state = await loadBuilderSession()
+    const status = state?.status
+    if (status !== undefined && status !== 'proposing' && status !== 'running') return
+    if (Date.now() > deadline) return
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Lifecycle                                                           */
+/* ------------------------------------------------------------------ */
+
+beforeEach(() => {
+  // Fresh clock: the attempt store prunes by the wall clock, so a previous
+  // test's day-timestamps must not poison the next.
+  recordAttempt('wf_warm', NOW).catch(() => {})
+})
+
+describe('start (the start-page session, teaching-loop spec)', () => {
+  test('starts on the active tab, registers the scripts, builds the outline and sends turn 1', async () => {
+    const h = harness()
+    h.answers = [QUESTIONS_ANSWER]
+    const result = await h.service.start(startInput())
+    expect(result.ok).toBe(true)
+    const state = await waitForState((s) => s !== null && s.turns.length >= 1, 'the first turn')
+    expect(state.startUrl).toBe(START_URL)
+    expect(state.origin).toBe('portal.example')
+    expect(state.tabId).toBe(7)
+    expect(state.outline?.entries.map((entry) => entry.id)).toEqual(['e1', 'e2', 'e3', 'e4'])
+    // The first turn quotes the goal and the masked outline.
+    expect(state.turns[0]?.content).toContain('download last month’s invoice PDF')
+    expect(state.turns[0]?.content).toContain('Reports')
+    expect(state.turns[0]?.content).toContain('{{v1}}')
+    // The masking mapping went to the DEVICE-ONLY mapping store.
+    const mapping = await loadMappingEntries(state.workflowId)
+    expect(mapping.v1).toEqual({ value: 'Acme Ltd', type: 'text' })
+    // PRIVACY: the persisted session never carries the mapping value.
+    const rawSession = await h.driver.get<unknown>(STORAGE_KEYS.builderSession)
+    expect(JSON.stringify(rawSession)).not.toContain('Acme Ltd')
+  await settled()
+  })
+
+  test('refuses an ungranted origin honestly', async () => {
+    const h = harness({ permissions: { contains: async () => false } })
+    const result = await h.service.start(startInput())
+    if (result.ok) throw new Error('start must refuse an ungranted origin')
+    expect(result.error).toContain('Site access')
+    expect(await loadBuilderSession()).toBeNull()
+  await settled()
+  })
+
+  test('refuses a second session while one is live', async () => {
+    const h = harness()
+    h.answers = [QUESTIONS_ANSWER]
+    await h.service.start(startInput())
+    await waitForState((s) => s !== null && s.turns.length >= 1, 'the first turn')
+    expect((await h.service.sendRequest()).ok).toBe(true)
+    // The loop must quiesce before the cancel (a mid-send loop would
+    // otherwise read the NEXT test's storage driver).
+    await waitForState((s) => s?.status === 'questions', 'questions')
+    const again = await h.service.start(startInput())
+    if (again.ok) throw new Error('a second start must be refused')
+    expect(again.error).toContain('already running')
+    await h.service.cancel()
+    expect(await loadBuilderSession()).toBeNull()
+  await settled()
+  })
+
+  test('validates the standing answers against the schema enums', async () => {
+    const h = harness()
+    const result = await h.service.start({ ...startInput(), standingAnswers: { nothingFound: 'maybe', several: 'ask' } })
+    if (result.ok) throw new Error('start must refuse non-enum standing answers')
+    expect(result.error).toContain('schema values')
+  await settled()
+  })
+})
+
+describe('the loop — proposal → auto-run → checks → confirm (decisions 1 + 3)', () => {
+  test('an auto proposal on a navigation link runs, checks, and holds for confirm', async () => {
+    const h = harness()
+    h.answers = [proposalAnswer('e1', 'click', 'Click Reports'), QUESTIONS_ANSWER]
+    await startSession(h)
+    const state = await waitForState((s) => s?.status === 'confirm', 'confirm')
+    // Decision 2: a link click ran WITHOUT approval (runStep called directly).
+    expect(h.runCalls.map((call) => call.kind)).toEqual(['click'])
+    // Decision 3: the checks + the one-line result ride the status.
+    expect(state.ranStep?.checks.expectedMet).toBe(true)
+    expect(state.ranStep?.checks.locatorUnique).toBe(true)
+    expect(state.ranStep?.resultLine).toContain('Clicked')
+    // The step is NOT yet in the log (confirmation first).
+    expect(state.log).toHaveLength(0)
+    // The highlight + clear frames happened.
+    expect(h.sent.map((command) => command.type)).toContain('builder-highlight-proposal')
+    expect(h.sent.map((command) => command.type)).toContain('builder-clear-highlight')
+
+    const outcome = await h.service.confirmStep()
+    expect(outcome.ok).toBe(true)
+    const confirmed = await waitForState((s) => s?.log.length === 1, 'the confirmed step')
+    expect(confirmed.log[0]?.type).toBe('click')
+    // The step-result turn names the checks and the confirmation.
+    const lastTurn = confirmed.turns.at(-1)
+    expect(lastTurn?.content).toContain('Expected result met: yes')
+    expect(lastTurn?.content).toContain('The user CONFIRMED')
+  await settled()
+  })
+
+  test('a form-control click holds for approval first (decision 2, spec: search button)', async () => {
+    const h = harness()
+    h.answers = [proposalAnswer('e2', 'click'), QUESTIONS_ANSWER]
+    await startSession(h)
+    await waitForState((s) => s?.status === 'approval', 'approval')
+    // Nothing ran yet.
+    expect(h.runCalls).toHaveLength(0)
+    const outcome = await h.service.approveStep()
+    expect(outcome.ok).toBe(true)
+    await waitForState((s) => s?.status === 'confirm', 'confirm')
+    expect(h.runCalls.map((call) => call.kind)).toEqual(['click'])
+  await settled()
+  })
+
+  test('a pre-run rejection never runs the step and answers the model', async () => {
+    const h = harness()
+    h.answers = [proposalAnswer('e2', 'click'), QUESTIONS_ANSWER]
+    await startSession(h)
+    await waitForState((s) => s?.status === 'approval', 'approval')
+    const outcome = await h.service.rejectStep('that is the wrong button')
+    expect(outcome.ok).toBe(true)
+    const state = await waitForState((s) => s?.status === 'questions', 'questions')
+    expect(h.runCalls).toHaveLength(0)
+    expect(state.log).toHaveLength(0)
+    const rejectedTurn = state.turns.find((turn) => turn.content.includes('REJECTED'))
+    expect(rejectedTurn?.content).toContain('that is the wrong button')
+  await settled()
+  })
+
+  test('a post-run rejection DROPS the step from the log (decision 6)', async () => {
+    const h = harness()
+    h.answers = [proposalAnswer('e1', 'click'), QUESTIONS_ANSWER]
+    await startSession(h)
+    await waitForState((s) => s?.status === 'confirm', 'confirm')
+    await h.service.rejectStep('not this link')
+    const state = await waitForState((s) => s?.status === 'questions', 'questions')
+    expect(state.log).toHaveLength(0)
+    const rejectedTurn = state.turns.find((turn) => turn.content.includes('The user REJECTED'))
+    expect(rejectedTurn?.content).toContain('not this link')
+  await settled()
+  })
+
+  test('an unknown outline id is refused with buildUnknownIdTurn (nothing runs)', async () => {
+    const h = harness()
+    h.frame.highlightMissing = ['e999']
+    h.answers = [proposalAnswer('e999', 'click'), QUESTIONS_ANSWER]
+    await startSession(h)
+    const state = await waitForState((s) => s?.status === 'questions', 'questions')
+    expect(h.runCalls).toHaveLength(0)
+    const feedback = state.turns.find((turn) => turn.content.includes('"e999"') && turn.content.includes('not in the current page outline'))
+    expect(feedback).toBeDefined()
+  await settled()
+  })
+
+  test('a money-worded target is blocked outright (decision 2)', async () => {
+    const h = harness()
+    h.answers = [proposalAnswer('e3', 'click'), QUESTIONS_ANSWER]
+    await startSession(h)
+    const state = await waitForState((s) => s?.moneyBlocked !== null, 'the money block')
+    expect(h.runCalls).toHaveLength(0)
+    expect(state.moneyBlocked).toContain('money-moving')
+    const feedback = state.turns.find((turn) => turn.content.includes('REFUSED before it ran'))
+    expect(feedback).toBeDefined()
+  await settled()
+  })
+})
+
+describe('the data-sent hold (decision 2)', () => {
+  test('an auto step that sent data holds for the effect question', async () => {
+    const h = harness()
+    h.frame.dataSent = [true]
+    h.answers = [proposalAnswer('e1', 'click'), QUESTIONS_ANSWER]
+    await startSession(h)
+    await waitForState((s) => s?.status === 'effect-question', 'the effect question')
+    expect(h.runCalls).toHaveLength(1)
+
+    // show-only: the step proceeds to the checks.
+    const outcome = await h.service.answerEffect('show-only')
+    expect(outcome.ok).toBe(true)
+    const state = await waitForState((s) => s?.status === 'confirm', 'confirm')
+    expect(state.ranStep?.dataSent).toBe(true)
+    expect(state.ranStep?.checks.noOpenEffectQuestion).toBe(true)
+  await settled()
+  })
+
+  test('answering "changes" withdraws the step entirely (version 1 cannot repeat it)', async () => {
+    const h = harness()
+    h.frame.dataSent = [true]
+    h.answers = [proposalAnswer('e1', 'click'), QUESTIONS_ANSWER]
+    await startSession(h)
+    await waitForState((s) => s?.status === 'effect-question', 'the effect question')
+    await h.service.answerEffect('changes')
+    const state = await waitForState((s) => s?.status === 'questions', 'questions')
+    expect(state.log).toHaveLength(0)
+    const rejected = state.turns.find((turn) => turn.content.includes('read-only'))
+    expect(rejected).toBeDefined()
+  await settled()
+  })
+})
+
+describe('questions and values', () => {
+  test('the model’s ≤3 questions hold; the answers become the next turn', async () => {
+    const h = harness()
+    h.answers = [QUESTIONS_ANSWER, QUESTIONS_ANSWER]
+    await startSession(h)
+    const state = await waitForState((s) => s?.status === 'questions', 'questions')
+    expect(state.pendingQuestions).toEqual([{ id: 'q1', question: 'Which month?' }])
+    const outcome = await h.service.answerQuestions([{ id: 'q1', question: 'Which month?', answer: 'December' }])
+    expect(outcome.ok).toBe(true)
+    const answered = await waitForState((s) => s?.status === 'questions' && s.turns.some((turn) => turn.content.includes('December')), 'the answers turn')
+    expect(answered.turns.some((turn) => turn.content.includes('[q1] "Which month?" — answer: "December"'))).toBe(true)
+  await settled()
+  })
+
+  test('a type step with a bare input name holds for the value; the typed value lands in the mapping store', async () => {
+    const h = harness()
+    h.answers = [
+      proposalAnswer('e4', 'type', 'Typing the query', ', "value": "month_1"'),
+      QUESTIONS_ANSWER,
+    ]
+    await startSession(h)
+    await waitForState((s) => s?.status === 'value', 'the value hold')
+    expect(h.runCalls).toHaveLength(0)
+    const outcome = await h.service.setValue('March 2026')
+    expect(outcome.ok).toBe(true)
+    // type = a form control → approval after the value.
+    await waitForState((s) => s?.status === 'approval', 'approval')
+    const state = await loadBuilderSession()
+    expect(state).not.toBeNull()
+    const mapping = await loadMappingEntries((state as BuilderSessionState).workflowId)
+    expect(mapping.month_1).toEqual({ value: 'March 2026', type: 'text' })
+  await settled()
+  })
+})
+
+describe('the done gate + draft + cold replay (tasks 3.4/3.5, decisions 6 + 7)', () => {
+  async function sessionWithDownload(): Promise<Harness> {
+    const h = harness()
+    // A confirmed click, then a confirmed download, then done.
+    h.answers = [
+      proposalAnswer('e1', 'click'),
+      proposalAnswer('e1', 'download'),
+      DONE_ANSWER,
+    ]
+    await startSession(h)
+    await waitForState((s) => s?.status === 'confirm', 'confirm 1')
+    await h.service.confirmStep()
+    await waitForState((s) => s?.status === 'confirm', 'confirm 2')
+    await h.service.confirmStep()
+    await waitForState((s) => s?.say.includes('All done') === true, 'the done claim')
+    return h
+  }
+
+  test('an accepted done claim leads to the standing questions, then the draft + replay', async () => {
+    const h = await sessionWithDownload()
+    const state = await loadBuilderSession()
+    expect(state?.status).toBe('standing-questions')
+    const outcome = await h.service.setStandingAnswers('succeed_empty', 'stop')
+    expect(outcome.ok).toBe(true)
+    const finished = await waitForState((s) => s?.status === 'draft-ready', 'draft-ready')
+    // The draft: stored via importDraft with the ai/hosted provenance and
+    // buildMode guided; the recording saved for the replay.
+    expect(h.imports).toHaveLength(1)
+    expect(h.imports[0]?.provenance).toEqual({ source: 'ai', route: 'hosted' })
+    expect(h.imports[0]?.doc.buildMode).toBe('guided')
+    expect(validateWorkflow(h.imports[0]?.doc).ok).toBe(true)
+    const storedRecording = await loadRecording((state as BuilderSessionState).workflowId)
+    expect(storedRecording?.steps.map((step) => step.type)).toEqual(['click', 'download'])
+    expect(finished.draft).toEqual({ version: 1, replayPassed: true })
+    expect(h.replays).toHaveLength(1)
+    // The standing answers ride the document (decision 7).
+    expect(h.imports[0]?.doc.cases).toMatchObject({ nothingFound: 'succeed_empty', several: 'stop' })
+  await settled()
+  })
+
+  test('a done claim without goal evidence is refused and sent back (spec: premature done)', async () => {
+    const h = harness()
+    h.answers = [proposalAnswer('e1', 'click'), DONE_ANSWER, QUESTIONS_ANSWER]
+    await startSession(h)
+    await waitForState((s) => s?.status === 'confirm', 'confirm')
+    await h.service.confirmStep()
+    const state = await waitForState((s) => s?.status === 'questions', 'questions')
+    const refused = state.turns.find((turn) => turn.content.includes('goal checks did NOT pass'))
+    expect(refused?.content).toContain('neither a download nor an extracted value')
+    expect(h.imports).toHaveLength(0)
+  await settled()
+  })
+
+  test('a failed cold replay keeps the draft, keeps the report and feeds the model', async () => {
+    // The session budget (3) is already spent on the three loop sends, so
+    // the replay-feedback send needs a larger session allowance (the same
+    // budget seam the background wires — the day cap still applies).
+    const h = harness({
+      canAttempt: async (workflowId, sessionAttempts, now) => sessionAttempts < 5 && (await canAttempt(workflowId, 0, now)),
+      runColdReplay: async () => ({
+        ok: true as const,
+        report: {
+          ranAt: new Date(NOW).toISOString(),
+          version: 1,
+          passed: false,
+          runStatus: 'failed-and-notified' as const,
+          firstFailure: { stepId: 's1', stepLabel: 'click "Reports"', check: 'page', detail: 'the replay reached another host' },
+          steps: [],
+        },
+      } satisfies import('../drafting/service').DraftingSelfTestRun),
+    })
+    h.answers = [proposalAnswer('e1', 'click'), proposalAnswer('e1', 'download'), DONE_ANSWER, QUESTIONS_ANSWER]
+    await startSession(h)
+    await waitForState((s) => s?.status === 'confirm', 'confirm 1')
+    await h.service.confirmStep()
+    await waitForState((s) => s?.status === 'confirm', 'confirm 2')
+    await h.service.confirmStep()
+    await waitForState((s) => s?.say.includes('All done') === true, 'done')
+    await h.service.setStandingAnswers('ask', 'ask')
+    const state = await waitForState((s) => s?.status === 'questions', 'the feedback round')
+    expect(h.imports).toHaveLength(1) // the draft was kept
+    expect(state.lastReport?.message).toBe('the replay reached another host')
+    const feedback = state.turns.find((turn) => turn.content.includes('FAILED its cold replay'))
+    expect(feedback?.content).toContain('the replay reached another host')
+  await settled()
+  })
+})
+
+describe('the attempt budget (decision 6)', () => {
+  test('an exhausted day budget stops the loop with limit-reached, the session kept', async () => {
+    const h = harness()
+    // Burn the whole day budget for this workflow BEFORE the session: the
+    // start is refused only by the session budget, so burn 10 timestamps
+    // under a DIFFERENT flow — instead, wrap canAttempt to say no.
+    const h2 = harness({ canAttempt: async () => false })
+    h2.answers = [QUESTIONS_ANSWER]
+    const started = await h2.service.start(startInput())
+    expect(started.ok).toBe(true)
+    // The first-request gate holds before the loop's budget check — the
+    // panel's Send starts the loop, which then refuses honestly.
+    expect((await h2.service.sendRequest()).ok).toBe(true)
+    const state = await waitForState((s) => s?.status === 'limit-reached', 'limit-reached')
+    expect(state.error).toContain('attempt limit')
+    expect(state.turns.length).toBeGreaterThanOrEqual(1)
+    void h
+  await settled()
+  })
+
+  test('an exhausted budget AFTER a draft keeps the draft + the report (the 4.2 half)', async () => {
+    const h = harness({
+      runColdReplay: async () => ({
+        ok: true as const,
+        report: {
+          ranAt: new Date(NOW).toISOString(),
+          version: 1,
+          passed: false,
+          runStatus: 'failed-and-notified' as const,
+          firstFailure: { stepId: 's1', stepLabel: 'click', check: 'page', detail: 'drift' },
+          steps: [],
+        },
+      } satisfies import('../drafting/service').DraftingSelfTestRun),
+    })
+    h.answers = [proposalAnswer('e1', 'click'), proposalAnswer('e1', 'download'), DONE_ANSWER, QUESTIONS_ANSWER]
+    await startSession(h)
+    await waitForState((s) => s?.status === 'confirm', 'confirm 1')
+    await h.service.confirmStep()
+    await waitForState((s) => s?.status === 'confirm', 'confirm 2')
+    await h.service.confirmStep()
+    await waitForState((s) => s?.say.includes('All done') === true, 'done')
+    await h.service.setStandingAnswers('ask', 'ask')
+    // The feedback turn's resend exceeds the session budget (3 attempts used).
+    const state = await waitForState((s) => s?.status === 'limit-reached', 'limit-reached')
+    expect(h.imports).toHaveLength(1)
+    expect(state.lastReport?.message).toBe('drift')
+    expect(state.turns.some((turn) => turn.content.includes('FAILED its cold replay'))).toBe(true)
+  await settled()
+  })
+
+  test('every provider send records an attempt BEFORE it happens', async () => {
+    const h = harness()
+    h.answers = [QUESTIONS_ANSWER]
+    const started = await h.service.start(startInput())
+    expect(started.ok).toBe(true)
+    expect((await h.service.sendRequest()).ok).toBe(true)
+    const state = await waitForState((s) => s?.status === 'questions', 'questions')
+    expect(state.attemptsUsed).toBe(1)
+    const remaining = await attemptsRemaining(state.workflowId, state.attemptsUsed, NOW)
+    expect(remaining.session).toBe(2)
+  await settled()
+  })
+})
+
+describe('provider failures and refusals', () => {
+  test('a malformed model answer appends its feedbackTurn and re-sends (an attempt)', async () => {
+    const h = harness()
+    h.answers = ['this is not json at all', QUESTIONS_ANSWER]
+    await startSession(h)
+    const state = await waitForState((s) => s?.status === 'questions', 'questions')
+    expect(state.attemptsUsed).toBe(2)
+    const feedback = state.turns.find((turn) => turn.content.includes('could not be read as the guided answer format'))
+    expect(feedback).toBeDefined()
+  await settled()
+  })
+
+  test('a provider error holds the session with the honest message', async () => {
+    const h = harness({
+      createProvider: async () => ({
+        send: async () => {
+          throw new Error('The hosted AI daily limit for this workflow is reached.')
+        },
+      }),
+    })
+    const started = await h.service.start(startInput())
+    expect(started.ok).toBe(true)
+    expect((await h.service.sendRequest()).ok).toBe(true)
+    const state = await waitForState((s) => s?.status === 'error', 'error')
+    expect(state.error).toContain('daily limit')
+    expect(state.awaitingReply).toBe(false)
+  await settled()
+  })
+
+  test('an outline follow-up request rebuilds and sends buildOutlineTurn', async () => {
+    const h = harness()
+    h.answers = [
+      ['```json', '{ "say": "More please", "outline": "more", "near": "e2" }', '```'].join('\n'),
+      QUESTIONS_ANSWER,
+    ]
+    await startSession(h)
+    const state = await waitForState((s) => s?.status === 'questions', 'questions')
+    expect(h.sent.some((command) => command.type === 'builder-outline-more')).toBe(true)
+    const outlineTurn = state.turns.find((turn) => turn.content.includes('REFRESHED PAGE OUTLINE'))
+    expect(outlineTurn).toBeDefined()
+  await settled()
+  })
+
+  test('a screenshot request holds; a decline answers granted:false; a grant composes the masked description', async () => {
+    const h = harness()
+    h.answers = [
+      ['```json', '{ "say": "Need pixels", "screenshot": { "reason": "icon-only controls" } }', '```'].join('\n'),
+      QUESTIONS_ANSWER,
+    ]
+    await startSession(h)
+    const state = await waitForState((s) => s?.status === 'screenshot', 'screenshot')
+    expect(state.screenshotReason).toBe('icon-only controls')
+    const declined = await h.service.grantScreenshot(false)
+    expect(declined.ok).toBe(true)
+    const afterDecline = await waitForState((s) => s?.status === 'questions', 'questions')
+    expect(afterDecline.turns.some((turn) => turn.content.includes('DECLINED the screenshot'))).toBe(true)
+
+    // A grant with the masker wired composes the masked description.
+    const h2 = harness({
+      captureVisibleTab: async () => 'data:image/jpeg;base64,zzz',
+      sendToOffscreen: async (message) => {
+        expect((message as { type?: string }).type).toBe('mask-screenshot')
+        return { type: 'mask-screenshot-result', ok: true, dataUrl: 'data:image/jpeg;base64,masked' }
+      },
+    })
+    h2.answers = [
+      ['```json', '{ "say": "Need pixels", "screenshot": { "reason": "canvas" } }', '```'].join('\n'),
+      QUESTIONS_ANSWER,
+    ]
+    await startSession(h2)
+    await waitForState((s) => s?.status === 'screenshot', 'screenshot 2')
+    await h2.service.grantScreenshot(true)
+    const afterGrant = await waitForState((s) => s?.status === 'questions' && s.turns.some((turn) => turn.content.includes('Masked screenshot')), 'the masked turn')
+    // The grant asked the frame for the field boxes and composed the text
+    // description (the provider channel carries turns, not images).
+    expect(h2.sent.some((command) => command.type === 'builder-field-rects')).toBe(true)
+    expect(afterGrant.turns.some((turn) => turn.content.includes('field area'))).toBe(true)
+  await settled()
+  })
+})
+
+describe('pick mode (the user can point)', () => {
+  test('pick mode arms in the frame; the choice sends the picked element as context', async () => {
+    const h = harness()
+    h.answers = [QUESTIONS_ANSWER, QUESTIONS_ANSWER]
+    await startSession(h)
+    await waitForState((s) => s?.status === 'questions', 'questions')
+    const armed = await h.service.pickStart()
+    expect(armed.ok).toBe(true)
+    await waitForState((s) => s?.status === 'pick', 'pick')
+    expect(h.sent.some((command) => command.type === 'builder-pick-start')).toBe(true)
+
+    // The frame reports the pick (an element WITH an outline entry).
+    const state = await loadBuilderSession()
+    await h.service.handlePickedReport({ id: 'e2', role: 'button', name: 'Search', nearby: '' }, (state as BuilderSessionState).sessionId)
+    await waitForState((s) => s?.picked?.id === 'e2', 'the picked entry')
+    const choice = await h.service.pickChoice('context', 'this is the box I meant')
+    expect(choice.ok).toBe(true)
+    const afterChoice = await waitForState((s) => s?.status === 'questions' && s.turns.some((turn) => turn.content.includes('this is the box I meant')), 'the picked turn')
+    expect(afterChoice.turns.some((turn) => turn.content.includes('PICKED ELEMENT DATA'))).toBe(true)
+    expect(afterChoice.turns.some((turn) => turn.content.includes('"id": "e2"'))).toBe(true)
+  await settled()
+  })
+
+  test('a pick OUTSIDE the outline is reported as null and the choice is refused honestly', async () => {
+    const h = harness()
+    h.answers = [QUESTIONS_ANSWER]
+    await startSession(h)
+    await waitForState((s) => s?.status === 'questions', 'questions')
+    await h.service.pickStart()
+    const state = await loadBuilderSession()
+    await h.service.handlePickedReport(null, (state as BuilderSessionState).sessionId)
+    const status = await h.service.state()
+    expect(status?.picked).toBeNull()
+    const refused = await h.service.pickChoice('do-this', '')
+    if (refused.ok) throw new Error('the choice must refuse without a pick')
+    expect(refused.error).toContain('No element was picked')
+  await settled()
+  })
+})
+
+describe('cancel + reattach', () => {
+  test('cancel unregisters and clears; the state answers null', async () => {
+    const h = harness()
+    h.answers = [QUESTIONS_ANSWER]
+    await startSession(h)
+    await waitForState((s) => s?.status === 'questions', 'questions')
+    const result = await h.service.cancel()
+    expect(result.ok).toBe(true)
+    expect(await loadBuilderSession()).toBeNull()
+    expect(await h.service.state()).toBeNull()
+  await settled()
+  })
+
+  test('reattach resumes a turn stuck mid-send (the persisted pending turn is re-sent)', async () => {
+    // The ORIGINAL service's provider hangs mid-send (phase A persisted
+    // `awaitingReply: true` — the worker-death shape). A FRESH service over
+    // the same storage (a revived worker) reattaches and re-sends.
+    let release: ((answer: string) => void) | undefined
+    const gate = new Promise<string>((resolve) => {
+      release = resolve
+    })
+    const h = harness({
+      createProvider: async () => ({
+        send: async () => gate,
+      }),
+    })
+    const started = await h.service.start(startInput())
+    expect(started.ok).toBe(true)
+    expect((await h.service.sendRequest()).ok).toBe(true)
+    await waitForState((s) => s?.awaitingReply === true, 'the in-flight turn')
+
+    // The revived worker: fresh module state, same storage.
+    const revived = h.rebuild({
+      createProvider: async () => ({
+        send: async () => QUESTIONS_ANSWER,
+      }),
+    })
+    await revived.reattach()
+    await waitForState((s) => s?.status === 'questions', 'questions')
+    const state = await loadBuilderSession()
+    expect(state?.attemptsUsed).toBe(2) // the original send + the resumed one
+    // The abandoned original send must not double-fire: release it into the void.
+    release?.(QUESTIONS_ANSWER)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    const settledSession = await loadBuilderSession()
+    expect(settledSession?.attemptsUsed).toBe(2)
+  })
+})
+
+/* ------------------------------------------------------------------ */
+/* The device usage rows (add-guided-builder task 6.1)                 */
+/* ------------------------------------------------------------------ */
+
+describe('the device usage rows (task 6.1)', () => {
+  test('one row per send with the hosted attribution: purpose, session, step index, outline size, null tokens', async () => {
+    const h = harness()
+    h.answers = [proposalAnswer('e1', 'click', 'Click Reports'), QUESTIONS_ANSWER]
+    await startSession(h)
+    // Send 1 (step 1 under construction) → the proposal holds for confirm.
+    await waitForState((s) => s?.status === 'confirm', 'confirm')
+    let rows = await loadBuilderUsage()
+    expect(rows).toHaveLength(1)
+    const state = await loadBuilderSession()
+    const expectedChars = outlineEntries().reduce((sum, entry) => sum + JSON.stringify(entry).length, 0)
+    expect(rows[0]).toMatchObject({
+      purpose: 'build-step',
+      route: 'hosted',
+      provider: 'hosted',
+      model: null,
+      sessionId: state?.sessionId,
+      stepIndex: 1,
+      inputTokens: null,
+      outputTokens: null,
+      costMicroUsd: null,
+      outlineEntries: outlineEntries().length,
+      outlineChars: expectedChars,
+    })
+    expect(typeof rows[0]?.at).toBe('string')
+
+    // Confirm → the step-result turn is send 2, for step 2.
+    await h.service.confirmStep()
+    await waitForState((s) => s?.status === 'questions', 'questions')
+    rows = await loadBuilderUsage()
+    expect(rows.map((row) => row.stepIndex)).toEqual([1, 2])
+    expect(new Set(rows.map((row) => row.sessionId)).size).toBe(1) // one uuid per session
+    // PRIVACY: counts only — no outline text, no answer text in any row.
+    expect(JSON.stringify(rows)).not.toContain('Reports')
+    expect(JSON.stringify(rows)).not.toContain('All done')
+  await settled()
+  })
+
+  test('own-key rows carry the provider model, usage and the informative cost', async () => {
+    const contexts: Array<{ provider: string; outline: { entries: number; chars: number } | null }> = []
+    const h = harness({
+      createProvider: async (provider, context) => {
+        contexts.push({ provider, outline: context.outline })
+        return {
+          model: 'claude-sonnet-5-5',
+          send: async () => QUESTIONS_ANSWER,
+          lastUsage: { inputTokens: 1200, outputTokens: 340 },
+        }
+      },
+    })
+    await h.service.start({ ...startInput(), provider: 'anthropic' })
+    expect((await h.service.sendRequest()).ok).toBe(true)
+    await waitForState((s) => s?.status === 'questions', 'questions')
+    const rows = await loadBuilderUsage()
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toMatchObject({
+      purpose: 'build-step',
+      route: 'own-key',
+      provider: 'anthropic',
+      model: 'claude-sonnet-5-5',
+      inputTokens: 1200,
+      outputTokens: 340,
+      // 1200 × 3 + 340 × 15 µ$ (the price table's sonnet row).
+      costMicroUsd: 8700,
+    })
+    // The outline SIZE rode the provider context (counts only).
+    expect(contexts[0]?.provider).toBe('anthropic')
+    expect(contexts[0]?.outline).toEqual({
+      entries: outlineEntries().length,
+      chars: outlineEntries().reduce((sum, entry) => sum + JSON.stringify(entry).length, 0),
+    })
+  await settled()
+  })
+
+  test('a FAILED send still records its row — with null usage, the attempt counted', async () => {
+    const h = harness({
+      createProvider: async () => {
+        throw new Error('Anthropic rejected the API key (401): bad key')
+      },
+    })
+    await h.service.start({ ...startInput(), provider: 'anthropic' })
+    expect((await h.service.sendRequest()).ok).toBe(true)
+    await waitForState((s) => s?.status === 'error', 'the honest error')
+    const state = await loadBuilderSession()
+    const rows = await loadBuilderUsage()
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toMatchObject({
+      purpose: 'build-step',
+      route: 'own-key',
+      provider: 'anthropic',
+      model: null,
+      sessionId: state?.sessionId,
+      stepIndex: 1,
+      inputTokens: null,
+      outputTokens: null,
+      costMicroUsd: null,
+    })
+  await settled()
+  })
+})
+
+/* ------------------------------------------------------------------ */
+/* The first-request gate (the privacy spec's "viewable before sent")  */
+/* ------------------------------------------------------------------ */
+
+describe('the first-request gate (privacy spec)', () => {
+  test('start composes turn 1 and HOLDS: no send, no attempt, pendingRequest masked with isFirst', async () => {
+    const h = harness()
+    h.answers = [QUESTIONS_ANSWER]
+    const result = await h.service.start(startInput())
+    expect(result.ok).toBe(true)
+    const held = await waitForState((s) => s?.status === 'first-request', 'first-request')
+    // The composed request is viewable — masked placeholders, never values.
+    expect(held.pendingRequest?.isFirst).toBe(true)
+    expect(held.pendingRequest?.text).toContain('download last month’s invoice PDF')
+    expect(held.pendingRequest?.text).toContain('{{v1}}')
+    expect(held.pendingRequest?.text).not.toContain('Acme Ltd')
+    // NOTHING was sent and no attempt was spent while held.
+    expect(h.sentTurnLists).toHaveLength(0)
+    expect(held.attemptsUsed).toBe(0)
+    await settled()
+  })
+
+  test('builder-send-request releases the hold; later sends refresh pendingRequest with isFirst: false', async () => {
+    const h = harness()
+    h.answers = [QUESTIONS_ANSWER, QUESTIONS_ANSWER]
+    await h.service.start(startInput())
+    const outcome = await h.service.sendRequest()
+    expect(outcome.ok).toBe(true)
+    const state = await waitForState((s) => s?.status === 'questions', 'questions')
+    expect(h.sentTurnLists).toHaveLength(1)
+    expect(state.attemptsUsed).toBe(1)
+    expect(state.pendingRequest?.isFirst).toBe(false)
+    // The snapshot is the last USER turn's text (the model's answer is not a request).
+    const lastUserTurn = [...state.turns].reverse().find((turn) => turn.role === 'user')
+    expect(state.pendingRequest?.text).toBe(lastUserTurn?.content)
+    // A second sendRequest is refused honestly (the hold is gone).
+    const again = await h.service.sendRequest()
+    expect(again.ok).toBe(false)
+    await settled()
+  })
+
+  test('builder-cancel still works from the first-request hold', async () => {
+    const h = harness()
+    const started = await h.service.start(startInput())
+    expect(started.ok).toBe(true)
+    await waitForState((s) => s?.status === 'first-request', 'first-request')
+    const cancelled = await h.service.cancel()
+    expect(cancelled.ok).toBe(true)
+    expect(await loadBuilderSession()).toBeNull()
+  await settled()
+  })
+
+  test('sendRequest refuses when no session holds a first request', async () => {
+    const h = harness()
+    const refused = await h.service.sendRequest()
+    expect(refused.ok).toBe(false)
+  await settled()
+  })
+})
+
+/* ------------------------------------------------------------------ */
+/* Structured cap errors (Gap 3): DraftingApiError → lastError         */
+/* ------------------------------------------------------------------ */
+
+describe('structured cap errors on the session status', () => {
+  test('an ai-cap refusal maps scope + resetsAt onto lastError', async () => {
+    const h = harness({
+      createProvider: async () => ({
+        send: async () => {
+          throw new DraftingApiError('ai_cap', 'The hosted AI monthly limit for your account is reached.', { scope: 'month', resetsAt: '2027-01-01T00:00:00.000Z' })
+        },
+      }),
+    })
+    await h.service.start(startInput())
+    expect((await h.service.sendRequest()).ok).toBe(true)
+    const state = await waitForState((s) => s?.status === 'error', 'error')
+    expect(state.lastError).toEqual({ kind: 'ai-cap', scope: 'month', resetsAt: '2027-01-01T00:00:00.000Z', message: 'The hosted AI monthly limit for your account is reached.' })
+  await settled()
+  })
+
+  test('a trial-capacity refusal maps the trial scope with its reset instant', async () => {
+    const h = harness({
+      createProvider: async () => ({
+        send: async () => {
+          throw new DraftingApiError('trial_capacity', 'The hosted AI trial cap for your account is reached (the global daily trial limit).', { resetsAt: '2026-12-12T00:00:00.000Z' })
+        },
+      }),
+    })
+    await h.service.start(startInput())
+    expect((await h.service.sendRequest()).ok).toBe(true)
+    const state = await waitForState((s) => s?.status === 'error', 'error')
+    expect(state.lastError).toEqual({ kind: 'trial-capacity', scope: 'trial', resetsAt: '2026-12-12T00:00:00.000Z', message: 'The hosted AI trial cap for your account is reached (the global daily trial limit).' })
+  await settled()
+  })
+
+  test('a plan-required refusal maps the plan-required kind with no scope', async () => {
+    const h = harness({
+      createProvider: async () => ({
+        send: async () => {
+          throw new DraftingApiError('plan_required', 'AI drafting through our hosted service needs the Solo plan.')
+        },
+      }),
+    })
+    await h.service.start(startInput())
+    expect((await h.service.sendRequest()).ok).toBe(true)
+    const state = await waitForState((s) => s?.status === 'error', 'error')
+    expect(state.lastError).toEqual({ kind: 'plan-required', message: 'AI drafting through our hosted service needs the Solo plan.' })
+    expect(state.lastError?.scope).toBeUndefined()
+  await settled()
+  })
+
+  test('a plain provider failure carries no structured facts on lastError', async () => {
+    const h = harness({
+      createProvider: async () => ({
+        send: async () => {
+          throw new Error('offline')
+        },
+      }),
+    })
+    await h.service.start(startInput())
+    expect((await h.service.sendRequest()).ok).toBe(true)
+    const failed = await waitForState((s) => s?.status === 'error', 'the plain error')
+    expect(failed.error).toContain('offline')
+    // Nothing structured to add for a plain failure — the cap fields stay empty.
+    expect(failed.lastError).toBeNull()
+  await settled()
+  })
+})
+
+/* ------------------------------------------------------------------ */
+/* Guided EDIT sessions (design decision 8)                            */
+/* ------------------------------------------------------------------ */
+
+/** The edit session's scripted baseline: an approved 3-step workflow. */
+function editBaselineDoc(): WorkflowDocument {
+  const raw = {
+    id: 'wf_edit',
+    schema: '1.0',
+    version: 2,
+    name: 'Fetch invoices',
+    kind: 'fetch',
+    permissions: { domains: ['portal.example'], writes: false },
+    inputs: {},
+    steps: [
+      { id: 'st1', type: 'navigate', url: 'https://portal.example/reports', expect: { textVisible: 'Reports' } },
+      { id: 'st2', type: 'click', target: { locators: ['css=#reports-link'] }, effect: 'read', expect: { elementPresent: 'css=#reports-heading' } },
+      { id: 'st3', type: 'download', target: { locators: ['css=#pdf-link'] }, effect: 'read', expect: { mime: 'application/pdf' } },
+    ],
+    cases: { item: 'st3' },
+  }
+  const result = validateWorkflow(raw)
+  expect(result.ok, `the edit baseline fixture must validate: ${JSON.stringify(result.ok ? [] : result.errors)}`).toBe(true)
+  return result.ok ? result.doc : (raw as unknown as WorkflowDocument)
+}
+
+function editStartInput() {
+  return {
+    name: 'Fetch invoices',
+    provider: 'hosted' as const,
+    standingAnswers: { nothingFound: 'ask' as const, several: 'ask' as const },
+    workflowId: 'wf_edit',
+    editRequest: 'Add a step that saves the page as well',
+  }
+}
+
+function documentAnswer(doc: unknown, say = 'Here is the revised document'): string {
+  return ['```json', JSON.stringify({ say, document: doc }), '```'].join('\n')
+}
+
+function continuationAnswer(continueAfter: number, say = 'Resuming after that step'): string {
+  return ['```json', `{ "say": "${say}", "continueAfter": ${continueAfter} }`, '```'].join('\n')
+}
+
+async function startEditSession(h: Harness): Promise<void> {
+  const result = await h.service.start(editStartInput())
+  expect(result.ok).toBe(true)
+  await waitForState((s) => s !== null && s.outline !== null, 'the first outline')
+  expect((await h.service.sendRequest()).ok).toBe(true)
+}
+
+describe('guided EDIT sessions (design decision 8)', () => {
+  test('start refuses honestly when the workflow has no approved version', async () => {
+    const h = harness()
+    h.editBaseline = null
+    const result = await h.service.start(editStartInput())
+    if (result.ok) throw new Error('the start must refuse without an approved version')
+    expect(result.error).toContain('no approved version to edit')
+    expect(await loadBuilderSession()).toBeNull()
+  await settled()
+  })
+
+  test('the edit start turn carries the document view + the request, and holds for the first-request gate', async () => {
+    const h = harness()
+    h.editBaseline = { doc: editBaselineDoc(), nextVersion: 3 }
+    const result = await h.service.start(editStartInput())
+    expect(result.ok).toBe(true)
+    const held = await waitForState((s) => s?.status === 'first-request', 'first-request')
+    expect(held.mode).toBe('edit')
+    expect(held.workflowId).toBe('wf_edit')
+    expect(held.pendingRequest?.text).toContain('THE WORKFLOW TODAY')
+    expect(held.pendingRequest?.text).toContain('Add a step that saves the page as well')
+    expect(h.sentTurnLists).toHaveLength(0)
+    await settled()
+  })
+
+  test('a document answer validates, stores a new draft version with the change note, replays, and lands draft-ready (purpose edit)', async () => {
+    const providerContexts: Array<{ purpose: string }> = []
+    const h = harness({
+      createProvider: async (_provider, context) => {
+        providerContexts.push({ purpose: context.purpose })
+        return {
+          send: async (turns) => {
+            h.sentTurnLists.push(turns.map((turn) => ({ ...turn })))
+            return h.answers.length > 0 ? (h.answers.shift() as string) : QUESTIONS_ANSWER
+          },
+        }
+      },
+    })
+    h.editBaseline = { doc: editBaselineDoc(), nextVersion: 3 }
+    // The model echoes the full document with a stale version + a say — the
+    // device pins id/version/changeNote/buildMode and stores version 3.
+    h.answers = [documentAnswer({ ...editBaselineDoc(), version: 99 }, 'Swapped the download step')]
+    await startEditSession(h)
+    const finished = await waitForState((s) => s?.status === 'draft-ready', 'draft-ready')
+    expect(h.imports).toHaveLength(1)
+    expect(h.imports[0]?.provenance).toEqual({ source: 'ai', route: 'hosted' })
+    expect(h.imports[0]?.doc.id).toBe('wf_edit')
+    expect(h.imports[0]?.doc.version).toBe(3) // the stale 99 is pinned to the next free version
+    expect(h.imports[0]?.doc.buildMode).toBe('guided')
+    // The change note: the model's say plus the user's request summary (≤500 chars).
+    expect(h.imports[0]?.doc.changeNote).toContain('Swapped the download step')
+    expect(h.imports[0]?.doc.changeNote).toContain('requested: Add a step that saves the page as well')
+    expect(h.imports[0]?.doc.changeNote?.length ?? 0).toBeLessThanOrEqual(500)
+    expect(validateWorkflow(h.imports[0]?.doc).ok).toBe(true)
+    expect(finished.draft).toEqual({
+      version: 3,
+      replayPassed: true,
+      changeNote: 'Swapped the download step — requested: Add a step that saves the page as well',
+    })
+    expect(h.replays).toEqual([{ workflowId: 'wf_edit', version: 3 }])
+    // Decision 9: an edit session's sends carry purpose 'edit' (relay + usage row).
+    expect(providerContexts[0]?.purpose).toBe('edit')
+    const rows = await loadBuilderUsage()
+    expect(rows[0]?.purpose).toBe('edit')
+  await settled()
+  })
+
+  test('an invalid document answer is fed back with the validator issues (the resend is an attempt)', async () => {
+    const h = harness()
+    h.editBaseline = { doc: editBaselineDoc(), nextVersion: 3 }
+    // The "document" carries an unsupported schema version — the validator
+    // refuses it and the feedback turn quotes the issue.
+    h.answers = [
+      documentAnswer({ ...editBaselineDoc(), schema: '9.9' }, 'Trying a new schema'),
+      QUESTIONS_ANSWER,
+    ]
+    await startEditSession(h)
+    const state = await waitForState((s) => s?.status === 'questions', 'the feedback round')
+    expect(h.imports).toHaveLength(0)
+    expect(state.attemptsUsed).toBe(2)
+    const feedback = state.turns.find((turn) => turn.content.includes('does not validate against the workflow schema'))
+    expect(feedback).toBeDefined()
+    expect(feedback?.content).toContain('Unsupported schema version')
+  await settled()
+  })
+
+  test('a continuation runs the approved prefix steps live, then the guided loop continues; the final doc is prefix + new steps', async () => {
+    const h = harness()
+    h.editBaseline = { doc: editBaselineDoc(), nextVersion: 3 }
+    h.answers = [
+      continuationAnswer(3, 'Resuming after the download'),
+      proposalAnswer('e1', 'click', 'Adding a click'),
+      DONE_ANSWER,
+    ]
+    await startEditSession(h)
+    // The prefix steps 1–3 ran WITHOUT per-step confirm (they were approved
+    // with the workflow): navigate, click, download through the run seam.
+    // (The model's new proposal may already have auto-run by the time the
+    // log settles — the first three calls are the prefix's.)
+    await waitForState((s) => s?.log.length === 3, 'the pre-confirmed prefix')
+    expect(h.runCalls.slice(0, 3).map((call) => call.kind)).toEqual(['navigate', 'click', 'download'])
+    // The loop continued guided: the proposal holds for confirm.
+    const confirm = await waitForState((s) => s?.status === 'confirm', 'confirm')
+    expect(confirm.log).toHaveLength(3)
+    const confirmed = await h.service.confirmStep()
+    expect(confirmed.ok).toBe(true)
+    await waitForState((s) => s?.say.includes('All done') === true, 'the done claim')
+    const standing = await waitForState((s) => s?.status === 'standing-questions', 'standing questions')
+    expect(standing.mode).toBe('edit')
+    const outcome = await h.service.setStandingAnswers('ask', 'ask')
+    expect(outcome.ok).toBe(true)
+    const finished = await waitForState((s) => s?.status === 'draft-ready', 'draft-ready')
+    // The final document = original steps (st1..st3) + the newly confirmed step.
+    expect(h.imports).toHaveLength(1)
+    expect(h.imports[0]?.doc.steps.map((step) => step.id)).toEqual(['st1', 'st2', 'st3', 's4'])
+    expect(h.imports[0]?.doc.version).toBe(3)
+    // The change note: the session's last say (the done claim) + the request summary.
+    expect(h.imports[0]?.doc.changeNote).toContain('All done')
+    expect(h.imports[0]?.doc.changeNote).toContain('requested: Add a step that saves the page as well')
+    expect(validateWorkflow(h.imports[0]?.doc).ok).toBe(true)
+    expect(finished.draft?.version).toBe(3)
+    expect(finished.draft?.replayPassed).toBe(true)
+    expect(h.replays).toEqual([{ workflowId: 'wf_edit', version: 3 }])
+    await settled()
+  })
+
+  test('a continueAfter beyond the step count is refused with feedback (nothing runs)', async () => {
+    const h = harness()
+    h.editBaseline = { doc: editBaselineDoc(), nextVersion: 3 }
+    h.answers = [continuationAnswer(9), QUESTIONS_ANSWER]
+    await startEditSession(h)
+    const state = await waitForState((s) => s?.status === 'questions', 'the feedback round')
+    expect(h.runCalls).toHaveLength(0)
+    expect(state.log).toHaveLength(0)
+    const feedback = state.turns.find((turn) => turn.content.includes('there is no step 9 to resume after'))
+    expect(feedback).toBeDefined()
+    expect(state.attemptsUsed).toBe(2)
+  await settled()
+  })
+
+  test('a failing prefix step stops the continuation honestly with the error surfaced', async () => {
+    const h = harness({
+      runStep: async (_tab, request) => {
+        h.runCalls.push({ kind: request.kind, locators: request.locators, ...(request.value !== undefined ? { value: request.value } : {}), ...(request.url !== undefined ? { url: request.url } : {}) })
+        if (request.step === 2) return { ok: false, error: 'the link vanished' }
+        return { ok: true, matchCount: 1, url: 'https://portal.example/reports', checks: [{ check: 'textVisible', passed: true, expected: 'Reports' }] }
+      },
+    })
+    h.editBaseline = { doc: editBaselineDoc(), nextVersion: 3 }
+    h.answers = [continuationAnswer(3)]
+    await startEditSession(h)
+    const state = await waitForState((s) => s?.status === 'error', 'the honest stop')
+    expect(h.runCalls.map((call) => call.kind)).toEqual(['navigate', 'click']) // the download never ran
+    expect(state.error).toContain('step 2')
+    expect(state.error).toContain('the link vanished')
+    expect(h.imports).toHaveLength(0)
+  await settled()
+  })
+
+  test('an edit continuation with a changed download still seeds the done gate from the prefix', async () => {
+    // continueAfter 0 = resume BEFORE the first step: the prefix log is
+    // empty, so the done gate must be refused (no evidence in the log).
+    const h = harness()
+    h.editBaseline = { doc: editBaselineDoc(), nextVersion: 3 }
+    h.answers = [continuationAnswer(0), DONE_ANSWER, QUESTIONS_ANSWER]
+    await startEditSession(h)
+    const state = await waitForState((s) => s?.status === 'questions', 'the refused-done round')
+    const refused = state.turns.find((turn) => turn.content.includes('goal checks did NOT pass'))
+    expect(refused).toBeDefined()
+    expect(h.imports).toHaveLength(0)
+  await settled()
+  })
+})

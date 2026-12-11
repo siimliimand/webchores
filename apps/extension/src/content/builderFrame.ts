@@ -1,0 +1,388 @@
+/**
+ * The builder session's frame controller (add-guided-builder wiring; the
+ * content-script half of tasks 3.1–3.6). ONE instance per frame, created by
+ * the dynamically registered entrypoint (`entrypoints/builder-frame.ts`,
+ * ISOLATED world, `allFrames: true`). It owns:
+ *
+ * - THE OVERLAY (exactly one per frame — `createOverlay` throws on a second
+ *   host, and this module is its only owner): pick hover, proposal, and
+ *   several-matches states (design decision 5).
+ * - THE OUTLINE INDEX: `buildOutline` runs here; the id → element map stays
+ *   in the frame and the masking mappings are returned to the background
+ *   EXACTLY ONCE per build (they are never serialized with the outline).
+ * - PICK MODE: armed by command; the confirmed pick is reported
+ *   spontaneously with its outline entry — or `entry: null` when the user
+ *   pointed outside the outline ("say so", the wiring task's wording).
+ * - STEP EXECUTION (decision 1: the extension acts, as a one-step run): the
+ *   same DOM semantics as the run adapter's inpage side (resolve → plain
+ *   event → observer wait), via `inpageCore`'s pure helpers, plus `expect`
+ *   evaluation with the interpreter's assertion logic (decision 3's first
+ *   check produces CheckResults-shaped data).
+ * - THE DATA-SENT FEED: the MAIN-world recorder observer
+ *   (`recorder-observe.js`) reports through `window.postMessage`; this frame
+ *   windows it per step (`isDataSendWithin`) and answers
+ *   `builder-data-sent-since` (decision 2's hold).
+ *
+ * Chrome-free by contract: everything browser-side arrives through deps
+ * (`postBackground`, timers), so vitest drives it in jsdom like
+ * `inpageCore`.
+ */
+
+/// <reference lib="dom" />
+/// <reference lib="dom.iterable" />
+
+import { resolveLocatorCandidates, type WaitCheck } from '@bwa/interpreter'
+import type { BuilderContentReply, BuilderPickedReport, BuilderToContent } from '../lib/protocol'
+import { buildOutline, buildOutlineMore, buildOutlineRegion, type OutlineBuild, type PageOutline } from './outline'
+import { createOverlay, type Overlay } from './overlay'
+import { startPickMode, type PickModeHandle } from './pickMode'
+import { applyEvent, waitForInDocument } from './inpageCore'
+import { isDataSendWithin, parseDataSentMessage, type DataSentFeedEvent } from '../recorder/dataSent'
+import { computeLocatorCandidates } from '../recorder/locators'
+
+/** The step-execution request the `builder-run-step` command carries. */
+interface RunStepPayload {
+  step: number
+  kind: 'click' | 'type' | 'select' | 'check' | 'extract' | 'wait_for' | 'download' | 'save_page'
+  locators: string[]
+  within?: { role: string; containsText: string }
+  value?: string
+  extractName?: string
+  expect?: { textVisible?: string; fieldEquals?: string; elementPresent?: string; timeoutMs?: number }
+}
+
+export interface BuilderFrameDeps {
+  /** The document this frame controls (default: the global `document`). */
+  doc?: Document
+  /** The spontaneous channel to the background (the pick report). */
+  postBackground?(message: BuilderPickedReport): void
+  /** Milliseconds one step's `expect` wait may take (default 15s, the schema default). */
+  defaultExpectTimeoutMs?: number
+  /** Injectable overlay factory (tests); default `createOverlay`. */
+  createOverlayInstance?(doc: Document): Overlay
+  /** Injectable wait (tests drive deadlines); default `waitForInDocument`. */
+  waitFor?(doc: Document, check: WaitCheck, deadlineMs: number): Promise<{ met: boolean; observed?: string }>
+  /** Injectable timer seam for the wait deadline. */
+  timer?: { setTimeout(fn: () => void, ms: number): unknown; clear(handle: unknown): void }
+}
+
+export interface BuilderFrameController {
+  /** Answers one background command (the entrypoint's runtime listener calls this). */
+  handleCommand(command: BuilderToContent): Promise<BuilderContentReply>
+  /** Stops pick mode, removes the overlay. Idempotent. */
+  destroy(): void
+  /** Test seam: the outline build this frame holds, if any. */
+  currentOutline(): PageOutline | null
+}
+
+export function createBuilderFrame(deps: BuilderFrameDeps = {}): BuilderFrameController {
+  const doc = deps.doc ?? document
+  const defaultTimeoutMs = deps.defaultExpectTimeoutMs ?? 15_000
+  const timer = deps.timer ?? {
+    setTimeout: (fn, ms) => globalThis.setTimeout(fn, ms),
+    clear: (handle) => globalThis.clearTimeout(handle as Parameters<typeof globalThis.clearTimeout>[0]),
+  }
+  const waitFor = deps.waitFor ?? ((d, check, deadlineMs) => waitForInDocument(d, check, deadlineMs, timer))
+
+  let overlay: Overlay | null = null
+  function overlayOf(): Overlay {
+    if (overlay === null) {
+      overlay = deps.createOverlayInstance !== undefined ? deps.createOverlayInstance(doc) : createOverlay({ doc })
+    }
+    return overlay
+  }
+
+  let outlineBuild: OutlineBuild | null = null
+  let pick: PickModeHandle | null = null
+  let pickSessionId: string | null = null
+  /** The MAIN-world observer's feed, oldest first (the data-sent windows). */
+  const dataSentFeed: DataSentFeedEvent[] = []
+
+  /**
+   * The frame's outline index, rebuilt TRANSPARENTLY when every id has gone
+   * stale (the page navigated since the build — resolve() answers null for
+   * all of them). `rebuilt` tells the caller to attach the fresh masking
+   * mappings to its reply; the outline ids the model holds are dead either
+   * way, and the refreshed window is the honest answer to a follow-up.
+   */
+  function ensureFreshIndex(): { build: OutlineBuild; rebuilt: boolean } | null {
+    if (outlineBuild === null) return null
+    const first = outlineBuild.index.pairs()[0]
+    if (first !== undefined && outlineBuild.index.resolve(first.entry.id) === null) {
+      outlineBuild = buildOutline(doc)
+      return { build: outlineBuild, rebuilt: true }
+    }
+    return { build: outlineBuild, rebuilt: false }
+  }
+
+  // The observer crosses the world boundary via window.postMessage — the
+  // only channel (the same feed the recorder capture script consumes).
+  const onWindowMessage = (event: MessageEvent): void => {
+    const observed = parseDataSentMessage(event.data)
+    if (observed !== null) {
+      dataSentFeed.push(observed)
+      if (dataSentFeed.length > 200) dataSentFeed.splice(0, dataSentFeed.length - 200)
+    }
+  }
+  doc.defaultView?.addEventListener('message', onWindowMessage)
+
+  /* ---------------- pick mode ---------------- */
+
+  function startPick(sessionId: string): void {
+    pickSessionId = sessionId
+    pick?.stop()
+    pick = startPickMode({
+      overlay: overlayOf(),
+      doc,
+      onPick: (element) => {
+        pick = null
+        const entry = outlineBuild !== null ? outlineBuild.index.entryFor(element) : null
+        deps.postBackground?.({ type: 'builder-picked', sessionId: pickSessionId ?? sessionId, entry })
+        overlayOf().clear()
+      },
+      onCancel: () => {
+        pick = null
+      },
+    })
+  }
+
+  function stopPick(): void {
+    pick?.stop()
+    pick = null
+  }
+
+  /* ---------------- step execution (decision 1) ---------------- */
+
+  function fieldsOf(): Array<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement> {
+    const fields: Array<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement> = []
+    for (const el of doc.querySelectorAll('input, textarea, select')) {
+      if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement) fields.push(el)
+    }
+    return fields
+  }
+
+  /** Textual-field boxes in viewport coordinates (the screenshot mask's blanks). */
+  function fieldRects(): Array<{ x: number; y: number; width: number; height: number }> {
+    const rects: Array<{ x: number; y: number; width: number; height: number }> = []
+    for (const field of fieldsOf()) {
+      const type = field instanceof HTMLInputElement ? (field.getAttribute('type') ?? 'text').toLowerCase() : 'field'
+      if (type === 'hidden' || type === 'password') continue
+      const rect = field.getBoundingClientRect?.()
+      if (rect === undefined) continue
+      if (rect.width === 0 && rect.height === 0) continue
+      rects.push({ x: rect.left, y: rect.top, width: rect.width, height: rect.height })
+      if (rects.length >= 40) break
+    }
+    return rects
+  }
+
+  /**
+   * Resolves the locators IN DECLARED ORDER with the recorder locator
+   * machinery (first locator with any visible match wins — the run
+   * resolver's exact semantics), returning the acted element, the matched
+   * locator string and the visible match count.
+   */
+  function resolveFor(locators: string[]): { element?: Element; matchedLocator: string | null; matchCount: number } {
+    for (const locator of locators) {
+      const candidates = resolveLocatorCandidates(locator, doc)
+      if (candidates.length > 0) {
+        return { element: candidates[0], matchedLocator: locator, matchCount: candidates.length }
+      }
+    }
+    return { matchedLocator: null, matchCount: 0 }
+  }
+
+  /** Evaluates the step's expect with the interpreter's assertion logic (decision 3, check 1). */
+  async function evaluateExpect(expect: RunStepPayload['expect']): Promise<Array<{ check: string; passed: boolean; expected?: string }>> {
+    if (expect === undefined) return []
+    const results: Array<{ check: string; passed: boolean; expected?: string }> = []
+    const deadlineMs = expect.timeoutMs ?? defaultTimeoutMs
+    if (expect.textVisible !== undefined) {
+      const outcome = await waitFor(doc, { textVisible: expect.textVisible }, deadlineMs)
+      results.push({ check: 'textVisible', passed: outcome.met, expected: expect.textVisible })
+    }
+    if (expect.fieldEquals !== undefined) {
+      const outcome = await waitFor(doc, { fieldEquals: expect.fieldEquals }, deadlineMs)
+      results.push({ check: 'fieldEquals', passed: outcome.met, expected: expect.fieldEquals })
+    }
+    if (expect.elementPresent !== undefined) {
+      const outcome = await waitFor(doc, { elementPresent: expect.elementPresent }, deadlineMs)
+      results.push({ check: 'elementPresent', passed: outcome.met, expected: expect.elementPresent })
+    }
+    return results
+  }
+
+  function currentUrl(): string {
+    return doc.defaultView?.location.href ?? doc.URL ?? ''
+  }
+
+  async function runStep(payload: RunStepPayload): Promise<BuilderContentReply> {
+    const resolved = resolveFor(payload.locators)
+    const acted = resolved.element
+    if (acted === undefined) {
+      return { type: 'builder-run-step-result', ok: false, error: 'not-found' }
+    }
+
+    switch (payload.kind) {
+      case 'extract': {
+        // The acted element's value (a field's value or its own text) —
+        // device-side page data; the reply carries it once, the LOG stores
+        // only the step (never the value).
+        const value =
+          acted instanceof HTMLInputElement || acted instanceof HTMLTextAreaElement || acted instanceof HTMLSelectElement
+            ? acted.value
+            : (acted.textContent ?? '').replace(/\s+/g, ' ').trim()
+        const checks = await evaluateExpect(payload.expect)
+        return {
+          type: 'builder-run-step-result',
+          ok: true,
+          matchedLocator: resolved.matchedLocator,
+          matchCount: resolved.matchCount,
+          url: currentUrl(),
+          checks,
+          extracted: payload.extractName !== undefined && value !== '' ? [{ name: payload.extractName, value }] : [],
+        }
+      }
+      default: {
+        // click / type / select / check / download / save_page / wait_for:
+        // resolve → plain event (the run adapter's exact DOM semantics),
+        // then the expect wait. download/save_page dispatch the target's
+        // click (the browser starts the transfer); the cold replay verifies
+        // the file for real through the download hooks.
+        const applied =
+          payload.kind === 'type'
+            ? applyEvent(acted, { kind: 'input', text: payload.value ?? '' })
+            : payload.kind === 'select' || payload.kind === 'check'
+              ? applyEvent(acted, { kind: 'change', value: payload.value ?? '' })
+              : payload.kind === 'wait_for'
+                ? { ok: true as const }
+                : applyEvent(acted, { kind: 'click' })
+        if (!applied.ok) {
+          return { type: 'builder-run-step-result', ok: false, error: applied.error ?? 'the action could not be applied' }
+        }
+        const checks = await evaluateExpect(payload.expect)
+        const failed = checks.find((result) => !result.passed)
+        return {
+          type: 'builder-run-step-result',
+          ok: failed === undefined,
+          ...(failed !== undefined ? { error: `the expected result was not met (${failed.check})` } : {}),
+          matchedLocator: resolved.matchedLocator,
+          matchCount: resolved.matchCount,
+          url: currentUrl(),
+          checks,
+        }
+      }
+    }
+  }
+
+  /* ---------------- the command surface ---------------- */
+
+  async function handleCommand(command: BuilderToContent): Promise<BuilderContentReply> {
+    switch (command.type) {
+      case 'builder-outline': {
+        const built = buildOutline(doc)
+        outlineBuild = built
+        overlayOf().clear()
+        return {
+          type: 'builder-outline-result',
+          outline: built.outline,
+          masking: built.masking,
+          url: currentUrl(),
+        }
+      }
+      case 'builder-outline-more': {
+        const indexed = ensureFreshIndex()
+        if (indexed === null) return null
+        return {
+          type: 'builder-outline-more-result',
+          outline: buildOutlineMore(indexed.build.index, command.near),
+          ...(indexed.rebuilt ? { masking: indexed.build.masking } : {}),
+        }
+      }
+      case 'builder-outline-region': {
+        const indexed = ensureFreshIndex()
+        if (indexed === null) return null
+        return {
+          type: 'builder-outline-region-result',
+          outline: buildOutlineRegion(indexed.build.index, command.landmark),
+          ...(indexed.rebuilt ? { masking: indexed.build.masking } : {}),
+        }
+      }
+      case 'builder-highlight-proposal': {
+        if (outlineBuild === null) return { type: 'builder-highlight-proposal-result', ok: false, reason: 'no-outline' }
+        const element = outlineBuild.index.resolve(command.id)
+        if (element === null) {
+          return { type: 'builder-highlight-proposal-result', ok: false, reason: 'unknown-id' }
+        }
+        overlayOf().setProposal(element, { step: command.step, kind: command.kind })
+        const scope = element.ownerDocument ?? doc
+        const candidates = computeLocatorCandidates(scope, element)
+        const entry = outlineBuild.index.entryFor(element)
+        // A navigate runs from the target link's address (the nearest
+        // anchor's absolute href; other targets carry none).
+        const anchor = element.closest('a[href]')
+        const href = anchor instanceof HTMLAnchorElement && anchor.href !== '' ? anchor.href : undefined
+        return {
+          type: 'builder-highlight-proposal-result',
+          ok: true,
+          ...(entry !== null ? { entry } : {}),
+          locators: candidates.map((candidate) => ({
+            locator: candidate.locator,
+            matches: candidate.matches,
+            ...(candidate.within !== undefined ? { within: candidate.within } : {}),
+          })),
+          ...(href !== undefined ? { href } : {}),
+        }
+      }
+      case 'builder-highlight-locator': {
+        const matches = resolveLocatorCandidates(command.locator, doc)
+        overlayOf().setMultipleMatches(matches.slice(0, 8))
+        return { type: 'builder-highlight-locator-result', matched: matches.length > 0, matches: matches.length }
+      }
+      case 'builder-clear-highlight': {
+        overlay?.clear()
+        return { type: 'builder-clear-highlight-result' }
+      }
+      case 'builder-pick-start': {
+        startPick(command.sessionId)
+        return { type: 'builder-pick-start-result', ok: true }
+      }
+      case 'builder-pick-stop': {
+        stopPick()
+        return { type: 'builder-pick-stop-result' }
+      }
+      case 'builder-run-step':
+        return runStep(command)
+      case 'builder-check-expect': {
+        const checks = await evaluateExpect(command.expect)
+        return { type: 'builder-check-expect-result', checks, url: currentUrl() }
+      }
+      case 'builder-data-sent-since': {
+        return { type: 'builder-data-sent-since-result', sent: isDataSendWithin(dataSentFeed, command.sinceIso) }
+      }
+      case 'builder-field-rects': {
+        return { type: 'builder-field-rects-result', rects: fieldRects() }
+      }
+      case 'builder-page-status': {
+        const view = doc.defaultView
+        const ready = view !== null && (view.document.readyState === 'complete' || view.document.readyState === 'interactive')
+        return { type: 'builder-page-status-result', url: currentUrl(), ready }
+      }
+      default:
+        // Exhaustiveness guard: an unknown builder command never answers.
+        return { type: 'builder-clear-highlight-result' }
+    }
+  }
+
+  return {
+    handleCommand,
+    destroy(): void {
+      stopPick()
+      overlay?.destroy()
+      overlay = null
+      outlineBuild = null
+      doc.defaultView?.removeEventListener('message', onWindowMessage)
+    },
+    currentOutline: () => (outlineBuild !== null ? outlineBuild.outline : null),
+  }
+}

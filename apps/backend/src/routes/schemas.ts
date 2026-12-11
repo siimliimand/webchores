@@ -430,11 +430,30 @@ export type AttachmentUploadBody = z.infer<typeof attachmentUploadSchema>
  * logic runs. Turn content is size-capped per turn (the 512 KB BODY cap is
  * the route's own bodyLimit; this keeps one absurd turn from surviving
  * validation alone).
+ *
+ * ADDITIVE (add-guided-builder task 5.2): `purpose` gains the builder
+ * values `build-step` (one guided-session step call) and `edit` (a guided
+ * edit), and now DEFAULTS to 'draft' so a purpose-omitting client still
+ * validates. The value is LEDGER ATTRIBUTION and rule selection ONLY — the
+ * server derives every entitlement/cap decision from its own state (a
+ * modified client cannot buy a cheaper rule by renaming its purpose; the
+ * trial checks run on the value whatever it names).
+ *
+ * ADDITIVE (add-guided-builder task 6.1): the builder session's relay body
+ * may carry the CURRENT outline's SIZE — `outlineEntries`/`outlineChars`
+ * (counts only, never the entries themselves; the chars are the same JSON
+ * count the device's ~24k outline cap bounds). Optional so older clients
+ * stay valid; accepted but NOT persisted yet — the `ai_usage` table has no
+ * outline-size column and that insert/migration is deliberately deferred
+ * (the device's usage store is task 6.1's source of truth for outline
+ * sizes; see apps/extension/src/builder/usage.ts).
  */
 export const draftingTurnBodySchema = z.strictObject({
   workflowClientId: z.string().min(1).max(200),
-  purpose: z.enum(['draft', 'repair']),
+  purpose: z.enum(['draft', 'repair', 'build-step', 'edit']).default('draft'),
   sessionId: z.uuid(),
+  outlineEntries: z.number().int().min(0).max(10_000).optional(),
+  outlineChars: z.number().int().min(0).max(2_000_000).optional(),
   turns: z
     .array(
       z.strictObject({
@@ -560,6 +579,19 @@ export const heartbeatReplySchema = z.strictObject({
    * the contact; a lagging backend's omission reads as undefined → no pull.
    */
   pendingDrafts: z.number().int().min(0),
+  /**
+   * ADDITIVE (add-guided-builder task 4.4): the account's hosted-AI TRIAL
+   * snapshot for the builder's route picker ("your first workflow is free"
+   / in progress / used, with the trial cost so far). Read-only display
+   * data — never a gate (heartbeats are never gated). A lagging backend's
+   * omission reads as undefined → the device keeps its previous cache.
+   */
+  trial: z
+    .strictObject({
+      state: z.enum(['unused', 'in-progress', 'used']),
+      costUsd: z.number(),
+    })
+    .optional(),
 })
 
 export type HeartbeatReply = z.infer<typeof heartbeatReplySchema>

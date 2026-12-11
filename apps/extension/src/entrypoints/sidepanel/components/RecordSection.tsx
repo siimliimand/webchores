@@ -32,6 +32,15 @@ import { recordOriginPair, validateRecordForm } from '../../../recorder/review'
 export interface RecordSectionProps {
   /** The polled status snapshot (null before the first answer — idle form then). */
   snapshot: StatusSnapshot | null
+  /**
+   * add-guided-builder (task 4.3, teaching-loop spec): the STAND-ALONE
+   * record form (the record-first CTA) leaves the primary UI — the guided
+   * session is the new-workflow default. The form (and with it the whole
+   * idle section) renders only behind the recorderInspect dev flag (the
+   * existing secondary/dev affordance; the code stays until group 7). A
+   * LIVE session keeps its Stop/Cancel card whatever the flag says.
+   */
+  recordFormEnabled?: boolean
   /** Open the finished recording's review screen (App owns the screens). */
   onOpenRecording: (workflowId: string) => void
   /** Called after start/stop/cancel so the App refreshes its poll. */
@@ -52,7 +61,7 @@ interface RestrictedWarning {
 
 const EMPTY_SITES: RestrictedSitesList = { updatedAt: null, sites: [] }
 
-export function RecordSection({ snapshot, onOpenRecording, onChanged }: RecordSectionProps) {
+export function RecordSection({ snapshot, recordFormEnabled = true, onOpenRecording, onChanged }: RecordSectionProps) {
   const session = toRecorderSessionView(snapshot)
   const [host, setHost] = useState('')
   const [name, setName] = useState('')
@@ -197,6 +206,11 @@ export function RecordSection({ snapshot, onOpenRecording, onChanged }: RecordSe
       setBusy(false)
     }
   }
+
+  // add-guided-builder (task 4.3): the stand-alone form is dev-flag-only —
+  // an idle session with the flag off renders NOTHING (no record-first CTA
+  // in the primary UI). A LIVE session always renders (Stop/Cancel).
+  if (session === null && !recordFormEnabled) return null
 
   return (
     <section className="section" aria-label="Recorder">

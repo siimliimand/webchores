@@ -9,6 +9,7 @@ import {
   workflows,
   type VersionProvenanceJson,
 } from '../db/schema.js'
+import { markTrialUsedOnGuidedApproval } from '../ai/trial.js'
 import { httpError } from '../routes/helpers.js'
 import type { SyncBackupBody } from '../routes/schemas.js'
 import { writeAuditEntries, type WorkflowAuditEntry } from './audit.js'
@@ -339,6 +340,23 @@ export async function replaceAccountBackup(db: Db, opts: ReplaceBackupOptions): 
             ],
             set: { approvedAt: new Date(approvedAtMs) },
           })
+        // add-guided-builder task 5.3: the first reported approval of a
+        // guided, hosted-AI version USES the account's hosted trial up
+        // (state 'used' + this workflow's id). Runs in THIS transaction,
+        // after the approval lands; idempotent under duplicate approvals —
+        // the unchanged-report skip above and the not-already-'used' guard
+        // inside both no-op (a full-state re-push must never move the
+        // stored trial workflow id). Detection is defensive (house parsing
+        // style): the version doc's categorical `buildMode` field + the
+        // version's provenance (source 'ai', route 'hosted') — a missing or
+        // malformed value simply means "not a trial build", never an error.
+        await markTrialUsedOnGuidedApproval(tx, {
+          accountId: opts.accountId,
+          workflowId,
+          doc: item.versions[`${version}`],
+          provenance: parseVersionProvenance(item.provenance?.[`${version}`]),
+          now,
+        })
       }
 
       // The device's own audit entries join the shared batch written once at

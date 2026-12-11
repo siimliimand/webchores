@@ -10,12 +10,16 @@
  */
 
 import { browser } from '#imports'
+import type { StandingAnswers } from '@bwa/drafting'
 import type { WorkflowDocument } from '@bwa/workflow-schema'
 import { isBackgroundToPanel } from '../../lib/protocol'
 import type {
   ApprovalResultReply,
   BackgroundToPanel,
-  ConnectorShareResultReply,
+  BuilderQuestionAnswer,
+  BuilderResultReply,
+  BuilderSessionStatus,
+   ConnectorShareResultReply,
   ConnectorShareTextReply,
   DeliveryStatus,
   DeliveryStatusReply,
@@ -24,10 +28,12 @@ import type {
   DraftingFlowReply,
   DraftingProviderId,
   DraftingStateReply,
+  DraftingTestKeyReply,
   ExportWorkflowReply,
   ImportResultReply,
   OperationResult,
   PanelToBackground,
+  BuilderUsageReply,
   RecorderDetailReply,
   RecorderDraftResultReply,
   RecorderListReply,
@@ -53,7 +59,7 @@ import type {
   VersionGateReply,
   VersionGateStartedReply,
 } from '../../lib/protocol'
-import { PROVIDER_ORIGINS } from '../../drafting/keys'
+import { loadDraftingKeys, PROVIDER_ORIGINS, type DraftingKeyStore } from '../../drafting/keys'
 import { loadDevFlags, loadPlan, loadSettings, type DevFlags } from '../../lib/stores'
 import { toPlanPanelState, type PlanPanelState } from './plan-logic'
 
@@ -405,6 +411,26 @@ export async function readPlan(): Promise<PlanPanelState | null> {
   }
 }
 
+/**
+ * add-guided-builder (task 4.4): the per-provider key entries, read
+ * DIRECTLY from the drafting key store (chrome.storage.local, the same
+ * driver seam readPlan/readDevFlags use). The builder's route picker needs
+ * to know WHICH provider has a key before a workflow exists — the
+ * `drafting-get-state` message is keyed per workflow and there is none yet
+ * on the start screen. Saving/removing still goes through the background
+ * (`drafting-configure-key` / `drafting-remove-key`) so the provider-origin
+ * permission stays in one place. Null when storage is unreachable — the
+ * picker then treats both key routes as unconfigured (the honest disabled
+ * state, never a wrong "ready").
+ */
+export async function readDraftingKeys(): Promise<DraftingKeyStore | null> {
+  try {
+    return await loadDraftingKeys()
+  } catch {
+    return null
+  }
+}
+
 /* ------------------------------------------------------------------ */
 /* Parsed-file guard for the import flow                               */
 /* ------------------------------------------------------------------ */
@@ -735,4 +761,204 @@ export async function getVersionGate(workflowId: string, version: number): Promi
 export async function getAutonomyHistory(workflowId: string): Promise<AutonomyHistoryReply | null> {
   const reply = await send({ type: 'get-autonomy-history', workflowId })
   return replyOf<AutonomyHistoryReply>(reply, 'autonomy-history')
+}
+
+/* ------------------------------------------------------------------ */
+/* Guided builder session (add-guided-builder, panel half)             */
+/* ------------------------------------------------------------------ */
+
+/*
+ * One helper per `builder-*` protocol member, same rules as every wrapper
+ * above: every reply is the shared `builder-result` envelope (`request`
+ * names which request it answers), and `null` means the background did not
+ * (usably) answer — asleep, reloading, or a STORE_THIN build without the
+ * builder. The fresh `session` inside the reply drives the whole view; the
+ * `builder-event` PUSH (subscribe in the view) covers changes made outside
+ * a request/reply pair (the frame's pick report, the loop's own steps).
+ */
+
+/** The `builder-start` payload minus its wire discriminator (goal omitted + workflowId/editRequest present = EDIT mode). */
+export type BuilderStartRequest = Omit<Extract<PanelToBackground, { type: 'builder-start' }>, 'type'>
+
+/**
+ * The EDIT-mode start payload (add-guided-builder task 4.2): `workflowId` +
+ * `editRequest` present, goal ABSENT — the contract's edit-mode rule.
+ */
+export interface BuilderEditStartRequest {
+  workflowId: string
+  name: string
+  editRequest: string
+  provider: 'hosted' | DraftingProviderId
+  standingAnswers: StandingAnswers
+}
+
+/** The live session projection, or `session: null` when idle. */
+export async function builderGetState(): Promise<BuilderResultReply | null> {
+  return replyOf<BuilderResultReply>(await send({ type: 'builder-get-state' }), 'builder-result')
+}
+
+/** Start a guided session on the ACTIVE tab (the start page) — or an EDIT session when workflowId + editRequest ride along. */
+export async function builderStart(request: BuilderStartRequest): Promise<BuilderResultReply | null> {
+  return replyOf<BuilderResultReply>(await send({ type: 'builder-start', ...request }), 'builder-result')
+}
+
+/** Start an EDIT session on an existing workflow (see BuilderEditStartRequest). */
+export async function builderStartEdit(request: BuilderEditStartRequest): Promise<BuilderResultReply | null> {
+  return replyOf<BuilderResultReply>(await send({ type: 'builder-start', ...request }), 'builder-result')
+}
+
+/** Send the HELD first request (the privacy gate's Send — the session waits in `first-request` until this arrives). */
+export async function builderSendRequest(): Promise<BuilderResultReply | null> {
+  return replyOf<BuilderResultReply>(await send({ type: 'builder-send-request' }), 'builder-result')
+}
+
+/** Throw the session away (scripts unregistered; the day budget stays). */
+export async function builderCancel(): Promise<BuilderResultReply | null> {
+  return replyOf<BuilderResultReply>(await send({ type: 'builder-cancel' }), 'builder-result')
+}
+
+/** Approve the pending proposal — the step may run now. */
+export async function builderApproveStep(): Promise<BuilderResultReply | null> {
+  return replyOf<BuilderResultReply>(await send({ type: 'builder-approve-step' }), 'builder-result')
+}
+
+/** Reject the pending proposal (pre-run) or the confirmed step (post-run); `words` is optional. */
+export async function builderRejectStep(words?: string): Promise<BuilderResultReply | null> {
+  const reply = await send({ type: 'builder-reject-step', ...(words !== undefined && words.trim() !== '' ? { words } : {}) })
+  return replyOf<BuilderResultReply>(reply, 'builder-result')
+}
+
+/** Confirm the step that ran and passed its checks. */
+export async function builderConfirmStep(): Promise<BuilderResultReply | null> {
+  return replyOf<BuilderResultReply>(await send({ type: 'builder-confirm-step' }), 'builder-result')
+}
+
+/** The effect question's answer after a step made the page send data. */
+export async function builderAnswerEffect(answer: 'changes' | 'show-only'): Promise<BuilderResultReply | null> {
+  return replyOf<BuilderResultReply>(await send({ type: 'builder-answer-effect', answer }), 'builder-result')
+}
+
+/** The answers to the model's ≤3 questions (ids from the status). */
+export async function builderAnswerQuestions(answers: BuilderQuestionAnswer[]): Promise<BuilderResultReply | null> {
+  return replyOf<BuilderResultReply>(await send({ type: 'builder-answer-questions', answers }), 'builder-result')
+}
+
+/** Arm pick mode in the session tab ("let me show you"). */
+export async function builderPickStart(): Promise<BuilderResultReply | null> {
+  return replyOf<BuilderResultReply>(await send({ type: 'builder-pick-start' }), 'builder-result')
+}
+
+/** Disarm pick mode without a pick. */
+export async function builderPickStop(): Promise<BuilderResultReply | null> {
+  return replyOf<BuilderResultReply>(await send({ type: 'builder-pick-stop' }), 'builder-result')
+}
+
+/** What a picked element means, in the user's own words. */
+export async function builderPickChoice(choice: 'do-this' | 'context', instruction: string): Promise<BuilderResultReply | null> {
+  return replyOf<BuilderResultReply>(await send({ type: 'builder-pick-choice', choice, instruction }), 'builder-result')
+}
+
+/** The value the user typed for a proposed step's input name. */
+export async function builderSetValue(value: string): Promise<BuilderResultReply | null> {
+  return replyOf<BuilderResultReply>(await send({ type: 'builder-set-value', value }), 'builder-result')
+}
+
+/** The screenshot request's answer (the user consents first). */
+export async function builderGrantScreenshot(granted: boolean): Promise<BuilderResultReply | null> {
+  return replyOf<BuilderResultReply>(await send({ type: 'builder-grant-screenshot', granted }), 'builder-result')
+}
+
+/** The two standing answers, confirmed or changed after the done claim. */
+export async function builderStandingAnswers(nothingFound: StandingAnswers['nothingFound'], several: StandingAnswers['several']): Promise<BuilderResultReply | null> {
+  return replyOf<BuilderResultReply>(await send({ type: 'builder-standing-answers', nothingFound, several }), 'builder-result')
+}
+
+/**
+ * Subscribe to the background's `builder-event` pushes (add-guided-builder):
+ * one event after EVERY session state change — the loop's own steps, the
+ * frame's pick report, the cold replay's verdict — so the view re-renders
+ * without polling. Returns the unsubscribe function. No-op listener in a
+ * non-extension runtime (tests).
+ */
+export function onBuilderEvent(handler: (session: BuilderSessionStatus) => void): () => void {
+  const listener = (message: unknown): void => {
+    if (isBackgroundToPanel(message) && message.type === 'builder-event') handler(message.session)
+  }
+  try {
+    void browser.runtime.onMessage.addListener(listener)
+  } catch {
+    // Non-extension runtime (tests) — nothing to subscribe.
+  }
+  return () => {
+    try {
+      void browser.runtime.onMessage.removeListener(listener)
+    } catch {
+      // Same runtime caveat as above.
+    }
+  }
+}
+
+/**
+ * The session's debug AI-usage totals (task 6.1's panel piece): the device
+ * usage store's rows + totals, `sessionId`-filtered when given. TYPED —
+ * the `builder-get-usage` member has landed.
+ */
+export async function builderGetUsage(sessionId?: string): Promise<BuilderUsageReply | null> {
+  const reply = await send({ type: 'builder-get-usage', ...(sessionId !== undefined ? { sessionId } : {}) })
+  return replyOf<BuilderUsageReply>(reply, 'builder-usage')
+}
+
+/**
+ * Rename one workflow (the `workflow-rename` direct settings control —
+ * TYPED: the message and its `operation-result` reply are in the protocol).
+ * `null` = no (usable) answer; `ok: false` carries the honest error.
+ */
+export async function workflowRename(workflowId: string, name: string): Promise<OperationResult | null> {
+  const result = replyOf<OperationResult>(await send({ type: 'workflow-rename', workflowId, name }), 'operation-result')
+  return result !== null && result.request === 'workflow-rename' ? result : null
+}
+
+/**
+ * Test one provider key against the provider's API (task 4.4's test
+ * button — TYPED): the background uses the STORED key for `provider` and
+ * answers with the echoed model on success or the honest error (e.g. no
+ * key stored) on failure.
+ */
+export async function draftingTestKey(provider: DraftingProviderId, model: string): Promise<DraftingTestKeyReply | null> {
+  return replyOf<DraftingTestKeyReply>(await send({ type: 'drafting-test-key', provider, model }), 'drafting-test-key-result')
+}
+
+/* ------------------------------------------------------------------ */
+/* Settings dispatch (add-guided-builder task 4.3)                     */
+/* ------------------------------------------------------------------ */
+
+/**
+ * The settings messages' union — exactly what `settingsMessageFor`
+ * produces, `workflow-rename` included (the name is a settings control
+ * like the rest; its send goes through `workflowRename`'s pending-seam
+ * guard below).
+ */
+export type SettingsDispatchMessage = ReturnType<typeof import('./settings-logic').settingsMessageFor>
+
+/**
+ * Dispatch ONE direct-settings message (add-guided-builder task 4.3 + the
+ * rename control): the settings save path goes straight to the
+ * schedule/notice/name stores through the background — never through a
+ * drafting/builder session. The pure mapping lives in settings-logic.ts
+ * (`settingsMessageFor`); its test pins that no AI request can be
+ * produced.
+ */
+export async function dispatchSettingsMessage(message: SettingsDispatchMessage): Promise<OperationResult | { ok: boolean; error?: string } | null> {
+  switch (message.type) {
+    case 'schedule-version':
+      return scheduleVersion(message.workflowId, message.version)
+    case 'unschedule-version':
+      return unscheduleVersion(message.workflowId, message.version)
+    case 'resume-schedule':
+      return resumeSchedule(message.workflowId)
+    case 'set-success-notices':
+      return setSuccessNotices(message.workflowId, message.enabled)
+    case 'workflow-rename':
+      return workflowRename(message.workflowId, message.name)
+  }
 }

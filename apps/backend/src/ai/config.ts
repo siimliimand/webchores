@@ -21,6 +21,12 @@ export interface AiRouteConfig {
   monthlyCapMicroUsd: number
   /** Hosted attempts per workflow per rolling day. */
   workflowDailyAttempts: number
+  /** Trial spend cap per account, micro-USD (decision-025 assumed value; add-guided-builder task 5.2). */
+  trialCapMicroUsd: number
+  /** Global trial spend cap per UTC day across ALL accounts, micro-USD. */
+  trialDailyGlobalMicroUsd: number
+  /** Hosted repairs of the trial workflow per UTC month. */
+  trialRepairsPerMonth: number
 }
 
 /** Builds the route-A config, or null when the route is off (AI_VENDOR unset). */
@@ -53,6 +59,10 @@ export function buildAiRouteConfig(env: Env): AiRouteConfig | null {
     prices,
     monthlyCapMicroUsd: Math.round(env.AI_MONTHLY_CAP_USD * 1_000_000),
     workflowDailyAttempts: env.AI_WORKFLOW_DAILY_ATTEMPTS,
+    // The trial caps (env defaults — decision-025 assumed values).
+    trialCapMicroUsd: Math.round(env.AI_TRIAL_CAP_USD * 1_000_000),
+    trialDailyGlobalMicroUsd: Math.round(env.AI_TRIAL_DAILY_GLOBAL_USD * 1_000_000),
+    trialRepairsPerMonth: env.AI_TRIAL_REPAIRS_PER_MONTH,
   }
 }
 

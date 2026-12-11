@@ -1,0 +1,216 @@
+/*
+ * The session log's tests (task 3.4, design decision 6): the confirmed-step
+ * entry shape (recorder capture format), the masked value handling
+ * ({{vN}} verbatim; bare input names wrapped + marked), the recording shape
+ * `createDraftFromRecording` accepts, and the rejected-step rule the
+ * service enforces by construction.
+ */
+
+import { describe, expect, test } from 'vitest'
+import { validateRecording } from '@bwa/workflow-schema'
+import { declaresInput, goalLogStepOf, logValueFor, sessionRecordingFrom, stepFromRanStep, needsLocators } from './log'
+import type { OutlineEntry } from '../content/outline'
+
+const ENTRY: OutlineEntry = { id: 'e3', role: 'button', name: 'Search', nearby: 'Invoices | {{v1}}' }
+
+describe('logValueFor (masked values only)', () => {
+  test('a whole {{vN}} placeholder rides verbatim, unmarked (the mapping inlines at draft time)', () => {
+    expect(logValueFor('{{v1}}')).toEqual({ value: '{{v1}}' })
+  })
+  test('a bare input name is wrapped and marked (the draft declares the typed input)', () => {
+    expect(logValueFor('month_1')).toEqual({ value: '{{month_1}}', valueInput: 'month_1' })
+  })
+  test('an absent value contributes nothing', () => {
+    expect(logValueFor(undefined)).toEqual({})
+  })
+})
+
+describe('declaresInput', () => {
+  test('only bare input names declare typed inputs', () => {
+    expect(declaresInput('month_1')).toEqual({ name: 'month_1', type: 'text' })
+    expect(declaresInput('{{v1}}')).toBeNull()
+    expect(declaresInput(undefined)).toBeNull()
+  })
+})
+
+describe('stepFromRanStep', () => {
+  test('a confirmed click carries the recorder capture shape', () => {
+    const step = stepFromRanStep({
+      step: 2,
+      kind: 'click',
+      locators: [{ locator: 'role=button[name="Search"]', matches: 1 }, { locator: 'css=#go', matches: 1 }],
+      entry: ENTRY,
+      url: 'https://portal.supplier.example/invoices',
+      dataSent: false,
+    })
+    expect(step).not.toBeNull()
+    if (step === null) return
+    expect(step.id).toBe('s2')
+    if (step.type !== 'click') throw new Error(`expected a click, got ${step.type}`)
+    expect(step.target.locators).toEqual(['role=button[name="Search"]', 'css=#go'])
+    expect(step.capture.url).toBe('https://portal.supplier.example/invoices')
+    expect(step.capture.a11y?.name).toBe('Search')
+    expect(step.capture.a11y?.role).toBe('button')
+    expect(step.capture.dataSent).toBe(false)
+    expect(step.capture.locators[0]).toEqual({ locator: 'role=button[name="Search"]', matches: 1 })
+  })
+
+  test('a data-sent step with a show-only answer records both (the draft gate reads them)', () => {
+    const step = stepFromRanStep({
+      step: 1,
+      kind: 'click',
+      locators: [{ locator: 'css=a', matches: 1 }],
+      entry: ENTRY,
+      url: 'https://x.example/',
+      dataSent: true,
+      effectAnswer: 'show-only',
+    })
+    if (step === null || step.type !== 'click') throw new Error('expected a click step')
+    expect(step.capture.dataSent).toBe(true)
+    expect(step.capture.effectAnswer).toBe('show-only')
+    expect(step.capture.effect).toBe('read')
+  })
+
+  test('a type step carries the masked placeholder and the input marking', () => {
+    const step = stepFromRanStep({
+      step: 3,
+      kind: 'type',
+      locators: [{ locator: 'css=input[type=search]', matches: 1 }],
+      entry: ENTRY,
+      url: 'https://x.example/',
+      dataSent: false,
+      value: 'month_1',
+    })
+    if (step === null || step.type !== 'type') throw new Error('expected a type step')
+    expect(step.value).toBe('{{month_1}}')
+    expect(step.capture.valueInput).toBe('month_1')
+  })
+
+  test('a navigate step uses the resolved address with the css=body stand-in', () => {
+    const step = stepFromRanStep({
+      step: 1,
+      kind: 'navigate',
+      locators: [{ locator: 'role=link[name="Reports"]', matches: 1 }],
+      entry: ENTRY,
+      url: 'https://x.example/reports',
+      dataSent: false,
+      navigateUrl: 'https://x.example/reports',
+    })
+    if (step === null || step.type !== 'navigate') throw new Error('expected a navigate step')
+    expect(step.url).toBe('https://x.example/reports')
+    expect(step.capture.locators).toEqual([{ locator: 'css=body', matches: 1 }])
+  })
+
+  test('an extract step carries the set name and never a value', () => {
+    const step = stepFromRanStep({
+      step: 4,
+      kind: 'extract',
+      locators: [{ locator: 'css=td.total', matches: 1 }],
+      entry: ENTRY,
+      url: 'https://x.example/',
+      dataSent: false,
+      extractName: 'total',
+    })
+    if (step === null || step.type !== 'extract') throw new Error('expected an extract step')
+    expect(step.set).toBe('total')
+    expect(JSON.stringify(step)).not.toContain('"value"')
+  })
+
+  test('a navigate without an address is honestly refused (null, never a broken step)', () => {
+    expect(
+      stepFromRanStep({
+        step: 1,
+        kind: 'navigate',
+        locators: [],
+        entry: null,
+        url: 'https://x.example/',
+        dataSent: false,
+      }),
+    ).toBeNull()
+  })
+})
+
+describe('sessionRecordingFrom (the createDraftFromRecording input contract)', () => {
+  test('shapes the log as a valid recording the validator accepts', () => {
+    const click = stepFromRanStep({
+      step: 1,
+      kind: 'click',
+      locators: [{ locator: 'css=a.primary', matches: 1 }],
+      entry: ENTRY,
+      url: 'https://portal.supplier.example/invoices',
+      dataSent: false,
+    })
+    const type = stepFromRanStep({
+      step: 2,
+      kind: 'type',
+      locators: [{ locator: 'css=input[type=search]', matches: 1 }],
+      entry: ENTRY,
+      url: 'https://portal.supplier.example/invoices',
+      dataSent: false,
+      value: 'month_1',
+    })
+    if (click === null || type === null) throw new Error('fixture steps must build')
+    const recording = sessionRecordingFrom({
+      workflowId: 'wf_builder',
+      name: 'Fetch invoices',
+      origin: 'portal.supplier.example',
+      startedAt: '2026-12-11T08:00:00.000Z',
+      log: [click, type],
+      declaredInputs: { month_1: { type: 'text' } },
+      capturedAt: '2026-12-11T08:05:00.000Z',
+    })
+    expect(recording.kind).toBe('recording')
+    expect(recording.workflowId).toBe('wf_builder')
+    expect(recording.domains).toEqual(['portal.supplier.example'])
+    expect(recording.inputs).toEqual({ month_1: { type: 'text' } })
+    const validation = validateRecording(recording)
+    expect(validation.ok).toBe(true)
+  })
+
+  test('the draft path produces a validating document from the session log', async () => {
+    const { createDraftFromRecording } = await import('../recorder/draft')
+    const click = stepFromRanStep({
+      step: 1,
+      kind: 'click',
+      locators: [{ locator: 'css=a.primary', matches: 1 }],
+      entry: ENTRY,
+      url: 'https://portal.supplier.example/invoices',
+      dataSent: false,
+    })
+    if (click === null) throw new Error('fixture step must build')
+    const recording = sessionRecordingFrom({
+      workflowId: 'wf_builder',
+      name: 'Fetch invoices',
+      origin: 'portal.supplier.example',
+      startedAt: '2026-12-11T08:00:00.000Z',
+      log: [click],
+      declaredInputs: {},
+      capturedAt: '2026-12-11T08:05:00.000Z',
+    })
+    const result = await createDraftFromRecording(recording, async () => ({}))
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.doc.kind).toBe('fetch')
+    // Decision 3's honest synthesis: the click's expectation was true at
+    // session time (the element was present when it ran).
+    const firstDraftStep = result.doc.steps[0] as { expect?: unknown } | undefined
+    expect(firstDraftStep?.expect).toBeDefined()
+  })
+})
+
+describe('goalLogStepOf', () => {
+  test('carries the type, the extract set name and a declared download mime', () => {
+    expect(goalLogStepOf({ id: 's1', type: 'click', target: { locators: ['css=body'] }, capture: { url: 'u', locators: [{ locator: 'css=body', matches: 1 }], dataSent: false } })).toEqual({ type: 'click' })
+    const extract = stepFromRanStep({ step: 2, kind: 'extract', locators: [{ locator: 'css=td', matches: 1 }], entry: ENTRY, url: 'u', dataSent: false, extractName: 'total' })
+    if (extract === null || extract.type !== 'extract') throw new Error('fixture')
+    expect(goalLogStepOf(extract)).toEqual({ type: 'extract', set: 'total' })
+  })
+})
+
+describe('needsLocators', () => {
+  test('element steps need candidates; navigate never does', () => {
+    expect(needsLocators('click')).toBe(true)
+    expect(needsLocators('extract')).toBe(true)
+    expect(needsLocators('navigate')).toBe(false)
+  })
+})

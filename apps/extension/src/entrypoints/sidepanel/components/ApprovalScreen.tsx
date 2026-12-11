@@ -40,6 +40,7 @@ import {
 import { buildApprovalDiff } from '../view-model'
 import type { ApprovalGate } from '../readiness-logic'
 import { planPrompt, UPGRADE_LINK_LABEL, type PlanPanelState } from '../plan-logic'
+import { approvalSchedulePlan } from '../settings-logic'
 import { ApprovalDiff, hasApprovalDiffContent } from './ApprovalDiff'
 import { ReadinessItemsList } from './ReadinessItems'
 import { VersionGateSection } from './VersionGateSection'
@@ -201,17 +202,30 @@ export function ApprovalScreen({ workflowId, version, doc, effectByStep, baselin
     if (flow.phase === 'scheduled') onDone()
   }, [flow.phase, onDone])
 
+  // add-guided-builder (task 4.3): the approve click's sends follow the
+  // pure plan from settings-logic (`approvalSchedulePlan`) — the seam the
+  // no-AI test pins: approve/decline + schedule go straight to the
+  // workflow stores; no drafting/builder route is reachable here.
   const recordApproval = async (): Promise<void> => {
-    const reply = await api.approveVersion(workflowId, version)
-    setFlow((state) => onApprovalReply(state, reply))
-    if (reply === null || !reply.ok || reply.outcome !== 'approved') return
-    const scheduleReply = await api.scheduleVersion(workflowId, version)
-    setFlow((state) => onScheduleReply(state, scheduleReply))
+    for (const step of approvalSchedulePlan(workflowId, version, 'approved')) {
+      if (step.type === 'approve-version') {
+        const reply = await api.approveVersion(step.workflowId, step.version)
+        setFlow((state) => onApprovalReply(state, reply))
+        if (reply === null || !reply.ok || reply.outcome !== 'approved') return
+      } else if (step.type === 'schedule-version') {
+        const scheduleReply = await api.scheduleVersion(step.workflowId, step.version)
+        setFlow((state) => onScheduleReply(state, scheduleReply))
+      }
+    }
   }
 
   const recordDecline = async (): Promise<void> => {
-    const reply = await api.declineVersion(workflowId, version)
-    setFlow((state) => onDeclineReply(state, reply))
+    for (const step of approvalSchedulePlan(workflowId, version, 'declined')) {
+      if (step.type === 'decline-version') {
+        const reply = await api.declineVersion(step.workflowId, step.version)
+        setFlow((state) => onDeclineReply(state, reply))
+      }
+    }
   }
 
   const onApprove = (): void => {

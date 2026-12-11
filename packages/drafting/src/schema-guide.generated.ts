@@ -21,6 +21,7 @@ Optional fields (omit unless needed):
 - trigger — object (cron: string, matching a fixed pattern; timezone: string; lateRunDays (optional): integer (at least 0, at most 60); lateRunHours (optional): integer (at least 1, at most 168); catchUp (optional): "each" | "latest"; earlyCheck (optional): boolean; no extra fields)
 - idempotencyKey — string
 - changeNote — string, at most 500 characters
+- buildMode — "guided" | "recorded" | "imported"
 - onFailure — object (retry: integer (at least 0, at most 3); then: "pause_and_notify" | "stop"; no extra fields)
 - cases — object (item (optional): string, at least 1 character; nothingFound (optional): "succeed_empty" | "stop" | "ask"; several (optional): "stop" | "ask"; no extra fields)
 
@@ -50,6 +51,7 @@ ENUMS — exact allowed values:
 - kind: "fetch" | "watch"
 - trigger.catchUp: "each" | "latest"
 - inputs.*.type: "text" | "email" | "number" | "month" | "date"
+- buildMode: "guided" | "recorded" | "imported"
 - steps[].onFail: "request_sign_in" | "ask_human" | "stop"
 - steps[].effect: "read" | "write"
 - steps[].fn: "format_date" | "parse_number" | "regex" | "table_lookup"

@@ -26,7 +26,7 @@ import {
   parseVersionProvenance,
   type SubscriptionStatus,
 } from '../src/db/schema.js'
-import { BLIND_SPOT_SENTENCE, buildLaunchReport, type LaunchReportModel } from '../src/pilot/launch-report.js'
+import { BLIND_SPOT_SENTENCE, buildLaunchReport, type LaunchReportModel, type TokensMetrics } from '../src/pilot/launch-report.js'
 import { DEFAULT_LAUNCH_DATE } from '../src/pilot/launch-metrics.js'
 import type { LaunchInput, LaunchVersionInput } from '../src/pilot/launch-types.js'
 import type { ShareVerdict } from '../src/pilot/metrics.js'
@@ -266,6 +266,8 @@ export async function loadLaunchInput(db: Db, opts: LaunchLoadOptions): Promise<
           workflowId: aiUsage.workflowId,
           purpose: aiUsage.purpose,
           costMicroUsd: aiUsage.costMicroUsd,
+          inputTokens: aiUsage.inputTokens,
+          outputTokens: aiUsage.outputTokens,
           settledAt: aiUsage.settledAt,
         })
         .from(aiUsage)
@@ -454,6 +456,20 @@ export function renderMarkdown(model: LaunchReportModel): string {
   lines.push(`| Route A (hosted) AI cost per repair | ${costCell(model.cost.measured, model.cost.perRepairMicroUsd)} |`)
   lines.push('')
 
+  // Tokens per built workflow (add-guided-builder task 6.1, design
+  // decision 10): median and 90th percentile of the per-workflow token
+  // totals across built workflows — the owner's "does step-by-step cost
+  // too much" number. Raw totals ride the CSV (and the count row here).
+  lines.push('## Tokens per built workflow', '')
+  lines.push('| Line | Value |')
+  lines.push('| --- | --- |')
+  lines.push(`| Guided-built workflows (a settled build-step call each) | ${tokenCountCell(model.tokens)} |`)
+  lines.push(`| Input tokens per built workflow — median | ${tokenCell(model.tokens.measured, model.tokens.medianInputTokens)} |`)
+  lines.push(`| Input tokens per built workflow — 90th percentile | ${tokenCell(model.tokens.measured, model.tokens.p90InputTokens)} |`)
+  lines.push(`| Output tokens per built workflow — median | ${tokenCell(model.tokens.measured, model.tokens.medianOutputTokens)} |`)
+  lines.push(`| Output tokens per built workflow — 90th percentile | ${tokenCell(model.tokens.measured, model.tokens.p90OutputTokens)} |`)
+  lines.push('')
+
   // The report's stated blind spot — printed, never hidden (proposal: report honesty).
   lines.push('## Blind spot', '')
   lines.push(BLIND_SPOT_SENTENCE, '')
@@ -475,6 +491,18 @@ function costCell(measured: boolean, microUsd: number | null): string {
   if (!measured) return 'not measured'
   if (microUsd === null) return '—'
   return `$${(microUsd / 1_000_000).toFixed(4)}`
+}
+
+/** The built-workflow count: 'not measured' without the ledger, else the number (0 is an honest count). */
+function tokenCountCell(tokens: TokensMetrics): string {
+  return tokens.measured ? String(tokens.builtWorkflows) : 'not measured'
+}
+
+/** A token percentile: 'not measured' without the ledger, 'no data' with no built workflows, else the whole number (an even-count median may end .5 — kept, not rounded away). */
+function tokenCell(measured: boolean, tokens: number | null): string {
+  if (!measured) return 'not measured'
+  if (tokens === null) return 'no data'
+  return String(tokens)
 }
 
 /* ------------------------------------------------------------------ */
@@ -582,6 +610,33 @@ export function renderCsv(model: LaunchReportModel): string {
       '',
     ]),
   )
+  // Tokens per built workflow (task 6.1): value = the median/p90 of the
+  // per-workflow totals, raw = the Σ over those workflows (same value/raw
+  // split as the cost rows). No built workflows → empty value, honest count.
+  const tokensValue = (tokens: number | null): string =>
+    model.tokens.measured ? (tokens === null ? '' : String(tokens)) : 'not-measured'
+  const tokensRaw = (kind: 'input' | 'output'): string => {
+    if (!model.tokens.measured) return ''
+    const total = kind === 'input' ? model.tokens.totalInputTokens : model.tokens.totalOutputTokens
+    return `${total}${kind}/${model.tokens.builtWorkflows} workflows`
+  }
+  lines.push(
+    csvLine([
+      'tokens',
+      'built-workflows',
+      'workflows',
+      model.tokens.measured ? String(model.tokens.builtWorkflows) : 'not-measured',
+      model.tokens.measured
+        ? `${model.tokens.totalInputTokens}input/${model.tokens.totalOutputTokens}output`
+        : '',
+      '',
+      '',
+    ]),
+  )
+  lines.push(csvLine(['tokens', 'built-workflows', 'median-input-tokens', tokensValue(model.tokens.medianInputTokens), tokensRaw('input'), '', '']))
+  lines.push(csvLine(['tokens', 'built-workflows', 'p90-input-tokens', tokensValue(model.tokens.p90InputTokens), tokensRaw('input'), '', '']))
+  lines.push(csvLine(['tokens', 'built-workflows', 'median-output-tokens', tokensValue(model.tokens.medianOutputTokens), tokensRaw('output'), '', '']))
+  lines.push(csvLine(['tokens', 'built-workflows', 'p90-output-tokens', tokensValue(model.tokens.p90OutputTokens), tokensRaw('output'), '', '']))
   lines.push(csvLine(['blind-spot', 'unpaired-devices', 'not-counted', 'true', '', '', '']))
 
   return lines.join('\n') + '\n'

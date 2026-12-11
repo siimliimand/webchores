@@ -41,3 +41,36 @@ export {
 } from './repair'
 export { ScriptedDraftingProvider, type DraftingProvider, type ScriptedAnswer } from './provider'
 export { TESTED_ANTHROPIC_MODELS, TESTED_GOOGLE_MODELS, isTestedModel, type DraftingProviderId } from './models'
+// Guided builder (add-guided-builder tasks 1.2-1.3): additive exports.
+export {
+  EDIT_ANSWER_CONTRACT,
+  GUIDED_ANSWER_CONTRACT,
+  OUTLINE_ID_PATTERN,
+  buildUnknownIdTurn,
+  parseEditAnswer,
+  parseGuidedAnswer,
+  type EditAnswer,
+  type GuidedAction,
+  type GuidedAnswer,
+  type GuidedExpect,
+  type GuidedOutlineRequest,
+  type ParsedEditAnswer,
+  type ParsedGuidedAnswer,
+} from './guided'
+export {
+  buildDoneRefusedTurn,
+  buildEditSessionStart,
+  buildGuidedSessionStart,
+  buildOutlineTurn,
+  buildPickedElementTurn,
+  buildQuestionAnswersTurn,
+  buildScreenshotOutcomeTurn,
+  buildStepResultTurn,
+  type EditSessionStartInput,
+  type GuidedSessionStartInput,
+  type OutlineEntry,
+  type PageOutline,
+  type QuestionAnswer,
+  type ScreenshotOutcome,
+  type StepResultInput,
+} from './guidedPrompt'

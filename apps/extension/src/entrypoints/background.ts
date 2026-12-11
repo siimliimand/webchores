@@ -58,7 +58,7 @@ import { createChromeDownloadHooks, type DownloadsApiSlice } from '../adapter/do
 import { saveCapturedFile, type DownloadsSaverDeps } from '../adapter/downloadsSaver'
 import { readActiveRunSnapshot, readRunCorrelation } from '../adapter/runReaders'
 import { ensureOffscreenDocument } from '../offscreen/ensure'
-import { loadWorkflowRecord, importWorkflow, recordApproval, recordDecline, recordScheduleChange, resolveExportVersion, restoreVersion, setActiveVersion, newestVersionOf, captureTestCasesFromRun, loadAutonomyStates, loadRatingForRun, loadRatings, loadRunFlags, retireTestCase, saveAutonomyState, saveRating, saveTestCase, setRunFlag, setVersionProvenance, STORAGE_KEYS, RATINGS_LIMIT, type RunRecord } from '../lib/stores'
+import { loadWorkflowRecord, importWorkflow, recordApproval, recordDecline, recordScheduleChange, resolveExportVersion, restoreVersion, setActiveVersion, newestVersionOf, captureTestCasesFromRun, loadAutonomyStates, loadRatingForRun, loadRatings, loadRunFlags, retireTestCase, saveAutonomyState, saveRating, saveTestCase, setRunFlag, setVersionProvenance, loadLatestApprovedWorkflowDoc, renameWorkflow, STORAGE_KEYS, RATINGS_LIMIT, type RunRecord } from '../lib/stores'
 import { StoreError } from '../lib/errors'
 // Drafting self-test loop (task 4.1): the stored report the runner's terminal
 // hook writes, plus the queue-entry shape the replay rides (kept as a
@@ -93,7 +93,6 @@ import {
   startSession,
 } from '@bwa/drafting'
 import { loadDraftingKeys, removeDraftingKey, saveDraftingKey } from '../drafting/keys'
-import { attemptsRemaining } from '../drafting/attempts'
 import { releaseProviderOrigin, requestProviderOrigin, containsProviderOrigin } from '../drafting/permissions'
 import { createDraftingService, type DraftingFlowResult, type DraftingOutcome, type DraftingSelfTestRun } from '../drafting/service'
 import {
@@ -138,6 +137,27 @@ import { loadAutonomyEvents, loadRatingsFor, loadTestCasesFor, loadCaseReplayRes
 // mirrors the recorder's (repair depends on the drafting routes).
 import { createRepairService, type RepairFlowResult, type RepairOutcome, type RepairHandoverOutcome, type RepairApplyResult, type RepairService } from '../repair/session'
 import { pauseForRepairExhausted } from '../host/scheduler'
+// Guided builder session (add-guided-builder tasks 3.1–3.6): the service,
+// its run/attempt/mapping/cold-replay seams and the frame-message guard.
+import {
+  createBuilderSession,
+  type BuilderRunOutcome,
+  type BuilderRunRequest,
+  type BuilderSession,
+  type BuilderSessionDeps,
+  type BuilderTabTarget,
+} from '../builder/session'
+import { canAttempt, recordAttempt, attemptsRemaining } from '../drafting/attempts'
+import { createAnthropicProvider } from '../drafting/anthropic'
+import { createGoogleProvider } from '../drafting/google'
+import { defaultHostedProvider } from '../drafting/hosted'
+import { getDraftingKey } from '../drafting/keys'
+import { DraftingApiError } from '../drafting/errors'
+import { testDraftingKey } from '../drafting/testKey'
+// Task 6.1: the device usage store the builder session writes and the
+// panel's debug totals read (read-only here).
+import { builderUsageTotals, loadBuilderUsage } from '../builder/usage'
+import { isBuilderContentMessage, type BuilderSessionStatus, type BuilderResultReply } from '../lib/protocol'
 
 declare const OFFSCREEN_HOST: boolean
 declare const E2E_AUTO_GRANT: boolean
@@ -847,6 +867,112 @@ const RECORDER_UNAVAILABLE_ERROR = 'The recorder is not part of this build — i
 const REPAIR_UNAVAILABLE_ERROR = 'Repair is not part of this build.'
 
 /**
+ * add-guided-builder: the same convention for the builder routes in a
+ * STORE_THIN build (the builder depends on the drafting routes; the frame
+ * script pair is excluded from that build's entrypoint list, so the session
+ * could never register it).
+ */
+const BUILDER_UNAVAILABLE_ERROR = 'The guided builder is not part of this build.'
+
+/**
+ * The builder session's command channel (the wiring task's main-frame
+ * choice): `tabs.sendMessage` with `{frameId: 0}` — the outline, the
+ * highlights, the steps and the data-sent windows are main-frame surfaces
+ * in this wave (cross-origin frames are outline entries without
+ * descending). Null when the frame did not answer (a navigating page).
+ */
+async function sendBuilderCommand(tab: BuilderTabTarget, message: unknown): Promise<unknown | null> {
+  try {
+    return await browser.tabs.sendMessage(tab.tabId, message, { frameId: 0 })
+  } catch {
+    return null
+  }
+}
+
+/** How long a navigate step may take to settle before the run reports failure. */
+const BUILDER_NAVIGATE_SETTLE_MS = 20_000
+const BUILDER_NAVIGATE_POLL_MS = 500
+
+/**
+ * Executes ONE step in the session tab (decision 1: the extension acts as a
+ * one-step run). navigate runs BACKGROUND-side (`tabs.update` + a bounded
+ * page-status wait + the frame's expect check — a full navigation destroys
+ * the frame that would otherwise answer); every other kind is the frame's
+ * `builder-run-step` command (the run adapter's DOM semantics).
+ */
+async function runBuilderStepInTab(tab: BuilderTabTarget, request: BuilderRunRequest): Promise<BuilderRunOutcome> {
+  if (request.kind === 'navigate') {
+    if (request.url === undefined) return { ok: false, error: 'the navigate step carries no address' }
+    try {
+      await browser.tabs.update(tab.tabId, { url: request.url })
+    } catch (error) {
+      return { ok: false, error: `the page could not be opened: ${error instanceof Error ? error.message : String(error)}` }
+    }
+    const deadline = Date.now() + BUILDER_NAVIGATE_SETTLE_MS
+    let landedUrl: string | null = null
+    while (Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, BUILDER_NAVIGATE_POLL_MS))
+      const reply = await sendBuilderCommand(tab, { type: 'builder-page-status', sessionId: tab.sessionId })
+      if (typeof reply === 'object' && reply !== null && (reply as { type?: unknown }).type === 'builder-page-status-result') {
+        const status = reply as { ready?: boolean; url?: string }
+        if (status.ready === true && typeof status.url === 'string') {
+          landedUrl = status.url
+          break
+        }
+      }
+    }
+    if (landedUrl === null) return { ok: false, error: 'the page did not finish loading within 20 seconds' }
+    const expectReply = await sendBuilderCommand(tab, {
+      type: 'builder-check-expect',
+      sessionId: tab.sessionId,
+      step: request.step,
+      expect: request.expect ?? {},
+    })
+    const checks =
+      typeof expectReply === 'object' && expectReply !== null && Array.isArray((expectReply as { checks?: unknown }).checks)
+        ? ((expectReply as { checks: Array<{ check: string; passed: boolean; expected?: string }> }).checks ?? [])
+        : []
+    return { ok: true, url: landedUrl, checks }
+  }
+  const reply = await sendBuilderCommand(tab, {
+    type: 'builder-run-step',
+    sessionId: tab.sessionId,
+    step: request.step,
+    kind: request.kind as 'click' | 'type' | 'select' | 'check' | 'extract' | 'wait_for' | 'download' | 'save_page',
+    locators: request.locators,
+    ...(request.within !== undefined ? { within: request.within } : {}),
+    ...(request.value !== undefined ? { value: request.value } : {}),
+    ...(request.extractName !== undefined ? { extractName: request.extractName } : {}),
+    ...(request.expect !== undefined ? { expect: request.expect } : {}),
+  })
+  if (
+    typeof reply !== 'object' ||
+    reply === null ||
+    (reply as { type?: unknown }).type !== 'builder-run-step-result'
+  ) {
+    return { ok: false, error: 'the page did not answer (it may be navigating — continue from the panel)' }
+  }
+  const result = reply as {
+    ok?: boolean
+    error?: string
+    matchedLocator?: string | null
+    matchCount?: number
+    url?: string
+    checks?: Array<{ check: string; passed: boolean; expected?: string }>
+    extracted?: Array<{ name: string; value: string }>
+  }
+  return {
+    ok: result.ok === true,
+    ...(result.error !== undefined ? { error: result.error } : {}),
+    ...(result.matchedLocator !== undefined ? { matchedLocator: result.matchedLocator } : {}),
+    ...(result.matchCount !== undefined ? { matchCount: result.matchCount } : {}),
+    ...(result.url !== undefined ? { url: result.url } : {}),
+    ...(result.checks !== undefined ? { checks: result.checks } : {}),
+    ...(result.extracted !== undefined ? { extracted: result.extracted } : {}),
+  }
+}
+
+/**
  * Maps one repair service result onto the flow reply (`repair-start` /
  * `repair-submit-answer`), the way `draftingFlowReply` does for drafting.
  */
@@ -964,15 +1090,33 @@ function draftingFlowReply(
   }
 }
 
+/**
+ * Mirrors the session's `lastError` structured cap facts onto a
+ * `builder-result` reply (the session/protocol task's Gap 3): a failed
+ * provider send carries its cap scope + reset instant (or plan-required) on
+ * the status, and the reply carries the same facts at the top level — the
+ * failed action's own reply names WHICH cap was hit and when it lifts.
+ * Field names mirror `DraftingFlowReply`'s errorKind/capScope/resetsAt.
+ */
+function builderCapFieldsOf(session: BuilderSessionStatus | null): Pick<BuilderResultReply, 'errorKind' | 'capScope' | 'resetsAt'> {
+  const lastError = session?.lastError
+  if (lastError === undefined || lastError === null) return {}
+  return {
+    errorKind: lastError.kind,
+    ...(lastError.scope !== undefined ? { capScope: lastError.scope } : {}),
+    ...(lastError.resetsAt !== undefined ? { resetsAt: lastError.resetsAt } : {}),
+  }
+}
+
 async function routePanelMessage(
   host: Host,
   scheduler: Scheduler,
   delivery: Delivery,
   recorder: RecorderSession | null,
   repair: RepairService | null,
+  builder: BuilderSession | null,
   raw: PanelToBackground,
-): Promise<BackgroundToPanel> {
-  switch (raw.type) {
+): Promise<BackgroundToPanel> {  switch (raw.type) {
     case 'ping':
       return { type: 'pong', at: new Date().toISOString() }
     case 'get-status':
@@ -1769,16 +1913,166 @@ async function routePanelMessage(
         caseResults: Object.values(caseResults).filter((result) => caseIds.has(result.caseId)),
       }
     }
+    /* ---------------------------------------------------------------- */
+    /* Guided builder (add-guided-builder tasks 3.1–3.6). One shared     */
+    /* reply shape; the STORE_THIN fold mirrors the recorder's.          */
+    /* ---------------------------------------------------------------- */
+    case 'builder-get-usage': {
+      // The panel's debug totals (task 6.1), read-only like
+      // get-autonomy-history — its OWN reply shape, not BuilderResultReply,
+      // and no STORE_THIN fold: the store is plain device data (empty, and
+      // honestly so, when the builder graph is folded out). `sessionId`
+      // filters the rows to one session; totals sum exactly the rows in the
+      // reply, so an unfiltered reply's totals are all-time.
+      const all = await loadBuilderUsage()
+      const rows = raw.sessionId === undefined ? all : all.filter((row) => row.sessionId === raw.sessionId)
+      return {
+        type: 'builder-usage',
+        ...(raw.sessionId !== undefined ? { sessionId: raw.sessionId } : {}),
+        rows,
+        totals: builderUsageTotals(rows),
+      }
+    }
+    case 'builder-get-state': {
+      if (STORE_THIN || builder === null) return { type: 'builder-result', request: raw.type, ok: false, error: BUILDER_UNAVAILABLE_ERROR, session: null }
+      const state = await builder.state()
+      return { type: 'builder-result', request: raw.type, ok: true, session: state, ...builderCapFieldsOf(state) }
+    }
+    case 'builder-start': {
+      if (STORE_THIN || builder === null) return { type: 'builder-result', request: raw.type, ok: false, error: BUILDER_UNAVAILABLE_ERROR, session: null }
+      // goal optional: workflowId + editRequest present (goal omitted) opens
+      // the guided EDIT session (design decision 8); the old build shape
+      // passes through unchanged.
+      const result = await builder.start({
+        ...(raw.goal !== undefined ? { goal: raw.goal } : {}),
+        name: raw.name,
+        provider: raw.provider,
+        standingAnswers: raw.standingAnswers,
+        ...(raw.workflowId !== undefined ? { workflowId: raw.workflowId } : {}),
+        ...(raw.editRequest !== undefined ? { editRequest: raw.editRequest } : {}),
+      })
+      const state = await builder.state()
+      return {
+        type: 'builder-result',
+        request: raw.type,
+        ok: result.ok,
+        ...(!result.ok ? { error: result.error } : {}),
+        session: state,
+        ...(result.ok ? { workflowId: result.workflowId } : {}),
+        ...builderCapFieldsOf(state),
+      }
+    }
+    case 'builder-cancel': {
+      if (STORE_THIN || builder === null) return { type: 'builder-result', request: raw.type, ok: false, error: BUILDER_UNAVAILABLE_ERROR, session: null }
+      const result = await builder.cancel()
+      const state = await builder.state()
+      return {
+        type: 'builder-result',
+        request: raw.type,
+        ok: result.ok,
+        ...(!result.ok ? { error: result.error } : {}),
+        session: state,
+        ...builderCapFieldsOf(state),
+      }
+    }
+    case 'builder-approve-step':
+    case 'builder-confirm-step':
+    case 'builder-answer-effect':
+    case 'builder-answer-questions':
+    case 'builder-pick-start':
+    case 'builder-pick-stop':
+    case 'builder-pick-choice':
+    case 'builder-set-value':
+    case 'builder-grant-screenshot':
+    case 'builder-standing-answers':
+    case 'builder-send-request':
+    case 'builder-reject-step': {
+      if (STORE_THIN || builder === null) return { type: 'builder-result', request: raw.type, ok: false, error: BUILDER_UNAVAILABLE_ERROR, session: null }
+      // One dispatch over the message's payload (the discriminated union
+      // narrows per case; the shared reply shape keeps the router flat).
+      const outcome = await dispatchBuilderDecision(builder, raw)
+      return {
+        type: 'builder-result',
+        request: raw.type,
+        ok: outcome.ok,
+        ...(!outcome.ok ? { error: outcome.error } : {}),
+        session: outcome.session,
+        ...builderCapFieldsOf(outcome.session),
+      }
+    }
+    /* ---------------------------------------------------------------- */
+    /* Workflow rename (task 4.3) + the key test button (task 4.4):      */
+    /* direct controls — no AI session involved.                         */
+    /* ---------------------------------------------------------------- */
+    case 'workflow-rename': {
+      // The DIRECT name control: the store validates (non-empty, trimmed,
+      // ≤ WORKFLOW_NAME_MAX_LENGTH) and mutates only the record's display
+      // name. The workflow store changed → the backup push follows (task
+      // 9.13's rule; the name rides the account backup).
+      const result = await renameWorkflow(raw.workflowId, raw.name)
+      if (result.ok) backupSync.onWorkflowsChanged()
+      return { type: 'operation-result', request: raw.type, ok: result.ok, ...(!result.ok ? { error: result.error } : {}) }
+    }
+    case 'drafting-test-key': {
+      // Task 4.4's test button: the STORED key (never one from the wire),
+      // one MINIMAL live call through the provider's probe (15 s deadline),
+      // the key never in the reply or any log (it rides a header only).
+      const result = await testDraftingKey(raw.provider, raw.model, { loadKey: getDraftingKey })
+      return {
+        type: 'drafting-test-key-result',
+        ok: result.ok,
+        ...(result.ok ? { model: result.model } : { error: result.error }),
+      }
+    }
   }
   // The switch covers every PanelToBackground member (raw is `never` here);
   // the tail keeps the promise from resolving undefined.
   throw new Error('unreachable: unhandled panel request')
 }
 
-function handleRuntimeMessage(host: Host, scheduler: Scheduler, delivery: Delivery, recorder: RecorderSession | null, repair: RepairService | null) {
+/**
+ * Routes the builder decision messages' payloads to the service (the panel
+ * traffic's discriminated union — each member's payload matches exactly one
+ * service call).
+ */
+function dispatchBuilderDecision(
+  builder: BuilderSession,
+  raw: Extract<PanelToBackground, { type: `builder-${string}` }>,
+): Promise<{ ok: boolean; error?: string; session: BuilderSessionStatus | null }> {
+  switch (raw.type) {
+    case 'builder-send-request':
+      return builder.sendRequest()
+    case 'builder-approve-step':
+      return builder.approveStep()
+    case 'builder-confirm-step':
+      return builder.confirmStep()
+    case 'builder-answer-effect':
+      return builder.answerEffect(raw.answer)
+    case 'builder-answer-questions':
+      return builder.answerQuestions(raw.answers)
+    case 'builder-pick-start':
+      return builder.pickStart()
+    case 'builder-pick-stop':
+      return builder.pickStop()
+    case 'builder-pick-choice':
+      return builder.pickChoice(raw.choice, raw.instruction)
+    case 'builder-set-value':
+      return builder.setValue(raw.value)
+    case 'builder-grant-screenshot':
+      return builder.grantScreenshot(raw.granted)
+    case 'builder-standing-answers':
+      return builder.setStandingAnswers(raw.nothingFound, raw.several)
+    case 'builder-reject-step':
+      return builder.rejectStep(raw.words)
+    default:
+      return Promise.resolve({ ok: false, error: 'Unknown builder request.', session: null })
+  }
+}
+
+function handleRuntimeMessage(host: Host, scheduler: Scheduler, delivery: Delivery, recorder: RecorderSession | null, repair: RepairService | null, builder: BuilderSession | null) {
   return (raw: unknown, sender: unknown, sendResponse: (reply: BackgroundToPanel) => void): boolean => {
     if (isPanelToBackground(raw)) {
-      void routePanelMessage(host, scheduler, delivery, recorder, repair, raw).then(sendResponse, (error: unknown) => {
+      void routePanelMessage(host, scheduler, delivery, recorder, repair, builder, raw).then(sendResponse, (error: unknown) => {
         const failure: OperationResult = { type: 'operation-result', request: raw.type, ok: false, error: error instanceof Error ? error.message : String(error) }
         sendResponse(failure)
       })
@@ -1800,6 +2094,17 @@ function handleRuntimeMessage(host: Host, scheduler: Scheduler, delivery: Delive
         void recorder
           .handleFrameMessage(raw, sender as { tab?: { id?: number } | null })
           .catch(logHookFailure('recorderFrame'))
+      }
+      return false
+    }
+    // The builder frame's spontaneous pick report (add-guided-builder):
+    // fire-and-forget; the session records the picked element and the panel
+    // renders the choice from the pushed builder-event.
+    if (!STORE_THIN && raw !== null && isBuilderContentMessage(raw) && raw.type === 'builder-picked') {
+      if (builder !== null) {
+        void builder
+          .handlePickedReport(raw.entry, raw.sessionId)
+          .catch(logHookFailure('builderPicked'))
       }
       return false
     }
@@ -2079,6 +2384,79 @@ export default defineBackground(() => {
     },
   })
 
+  // The guided-builder session (add-guided-builder tasks 3.1–3.6): one
+  // builder over the chrome-backed seams, next to the recorder — the SAME
+  // registration mechanism (the unlisted `builder-frame.js` ISOLATED script
+  // + the recorder's MAIN-world data-sent observer, both registered on the
+  // granted start origin and unregistered with the session), the SAME
+  // attempt budget as the drafting routes, and the SAME self-test replay
+  // seam as the drafting loop (`runDraftingSelfTest`). STORE_THIN folds it
+  // to null like the recorder (the frame entrypoint is excluded from that
+  // build's entrypoint list, so the session could never register it).
+  const builder: BuilderSession | null = STORE_THIN
+    ? null
+    : createBuilderSession({
+        now: () => new Date(),
+        tabs: {
+          query: recorderTabs.query,
+          get: recorderTabs.get,
+          update: (tabId, update) => browser.tabs.update(tabId, update),
+        },
+        permissions,
+        scripting: {
+          registerContentScripts: (scripts) => scriptingRegistrator.register(scripts),
+          unregisterContentScripts: (filter) => scriptingRegistrator.unregister(filter),
+        },
+        sendToTab: (tab, message) => sendBuilderCommand(tab, message),
+        runStep: (tab, request) => runBuilderStepInTab(tab, request),
+        dataSentSince: async (tab, sinceIso) => {
+          const reply = await sendBuilderCommand(tab, { type: 'builder-data-sent-since', sessionId: tab.sessionId, sinceIso })
+          return typeof reply === 'object' && reply !== null && (reply as { sent?: unknown }).sent === true
+        },
+        emit: (session) => {
+          // Push to the panel (fire-and-forget): a builder-event after every
+          // state change; no receiver (panel closed) rejects — caught.
+          void browser.runtime.sendMessage({ type: 'builder-event', session } as never).catch(() => {})
+        },
+        createProvider: async (provider, context) => {
+          // Decision 9: route B (own key, purpose build-step) or route A (the
+          // hosted relay — the device token is the credential). The context's
+          // outline SIZE (counts only, task 6.1) rides the hosted body's
+          // ledger attribution; own-key providers ignore it.
+          if (provider === 'hosted') {
+            return defaultHostedProvider({ workflowId: context.workflowId, sessionId: context.sessionId, purpose: 'build-step', outline: context.outline })
+          }
+          const key = await getDraftingKey(provider)
+          if (key === undefined) throw new DraftingApiError('bad_key', `No ${provider} API key is configured.`)
+          return provider === 'anthropic'
+            ? createAnthropicProvider({ getApiKey: async () => key.apiKey, model: key.model })
+            : createGoogleProvider({ getApiKey: async () => key.apiKey, model: key.model })
+        },
+        canAttempt: (workflowId, sessionAttempts, now) => canAttempt(workflowId, sessionAttempts, now),
+        recordAttempt: (workflowId, now) => recordAttempt(workflowId, now),
+        attemptsRemaining: (workflowId, sessionAttempts, now) => attemptsRemaining(workflowId, sessionAttempts, now),
+        saveMappingEntry: (workflowId, name, entry) => saveMappingEntry(workflowId, name, entry),
+        loadMappingEntries: (workflowId) => loadMappingEntries(workflowId),
+        saveRecording: (recording) => saveRecording(recording),
+        // The edit session's baseline (design decision 8): the workflow's
+        // latest APPROVED version doc + the next free version, read fresh
+        // per use (the loaders live in lib/stores.ts).
+        loadWorkflowDoc: (workflowId) => loadLatestApprovedWorkflowDoc(workflowId),
+        importDraft: async (doc, provenance) => {
+          await importWorkflow(doc, provenance)
+          // The workflow store changed — the account backup push follows
+          // (task 9.13's rule; fire-and-forget, the sync owns its retries).
+          backupSync.onWorkflowsChanged()
+          return { version: doc.version }
+        },
+        runColdReplay: (workflowId, version) => runDraftingSelfTest(workflowId, version),
+        captureVisibleTab: (windowId) => browser.tabs.captureVisibleTab(windowId, { format: 'jpeg', quality: 100 }),
+        sendToOffscreen: async (message) => {
+          await ensureOffscreenDocument({ chrome: saverChrome })
+          return browser.runtime.sendMessage(message as never)
+        },
+      })
+
   // E2E TEST SURFACE (the auto-grant seam's other half — see e2e/README.md).
   // Time-dependent handlers cannot fire on schedule inside a test (the early
   // check is 08:00 local; a sign-in late-run window is hours long), so the
@@ -2143,6 +2521,7 @@ export default defineBackground(() => {
     void runWorkerRecovery({ scheduler, host }, { interruptionReason: 'chrome-restart' }).catch(logHookFailure('workerRecovery'))
     void ensureStartupInpageRegistration().catch(logHookFailure('inpageRegistration'))
     if (recorder !== null) void recorder.reattach().catch(logHookFailure('recorderSession'))
+    if (builder !== null) void builder.reattach().catch(logHookFailure('builderSession'))
     void delivery.onWorkerStart().catch(logHookFailure('delivery'))
     void schedulesSync.onWorkerStart().catch(logHookFailure('schedules-sync'))
     void backupSync.onWorkerStart().catch(logHookFailure('backup-sync'))
@@ -2155,6 +2534,7 @@ export default defineBackground(() => {
     void runWorkerRecovery({ scheduler, host }).catch(logHookFailure('workerRecovery'))
     void ensureStartupInpageRegistration().catch(logHookFailure('inpageRegistration'))
     if (recorder !== null) void recorder.reattach().catch(logHookFailure('recorderSession'))
+    if (builder !== null) void builder.reattach().catch(logHookFailure('builderSession'))
     void delivery.onWorkerStart().catch(logHookFailure('delivery'))
     void schedulesSync.onWorkerStart().catch(logHookFailure('schedules-sync'))
     void backupSync.onWorkerStart().catch(logHookFailure('backup-sync'))
@@ -2167,6 +2547,7 @@ export default defineBackground(() => {
   void runWorkerRecovery({ scheduler, host }).catch(logHookFailure('workerRecovery'))
   void ensureStartupInpageRegistration().catch(logHookFailure('inpageRegistration'))
   if (recorder !== null) void recorder.reattach().catch(logHookFailure('recorderSession'))
+  if (builder !== null) void builder.reattach().catch(logHookFailure('builderSession'))
   void delivery.onWorkerStart().catch(logHookFailure('delivery'))
   void schedulesSync.onWorkerStart().catch(logHookFailure('schedules-sync'))
   void backupSync.onWorkerStart().catch(logHookFailure('backup-sync'))
@@ -2174,9 +2555,10 @@ export default defineBackground(() => {
   void refreshUninstallUrl().catch(logHookFailure('uninstallUrl'))
 
   // Side panel traffic (task 4.1 protocol) + recorder capture frames
-  // (tasks 2.2/2.5/2.10 of add-recorder). Content-script traffic (the
-  // adapter's frame registry) has its own listener inside the adapter.
-  browser.runtime.onMessage.addListener(handleRuntimeMessage(host, scheduler, delivery, recorder, repair))
+  // (tasks 2.2/2.5/2.10 of add-recorder) + the builder frame's pick report.
+  // Content-script traffic (the adapter's frame registry) has its own
+  // listener inside the adapter.
+  browser.runtime.onMessage.addListener(handleRuntimeMessage(host, scheduler, delivery, recorder, repair, builder))
 
   // Alarms (decision 6 + tasks 5.1, 6.4, 6.5): a fired step deadline
   // advances the ACTIVE run; a fired `workflow:<id>` alarm catches up that

@@ -22,6 +22,7 @@
 import { useState } from 'react'
 import { autonomyLabel, type WorkflowRow } from '../view-model'
 import { planPrompt, UPGRADE_LINK_LABEL, type PlanPanelState } from '../plan-logic'
+import { validateRenameName } from '../settings-logic'
 import { FlagRunButton } from './FlagRunButton'
 
 export interface WorkflowListProps {
@@ -36,6 +37,19 @@ export interface WorkflowListProps {
   onHistory?: (workflowId: string) => void
   /** Open the readiness view (add-readiness-check tasks 4.1–4.2); absent = hidden. */
   onReadiness?: (workflowId: string) => void
+  /**
+   * add-guided-builder (task 4.2): the row's Edit action opens the edit
+   * view (a request box; a stored draft reviews through the approval
+   * screen). Absent = hidden, so existing renders stay valid.
+   */
+  onEdit?: (workflowId: string) => void
+  /**
+   * The rename control (the `workflow-rename` direct settings message —
+   * the session/protocol task's new seam; design decision 8's "the name
+   * stays a direct control"). Two-step inline, the delete confirm's
+   * pattern: Rename → input + Save/Cancel. Absent = hidden.
+   */
+  onRename?: (workflowId: string, name: string) => void
   /** Dev-flag-gated (recorderInspect) delete-with-recording action; absent = hidden. */
   onDeleteWorkflow?: (workflowId: string) => void
   /**
@@ -77,9 +91,13 @@ const BADGE_LABEL: Record<WorkflowRow['versions'][number]['badges'][number], str
   approved: 'approved',
 }
 
-export function WorkflowList({ rows, onRunNow, onApprove, onResumeSchedule, onToggleSuccessNotices, onHistory, onReadiness, onDeleteWorkflow, onFlagLastRun, planState = null }: WorkflowListProps) {
+export function WorkflowList({ rows, onRunNow, onApprove, onResumeSchedule, onToggleSuccessNotices, onHistory, onReadiness, onEdit, onRename, onDeleteWorkflow, onFlagLastRun, planState = null }: WorkflowListProps) {
   // Two-click inline confirm for the delete-with-recording action.
   const [confirmingDeleteId, setConfirmingDeleteId] = useState<string | null>(null)
+  // The rename control's two-step inline state (the same affordance): the
+  // row being renamed and its draft name.
+  const [renamingId, setRenamingId] = useState<string | null>(null)
+  const [renameValue, setRenameValue] = useState('')
   // add-billing: the email-notices prompt, resolved once per render — it is
   // null unless the device is PAIRED and the cached entitlements say the
   // plan lacks email notices (local-only mode never prompts).
@@ -149,6 +167,30 @@ export function WorkflowList({ rows, onRunNow, onApprove, onResumeSchedule, onTo
                     Readiness
                   </button>
                 )}
+                {onEdit !== undefined && (
+                  <button
+                    type="button"
+                    className="btn btn--small"
+                    onClick={() => onEdit(row.workflowId)}
+                    title="Request a change in your own words — a stored draft reviews through the approval screen"
+                  >
+                    Edit
+                  </button>
+                )}
+                {onRename !== undefined && (
+                  <button
+                    type="button"
+                    className="btn btn--small"
+                    data-rename-button
+                    onClick={() => {
+                      setRenamingId(row.workflowId)
+                      setRenameValue(row.name)
+                    }}
+                    title="Rename this workflow (a direct change — no AI involved)"
+                  >
+                    Rename
+                  </button>
+                )}
                 {onToggleSuccessNotices !== undefined && (
                   <button
                     type="button"
@@ -188,6 +230,45 @@ export function WorkflowList({ rows, onRunNow, onApprove, onResumeSchedule, onTo
                   ))}
               </span>
             </div>
+
+            {/* The rename control's inline form (the delete confirm's
+                two-step pattern): Save disabled until the name is valid —
+                a direct settings change, no AI involved. */}
+            {onRename !== undefined && renamingId === row.workflowId && (
+              <form
+                className="rename-form"
+                data-rename-form
+                onSubmit={(event) => {
+                  event.preventDefault()
+                  if (!validateRenameName(renameValue, row.name).ok) return
+                  onRename(row.workflowId, renameValue.trim())
+                  setRenamingId(null)
+                }}
+              >
+                <input
+                  type="text"
+                  className="field-input"
+                  aria-label={`New name for ${row.name}`}
+                  value={renameValue}
+                  onChange={(event) => setRenameValue(event.target.value)}
+                />
+                <div className="row-actions">
+                  <button type="submit" className="btn btn--small btn--primary" data-rename-save disabled={!validateRenameName(renameValue, row.name).ok}>
+                    Save name
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn--small"
+                    onClick={() => {
+                      setRenamingId(null)
+                      setRenameValue('')
+                    }}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </form>
+            )}
 
             <ul className="versions">
               {row.versions.map((version) => (

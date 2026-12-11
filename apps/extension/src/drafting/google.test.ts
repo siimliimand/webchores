@@ -107,3 +107,34 @@ describe('createGoogleProvider — error mapping (decision-log 013 provider)', (
     expect(reply).toBe('')
   })
 })
+
+describe('createGoogleProvider — usage exposure (add-guided-builder task 6.1)', () => {
+  test('a realistic generateContent reply exposes usageMetadata counts out of band', async () => {
+    const fake = fakeFetch([
+      jsonResponse(200, {
+        candidates: [{ content: { parts: [{ text: 'the reply' }] } }],
+        usageMetadata: { promptTokenCount: 4211, candidatesTokenCount: 512, totalTokenCount: 4723 },
+      }),
+    ])
+    const p = provider(fake.fetch)
+    expect(p.model).toBe('gemini-3.5-flash')
+    expect(p.lastUsage).toBeUndefined() // nothing before the first send
+    const reply = await p.send(TURNS)
+    expect(reply).toBe('the reply') // the send's return value is unchanged
+    expect(p.lastUsage).toEqual({ inputTokens: 4211, outputTokens: 512 })
+  })
+
+  test('a reply without usageMetadata reports null counts — never a guess', async () => {
+    const fake = fakeFetch([jsonResponse(200, { candidates: [{ content: { parts: [{ text: 'x' }] } }] })])
+    const p = provider(fake.fetch)
+    await p.send(TURNS)
+    expect(p.lastUsage).toEqual({ inputTokens: null, outputTokens: null })
+  })
+
+  test('a malformed usageMetadata (non-numeric counts) reports nulls', async () => {
+    const fake = fakeFetch([jsonResponse(200, { candidates: [{ content: { parts: [{ text: 'x' }] } }], usageMetadata: { promptTokenCount: 'lots' } })])
+    const p = provider(fake.fetch)
+    await p.send(TURNS)
+    expect(p.lastUsage).toEqual({ inputTokens: null, outputTokens: null })
+  })
+})

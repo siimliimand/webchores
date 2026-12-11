@@ -424,6 +424,37 @@ describe('changeNote (task 1.1, add-version-history-and-diff)', () => {
   })
 })
 
+describe('buildMode (task 1.1, add-guided-builder)', () => {
+  const withBuildMode = (buildMode: unknown): Record<string, unknown> => {
+    const doc = structuredClone(finalPlanDoc) as Record<string, unknown>
+    doc.buildMode = buildMode
+    return doc
+  }
+
+  test('accepts every vocabulary value, and stays optional when absent (pre-field documents stay valid)', () => {
+    const absent = structuredClone(finalPlanDoc) as Record<string, unknown>
+    delete absent.buildMode
+    expect(workflowDocumentSchema.safeParse(absent).success).toBe(true)
+    expect(workflowDocumentSchema.safeParse(withBuildMode('guided')).success).toBe(true)
+    expect(workflowDocumentSchema.safeParse(withBuildMode('recorded')).success).toBe(true)
+    expect(workflowDocumentSchema.safeParse(withBuildMode('imported')).success).toBe(true)
+  })
+
+  test('rejects a value outside the vocabulary, naming the field', () => {
+    const result = workflowDocumentSchema.safeParse(withBuildMode('chat'))
+    expect(result.success).toBe(false)
+    if (result.success) return
+    const issue = result.error.issues.find((candidate) => candidate.path.join('.') === 'buildMode')
+    expect(issue, 'an issue at path buildMode').toBeDefined()
+    expect(issue?.message).toContain('buildMode')
+  })
+
+  test('rejects a non-string buildMode', () => {
+    expect(workflowDocumentSchema.safeParse(withBuildMode(42)).success).toBe(false)
+    expect(workflowDocumentSchema.safeParse(withBuildMode({ from: 'guided' })).success).toBe(false)
+  })
+})
+
 describe('constants', () => {
   test('defaultTimeoutMs is 15 seconds', () => {
     expect(defaultTimeoutMs).toBe(15_000)

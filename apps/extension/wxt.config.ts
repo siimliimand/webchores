@@ -70,7 +70,10 @@ const E2E_AUTO_GRANT = process.env.E2E_AUTO_GRANT === '1'
  *   set, ONLY the named entrypoints are built, so the unlisted recorder
  *   capture pair `recorder-capture`/`recorder-observe` never reaches the
  *   output; per-entrypoint `include`/`exclude` options are browser-keyed and
- *   cannot distinguish variants);
+ *   cannot distinguish variants). The guided-builder frame script
+ *   (`builder-frame`, add-guided-builder) is likewise ABSENT from the list —
+ *   the builder depends on the drafting routes and folds with them (its
+ *   background wiring compiles to null under the same flag).
  * - compiles the recorder session wiring (background.ts) and the recorder UI
  *   (App.tsx) away: every gate reads the same compile-time constant, the
  *   DEFAULT build folds it to `false` and keeps the recorder byte-for-byte,

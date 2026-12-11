@@ -125,13 +125,16 @@ export interface LaunchBillingEventInput {
  * drafting/repair call, attributable to the workflow. Only SETTLED rows
  * carry a real cost (`settledAt` null = the reservation's worst case is
  * still open; failed calls settle to zeros), so the cost definition reads
- * settled rows only.
+ * settled rows only. The token counts ride along for the tokens-per-built-
+ * workflow metric (add-guided-builder task 6.1, design decision 10).
  */
 export interface LaunchAiUsageInput {
   accountId: string
   workflowId: string | null
   purpose: AiUsagePurpose
   costMicroUsd: number
+  inputTokens: number
+  outputTokens: number
   settledAt: Date | null
 }
 

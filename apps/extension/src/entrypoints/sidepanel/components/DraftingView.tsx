@@ -121,6 +121,15 @@ export interface DraftingViewProps {
    * visible per the picker rule.
    */
   plan?: PlanPanelState | null
+  /**
+   * add-guided-builder (task 4.3): route D (copy and paste) leaves the
+   * primary UI together with the stand-alone recording path — the builder
+   * is the default and its picker offers hosted + own key ONLY. Behind the
+   * recorderInspect dev flag the route stays available (the code and its
+   * tests stay; removal is group 7's task 7.2). Default true keeps every
+   * existing render valid.
+   */
+  manualRouteEnabled?: boolean
 }
 
 interface Feedback {
@@ -139,7 +148,7 @@ const ROUTE_OPTIONS: ReadonlyArray<{ value: DraftingRouteChoice; label: string; 
   { value: 'google', label: 'Google key', hint: 'Uses your own Google API key, stored on this device only.', keyProvider: 'google' },
 ]
 
-export function DraftingView({ workflowId, onDone, onDraftValid, onOpenWhatVersion1CanDo, plan }: DraftingViewProps) {
+export function DraftingView({ workflowId, onDone, onDraftValid, onOpenWhatVersion1CanDo, plan, manualRouteEnabled = true }: DraftingViewProps) {
   const [state, setState] = useState<DraftingStateView | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [recordingError, setRecordingError] = useState<string | null>(null)
@@ -842,6 +851,9 @@ export function DraftingView({ workflowId, onDone, onDraftValid, onOpenWhatVersi
   // unpaired device never sees the entry at all.
   const routeOptions = ROUTE_OPTIONS.filter(
     (option) =>
+      // add-guided-builder (task 4.3): route D hides with the stand-alone
+      // recording path (dev-flag only) — the code stays for group 7.
+      (option.value !== 'manual' || manualRouteEnabled) &&
       (option.value !== 'hosted' || hostedRouteVisible(plan?.hostedAiAvailable ?? true)) &&
       (option.value !== 'connector' || connectorRouteVisible(plan)),
   )

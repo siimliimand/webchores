@@ -1,0 +1,204 @@
+/**
+ * The session log (add-guided-builder task 3.4, design decision 6): every
+ * EXECUTED AND CONFIRMED step is appended in the recorder's capture format —
+ * the schema step plus `capture` metadata (url, ranked locator candidates,
+ * a11y context, data-sent flag, the effect answer) — and REJECTED steps are
+ * dropped by construction: only `stepFromRanStep` after a confirm ever
+ * builds an entry, so a rejection cannot reach the log without a bug (the
+ * service tests pin that).
+ *
+ * At done, `sessionRecordingFrom` shapes the log as the RecordingDocument
+ * `createDraftFromRecording` accepts (its input contract: kind/schema/id/
+ * workflowId/name/capturedAt/domains/inputs/steps — no sign-in preamble,
+ * every value already masked) so the existing draft path runs UNCHANGED and
+ * the cold replay compares against this log as the recording baseline
+ * (`recordedBaselineFrom`).
+ *
+ * VALUES stay masked: a `{{vN}}` placeholder rides verbatim (the mapping
+ * store resolves it at draft time); a bare input name is wrapped as
+ * `{{name}}` and marked `capture.valueInput` — the draft declares the typed
+ * input instead of inlining a value (teaching-loop spec: "Every value the
+ * user marked as changing MUST become a named typed input").
+ */
+
+import type { CaptureMeta, InputType, RecordingDocument, RecordingStep } from '@bwa/workflow-schema'
+import type { OutlineEntry } from '../content/outline'
+
+const WHOLE_PLACEHOLDER = /^\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}$/
+
+/** The information a confirmed step contributes to the log (plain data). */
+export interface ConfirmedStepInput {
+  /** 1-based step number within the session (ids are `s1`, `s2`, …). */
+  step: number
+  kind: string
+  /** The element's ranked locator candidates (recorder capture shape). */
+  locators: Array<{ locator: string; matches: number; within?: string }>
+  /** The masked outline entry (the a11y context). */
+  entry: OutlineEntry | null
+  /** The page URL the action ran on. */
+  url: string
+  dataSent: boolean
+  /** The effect question's answer, when the hold asked it. */
+  effectAnswer?: 'changes' | 'show-only'
+  /** The action's value: a `{{vN}}` placeholder or a bare input name. */
+  value?: string
+  /** An extract step's variable name (the model's `value` for extract). */
+  extractName?: string
+  /** The download's declared MIME type, when the goal expects one (rides the draft's expect). */
+  expectMime?: string
+  /** The download's save name (masked placeholder or input name), when given. */
+  saveAs?: string
+  /** A navigate step's resolved URL (from the target link's href). */
+  navigateUrl?: string
+}
+
+/**
+ * The action's value as the log carries it: a whole `{{vN}}` placeholder
+ * verbatim; a bare input name wrapped as `{{name}}` (marked as the step's
+ * valueInput, so the draft declares the input). Returns the value plus the
+ * wrapped input name when one was minted.
+ */
+export function logValueFor(actionValue: string | undefined): { value?: string; valueInput?: string } {
+  if (actionValue === undefined || actionValue === '') return {}
+  const whole = WHOLE_PLACEHOLDER.exec(actionValue)
+  if (whole !== null && whole[1] !== undefined) return { value: `{{${whole[1]}}}` }
+  return { value: `{{${actionValue}}}`, valueInput: actionValue }
+}
+
+/** The a11y context from the masked outline entry (nearby splits on the outline's separator). */
+function a11yFromEntry(entry: OutlineEntry | null): CaptureMeta['a11y'] {
+  if (entry === null) return undefined
+  const nearby = entry.nearby === '' ? [] : entry.nearby.split(' | ')
+  return {
+    ...(entry.role !== '' ? { role: entry.role } : {}),
+    ...(entry.name !== '' ? { name: entry.name } : {}),
+    ...(nearby.length > 0 ? { nearbyText: [...nearby] } : {}),
+  }
+}
+
+const LOCATOR_STEP_KINDS = new Set(['click', 'type', 'select', 'check', 'extract', 'download', 'save_page', 'wait_for'])
+
+/**
+ * Builds ONE log step from a confirmed ran step. Returns null for an action
+ * kind the log cannot express (never reached with the schema vocabulary —
+ * a `null` is the honest refusal instead of a broken step).
+ */
+export function stepFromRanStep(input: ConfirmedStepInput): RecordingStep | null {
+  const capture: CaptureMeta = {
+    url: input.url,
+    mainFrame: true,
+    locators: input.locators.map((candidate) => ({
+      locator: candidate.locator,
+      matches: candidate.matches,
+      ...(candidate.within !== undefined ? { within: candidate.within } : {}),
+    })),
+    ...(a11yFromEntry(input.entry) !== undefined ? { a11y: a11yFromEntry(input.entry) } : {}),
+    dataSent: input.dataSent,
+    // The money lock never reaches a confirmed step (blocked outright at
+    // proposal time), so no moneyLocked field is ever written here.
+    ...(input.effectAnswer !== undefined
+      ? {
+          effectAnswer: input.effectAnswer,
+          effect: input.effectAnswer === 'changes' ? ('write' as const) : ('read' as const),
+        }
+      : {}),
+  }
+  const id = `s${input.step}`
+  const target = { locators: input.locators.map((candidate) => candidate.locator) }
+  const { value, valueInput } = logValueFor(input.value)
+  if (valueInput !== undefined) capture.valueInput = valueInput
+
+  switch (input.kind) {
+    case 'navigate':
+      // A navigate has no target element; the resolved link href is the URL
+      // (recorder/session.ts's convention: css=body as the honest stand-in).
+      return input.navigateUrl !== undefined && input.navigateUrl !== ''
+        ? {
+            id,
+            type: 'navigate',
+            url: input.navigateUrl,
+            capture: {
+              ...capture,
+              locators: [{ locator: 'css=body', matches: 1 }],
+              ...(input.entry !== null ? { a11y: a11yFromEntry(input.entry) } : {}),
+            },
+          }
+        : null
+    case 'click':
+      return { id, type: 'click', target, capture }
+    case 'type':
+    case 'select':
+    case 'check':
+      return { id, type: input.kind, target, ...(value !== undefined ? { value } : {}), capture } as RecordingStep
+    case 'extract':
+      return { id, type: 'extract', ...(input.extractName !== undefined ? { set: input.extractName } : {}), target, capture }
+    case 'download':
+      return {
+        id,
+        type: 'download',
+        target,
+        ...(input.saveAs !== undefined ? { saveAs: input.saveAs } : {}),
+        capture,
+      }
+    case 'save_page':
+      return {
+        id,
+        type: 'save_page',
+        target,
+        ...(input.saveAs !== undefined ? { saveAs: input.saveAs } : {}),
+        capture,
+      }
+    case 'wait_for':
+      return { id, type: 'wait_for', target, capture }
+    default:
+      return null
+  }
+}
+
+/** True when the action's value names a NEW typed input (a bare name, not an existing {{vN}}). */
+export function declaresInput(actionValue: string | undefined): { name: string; type: InputType } | null {
+  if (actionValue === undefined || actionValue === '') return null
+  if (WHOLE_PLACEHOLDER.test(actionValue)) return null
+  return { name: actionValue, type: 'text' }
+}
+
+/**
+ * Shapes the confirmed log as the RecordingDocument `createDraftFromRecording`
+ * accepts. `declaredInputs` are the session's builder-declared typed inputs
+ * (bare value names seen so far). Note the EXPECT field is deliberately left
+ * to the draft path's honest synthesis (`synthesizeExpect` — every
+ * synthesized expectation was true at session time).
+ */
+export function sessionRecordingFrom(state: {
+  workflowId: string
+  name: string
+  origin: string
+  startedAt: string
+  log: ReadonlyArray<RecordingStep>
+  declaredInputs: Record<string, { type: InputType }>
+  capturedAt: string
+}): RecordingDocument {
+  return {
+    kind: 'recording',
+    schema: '1.0',
+    id: state.workflowId,
+    workflowId: state.workflowId,
+    name: state.name,
+    capturedAt: state.capturedAt,
+    domains: [state.origin],
+    inputs: { ...state.declaredInputs },
+    steps: [...state.log],
+  }
+}
+
+/** The goal-log view of one recording step (the done gate reads this shape). */
+export function goalLogStepOf(step: RecordingStep): { type: string; set?: string; expectMime?: string } {
+  const set = step.type === 'extract' ? (step.set as string | undefined) : undefined
+  const expectMime = step.type === 'download' && step.expect !== undefined ? step.expect.mime : undefined
+  return { type: step.type, ...(set !== undefined ? { set } : {}), ...(expectMime !== undefined ? { expectMime } : {}) }
+}
+
+/** True when the kind acts on an element (locators required). */
+export function needsLocators(kind: string): boolean {
+  return LOCATOR_STEP_KINDS.has(kind)
+}

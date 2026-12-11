@@ -3,6 +3,7 @@ import type { Db } from '../db/client.js'
 import { aiUsage, workflows, type AiUsagePurpose, type AiVendorId } from '../db/schema.js'
 import type { AiPrices } from './pricing.js'
 import { computeCostMicroUsd, nextMonthStart, priceMicroUsdPerMtok } from './pricing.js'
+import { checkTrialRules, flipTrialToInProgress, type TrialCheckInput } from './trial.js'
 import type { AiUsageReport } from './vendor.js'
 
 /**
@@ -12,6 +13,14 @@ import type { AiUsageReport } from './vendor.js'
  * enforced WHATEVER the device reports (a modified client cannot bypass the
  * device's own 10-a-day by skipping its counter — the server counts the
  * same number, decision-log 016).
+ *
+ * add-guided-builder task 5.2 extends the same transaction with the TRIAL
+ * rules (design decision 9 of decision-log 024): trial-account requests skip
+ * the monthly entitlement cap (the trial cost cap replaces it) and run the
+ * trial checks — account trial cost, global daily trial spend, trial-repair
+ * count — under the same advisory lock, and their reservations carry the
+ * `trial` ledger flag. The per-workflow daily attempt cap applies to EVERY
+ * request, trial or not.
  *
  * CHECKS AND RESERVATION IN ONE TRANSACTION (design decision 4): a
  * per-account Postgres advisory lock serialises concurrent calls of one
@@ -26,10 +35,19 @@ import type { AiUsageReport } from './vendor.js'
  * than the requests in flight.
  */
 
-/** A cap refusal: which cap, and when it lifts (the 429 `ai-cap` body). */
+/**
+ * A cap refusal: which cap, and when it lifts (the 429 `ai-cap` body for
+ * month/workflow). The trial kinds (add-guided-builder) map differently in
+ * the route: `trial-exhausted` is the 402 plan-required answer (the trial
+ * does not renew — no honest reset instant exists, so the upgrade path is
+ * the continuation), and `trial-capacity` is the 429 `trial-capacity` body
+ * (the GLOBAL daily cap lifts at the next UTC midnight).
+ */
 export type AiCapRefusal =
   | { kind: 'month'; resetsAt: Date }
   | { kind: 'workflow'; resetsAt: Date }
+  | { kind: 'trial-exhausted' }
+  | { kind: 'trial-capacity'; resetsAt: Date }
 
 export interface CapCheckInput {
   accountId: string
@@ -39,13 +57,24 @@ export interface CapCheckInput {
   vendor: AiVendorId
   model: string
   prices: AiPrices
-  /** Monthly cap, micro-USD. */
-  monthlyCapMicroUsd: number
-  /** Daily attempts per workflow. */
+  /**
+   * Monthly cap, micro-USD — null only for enforced trial-account requests,
+   * where the trial rules REPLACE the entitlement cap (design decision 9:
+   * the trial cost cap is that account's budget; an entitled deploy's
+   * monthly cap must not double-refuse it). Every other request checks it.
+   */
+  monthlyCapMicroUsd: number | null
+  /** Daily attempts per workflow (applies to entitled AND trial requests). */
   workflowDailyAttempts: number
   /** The request's worst-case cost, micro-USD (pricing.ts estimate). */
   worstCaseMicroUsd: number
   now: Date
+  /**
+   * Present for trial-account requests only (add-guided-builder task 5.2):
+   * runs the trial rules in-transaction and flags the reservation row
+   * `trial`. Absent for entitled requests — their rows stay unflagged.
+   */
+  trial?: TrialCheckInput
 }
 
 export type CapCheckOutcome =
@@ -64,17 +93,40 @@ export async function checkCapsAndReserve(db: Db, input: CapCheckInput): Promise
     // One account at a time: both checks and the insert see a stable ledger.
     await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${input.accountId}, 0))`)
 
+    // TRIAL RULES (add-guided-builder task 5.2) run under the same lock, so
+    // parallel calls of one account serialise over the state read, the
+    // repair count and the two trial cost sums. Record-only mode (enforcement
+    // off) reaches the same code with refusals disabled.
+    let trialFlagged = false
+    if (input.trial !== undefined) {
+      trialFlagged = true
+      const outcome = await checkTrialRules(tx, {
+        accountId: input.accountId,
+        workflowId: input.workflowId,
+        trial: input.trial,
+        worstCaseMicroUsd: input.worstCaseMicroUsd,
+        now: input.now,
+      })
+      if (!outcome.ok) return { ok: false, refusal: outcome.refusal }
+      if (outcome.flipToInProgress) {
+        await flipTrialToInProgress(tx, input.accountId, input.now)
+      }
+    }
+
     // Monthly cost cap: month-to-date (settled AND still-open reservations)
-    // plus this request's worst case must fit under the cap.
-    const monthRows = await tx.execute(sql`
-      select coalesce(sum(cost_micro_usd), 0)::int as month_micro
-      from ai_usage
-      where account_id = ${input.accountId}
-        and created_at >= date_trunc('month', ${input.now.toISOString()}::timestamptz)
-    `)
-    const monthMicro = Number((monthRows.rows[0] as { month_micro?: unknown } | undefined)?.month_micro ?? 0)
-    if (monthMicro + input.worstCaseMicroUsd > input.monthlyCapMicroUsd) {
-      return { ok: false, refusal: { kind: 'month', resetsAt: nextMonthStart(input.now) } }
+    // plus this request's worst case must fit under the cap. Trial requests
+    // skip it — their budget is the trial cost cap checked above.
+    if (input.monthlyCapMicroUsd !== null) {
+      const monthRows = await tx.execute(sql`
+        select coalesce(sum(cost_micro_usd), 0)::int as month_micro
+        from ai_usage
+        where account_id = ${input.accountId}
+          and created_at >= date_trunc('month', ${input.now.toISOString()}::timestamptz)
+      `)
+      const monthMicro = Number((monthRows.rows[0] as { month_micro?: unknown } | undefined)?.month_micro ?? 0)
+      if (monthMicro + input.worstCaseMicroUsd > input.monthlyCapMicroUsd) {
+        return { ok: false, refusal: { kind: 'month', resetsAt: nextMonthStart(input.now) } }
+      }
     }
 
     // Daily attempt cap: the workflow's rows in the rolling 24h window
@@ -97,7 +149,8 @@ export async function checkCapsAndReserve(db: Db, input: CapCheckInput): Promise
     }
 
     // The reservation: the row exists from this instant, carrying the worst
-    // case until the route settles it with the vendor's actual usage.
+    // case until the route settles it with the vendor's actual usage. Trial
+    // requests flag the row (the trial cost accounting sums exactly these).
     const [reserved] = await tx
       .insert(aiUsage)
       .values({
@@ -112,6 +165,7 @@ export async function checkCapsAndReserve(db: Db, input: CapCheckInput): Promise
         inputPriceMicroUsdPerMtok: priceMicroUsdPerMtok(input.prices.inputUsdPerMtok),
         outputPriceMicroUsdPerMtok: priceMicroUsdPerMtok(input.prices.outputUsdPerMtok),
         costMicroUsd: input.worstCaseMicroUsd,
+        ...(trialFlagged ? { trial: true } : {}),
       })
       .returning({ id: aiUsage.id })
     if (reserved === undefined) {

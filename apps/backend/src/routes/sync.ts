@@ -12,6 +12,7 @@ import { requireDevice, validateBody } from './helpers.js'
 import { loadEntitlements, planRequiredReply } from '../billing/resolve.js'
 import { writeAuditEntries } from '../sync/audit.js'
 import { countPendingConnectorDrafts } from '../connector/device.js'
+import { loadTrialStatus } from '../ai/trial.js'
 import { deviceContactDays } from '../db/schema.js'
 import {
   heartbeatBodySchema,
@@ -180,6 +181,10 @@ export function registerSyncRoutes(app: FastifyInstance, deps: SyncRoutesDeps): 
         // A lagging backend's omission reads as undefined → no pull; the
         // count re-announces on every contact anyway.
         pendingDrafts,
+        // add-guided-builder (task 4.4, additive): the trial snapshot for
+        // the builder's route picker. One awaited query pair like the plan
+        // load above — a failure fails the contact like any other 500.
+        trial: await loadTrialStatus(deps.db, device.accountId),
       })
     },
   )

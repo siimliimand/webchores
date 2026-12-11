@@ -209,6 +209,20 @@ export const envSchema = z.object({
   AI_MONTHLY_CAP_USD: z.coerce.number().positive().optional(),
   /** Hosted attempts per workflow per rolling day (decision-log 016: 10, the device's own day limit). Required when AI_VENDOR is set. */
   AI_WORKFLOW_DAILY_ATTEMPTS: z.coerce.number().int().positive().optional(),
+  /**
+   * Hosted TRIAL caps (add-guided-builder tasks 5.1/5.2 — decision-log 025's
+   * ASSUMED values; task 6.2's token tests retune them via env, no release).
+   * OPTIONAL with defaults so existing deployments and tests never set them.
+   * The trial spend cap bounds one account's free first workflow; the global
+   * daily cap bounds ALL trial accounts together per UTC day; the repair
+   * count bounds hosted repairs of the trial workflow per UTC month.
+   */
+  /** Trial spend cap per account, USD (decision-025 assumed: 1.0). */
+  AI_TRIAL_CAP_USD: z.coerce.number().positive().default(1),
+  /** Global trial spend per UTC day across ALL accounts, USD (decision-025 assumed: 25). */
+  AI_TRIAL_DAILY_GLOBAL_USD: z.coerce.number().positive().default(25),
+  /** Hosted repairs of the trial workflow per UTC month (decision-025 assumed: 3). */
+  AI_TRIAL_REPAIRS_PER_MONTH: z.coerce.number().int().positive().default(3),
 
   // --- Security headers (change harden-for-public-launch, tasks 3.1/3.2) ---
 

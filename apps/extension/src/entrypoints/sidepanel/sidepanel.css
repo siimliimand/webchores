@@ -1524,3 +1524,74 @@ ol {
 .onboarding-site-row .field-input {
   flex: 1 1 180px;
 }
+
+/* Builder view (add-guided-builder) ----------------------------------- */
+
+.builder-goal-input,
+.builder-goal-input.field-input {
+  width: 100%;
+  margin: 8px 0;
+  resize: vertical;
+}
+
+.builder-say {
+  margin: 8px 0;
+  font-weight: 600;
+}
+
+.builder-sent-list {
+  margin: 8px 0 0;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.builder-check-line {
+  font-weight: 600;
+  margin: 8px 0;
+}
+
+.builder-checks {
+  list-style: none;
+  margin: 8px 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.builder-check--pass {
+  color: #1a7f37;
+}
+
+.builder-check--fail {
+  color: #b42318;
+  font-weight: 600;
+}
+
+.builder-key-guide {
+  margin: 8px 0;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.builder-picked {
+  font-weight: 600;
+  margin: 8px 0;
+}
+
+/* The new-workflow card (add-guided-builder): the guided session's CTA. */
+.new-workflow-card {
+  margin: 8px 0;
+  padding: 8px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.new-workflow-card p {
+  margin: 0 0 4px;
+}

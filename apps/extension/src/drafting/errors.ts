@@ -25,6 +25,13 @@ export type DraftingErrorKind =
   | 'plan_required'
   /** The hosted relay's 429 `ai-cap`: a server-enforced cap (add-hosted-ai-drafting). */
   | 'ai_cap'
+  /**
+   * The hosted relay's 429 `trial-capacity` body: the GLOBAL daily trial cap
+   * (add-guided-builder decision 9). Carries `resetsAt` but no scope on the
+   * error itself — the builder session maps the kind to the panel's
+   * `trial` cap scope.
+   */
+  | 'trial_capacity'
 
 /** Which cap a `429 ai-cap` answer named. */
 export type DraftingCapScope = 'workflow' | 'month'
@@ -34,14 +41,14 @@ export class DraftingApiError extends Error {
   readonly kind: DraftingErrorKind
   /** ONLY on `ai_cap`: which cap was reached. */
   readonly capScope?: DraftingCapScope
-  /** ONLY on `ai_cap`: when the cap lifts (ISO, from the relay's `resetsAt`). */
+  /** ONLY on a cap answer (`ai_cap`, `trial_capacity`): when the cap lifts (ISO). */
   readonly resetsAt?: string
 
-  constructor(kind: DraftingErrorKind, message: string, cap?: { scope: DraftingCapScope; resetsAt: string }) {
+  constructor(kind: DraftingErrorKind, message: string, cap?: { scope: DraftingCapScope; resetsAt: string } | { resetsAt: string }) {
     super(message)
     this.name = 'DraftingApiError'
     this.kind = kind
-    this.capScope = cap?.scope
+    this.capScope = cap !== undefined && 'scope' in cap ? cap.scope : undefined
     this.resetsAt = cap?.resetsAt
   }
 }

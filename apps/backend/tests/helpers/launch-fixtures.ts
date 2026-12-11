@@ -229,6 +229,9 @@ export async function insertBillingEvent(db: Db, accountId: string, seed: Billin
 export interface AiUsageSeed {
   purpose: AiUsagePurpose
   costMicroUsd: number
+  /** Defaults to 100/200 — pass distinct values to pin token math. */
+  inputTokens?: number
+  outputTokens?: number
   settledAt?: Date | null
   workflowId?: string | null
 }
@@ -242,8 +245,8 @@ export async function insertAiUsage(db: Db, accountId: string, seed: AiUsageSeed
     sessionId: randomUUID(),
     vendor: 'google',
     model: 'test-model',
-    inputTokens: 100,
-    outputTokens: 200,
+    inputTokens: seed.inputTokens ?? 100,
+    outputTokens: seed.outputTokens ?? 200,
     inputPriceMicroUsdPerMtok: 0,
     outputPriceMicroUsdPerMtok: 0,
     costMicroUsd: seed.costMicroUsd,

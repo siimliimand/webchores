@@ -1,0 +1,623 @@
+/**
+ * Pure guided-builder view logic (add-guided-builder tasks 4.1/4.4): which
+ * pane the builder view shows, the proposal/check/pick/draft lines in the
+ * panel's plain voice, the attempt counter, the "show what is sent"
+ * disclosure lines, the builder route picker (hosted + own key ONLY —
+ * routes C and D never appear here) and the hosted-trial display mapped
+ * from the heartbeat/plan cache.
+ *
+ * No react, no `chrome.*`, no messaging — every mapping is a function of
+ * its inputs so vitest pins it in plain Node (the drafting-logic.ts rule).
+ * Types come from the REAL protocol (src/lib/protocol.ts) plus type-only
+ * imports (OutlineEntry, StandingAnswers); no import of the component or
+ * the api layer.
+ */
+
+import { isTestedModel, type DraftingProviderId, type StandingAnswers } from '@bwa/drafting'
+import type { NothingFoundAction, SeveralAction } from '@bwa/workflow-schema'
+import type { OutlineEntry } from '../../content/outline'
+import type { BuilderProposalView, BuilderResultReply, BuilderSessionStatus, BuilderStepResultView, BuilderUsageRow } from '../../lib/protocol'
+import {
+  attemptCounterText,
+  NOTHING_FOUND_OPTIONS,
+  SEVERAL_OPTIONS,
+  UNTESTED_MODEL_WARNING,
+  standingOptionLabel,
+} from './drafting-logic'
+import type { PlanPanelState } from './plan-logic'
+
+/* ------------------------------------------------------------------ */
+/* The pane state machine                                              */
+/* ------------------------------------------------------------------ */
+
+/** Which pane the builder view renders (a function of the status only). */
+export type BuilderPane =
+  /** No session: the start screen (goal + name + route + standing answers). */
+  | 'idle'
+  /** goal-set / proposing / running: a model turn or a step is in flight. */
+  | 'working'
+  /** The FIRST request awaits the user's Send (the privacy gate). */
+  | 'first-request'
+  /** A proposal awaits approve/reject BEFORE anything runs. */
+  | 'approval'
+  /** The step ran; the check line awaits confirm/reject. */
+  | 'confirm'
+  /** The data-sent hold: "did this change anything on the site?". */
+  | 'effect-question'
+  /** The model asked at most three questions. */
+  | 'questions'
+  /** Pick mode armed, or a pick awaits its choice. */
+  | 'pick'
+  /** A screenshot request awaits grant/deny. */
+  | 'screenshot'
+  /** A proposed step needs a value the user must type. */
+  | 'value'
+  /** The done claim passed: the two standing answers await confirmation. */
+  | 'standing-questions'
+  /** The cold replay runs. */
+  | 'replay'
+  /** The draft is stored and the replay passed: the approval hand-off. */
+  | 'draft-ready'
+  /** The attempt budget ran out (draft + report kept). */
+  | 'limit'
+  /** An honest failure; the session stays and the next action retries. */
+  | 'error'
+
+/** The status union (the landed wire type — `first-request` included). */
+export type BuilderStatusView = BuilderSessionStatus['status']
+
+export function builderPane(session: BuilderSessionStatus | null): BuilderPane {
+  if (session === null) return 'idle'
+  const status = session.status as BuilderStatusView
+  switch (status) {
+    case 'goal-set':
+    case 'proposing':
+    case 'running':
+      return 'working'
+    case 'first-request':
+      return 'first-request'
+    case 'approval':
+      return 'approval'
+    case 'confirm':
+      return 'confirm'
+    case 'effect-question':
+      return 'effect-question'
+    case 'questions':
+      return 'questions'
+    case 'pick':
+      return 'pick'
+    case 'screenshot':
+      return 'screenshot'
+    case 'value':
+      return 'value'
+    case 'standing-questions':
+      return 'standing-questions'
+    case 'replay':
+      return 'replay'
+    case 'draft-ready':
+      return 'draft-ready'
+    case 'limit-reached':
+      return 'limit'
+    case 'error':
+      return 'error'
+  }
+}
+
+/** True while a model turn or a step is mid-flight (the backstop poll's gate). */
+export function builderWorking(status: BuilderStatusView): boolean {
+  return status === 'goal-set' || status === 'proposing' || status === 'running' || status === 'replay'
+}
+
+/* ------------------------------------------------------------------ */
+/* The first-request gate (privacy spec: viewable before it is sent)    */
+/* ------------------------------------------------------------------ */
+
+export const FIRST_REQUEST_HEADING = 'The first request is ready — nothing is sent yet'
+export const FIRST_REQUEST_NOTE =
+  'This is the text the session would send to the AI. Read it first — nothing leaves this device until you click Send.'
+export const FIRST_REQUEST_SEND_LABEL = 'Send the request'
+
+/** True in the first-request hold (a pending request is expected there). */
+export function isFirstRequest(session: BuilderSessionStatus): boolean {
+  return session.status === 'first-request'
+}
+
+/** The pending request's text when one is held (first-request, or a later turn's snapshot). */
+export function pendingRequestText(session: BuilderSessionStatus): string | null {
+  const pending = session.pendingRequest
+  return pending !== null && pending.text !== '' ? pending.text : null
+}
+
+/* ------------------------------------------------------------------ */
+/* The proposal card (task 4.1)                                        */
+/* ------------------------------------------------------------------ */
+
+/** One step kind's plain-words verb (unknown kinds fall back to the raw kind). */
+const KIND_LABELS: Record<string, string> = {
+  click: 'Click',
+  type: 'Type into',
+  select: 'Choose in',
+  check: 'Tick',
+  extract: 'Read',
+  wait_for: 'Wait for',
+  download: 'Download',
+  save_page: 'Save the page',
+  navigate: 'Open',
+}
+
+/** The proposal card's headline: "Step 2: Click “Search”". */
+export function proposalHeadline(proposal: BuilderProposalView): string {
+  const kind = KIND_LABELS[proposal.kind] ?? proposal.kind
+  const target = proposal.entry?.name ?? proposal.targetId
+  return `Step ${proposal.step}: ${kind} “${target}”`
+}
+
+/** The proposed value's plain line, or null when the step takes none. */
+export function proposalValueLine(proposal: BuilderProposalView): string | null {
+  if (proposal.value === undefined) return null
+  if (proposal.kind === 'extract') return `Reads the value into the input “${proposal.value}”.`
+  return `Text to enter: ${proposal.value}`
+}
+
+/** The expectation's plain line, or null when the step declares none. */
+export function proposalExpectLine(proposal: BuilderProposalView): string | null {
+  return proposal.expectText === undefined ? null : `Expected after: ${proposal.expectText}`
+}
+
+/** The target's masked outline entry as the card shows it (never a selector). */
+export function outlineEntryLine(entry: OutlineEntry | null): string | null {
+  if (entry === null) return null
+  const parts = [entry.role, entry.name !== '' ? `“${entry.name}”` : null].filter((part): part is string => part !== null)
+  return parts.join(' ')
+}
+
+/** How the step will run: asked first, or on its own (navigation/reading). */
+export function proposalEffectLine(proposal: BuilderProposalView): string {
+  return proposal.effect === 'needs-approval' ? 'This step asks you before anything happens.' : 'This step runs on its own — it only reads or moves around.'
+}
+
+/**
+ * THE APPROVE GATE (task 4.1, spec "Steps that may send data run only after
+ * approval"): the Approve button renders only while the pending proposal is
+ * one that needs approval — an `auto` proposal runs without the panel (the
+ * 'approval' status only ever carries a needs-approval proposal).
+ */
+export function canApprove(proposal: BuilderProposalView | null): boolean {
+  return proposal !== null && proposal.effect === 'needs-approval'
+}
+
+/* ------------------------------------------------------------------ */
+/* The check line (decision 3: the AI's check first, then the user)     */
+/* ------------------------------------------------------------------ */
+
+export interface BuilderCheckView {
+  /** The one-line result ("Now on 'Monthly reports'…"). */
+  resultLine: string
+  /** The three checks as plain labels + pass state, in decision-3 order. */
+  chips: ReadonlyArray<{ label: string; passed: boolean }>
+  /** The failure notes (the checkNotes, or derived lines when empty). */
+  notes: string[]
+  /** True only when ALL THREE checks pass — the Confirm gate. */
+  allPassed: boolean
+}
+
+const CHECK_LABELS = {
+  expectedMet: 'Expected result met',
+  locatorUnique: 'Target found exactly once',
+  noOpenEffectQuestion: 'No open effect question',
+} as const
+
+/**
+ * The confirm gate (spec "Expected heading missing"): NO confirm button
+ * renders while any check failed — the background refuses a confirm that
+ * arrives anyway, and the failure notes show instead.
+ */
+export function canConfirm(stepResult: BuilderStepResultView | null): boolean {
+  return stepResult !== null && stepResult.checks.expectedMet && stepResult.checks.locatorUnique && stepResult.checks.noOpenEffectQuestion
+}
+
+/** The failed check's fallback note when the session sent no notes. */
+function fallbackNote(check: keyof typeof CHECK_LABELS): string {
+  switch (check) {
+    case 'expectedMet':
+      return 'The expected result was not found on the page.'
+    case 'locatorUnique':
+      return 'The target was not found exactly once — the matches are outlined on the page.'
+    case 'noOpenEffectQuestion':
+      return 'An effect question is still open for this step.'
+  }
+}
+
+/** The check line + chips + failure notes for the confirm pane. */
+export function toCheckView(stepResult: BuilderStepResultView | null): BuilderCheckView | null {
+  if (stepResult === null) return null
+  const entries = Object.entries(CHECK_LABELS) as ReadonlyArray<[keyof typeof CHECK_LABELS, string]>
+  const chips = entries.map(([key, label]) => ({ label, passed: stepResult.checks[key] }))
+  const notes =
+    stepResult.checkNotes.length > 0
+      ? [...stepResult.checkNotes]
+      : chips.filter((chip) => !chip.passed).map((chip) => fallbackNote((Object.keys(CHECK_LABELS) as Array<keyof typeof CHECK_LABELS>)[chips.indexOf(chip)]!))
+  return {
+    resultLine: stepResult.resultLine,
+    chips,
+    notes,
+    allPassed: canConfirm(stepResult),
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Attempt counter (task 4.1)                                          */
+/* ------------------------------------------------------------------ */
+
+/**
+ * The session header's counter line: confirmed steps + the shared
+ * "X of 3 attempts left this session · Y of 10 left today" wording
+ * (drafting-logic's counter, reused verbatim so both views read alike).
+ */
+export function builderCounterLine(session: BuilderSessionStatus): string {
+  return `Steps confirmed: ${session.stepCount} · ${attemptCounterText(session.attemptsRemaining)}`
+}
+
+/* ------------------------------------------------------------------ */
+/* Pick mode ("let me show you")                                       */
+/* ------------------------------------------------------------------ */
+
+/** The picked element's line, or null while nothing is picked yet. */
+export function pickedLine(entry: OutlineEntry | null): string | null {
+  if (entry === null) return null
+  const described = outlineEntryLine(entry)
+  return described !== null && described !== '' ? `Pointed at: ${described}` : `Pointed at: ${entry.id}`
+}
+
+/* ------------------------------------------------------------------ */
+/* Draft + replay (decision 7)                                         */
+/* ------------------------------------------------------------------ */
+
+/** The status line while the cold replay runs / its verdict afterwards. */
+export function replayLine(draft: NonNullable<BuilderSessionStatus['draft']>): string {
+  if (draft.replayPassed === null) return 'Testing the draft on its own (a cold replay from the start page)…'
+  if (draft.replayPassed) return 'The cold replay passed — the draft ran on its own from the start page.'
+  return draft.replayError !== undefined ? `The cold replay failed: ${draft.replayError}` : 'The cold replay failed — the report goes back to the model.'
+}
+
+/** The draft-ready card's line. */
+export function draftReadyLine(draft: NonNullable<BuilderSessionStatus['draft']>): string {
+  return `Draft version ${draft.version} is stored — ${draft.replayPassed ? 'the replay passed.' : 'the replay failed.'}`
+}
+
+/* ------------------------------------------------------------------ */
+/* "Show what is sent" (privacy disclosure)                            */
+/* ------------------------------------------------------------------ */
+
+/**
+ * The disclosure's lines — WHAT IS AVAILABLE on the wire. GAP (noted for
+ * the report): `BuilderSessionStatus` exposes no field with the exact
+ * pending request text (no turns, no copyText like the old drafting
+ * session), so the disclosure names what the session sends instead of
+ * quoting it byte-for-byte.
+ */
+export const SENT_TEXT_NOTE = 'The exact request text is not shown in this build — these are the pieces a request is built from.'
+
+/** The masked page pieces the session sends, in disclosure order. */
+export function sentDataLines(session: BuilderSessionStatus): string[] {
+  return [
+    `Your goal, in your words: “${session.goal}”.`,
+    `The page outline: element roles, names and nearby text — any typed value is replaced by a placeholder like {{v1}} before it leaves the device.`,
+    ...(session.proposal?.entry !== undefined && session.proposal.entry !== null
+      ? [`The proposed target's outline entry: ${outlineEntryLine(session.proposal.entry)} (${session.proposal.entry.id}).`]
+      : []),
+    'The confirmed steps, their check results, and your answers and choices.',
+  ]
+}
+
+/* ------------------------------------------------------------------ */
+/* Standing questions (decision 7 — pre-filled from the start screen)   */
+/* ------------------------------------------------------------------ */
+
+/** One standing question's radio group as the confirm pane renders it. */
+export interface StandingChoiceView {
+  name: 'nothingFound' | 'several'
+  legend: string
+  options: ReadonlyArray<{ value: string; label: string }>
+  /** The schema value pre-filled from the session. */
+  chosen: string
+}
+
+/** The two groups, pre-filled from the session's stored answers. */
+export function standingQuestionViews(answers: StandingAnswers): StandingChoiceView[] {
+  return [
+    {
+      name: 'nothingFound',
+      legend: 'What should happen when nothing is found on the page?',
+      options: NOTHING_FOUND_OPTIONS,
+      chosen: answers.nothingFound,
+    },
+    {
+      name: 'several',
+      legend: 'What should happen when several items match?',
+      options: SEVERAL_OPTIONS,
+      chosen: answers.several,
+    },
+  ]
+}
+
+/** The value's plain label for the summary line (null for an unknown value). */
+export function standingLabel(question: 'nothingFound' | 'several', value: string): string | null {
+  return standingOptionLabel(question === 'nothingFound' ? NOTHING_FOUND_OPTIONS : SEVERAL_OPTIONS, value)
+}
+
+/**
+ * The session's standing answers carry PLAIN STRINGS on the wire
+ * (`@bwa/drafting`'s StandingAnswers) — narrow them to the schema enums
+ * the confirm-send needs, or null when a value is not one of the options
+ * (the send is then disabled rather than guessed).
+ */
+export function narrowStandingAnswers(answers: { nothingFound: string; several: string }): { nothingFound: NothingFoundAction; several: SeveralAction } | null {
+  const nothingFound = NOTHING_FOUND_OPTIONS.find((option) => option.value === answers.nothingFound)?.value
+  const several = SEVERAL_OPTIONS.find((option) => option.value === answers.several)?.value
+  return nothingFound !== undefined && several !== undefined ? { nothingFound, several } : null
+}
+
+/* ------------------------------------------------------------------ */
+/* The route picker (task 4.4): hosted + own key ONLY                  */
+/* ------------------------------------------------------------------ */
+
+/** One builder route option — routes C (connector) and D (paste) deliberately absent. */
+export interface BuilderRouteOption {
+  value: 'hosted' | DraftingProviderId
+  label: string
+  hint: string
+  /** The provider whose key must exist; null for hosted. */
+  keyProvider: DraftingProviderId | null
+}
+
+export const BUILDER_ROUTE_OPTIONS: ReadonlyArray<BuilderRouteOption> = [
+  { value: 'hosted', label: 'Hosted AI', hint: 'Included with Solo — your first workflow is free. No key needed; the masked page outline passes through our server.', keyProvider: null },
+  {
+    value: 'anthropic',
+    label: 'Anthropic key',
+    hint: 'Uses your own Anthropic API key, stored on this device only.',
+    keyProvider: 'anthropic',
+  },
+  {
+    value: 'google',
+    label: 'Google key',
+    hint: 'Uses your own Google API key, stored on this device only.',
+    keyProvider: 'google',
+  },
+]
+
+/** The route's plain label in the session header / disclosure. */
+export function builderRouteLabel(provider: 'hosted' | DraftingProviderId): string {
+  if (provider === 'hosted') return 'Hosted AI'
+  return provider === 'anthropic' ? 'Your Anthropic key' : 'Your Google key'
+}
+
+/* ------------------------------------------------------------------ */
+/* The hosted-trial display (task 4.4, teaching-loop spec)              */
+/* ------------------------------------------------------------------ */
+
+/** The trial's display state (the server's `trial.state` vocabulary). */
+export type BuilderTrialKind = 'included' | 'unused' | 'in-progress' | 'used' | 'unknown'
+
+export interface BuilderTrialView {
+  kind: BuilderTrialKind
+  /** The plain line under the hosted route. */
+  line: string
+  /** The cost line when the device knows the trial's cost so far; else null. */
+  costLine: string | null
+  /** The upgrade link target (may still be null — an unusable origin). */
+  upgradeUrl: string | null
+}
+
+/**
+ * The trial state comes from the plan cache's optional `trial` field
+ * (task 4.4 — the heartbeat chain adds it; `readPlan` passes it through) or
+ * from the explicit argument. Absent on BOTH: a paired free account
+ * without the entitlement maps to 'unknown', whose line stays honest either
+ * way — the relay refuses a used trial per request and the refusal renders
+ * in the session. The device never invents a state.
+ */
+export function builderTrialView(plan: PlanPanelState | null, trial: { state: 'unused' | 'in-progress' | 'used'; costUsd?: number } | null | undefined = plan?.trial): BuilderTrialView {
+  const upgradeUrl = plan?.plansUrl ?? null
+  if (trial !== undefined && trial !== null) {
+    const costLine = trial.costUsd !== undefined ? `Trial cost so far: $${trial.costUsd.toFixed(2)}.` : null
+    switch (trial.state) {
+      case 'unused':
+        return { kind: 'unused', line: 'Your first workflow is free on hosted AI.', costLine, upgradeUrl }
+      case 'in-progress':
+        return { kind: 'in-progress', line: 'Free first workflow in progress.', costLine, upgradeUrl }
+      case 'used':
+        return { kind: 'used', line: 'Your free hosted workflow is used — hosted builds need the Solo plan. The own-key route is unlimited.', costLine, upgradeUrl }
+    }
+  }
+  if (plan !== null && plan.paired && plan.entitlements.hostedAi) {
+    return { kind: 'included', line: 'Hosted AI is included with your plan.', costLine: null, upgradeUrl }
+  }
+  return {
+    kind: 'unknown',
+    line: 'Your first workflow is free on hosted AI. When your first guided workflow is approved, further hosted builds need the Solo plan.',
+    costLine: null,
+    upgradeUrl,
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Own-key per-provider guide + the model check (task 4.4)             */
+/* ------------------------------------------------------------------ */
+
+/**
+ * The short per-provider setup guide (Anthropic / Google). GAP: no
+ * OpenRouter-compatible provider exists in src/drafting (anthropic, google,
+ * hosted only), so there is no OpenRouter entry to guide for. Fresh array
+ * per call — the component must not be able to mutate the copy.
+ */
+export function keyGuideLines(provider: DraftingProviderId): string[] {
+  if (provider === 'anthropic') {
+    return [
+      'Create an API key at console.anthropic.com (Billing → API keys).',
+      'Paste the key below with a model from the tested list, e.g. claude-sonnet-5-5.',
+      'The key stays on this device; saving asks for permission to reach api.anthropic.com.',
+    ]
+  }
+  return [
+    'Create an API key in Google AI Studio (aistudio.google.com).',
+    'Paste the key below with a model from the tested list, e.g. gemini-3.5-flash.',
+    'The key stays on this device; saving asks for permission to reach generativelanguage.googleapis.com.',
+  ]
+}
+
+/** The model check's verdict (the "test button"'s pure half — see the gap note). */
+export type ModelCheckResult = 'tested' | 'untested'
+
+/**
+ * GAP (noted for the report): no protocol message tests a key against the
+ * provider's API — the real reachability test is the session's first send,
+ * whose failure renders honestly. The button therefore runs the SAME check
+ * the background runs on save (`isTestedModel`): tested-list membership,
+ * no network.
+ */
+export function modelCheckResult(provider: DraftingProviderId, model: string): ModelCheckResult {
+  return isTestedModel(provider, model) ? 'tested' : 'untested'
+}
+
+export const MODEL_TESTED_LINE = 'This model is on the tested list.'
+export const MODEL_UNTESTED_LINE = UNTESTED_MODEL_WARNING
+
+/* ------------------------------------------------------------------ */
+/* The start screen (task 4.1)                                         */
+/* ------------------------------------------------------------------ */
+
+/** The start form's validation — the session's own rules, mirrored up front. */
+export function validateBuilderStart(input: { goal: string; name: string }): { ok: true } | { ok: false; error: string } {
+  if (input.name.trim() === '') return { ok: false, error: 'Give the workflow a name first.' }
+  if (input.goal.trim() === '') return { ok: false, error: 'Describe the job in your own words — the goal is the session’s target.' }
+  return { ok: true }
+}
+
+/* ------------------------------------------------------------------ */
+/* Cap / trial / plan refusals (teaching-loop spec: WHICH cap, when it  */
+/* resets, and always the own-key route)                                */
+/* ------------------------------------------------------------------ */
+
+/** One cap/limit refusal as the session pane renders it. */
+export interface BuilderErrorView {
+  /** The plain line naming which cap was reached (or the plain failure). */
+  line: string
+  /** When it resets, in the user's local time — null when unknown. */
+  resetLine: string | null
+  /** Always true: the own-key route is the offered way out. */
+  offerOwnKey: boolean
+  /** True when the hosted upgrade path renders beside the line (plan-required). */
+  upgrade: boolean
+}
+
+/** The reset instant in the panel's plain voice: the local date and time. */
+export function formatResetTime(resetsAtIso: string): string {
+  const at = new Date(resetsAtIso)
+  if (Number.isNaN(at.getTime())) return 'later'
+  return at.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+}
+
+const CAP_SCOPE_LINES: Record<'month' | 'workflow' | 'trial', string> = {
+  month: 'Drafting stopped — the monthly hosted AI limit for your account is reached.',
+  workflow: 'Drafting stopped — the daily attempt limit for this workflow is reached.',
+  trial: 'The hosted AI trial cap for your account is reached.',
+}
+
+const OWN_KEY_OFFER_LINE = 'The own-key route still works — your own API key has no such limit.'
+export { OWN_KEY_OFFER_LINE }
+export const PLAN_REQUIRED_LINE = 'AI drafting through our hosted service needs the Solo plan. Nothing was sent.'
+
+/**
+ * THE cap-refusal mapping (contract item 3): prefers the failed action's
+ * reply (`errorKind`/`capScope`/`resetsAt`), falls back to the session's
+ * `lastError`, and returns null when neither names a cap — the caller then
+ * renders the plain error text as before.
+ */
+export function capNoticeView(input: {
+  reply?: BuilderResultReply | null
+  session?: BuilderSessionStatus | null
+}): BuilderErrorView | null {
+  const kind = input.reply?.errorKind ?? input.session?.lastError?.kind
+  const scope = input.reply?.capScope ?? input.session?.lastError?.scope
+  const resetsAt = input.reply?.resetsAt ?? input.session?.lastError?.resetsAt
+  if (kind === 'plan-required') {
+    return { line: PLAN_REQUIRED_LINE, resetLine: null, offerOwnKey: true, upgrade: true }
+  }
+  if (scope !== undefined) {
+    const line = CAP_SCOPE_LINES[scope]
+    if (line !== undefined) {
+      return {
+        line,
+        resetLine: resetsAt !== undefined ? `It resets ${formatResetTime(resetsAt)}.` : null,
+        offerOwnKey: true,
+        upgrade: false,
+      }
+    }
+  }
+  if (kind !== undefined && kind.includes('trial')) {
+    return {
+      line: 'The hosted AI trial is at capacity right now (the global trial limit).',
+      resetLine: resetsAt !== undefined ? `It resets ${formatResetTime(resetsAt)}.` : null,
+      offerOwnKey: true,
+      upgrade: false,
+    }
+  }
+  return null
+}
+
+/* ------------------------------------------------------------------ */
+/* Usage totals (task 6.1's debug view)                                */
+/* ------------------------------------------------------------------ */
+
+/** `12399` → `"12.4k"`, `5600` → `"5.6k"`, `812` → `"812"` — deterministic, no locale. */
+export function usageCount(n: number): string {
+  if (!Number.isFinite(n) || n < 0) return '0'
+  if (n >= 1000) return `${(Math.round(n / 100) / 10).toFixed(1)}k`
+  return String(Math.round(n))
+}
+
+/** Micro-USD → `"$0.0123"` (4 decimals — the debug view's resolution). */
+export function usageCostUsd(costMicroUsd: number): string {
+  if (!Number.isFinite(costMicroUsd) || costMicroUsd < 0) return '$0.0000'
+  return `$${(costMicroUsd / 1_000_000).toFixed(4)}`
+}
+
+/**
+ * The totals line: `"$0.0123 · 4 calls · 12.3k tokens in · 5.6k tokens out"`
+ * — counts only, the debug view's plain wording.
+ */
+export function usageTotalsLine(totals: { calls: number; inputTokens: number; outputTokens: number; costMicroUsd: number }): string {
+  return `${usageCostUsd(totals.costMicroUsd)} · ${usageCount(totals.calls)} calls · ${usageCount(totals.inputTokens)} tokens in · ${usageCount(totals.outputTokens)} tokens out`
+}
+
+/** The LAST row's outline size, or null without rows: `"Last request outline: 120 entries · 18.4k characters"`. */
+export function usageOutlineLine(rows: readonly BuilderUsageRow[]): string | null {
+  const last = rows.at(-1)
+  if (last === undefined) return null
+  return `Last request outline: ${usageCount(last.outlineEntries)} entries · ${usageCount(last.outlineChars)} characters`
+}
+
+/** The disclosure's honest scope line (totals cover every stored session). */
+export const USAGE_SCOPE_NOTE =
+  'Counts from every stored builder session on this device (newest 500 calls). No request or answer text is stored; hosted calls’ tokens are counted on the server.'
+
+/* ------------------------------------------------------------------ */
+/* Session mode (build vs edit)                                        */
+/* ------------------------------------------------------------------ */
+
+/** The session header's mode word: "Building" / "Editing" (default build). */
+export function sessionModeLabel(session: BuilderSessionStatus): string {
+  return session.mode === 'edit' ? 'Editing' : 'Building'
+}
+
+/** True when the session is an EDIT session. */
+export function isEditMode(session: BuilderSessionStatus): boolean {
+  return session.mode === 'edit'
+}
+
+/** The stored draft's change note (undefined on a build session's draft). */
+export function draftChangeNote(draft: NonNullable<BuilderSessionStatus['draft']>): string | undefined {
+  return draft.changeNote
+}

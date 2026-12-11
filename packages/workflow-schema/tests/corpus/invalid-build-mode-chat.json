@@ -1,0 +1,18 @@
+{
+  "id": "wf_quick_lookup",
+  "schema": "1.0",
+  "version": 4,
+  "name": "Look up one order with a buildMode outside the vocabulary",
+  "kind": "fetch",
+  "buildMode": "chat",
+  "permissions": { "domains": ["shop.example"], "writes": false },
+  "inputs": { "order": { "type": "text", "required": true } },
+  "steps": [
+    {
+      "id": "q1",
+      "type": "navigate",
+      "url": "https://shop.example/account/orders/{{order}}",
+      "expect": { "textVisible": "Order" }
+    }
+  ]
+}

@@ -15,7 +15,7 @@ import {
   routeShare,
   type WorkflowVerdict,
 } from './launch-metrics.js'
-import type { ShareVerdict } from './metrics.js'
+import { tokensPerBuiltWorkflow, type TokensPerBuiltWorkflow, type ShareVerdict } from './metrics.js'
 import type { AiRoute, LaunchApprovalInput, LaunchInput, LaunchVersionInput } from './launch-types.js'
 
 /**
@@ -62,6 +62,13 @@ import type { AiRoute, LaunchApprovalInput, LaunchInput, LaunchVersionInput } fr
  * stay out of both sums. When the table does not exist yet (pre
  * add-hosted-ai-drafting database) `measured` is false and the renderer
  * prints exactly "not measured".
+ *
+ * The tokens section (add-guided-builder task 6.1, design decision 10) is
+ * the sibling number over the SAME ledger: tokens per BUILT workflow (the
+ * population — workflows with a settled 'build-step' row — and the
+ * median/p90 conventions are pinned by `tokensPerBuiltWorkflow` in
+ * metrics.ts; this builder only passes the rows through and carries the
+ * ledger's availability).
  */
 
 /** The report's stated blind spot — the template's exact sentence, printed verbatim. */
@@ -154,6 +161,17 @@ export interface CostMetrics {
   repairMicroUsd: number
 }
 
+/**
+ * The tokens-per-built-workflow section (task 6.1, design decision 10).
+ * `measured` false → the renderer prints "not measured" (no ai_usage
+ * table); null percentile → "no data" (no built workflows). The numbers
+ * themselves come from `tokensPerBuiltWorkflow` (metrics.ts — one home for
+ * the definition).
+ */
+export interface TokensMetrics extends TokensPerBuiltWorkflow {
+  measured: boolean
+}
+
 /** The model the CLI renders. */
 export interface LaunchReportModel {
   reportEnd: Date
@@ -168,6 +186,7 @@ export interface LaunchReportModel {
   freeRoutes: FreeRouteRow[]
   supportByPlan: SupportPlanRow[]
   cost: CostMetrics
+  tokens: TokensMetrics
 }
 
 /** Per-(account, route) status — internal precedence order (counts > helped > pending > no-working). */
@@ -400,6 +419,23 @@ export function buildLaunchReport(input: LaunchInput): LaunchReportModel {
 
   const cost = buildCostMetrics(input, evaluations, approvalsByWorkflow, versionsByWorkflow)
 
+  // Tokens per built workflow (task 6.1): the same ledger, read by the
+  // pinned pure definition. Without the table nothing is computed — the
+  // renderer prints exactly "not measured" instead of guessing zeros
+  // (the cost line's rule).
+  const tokens: TokensMetrics = input.aiUsageAvailable
+    ? { measured: true, ...tokensPerBuiltWorkflow(input.aiUsage) }
+    : {
+        measured: false,
+        builtWorkflows: 0,
+        medianInputTokens: null,
+        medianOutputTokens: null,
+        p90InputTokens: null,
+        p90OutputTokens: null,
+        totalInputTokens: 0,
+        totalOutputTokens: 0,
+      }
+
   return {
     reportEnd: input.end,
     since: input.since,
@@ -421,6 +457,7 @@ export function buildLaunchReport(input: LaunchInput): LaunchReportModel {
     freeRoutes,
     supportByPlan: [supportByPlan.free, supportByPlan.paid],
     cost,
+    tokens,
   }
 }
 

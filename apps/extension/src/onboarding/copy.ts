@@ -127,6 +127,26 @@ export const onboardingCopy = {
     buttonLabel: 'Allow on this site',
     helperText: 'Chrome will ask for access to the site; nothing runs until you approve a workflow for it.',
   },
+
+  /**
+   * add-guided-builder (the flow-teaching lines): a new user creates their
+   * first workflow through the GUIDED session — the recorder's capture is
+   * described as the in-session "let me show you" helper, and the inspect
+   * view as the developers' path. Every line is true of this build: the
+   * session proposes one step at a time and the user approves each one
+   * (builder/session.ts), and the draft is cold-replay-tested before the
+   * approval hand-off (draft-ready). Appended LAST on purpose: the
+   * claims-audit rows (OB1…OBn) mirror this tree in declaration order.
+   */
+  createFlow: {
+    title: 'How you create a workflow',
+    guided:
+      'You describe the job in your own words, and the guided session builds the workflow with you on the live page: it proposes one step at a time, you approve every step, and the finished draft is tested before you approve it.',
+    showYou:
+      'If a step is hard to put into words, use "let me show you" in the session: point at the element on the page, and the builder continues from what you picked.',
+    inspect:
+      'The inspect view shows a workflow\'s steps in full detail — it is there for developers. You do not need it to build your first workflow.',
+  },
 } as const
 
 /** The copy's shape — the claims-audit enumeration (task 3.1) walks this type. */

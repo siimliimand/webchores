@@ -9,7 +9,7 @@ import type {
   SupportEntryInput,
   WorkflowInfoInput,
 } from './types.js'
-import type { RunStatus, VersionProvenanceJson } from '../db/schema.js'
+import type { AiUsagePurpose, RunStatus, VersionProvenanceJson } from '../db/schema.js'
 
 /**
  * Pure metric functions for the phase 2 gate (task 2.1 of
@@ -369,4 +369,116 @@ export function decideShare(numerator: number, denominator: number, threshold: n
     return (numerator - 1) / denominator < threshold ? 'undecided' : 'pass'
   }
   return (numerator + 1) / denominator >= threshold ? 'undecided' : 'fail'
+}
+
+// ---------------------------------------------------------------------------
+// Tokens per built workflow (add-guided-builder task 6.1, design decision 10)
+// ---------------------------------------------------------------------------
+
+/**
+ * One `ai_usage` row as the token metric reads it — a structural subset of
+ * the launch report's `LaunchAiUsageInput` (the loader passes its rows
+ * straight through; no DB, no env, no clock, like every definition here).
+ */
+export interface AiUsageTokensInput {
+  workflowId: string | null
+  purpose: AiUsagePurpose
+  inputTokens: number
+  outputTokens: number
+  settledAt: Date | null
+}
+
+/** The token numbers the launch report's tokens section prints. */
+export interface TokensPerBuiltWorkflow {
+  /** Workflows in the population (each with ≥ 1 settled build-step row). */
+  builtWorkflows: number
+  medianInputTokens: number | null
+  medianOutputTokens: number | null
+  p90InputTokens: number | null
+  p90OutputTokens: number | null
+  /** Σ across the built workflows — the raw beside the percentiles. */
+  totalInputTokens: number
+  totalOutputTokens: number
+}
+
+/**
+ * Tokens per built workflow (add-guided-builder design decision 10: "the
+ * numbers the owner uses to judge whether step-by-step use costs too much").
+ *
+ * POPULATION — a workflow is a BUILT workflow when it has at least one
+ * SETTLED `ai_usage` row of purpose 'build-step' (one guided-session step
+ * call): the step-by-step builds this number exists to price. Deliberately
+ * NOT in the population:
+ * - a workflow with only 'draft' rows came from the one-shot
+ *   record-then-draft route, not a step-by-step build; mixing those in
+ *   would dilute exactly the number the owner reads (the routes stay
+ *   comparable through the cost line instead);
+ * - 'repair' rows feed the report's own per-repair cost line;
+ * - 'edit' rows are guided edits of an EXISTING workflow, not a build
+ *   (design decision 9: builds are purpose 'draft' or 'build-step'; only
+ *   'build-step' is unambiguously a step-by-step build);
+ * - `workflowId` null — the workflow was deleted (`ai_usage.workflow_id`
+ *   is ON DELETE SET NULL) and cannot be attributed;
+ * - `settledAt` null — an open reservation still carries its worst case,
+ *   the same settled-only rule as the cost line. A failed call settles to
+ *   zeros and contributes zeros, as it should.
+ *
+ * AGGREGATION — per built workflow, Σ inputTokens and Σ outputTokens over
+ * its settled 'build-step' rows (only those rows: repairs and edits on the
+ * same workflow are priced by their own lines, not folded in here), input
+ * and output kept as TWO numbers because they price differently; then the
+ * median and the 90th percentile of each across the built workflows.
+ *
+ * CONVENTIONS — the median is the same discrete definition soak/metrics.ts
+ * uses (odd count → the middle value; even → the mean of the two middle
+ * values, so a .5 token median is possible and honest). There was no
+ * percentile helper, so the p90 is the documented nearest-rank rule:
+ * ascending sort, rank ⌈0.9·n⌉ (1-based) — always an observed per-workflow
+ * total, never an interpolation. No minimum-count rule (unlike the soak
+ * median's "too few"): small numbers are the pilot's EXPECTATION, and the
+ * built-workflow count is printed beside the percentiles.
+ */
+export function tokensPerBuiltWorkflow(rows: AiUsageTokensInput[]): TokensPerBuiltWorkflow {
+  const byWorkflow = new Map<string, { input: number; output: number }>()
+  for (const row of rows) {
+    if (row.purpose !== 'build-step') continue
+    if (row.settledAt === null) continue
+    if (row.workflowId === null) continue
+    const totals = byWorkflow.get(row.workflowId)
+    if (totals) {
+      totals.input += row.inputTokens
+      totals.output += row.outputTokens
+    } else {
+      byWorkflow.set(row.workflowId, { input: row.inputTokens, output: row.outputTokens })
+    }
+  }
+  const inputs = [...byWorkflow.values()].map((totals) => totals.input)
+  const outputs = [...byWorkflow.values()].map((totals) => totals.output)
+  return {
+    builtWorkflows: byWorkflow.size,
+    medianInputTokens: inputs.length > 0 ? medianOf(inputs) : null,
+    medianOutputTokens: outputs.length > 0 ? medianOf(outputs) : null,
+    p90InputTokens: inputs.length > 0 ? nearestRankPercentile(inputs, 0.9) : null,
+    p90OutputTokens: outputs.length > 0 ? nearestRankPercentile(outputs, 0.9) : null,
+    totalInputTokens: inputs.reduce((sum, value) => sum + value, 0),
+    totalOutputTokens: outputs.reduce((sum, value) => sum + value, 0),
+  }
+}
+
+/** Odd count → the middle value; even → the mean of the two middle values (soak/metrics.ts's median, same convention). */
+function medianOf(values: number[]): number {
+  const sorted = [...values].sort((a, b) => a - b)
+  const mid = Math.floor(sorted.length / 2)
+  const upper = sorted[mid]
+  if (upper === undefined) return 0
+  if (sorted.length % 2 === 1) return upper
+  const lower = sorted[mid - 1]
+  return lower === undefined ? upper : (lower + upper) / 2
+}
+
+/** Nearest-rank percentile: ascending sort, rank ⌈p·n⌉ (1-based) — an observed value, never interpolated. */
+function nearestRankPercentile(values: number[], p: number): number {
+  const sorted = [...values].sort((a, b) => a - b)
+  const rank = Math.max(1, Math.ceil(p * sorted.length))
+  return sorted[rank - 1] ?? sorted[sorted.length - 1] ?? 0
 }

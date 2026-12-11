@@ -728,6 +728,13 @@ export interface BackendClient {
      * pull (the count re-announces on the next contact anyway).
      */
     pendingDrafts?: number
+    /**
+     * ADDITIVE (add-guided-builder task 4.4): the account's hosted-AI
+     * trial snapshot for the builder's route picker. Accepted only in the
+     * exact shape; a lagging backend's omission reads as undefined → the
+     * device keeps its cached snapshot as is.
+     */
+    trial?: { state: 'unused' | 'in-progress' | 'used'; costUsd: number }
   }>
   /**
    * `POST /api/v1/connector/recordings` (add-chat-connector contract 1) —
@@ -949,6 +956,14 @@ export function createBackendClient(deps: BackendClientDeps): BackendClient {
       entitlements?: PlanEntitlements
       /** ADDITIVE (add-hosted-ai-drafting task 3.1): the route-on flag, when this reply carried it. */
       hostedAiAvailable?: boolean
+      /**
+       * ADDITIVE (add-guided-builder task 4.4): the account's hosted-AI
+       * trial snapshot for the builder's route picker, when this reply
+       * carried it. Accepted only in the exact shape — a lagging backend's
+       * omission (or a wrong shape) stays undefined, so the device keeps
+       * its previous cache instead of guessing.
+       */
+      trial?: { state: 'unused' | 'in-progress' | 'used'; costUsd: number }
     }> {
       const token = await requireToken()
       // The pinned heartbeat contract (harden-run-correctness design
@@ -1011,6 +1026,20 @@ export function createBackendClient(deps: BackendClientDeps): BackendClient {
       const rawPendingDrafts =
         typeof body === 'object' && body !== null ? (body as { pendingDrafts?: unknown }).pendingDrafts : undefined
       const pendingDrafts = typeof rawPendingDrafts === 'number' && Number.isFinite(rawPendingDrafts) ? rawPendingDrafts : undefined
+      // add-guided-builder (task 4.4, additive): the trial snapshot.
+      // Accepted only in the exact shape — state in the union AND a finite
+      // costUsd; anything else stays undefined (cache kept as is).
+      const rawTrial =
+        typeof body === 'object' && body !== null ? (body as { trial?: unknown }).trial : undefined
+      const trial =
+        typeof rawTrial === 'object' &&
+        rawTrial !== null &&
+        typeof (rawTrial as Record<string, unknown>).state === 'string' &&
+        ['unused', 'in-progress', 'used'].includes((rawTrial as Record<string, unknown>).state as string) &&
+        typeof (rawTrial as Record<string, unknown>).costUsd === 'number' &&
+        Number.isFinite((rawTrial as Record<string, unknown>).costUsd as number)
+          ? (rawTrial as { state: 'unused' | 'in-progress' | 'used'; costUsd: number })
+          : undefined
       return {
         ok: true,
         withdrawnWorkflows: withdrawn as WithdrawnWorkflowRef[],
@@ -1019,6 +1048,7 @@ export function createBackendClient(deps: BackendClientDeps): BackendClient {
         ...(entitlements !== undefined ? { entitlements } : {}),
         ...(hostedAiAvailable !== undefined ? { hostedAiAvailable } : {}),
         ...(pendingDrafts !== undefined ? { pendingDrafts } : {}),
+        ...(trial !== undefined ? { trial } : {}),
       }
     },
 

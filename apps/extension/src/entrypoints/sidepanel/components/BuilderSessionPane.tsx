@@ -1,0 +1,802 @@
+/**
+ * The guided-builder SESSION renderer, shared by the build view and the
+ * edit view (add-guided-builder tasks 4.1/4.2/4.4 + the session/protocol
+ * contract): one hook owning the session state machinery, one component
+ * rendering every status.
+ *
+ * `useBuilderSession` owns: the mount `builder-get-state`, the
+ * `builder-event` push subscription, the 2 s backstop poll while a turn or
+ * the replay is mid-flight, the apply-reply path (a failed reply renders
+ * the CAP notice when the reply names one — errorKind/capScope/resetsAt —
+ * else the plain error), the run wrapper, and the draft-ready hand-off
+ * (fires once per stored version).
+ *
+ * `BuilderSessionPane` renders: the header (mode word — "Building" /
+ * "Editing" — origin, route, goal when present, attempt counter, say,
+ * money block), the FIRST-REQUEST privacy gate (the request's full text in
+ * a monospace disclosure + Send; the session waits there until the send),
+ * the proposal/confirm/effect/questions/pick/screenshot/value/standing
+ * panes, the replay + draft-ready + limit panes (the draft's change note
+ * renders on draft-ready), the honest error pane WITH the cap/trial/plan
+ * view (which cap, when it resets, always the own-key route, the upgrade
+ * link for plan-required), the "show what is sent" disclosure (the REAL
+ * pending request text when the session exposes it, else the masked
+ * pieces), and the "Request and cost" debug disclosure (task 6.1: totals +
+ * the last request's outline size). The pick ENTRY hides in edit mode;
+ * every other control is loop machinery both modes share.
+ */
+
+import { useCallback, useEffect, useRef, useState } from 'react'
+import type { BuilderResultReply, BuilderSessionStatus, BuilderUsageReply } from '../../../lib/protocol'
+import { NOTHING_FOUND_OPTIONS, SEVERAL_OPTIONS } from '../drafting-logic'
+import { UPGRADE_LINK_LABEL, type PlanPanelState } from '../plan-logic'
+import * as api from '../api'
+import {
+  FIRST_REQUEST_HEADING,
+  FIRST_REQUEST_NOTE,
+  OWN_KEY_OFFER_LINE,
+  SENT_TEXT_NOTE,
+  builderCounterLine,
+  builderPane,
+  builderRouteLabel,
+  builderWorking,
+  canApprove,
+  canConfirm,
+  capNoticeView,
+  draftChangeNote,
+  draftReadyLine,
+  isEditMode,
+  outlineEntryLine,
+  pendingRequestText,
+  pickedLine,
+  proposalEffectLine,
+  proposalExpectLine,
+  proposalHeadline,
+  proposalValueLine,
+  narrowStandingAnswers,
+  replayLine,
+  sentDataLines,
+  toCheckView,
+  usageOutlineLine,
+  usageTotalsLine,
+  USAGE_SCOPE_NOTE,
+} from '../builder-logic'
+import { sessionChangeNoteLine } from '../edit-logic'
+import { StandingChoice } from './BuilderStartControls'
+
+/** The panel's polling habit (App.tsx): 2 s, but only while a turn is in flight. */
+const POLL_INTERVAL_MS = 2_000
+
+export interface Feedback {
+  kind: 'info' | 'error'
+  text: string
+  /** Optional upgrade link rendered under the text (the plan-required path). */
+  href?: string
+}
+
+/* ------------------------------------------------------------------ */
+/* The session controller (state machinery shared by both views)        */
+/* ------------------------------------------------------------------ */
+
+export interface BuilderSessionController {
+  session: BuilderSessionStatus | null
+  loadState: 'loading' | 'ready' | 'unavailable'
+  notice: Feedback | null
+  setNotice: (notice: Feedback | null) => void
+  busy: boolean
+  applyReply: (reply: BuilderResultReply | null) => void
+  run: (action: () => Promise<BuilderResultReply | null>) => Promise<void>
+  refresh: () => Promise<void>
+  cancelSession: () => Promise<void>
+}
+
+export function useBuilderSession(onDraftReady: (workflowId: string, version: number) => void, plan: PlanPanelState | null | undefined): BuilderSessionController {
+  const [session, setSession] = useState<BuilderSessionStatus | null>(null)
+  const [loadState, setLoadState] = useState<'loading' | 'ready' | 'unavailable'>('loading')
+  const [notice, setNotice] = useState<Feedback | null>(null)
+  const [busy, setBusy] = useState(false)
+  const planRef = useRef(plan)
+  planRef.current = plan
+
+  const applyReply = useCallback((reply: BuilderResultReply | null): void => {
+    if (reply === null) {
+      setNotice({ kind: 'error', text: 'The background did not answer — the session state is unknown. Try again in a moment.' })
+      return
+    }
+    setSession(reply.session)
+    if (!reply.ok) {
+      // A refusal that NAMES a cap (errorKind/capScope/resetsAt) renders
+      // the WHICH-cap + reset + own-key line; the plan-required kind
+      // carries the upgrade link.
+      const cap = capNoticeView({ reply })
+      if (cap !== null) {
+        setNotice({
+          kind: 'error',
+          text: cap.resetLine !== null ? `${cap.line} ${cap.resetLine} ${OWN_KEY_OFFER_LINE}` : `${cap.line} ${OWN_KEY_OFFER_LINE}`,
+          ...(cap.upgrade && planRef.current?.plansUrl ? { href: planRef.current.plansUrl } : {}),
+        })
+        return
+      }
+      setNotice({ kind: 'error', text: reply.error ?? 'The builder step did not succeed — try again.' })
+      return
+    }
+    setNotice(null)
+  }, [])
+
+  useEffect(() => {
+    let cancelled = false
+    void (async () => {
+      const reply = await api.builderGetState()
+      if (cancelled) return
+      if (reply === null) {
+        // A STORE_THIN build (or an asleep worker) has no builder — the
+        // honest line; the status poll recovers a merely-asleep worker.
+        setLoadState('unavailable')
+        return
+      }
+      setLoadState('ready')
+      applyReply(reply)
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [applyReply])
+
+  // The push: re-render from every builder-event, no polling needed.
+  useEffect(
+    () =>
+      api.onBuilderEvent((next) => {
+        setSession(next)
+        setNotice(null)
+      }),
+    [],
+  )
+
+  // Backstop poll ONLY while a model turn, a step or the replay is
+  // mid-flight (a missed push then self-heals within one interval).
+  const status = session?.status ?? null
+  useEffect(() => {
+    if (status === null || !builderWorking(status)) return
+    let cancelled = false
+    const timer = setInterval(() => {
+      void (async () => {
+        const reply = await api.builderGetState()
+        if (!cancelled && reply !== null) setSession(reply.session)
+      })()
+    }, POLL_INTERVAL_MS)
+    return () => {
+      cancelled = true
+      clearInterval(timer)
+    }
+  }, [status])
+
+  const refresh = useCallback(async (): Promise<void> => {
+    applyReply(await api.builderGetState())
+  }, [applyReply])
+
+  const run = useCallback(
+    async (action: () => Promise<BuilderResultReply | null>): Promise<void> => {
+      setBusy(true)
+      setNotice(null)
+      try {
+        applyReply(await action())
+      } finally {
+        setBusy(false)
+      }
+    },
+    [applyReply],
+  )
+
+  const cancelSession = useCallback(async (): Promise<void> => {
+    setBusy(true)
+    setNotice(null)
+    try {
+      const reply = await api.builderCancel()
+      if (reply === null) {
+        setNotice({ kind: 'error', text: 'The background did not answer — the session may still be running. Try again.' })
+        return
+      }
+      setSession(reply.session)
+      setNotice(reply.ok ? null : { kind: 'error', text: reply.error ?? 'The session could not be stopped.' })
+    } finally {
+      setBusy(false)
+    }
+  }, [])
+
+  // The draft-ready hand-off fires exactly once per stored version (the
+  // existing approval screen takes over — the diff leads there).
+  const handedOffRef = useRef<number | null>(null)
+  useEffect(() => {
+    if (session === null || session.status !== 'draft-ready') return
+    const draft = session.draft
+    if (draft === null || draft.replayPassed !== true) return
+    if (handedOffRef.current === draft.version) return
+    handedOffRef.current = draft.version
+    onDraftReady(session.workflowId, draft.version)
+  }, [session, onDraftReady])
+
+  return { session, loadState, notice, setNotice, busy, applyReply, run, refresh, cancelSession }
+}
+
+/* ------------------------------------------------------------------ */
+/* The session renderer                                                */
+/* ------------------------------------------------------------------ */
+
+export interface BuilderSessionPaneProps {
+  controller: BuilderSessionController
+  /** Back to the status view (App refreshes). */
+  onDone: () => void
+  /** The draft-ready hand-off (the controller's hook also auto-fires it). */
+  onDraftReady: (workflowId: string, version: number) => void
+  /** The cached plan: the plan-required upgrade link. */
+  plan?: PlanPanelState | null
+}
+
+export function BuilderSessionPane({ controller, onDone, onDraftReady, plan = null }: BuilderSessionPaneProps) {
+  const { session, notice, busy, run, cancelSession } = controller
+  const [answers, setAnswers] = useState<string[]>([])
+  const [pickInstruction, setPickInstruction] = useState('')
+  const [valueInput, setValueInput] = useState('')
+
+  // Debug usage (task 6.1): fetched when the disclosure first opens. GAP:
+  // BuilderSessionStatus carries no sessionId field, so the read is NOT
+  // session-filtered — the totals cover every stored session on the device
+  // (the disclosure says so).
+  const [usage, setUsage] = useState<BuilderUsageReply | null>(null)
+  const [usageError, setUsageError] = useState(false)
+  const loadUsage = useCallback(async (): Promise<void> => {
+    const reply = await api.builderGetUsage()
+    if (reply === null) setUsageError(true)
+    else {
+      setUsage(reply)
+      setUsageError(false)
+    }
+  }, [])
+
+  // Fresh questions reset the answer boxes (the drafting view's habit).
+  const questions = session?.questions
+  useEffect(() => {
+    const count = questions?.length ?? 0
+    setAnswers((prev) => (prev.length === count ? prev : Array.from({ length: count }, () => '')))
+  }, [questions])
+
+  if (session === null) return null
+  const pane = builderPane(session)
+  const proposal = session.proposal
+  const draft = session.draft
+  const pendingText = pendingRequestText(session)
+  const editMode = isEditMode(session)
+  const topNotice =
+    notice !== null && (
+      <p className={`notice notice--${notice.kind === 'error' ? 'error' : 'ok'}`} role="status">
+        {notice.text}
+        {notice.href !== undefined && (
+          <>
+            {' '}
+            <a href={notice.href} target="_blank" rel="noreferrer">
+              {UPGRADE_LINK_LABEL}
+            </a>
+          </>
+        )}
+      </p>
+    )
+
+  return (
+    <section className="builder" aria-label={`${editMode ? 'Editing' : 'Guided session'}: ${session.name}`}>
+      <button type="button" className="btn btn--link" onClick={onDone}>
+        ← Back to workflows
+      </button>
+      <h1 className="approval-title">
+        {editMode ? 'Edit' : session.name}{' '}
+        <span className="muted">
+          {editMode ? `“${session.name}” · ` : ''}
+          {session.origin}
+        </span>
+      </h1>
+      {session.goal !== '' && (
+        <p className="builder-goal muted">
+          “{session.goal}” · {builderRouteLabel(session.provider)}
+        </p>
+      )}
+      <p className="drafting-counter">{builderCounterLine(session)}</p>
+      {session.say !== '' && (
+        <p className="builder-say" role="status">
+          {session.say}
+        </p>
+      )}
+      {session.moneyBlocked !== null && (
+        <p className="notice notice--error" role="alert" data-money-blocked>
+          {session.moneyBlocked}
+        </p>
+      )}
+      {topNotice}
+
+      {pane === 'working' && <p className="muted" role="status">{session.status === 'running' ? 'Running the step on the page…' : 'The AI is working on the next step…'}</p>}
+
+      {/* THE FIRST-REQUEST GATE (privacy spec: the first request's full
+          text MUST be viewable before it is sent): the session waits in
+          'first-request' until this pane's Send arrives. */}
+      {pane === 'first-request' && (
+        <div className="card builder-first-request" data-first-request>
+          <h2 className="section-title">{FIRST_REQUEST_HEADING}</h2>
+          <p className="muted">{FIRST_REQUEST_NOTE}</p>
+          {pendingText !== null ? (
+            <details className="drafting-sent" open data-first-request-text>
+              <summary>Show the request</summary>
+              <pre>{pendingText}</pre>
+            </details>
+          ) : (
+            <p className="muted">The request text is not ready — you can send anyway or stop the session.</p>
+          )}
+          <div className="actions">
+            <button type="button" className="btn btn--primary" data-send-request onClick={() => void run(api.builderSendRequest)} disabled={busy}>
+              Send
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* The proposal card (decision 2): the Approve button exists ONLY for
+          a needs-approval proposal — an auto proposal never waits here.
+          Reject (with optional words) is available BEFORE anything runs. */}
+      {pane === 'approval' && proposal !== null && (
+        <div className="card builder-proposal" data-proposal-card>
+          <h2 className="section-title">{proposalHeadline(proposal)}</h2>
+          <p>{proposalEffectLine(proposal)}</p>
+          {outlineEntryLine(proposal.entry) !== null && (
+            <p className="muted">
+              Target: {outlineEntryLine(proposal.entry)} ({proposal.entry?.id})
+            </p>
+          )}
+          {proposalValueLine(proposal) !== null && <p>{proposalValueLine(proposal)}</p>}
+          {proposalExpectLine(proposal) !== null && <p className="muted">{proposalExpectLine(proposal)}</p>}
+          {canApprove(proposal) && (
+            <div className="actions" data-approve-actions>
+              <button type="button" className="btn btn--primary" onClick={() => void run(api.builderApproveStep)} disabled={busy}>
+                Approve — run this step
+              </button>
+            </div>
+          )}
+          <RejectControl busy={busy} dataReject="pre-run" onReject={(words) => void run(() => api.builderRejectStep(words))} />
+        </div>
+      )}
+
+      {pane === 'confirm' && <ConfirmPane session={session} busy={busy} onConfirm={() => void run(api.builderConfirmStep)} onReject={(words) => void run(() => api.builderRejectStep(words))} />}
+
+      {pane === 'effect-question' && (
+        <div className="card builder-effect" role="alert">
+          <h2 className="section-title">This step made the page send data</h2>
+          <p className="muted">{session.effectQuestionStep ?? 'The step'}</p>
+          <p>Workflows here only read pages and save files. Did this step change anything on the site?</p>
+          <div className="actions">
+            <button type="button" className="btn" onClick={() => void run(() => api.builderAnswerEffect('changes'))} disabled={busy}>
+              Yes — it changed something (drop the step)
+            </button>
+            <button type="button" className="btn btn--primary" onClick={() => void run(() => api.builderAnswerEffect('show-only'))} disabled={busy}>
+              No — it only shows results (keep the step)
+            </button>
+          </div>
+        </div>
+      )}
+
+      {pane === 'questions' && (
+        <div className="card builder-questions">
+          <h2 className="section-title">The AI asks</h2>
+          <ol className="drafting-model-questions">
+            {(session.questions ?? []).map((question, index) => (
+              <li key={question.id}>
+                <p>{question.question}</p>
+                <textarea
+                  className="field-input"
+                  rows={2}
+                  aria-label={`Answer to: ${question.question}`}
+                  placeholder="Your answer"
+                  value={answers[index] ?? ''}
+                  onChange={(event) =>
+                    setAnswers((prev) => {
+                      const next = [...prev]
+                      while (next.length <= index) next.push('')
+                      next[index] = event.target.value
+                      return next
+                    })
+                  }
+                />
+              </li>
+            ))}
+          </ol>
+          <div className="actions">
+            <button
+              type="button"
+              className="btn btn--primary"
+              disabled={busy || (session.questions ?? []).every((question, index) => (answers[index] ?? '').trim() === '')}
+              onClick={() =>
+                void run(() =>
+                  api.builderAnswerQuestions(
+                    (session.questions ?? []).map((question, index) => ({ id: question.id, question: question.question, answer: (answers[index] ?? '').trim() })),
+                  ),
+                )
+              }
+            >
+              Send answers
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* "Let me show you": the entry sits under every BUILD pane (edit
+          sessions keep the loop's own controls — the build-specific pick
+          arming hides there); the pick pane itself offers the choice after
+          a pick (decision 5). */}
+      {pane === 'pick' ? (
+        <div className="card builder-pick">
+          <h2 className="section-title">Point at the element</h2>
+          <p className="muted">Click an element in the page to point at it, then say what it means.</p>
+          {session.picked !== null && (
+            <p className="builder-picked" data-picked-line>
+              {pickedLine(session.picked)}
+            </p>
+          )}
+          <input
+            type="text"
+            className="field-input"
+            aria-label="Instruction for the picked element (optional)"
+            placeholder="Your own words (optional), e.g. “this row’s download button”"
+            value={pickInstruction}
+            onChange={(event) => setPickInstruction(event.target.value)}
+          />
+          <div className="actions">
+            <button type="button" className="btn btn--primary" disabled={busy || session.picked === null} onClick={() => void run(() => api.builderPickChoice('do-this', pickInstruction))}>
+              Do this here
+            </button>
+            <button type="button" className="btn" disabled={busy || session.picked === null} onClick={() => void run(() => api.builderPickChoice('context', pickInstruction))}>
+              This is what I meant
+            </button>
+            <button type="button" className="btn btn--hold" onClick={() => void run(api.builderPickStop)} disabled={busy}>
+              Stop pointing
+            </button>
+          </div>
+        </div>
+      ) : (
+        pane !== 'first-request' &&
+        !editMode && (
+          <div className="actions builder-pick-entry">
+            <button type="button" className="btn btn--small" onClick={() => void run(api.builderPickStart)} disabled={busy}>
+              Let me show you (point at the page)
+            </button>
+          </div>
+        )
+      )}
+
+      {pane === 'screenshot' && (
+        <div className="card builder-screenshot" role="alert">
+          <h2 className="section-title">The AI asks for a screenshot</h2>
+          <p>{session.screenshotReason ?? 'It could not identify the target from the outline.'}</p>
+          <p className="muted">Typed field areas are blanked before the picture is stored; the AI receives a text description of the masked image.</p>
+          <div className="actions">
+            <button type="button" className="btn btn--primary" onClick={() => void run(() => api.builderGrantScreenshot(true))} disabled={busy}>
+              Allow the screenshot
+            </button>
+            <button type="button" className="btn" onClick={() => void run(() => api.builderGrantScreenshot(false))} disabled={busy}>
+              Not now
+            </button>
+          </div>
+        </div>
+      )}
+
+      {pane === 'value' && (
+        <div className="card builder-value">
+          <h2 className="section-title">A value is needed</h2>
+          <p>
+            The step writes into <strong>{session.pendingValueName ?? 'a field'}</strong>. Type the text it should enter — it stays on this device, and the
+            workflow asks for it when it runs.
+          </p>
+          <input
+            type="text"
+            className="field-input"
+            aria-label={`Value for ${session.pendingValueName ?? 'the field'}`}
+            value={valueInput}
+            onChange={(event) => setValueInput(event.target.value)}
+          />
+          <div className="actions">
+            <button type="button" className="btn btn--primary" disabled={busy || valueInput.trim() === ''} onClick={() => void run(() => api.builderSetValue(valueInput.trim()))}>
+              Use this value
+            </button>
+          </div>
+        </div>
+      )}
+
+      {pane === 'standing-questions' && session.standingAnswers !== null && (
+        <StandingPane
+          answers={session.standingAnswers}
+          busy={busy}
+          onConfirm={(nothingFound, several) => void run(() => api.builderStandingAnswers(nothingFound, several))}
+        />
+      )}
+
+      {pane === 'replay' && draft !== null && (
+        <p className="muted" role="status">
+          Draft version {draft.version} — {replayLine(draft)}
+        </p>
+      )}
+
+      {pane === 'draft-ready' && draft !== null && (
+        <div className="card builder-draft-ready" data-draft-ready>
+          <p className="notice notice--ok" role="status">
+            {draftReadyLine(draft)}
+          </p>
+          <p className="muted">{replayLine(draft)}</p>
+          {/* The edit flow's change note renders beside the replay result —
+              the approval screen leads with the diff afterwards. */}
+          {draftChangeNote(draft) !== undefined && <p data-change-note>{sessionChangeNoteLine(draftChangeNote(draft))}</p>}
+          <div className="actions">
+            <button type="button" className="btn btn--primary" onClick={() => onDraftReady(session.workflowId, draft.version)}>
+              Review and approve the draft
+            </button>
+          </div>
+        </div>
+      )}
+
+      {pane === 'limit' && (
+        <div className="card builder-limit" data-limit>
+          <p className="notice notice--error" role="alert">
+            {session.error ?? 'The attempt limit is reached.'}
+          </p>
+          {draft !== null && (
+            <>
+              <p className="muted">Your latest draft (version {draft.version}) is saved.</p>
+              <div className="actions">
+                <button type="button" className="btn btn--primary" onClick={() => onDraftReady(session.workflowId, draft.version)}>
+                  Review your draft
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
+      {/* The honest error pane: a refusal that names a cap renders the
+          WHICH-cap line, the reset time, the own-key offer and — for
+          plan-required — the upgrade link; anything else stays the plain
+          honest failure. */}
+      {pane === 'error' && (
+        <ErrorPane session={session} plan={plan} />
+      )}
+
+      {/* "Show what is sent": the REAL next request's text when the
+          session exposes it (it refreshes automatically); else the masked
+          pieces the session can send. */}
+      {pane !== 'first-request' && (
+        <details className="drafting-sent">
+          <summary>Show what is sent</summary>
+          {pendingText !== null ? (
+            <>
+              <p className="muted">The next request’s text, exactly as it will be sent:</p>
+              <pre>{pendingText}</pre>
+            </>
+          ) : (
+            <>
+              <p className="muted">{SENT_TEXT_NOTE}</p>
+              <ul className="builder-sent-list">
+                {sentDataLines(session).map((line, index) => (
+                  <li key={index}>{line}</li>
+                ))}
+              </ul>
+            </>
+          )}
+        </details>
+      )}
+
+      {/* Task 6.1's debug view: counts only — totals over the stored
+          calls and the last request's outline size. Hidden while the
+          first-request gate holds (the gate stays minimal). */}
+      {pane !== 'first-request' && (
+        <details
+          className="drafting-sent"
+          data-usage
+          onToggle={(event) => {
+            if ((event.target as HTMLDetailsElement).open && usage === null && !usageError) void loadUsage()
+          }}
+        >
+          <summary>Request and cost</summary>
+          {usageError ? (
+            <p className="notice notice--warn" role="note">
+              The background did not answer — the totals could not be read.
+            </p>
+          ) : usage === null ? (
+            <p className="muted">Reading the totals…</p>
+          ) : (
+            <>
+              <p className="muted" data-usage-totals>
+                {usageTotalsLine(usage.totals)}
+              </p>
+              {usageOutlineLine(usage.rows) !== null && <p className="muted">{usageOutlineLine(usage.rows)}</p>}
+              <p className="muted">{USAGE_SCOPE_NOTE}</p>
+            </>
+          )}
+        </details>
+      )}
+
+      <div className="actions">
+        <button type="button" className="btn btn--hold" onClick={() => void cancelSession()} disabled={busy}>
+          Stop the session
+        </button>
+      </div>
+    </section>
+  )
+}
+
+/* ------------------------------------------------------------------ */
+/* Sub-panes                                                           */
+/* ------------------------------------------------------------------ */
+
+/** The honest error pane with the cap/trial/plan view (contract item 3). */
+function ErrorPane({ session, plan }: { session: BuilderSessionStatus; plan: PlanPanelState | null }) {
+  const cap = capNoticeView({ session })
+  if (cap === null) {
+    return (
+      <p className="notice notice--error" role="alert">
+        {session.error ?? 'Something went wrong.'} The session is kept — the next action retries.
+      </p>
+    )
+  }
+  return (
+    <div className="card builder-cap" data-cap-notice>
+      <p className="notice notice--error" role="alert">
+        {cap.line}
+      </p>
+      {cap.resetLine !== null && <p className="muted">{cap.resetLine}</p>}
+      <p className="muted">{OWN_KEY_OFFER_LINE}</p>
+      {cap.upgrade && plan?.plansUrl != null && (
+        <div className="actions">
+          <a className="btn btn--small" href={plan.plansUrl} target="_blank" rel="noreferrer">
+            {UPGRADE_LINK_LABEL}
+          </a>
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** The standing answers' confirm pane (decision 7 — pre-filled). */
+function StandingPane({
+  answers,
+  busy,
+  onConfirm,
+}: {
+  answers: { nothingFound: string; several: string }
+  busy: boolean
+  onConfirm: (nothingFound: import('@bwa/workflow-schema').NothingFoundAction, several: import('@bwa/workflow-schema').SeveralAction) => void
+}) {
+  const [chosen, setChosen] = useState<{ nothingFound: import('@bwa/workflow-schema').NothingFoundAction; several: import('@bwa/workflow-schema').SeveralAction } | null>(
+    () => narrowStandingAnswers(answers),
+  )
+  const ready = chosen !== null
+  return (
+    <div className="card builder-standing">
+      <h2 className="section-title">Two answers before the final test</h2>
+      <p className="muted">These are saved with the workflow and asked again on every run — they are the answers you chose at the start.</p>
+      <StandingChoice<import('@bwa/workflow-schema').NothingFoundAction>
+        view={{ name: 'nothingFound', legend: 'What should happen when nothing is found on the page?', options: NOTHING_FOUND_OPTIONS }}
+        chosen={chosen?.nothingFound ?? null}
+        onChoose={(value) =>
+          setChosen((prev) => {
+            const base = prev ?? narrowStandingAnswers(answers)
+            return base !== null ? { ...base, nothingFound: value } : null
+          })
+        }
+      />
+      <StandingChoice<import('@bwa/workflow-schema').SeveralAction>
+        view={{ name: 'several', legend: 'What should happen when several items match?', options: SEVERAL_OPTIONS }}
+        chosen={chosen?.several ?? null}
+        onChoose={(value) =>
+          setChosen((prev) => {
+            const base = prev ?? narrowStandingAnswers(answers)
+            return base !== null ? { ...base, several: value } : null
+          })
+        }
+      />
+      <div className="actions">
+        <button
+          type="button"
+          className="btn btn--primary"
+          data-confirm-standing
+          disabled={busy || !ready}
+          onClick={() => chosen !== null && onConfirm(chosen.nothingFound, chosen.several)}
+        >
+          Confirm the answers
+        </button>
+      </div>
+    </div>
+  )
+}
+
+/** The reject control (shared): the optional words field behind a click. */
+function RejectControl({ busy, onReject, dataReject }: { busy: boolean; onReject: (words?: string) => void; dataReject: string }) {
+  const [rejectOpen, setRejectOpen] = useState(false)
+  const [rejectWords, setRejectWords] = useState('')
+  if (!rejectOpen) {
+    return (
+      <div className="actions">
+        <button type="button" className="btn" data-reject={dataReject} onClick={() => setRejectOpen(true)} disabled={busy}>
+          Reject this step
+        </button>
+      </div>
+    )
+  }
+  return (
+    <div className="builder-reject" data-reject-open={dataReject}>
+      <input
+        type="text"
+        className="field-input"
+        aria-label="Why is this step wrong (optional)"
+        placeholder="Your own words (optional), e.g. “the wrong column”"
+        value={rejectWords}
+        onChange={(event) => setRejectWords(event.target.value)}
+      />
+      <div className="actions">
+        <button type="button" className="btn btn--hold" data-confirm-reject onClick={() => onReject(rejectWords.trim() !== '' ? rejectWords.trim() : undefined)} disabled={busy}>
+          Reject
+        </button>
+        <button
+          type="button"
+          className="btn"
+          onClick={() => {
+            setRejectOpen(false)
+            setRejectWords('')
+          }}
+          disabled={busy}
+        >
+          Cancel
+        </button>
+      </div>
+    </div>
+  )
+}
+
+/** The confirm pane: the check line first, THEN the decision (decision 3). */
+function ConfirmPane({
+  session,
+  busy,
+  onConfirm,
+  onReject,
+}: {
+  session: BuilderSessionStatus
+  busy: boolean
+  onConfirm: () => void
+  onReject: (words?: string) => void
+}) {
+  const check = toCheckView(session.stepResult)
+  if (check === null || session.stepResult === null) return null
+  const confirmable = canConfirm(session.stepResult)
+  return (
+    <div className="card builder-confirm" data-confirm-card data-confirmable={confirmable ? 'true' : 'false'}>
+      <h2 className="section-title">Step {session.stepResult.step} ran</h2>
+      <p className="builder-check-line">{check.resultLine}</p>
+      <ul className="builder-checks">
+        {check.chips.map((chip) => (
+          <li key={chip.label} className={chip.passed ? 'builder-check builder-check--pass' : 'builder-check builder-check--fail'}>
+            {chip.passed ? '✓' : '✗'} {chip.label}
+          </li>
+        ))}
+      </ul>
+      {check.notes.length > 0 && (
+        <div role="alert" data-check-failed>
+          {check.notes.map((note, index) => (
+            <p key={index} className="notice notice--warn">
+              {note}
+            </p>
+          ))}
+        </div>
+      )}
+      {!confirmable && <p className="muted">A check failed — this step cannot be confirmed. Reject it (with words, if you like) and the AI tries again.</p>}
+      <div className="actions">
+        {confirmable && (
+          <button type="button" className="btn btn--primary" onClick={onConfirm} disabled={busy}>
+            Confirm — keep this step
+          </button>
+        )}
+      </div>
+      <RejectControl busy={busy} dataReject="post-run" onReject={onReject} />
+    </div>
+  )
+}

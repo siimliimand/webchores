@@ -942,8 +942,16 @@ export const revokedDeviceTokens = pgTable('revoked_device_tokens', {
 // cost it never incurred.
 // ---------------------------------------------------------------------------
 
-/** What a hosted AI call was for. 'repair' arrives through add-repair-flow; phase 5 may add more. */
-export type AiUsagePurpose = 'draft' | 'repair'
+/**
+ * What a hosted AI call was for. 'repair' arrived through add-repair-flow;
+ * add-guided-builder (task 5.1) adds the builder purposes: 'build-step' is
+ * one guided-session step call, 'edit' a guided edit of an existing workflow.
+ * The column is PLAIN TEXT in Postgres (no native enum, no check constraint —
+ * verified before extending), so a new value is a type-level change only and
+ * needs no migration; the purposes still never carry content (categorical
+ * values only, pinned by the redaction test's text-column allowlist).
+ */
+export type AiUsagePurpose = 'draft' | 'repair' | 'build-step' | 'edit'
 
 /** The vendor id stored on ai_usage rows ('scripted' is the test fake, never in production). */
 export type AiVendorId = 'google' | 'openrouter' | 'scripted'
@@ -978,6 +986,17 @@ export const aiUsage = pgTable(
     /** Set when the vendor call settled (success or failure); null = the reservation is still open. */
     settledAt: timestamp('settled_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    /**
+     * add-guided-builder task 5.1: true when this call ran on the hosted
+     * TRIAL (the free first workflow, decision-log 024 §3) rather than on an
+     * entitlement. The trial's cost-to-date is the sum of `cost_micro_usd`
+     * over exactly these rows (per account for the trial cap, across all
+     * accounts for the global daily cap — open reservations included, the
+     * same way the monthly cap sums), so nothing is denormalized here. A
+     * boolean is categorical — it passes the redaction test's no-content
+     * column guarantee.
+     */
+    trial: boolean('trial').notNull().default(false),
   },
   (table) => [
     // The monthly cap sums cost per account from month start; the operator
@@ -987,6 +1006,37 @@ export const aiUsage = pgTable(
     index('ai_usage_workflow_created_idx').on(table.workflowId, table.createdAt),
   ],
 )
+
+/** The hosted trial's lifecycle (add-guided-builder design decision 9). 'used' is terminal. */
+export type AiTrialState = 'unused' | 'in-progress' | 'used'
+
+/**
+ * Per-account hosted-trial state (add-guided-builder tasks 5.1/5.3). One row
+ * per account, keyed by the account FK like the other per-account state
+ * tables; a MISSING row reads as 'unused' (the trial is created lazily at
+ * the first accepted trial request, which flips it to 'in-progress' inside
+ * the relay's cap transaction). 'used' is set — with the trial workflow's id
+ * — when a device first reports the approval of a guided, hosted-AI version
+ * (src/sync/backup.ts); abandoned sessions never reach it, they only draw on
+ * the cost cap.
+ *
+ * NO COST COLUMN on purpose: the trial's cost-to-date is computed as the sum
+ * of the account's trial-flagged `ai_usage` rows (see aiUsage.trial), so the
+ * open reservations always count and no second balance can drift.
+ */
+export const aiTrials = pgTable('ai_trials', {
+  accountId: text('account_id')
+    .primaryKey()
+    .references(() => user.id, { onDelete: 'cascade' }),
+  state: text('state').$type<AiTrialState>().notNull().default('unused'),
+  /** The trial workflow's row — set together with 'used' (5.3). Set null only if the workflow row is ever hard-deleted (soft-delete keeps the row). */
+  workflowId: uuid('workflow_id').references(() => workflows.id, { onDelete: 'set null' }),
+  /** The first accepted trial request (the unused → in-progress flip). */
+  startedAt: timestamp('started_at', { withTimezone: true }),
+  /** The approval that used the trial up. */
+  usedAt: timestamp('used_at', { withTimezone: true }),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+})
 
 // ---------------------------------------------------------------------------
 // Chat connector (change add-chat-connector, tasks 2.1/2.2 — ONE migration

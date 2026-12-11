@@ -57,6 +57,14 @@ export interface PlanPanelState {
    * one.
    */
   connectorMcpUrl: string | null
+  /**
+   * add-guided-builder (task 4.4): the account's hosted-trial state from
+   * the heartbeat's plan cache, when the heartbeat chain carries it.
+   * OPTIONAL: absent (an older cache, or before the heartbeat lands the
+   * field) degrades the builder's trial line to the honest unknown wording
+   * — never a wrong plan. The device never invents a state.
+   */
+  trial?: { state: 'unused' | 'in-progress' | 'used'; costUsd?: number }
 }
 
 /** The plan line's plain label (paired devices only). */
@@ -117,6 +125,7 @@ export function toPlanPanelState(input: {
   entitlements: PlanEntitlements
   hostedAiAvailable?: boolean
   backendUrl?: string
+  trial?: { state: 'unused' | 'in-progress' | 'used'; costUsd?: number }
 }): PlanPanelState {
   return {
     paired: input.paired,
@@ -134,5 +143,8 @@ export function toPlanPanelState(input: {
     // The connector URL (add-chat-connector task 4.1): config-derived, so
     // the panel's setup steps and the device's fetches share one origin.
     connectorMcpUrl: resolveConnectorMcpUrl(input.backendUrl),
+    // The hosted trial (add-guided-builder task 4.4): passes through when
+    // the cache carries it; absent stays absent (the honest degradation).
+    ...(input.trial !== undefined ? { trial: input.trial } : {}),
   }
 }

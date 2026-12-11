@@ -336,6 +336,108 @@ export type PanelToBackground =
    * stores; answered by `autonomy-history`.
    */
   | { type: 'get-autonomy-history'; workflowId: string }
+  /* ---------------------------------------------------------------- */
+  /* Guided builder session (add-guided-builder tasks 3.1–3.6)         */
+  /* One session at a time on the device (the recorder's rule). The     */
+  /* panel drives every user decision through these requests; the      */
+  /* background answers with `builder-result` and additionally PUSHES  */
+  /* `builder-event` after every state change (see BuilderEvent).      */
+  /* ---------------------------------------------------------------- */
+  /**
+   * The live builder session projection, or `session: null` when idle.
+   * The panel can render the whole conversation from the status alone.
+   */
+  | { type: 'builder-get-state' }
+  /**
+   * Start a guided session FROM THE PANEL ON THE START PAGE (teaching-loop
+   * spec "Session started on the start page"): the start URL is the ACTIVE
+   * tab's URL and `origin` its bare hostname. `standingAnswers` are the two
+   * product questions answered on the panel's start screen (they ride the
+   * session-start prompt and are re-confirmable after the done claim).
+   *
+   * add-guided-builder design decision 8 (guided EDIT sessions): `goal`
+   * OPTIONAL — when `workflowId` + `editRequest` are both present and
+   * `goal` is omitted, the session opens as an EDIT session on that
+   * workflow's latest approved version instead of a build session.
+   */
+  | {
+      type: 'builder-start'
+      goal?: string
+      name: string
+      provider: 'hosted' | DraftingProviderId
+      standingAnswers: StandingAnswers
+      workflowId?: string
+      editRequest?: string
+    }
+  /** Throw the session away (scripts unregistered; the day budget stays). */
+  | { type: 'builder-cancel' }
+  /** The panel APPROVED the pending proposal — the step may run now. */
+  | { type: 'builder-approve-step' }
+  /**
+   * The panel REJECTED the pending proposal (before it ran) or rejected the
+   * confirmed step (after it ran); `words` is the user's optional reason
+   * that reaches the model in the next turn.
+   */
+  | { type: 'builder-reject-step'; words?: string }
+  /** The user CONFIRMED the step that ran and passed its checks. */
+  | { type: 'builder-confirm-step' }
+  /**
+   * The effect question's answer (decision 2's data-sent hold): the step ran
+   * and the page sent data — `changes` drops the step from the session log
+   * (version 1 cannot repeat it), `show-only` keeps it.
+   */
+  | { type: 'builder-answer-effect'; answer: 'changes' | 'show-only' }
+  /** The user's answers to the model's ≤3 questions (`id`s from the status). */
+  | { type: 'builder-answer-questions'; answers: BuilderQuestionAnswer[] }
+  /** Arm pick mode in the session tab ("let me show you"). */
+  | { type: 'builder-pick-start' }
+  /** Disarm pick mode without a pick (the panel's "Stop pointing"). */
+  | { type: 'builder-pick-stop' }
+  /**
+   * The user picked an element (the frame reported it) and chose what it
+   * means: `do-this` = do the proposed step on this element, `context` =
+   * "this is what I meant". `instruction` carries the user's own words.
+   */
+  | { type: 'builder-pick-choice'; choice: 'do-this' | 'context'; instruction: string }
+  /** The value the user typed for a proposed step's input name (no captured value exists). */
+  | { type: 'builder-set-value'; value: string }
+  /** The screenshot request's answer (decision 4: the user consents first). */
+  | { type: 'builder-grant-screenshot'; granted: boolean }
+  /**
+   * The two standing answers, confirmed or changed after the done claim was
+   * accepted (decision 7: asked before the cold replay). Values are the
+   * schema enums; they are written into the draft's `cases`.
+   */
+  | { type: 'builder-standing-answers'; nothingFound: StandingAnswers['nothingFound']; several: StandingAnswers['several'] }
+  /**
+   * The privacy spec's first-request gate (teaching-loop spec "viewable
+   * before it is sent"): the session holds its FIRST model request in
+   * `first-request` with the full masked text as `pendingRequest` and sends
+   * NOTHING until this message arrives. Later sends never wait (the panel
+   * still sees each one as it is composed, via `pendingRequest`).
+   */
+  | { type: 'builder-send-request' }
+  /* ---------------------------------------------------------------- */
+  /* Workflow rename (add-guided-builder task 4.3: a DIRECT control —  */
+  /* no AI call anywhere on this path). Answered by the shared         */
+  /* `OperationResult` envelope.                                       */
+  /* ---------------------------------------------------------------- */
+  | { type: 'workflow-rename'; workflowId: string; name: string }
+  /**
+   * Test one provider key with a MINIMAL live call (task 4.4's test button):
+   * the background reads the STORED key for `provider` (never the reply,
+   * never a log) and probes the provider with a 1-token request. Answered
+   * by `drafting-test-key-result`.
+   */
+  | { type: 'drafting-test-key'; provider: DraftingProviderId; model: string }
+  /**
+   * The panel's debug AI-usage totals (task 6.1): the device usage store's
+   * rows — one row per builder AI send, counts and sizes only — with
+   * `sessionId` filtering to ONE session's rows; omit it for every stored
+   * row. The reply's `totals` sum exactly the rows in it, so an unfiltered
+   * reply's totals are all-time. Answered by `builder-usage`.
+   */
+  | { type: 'builder-get-usage'; sessionId?: string }
 
 /* ------------------------------------------------------------------ */
 /* Background → Panel replies (typed per request)                      */
@@ -815,6 +917,22 @@ export interface DraftingCopyTextReply {
   error?: string
 }
 
+/**
+ * `drafting-test-key` reply (add-guided-builder task 4.4's test button): a
+ * MINIMAL live call against the provider with the STORED key. `ok: true`
+ * echoes the tested model; `ok: false` carries the honest mapped error
+ * (bad key, quota, network — the `DraftingApiError` vocabulary). The key
+ * itself never appears in the reply or in any log (it travels in a request
+ * header only, pinned by both providers' tests).
+ */
+export interface DraftingTestKeyReply {
+  type: 'drafting-test-key-result'
+  ok: boolean
+  /** The tested model (echoed on success). */
+  model?: string
+  error?: string
+}
+
 /* ------------------------------------------------------------------ */
 /* Chat-connector replies (add-chat-connector task 4.1)                */
 /* ------------------------------------------------------------------ */
@@ -946,6 +1064,229 @@ export interface RepairHandoverReply {
   /** evidence: the masked capture serialization — pass it into `repair-start` as `notes`. */
   evidence?: string
   error?: string
+}
+
+/* ------------------------------------------------------------------ */
+/* Guided-builder replies + events (add-guided-builder tasks 3.1–3.6)  */
+/* ------------------------------------------------------------------ */
+
+/** One answered model question (`builder-answer-questions` payload; ids from the status). */
+export interface BuilderQuestionAnswer {
+  id: string
+  question: string
+  answer: string
+}
+
+/**
+ * The pending proposal as the panel renders it: the step number, the action
+ * (kind/target-id/value/expect in plain words), the target's masked outline
+ * entry, and HOW it will run — `auto` (runs without asking, decision 2) or
+ * `needs-approval` (the panel must approve first). A money-blocked proposal
+ * never reaches a proposal state (the step is refused outright); the notice
+ * rides the status's `moneyBlocked`.
+ */
+export interface BuilderProposalView {
+  step: number
+  kind: string
+  targetId: string
+  value?: string
+  expectText?: string
+  entry: import('../content/outline').OutlineEntry | null
+  effect: 'auto' | 'needs-approval'
+}
+
+/** The three automatic per-step checks + the one-line result (decision 3). */
+export interface BuilderStepResultView {
+  step: number
+  resultLine: string
+  checks: { expectedMet: boolean; locatorUnique: boolean; noOpenEffectQuestion: boolean }
+  checkNotes: string[]
+  /** True when the target's locators matched several elements (the overlay shows "N matches"). */
+  ambiguous?: boolean
+}
+
+/**
+ * The last provider-send failure's structured facts (Gap 3 of the
+ * session/protocol task): the cap vocabulary mirrors `DraftingFlowReply`'s
+ * errorKind/capScope/resetsAt fields, with `capScope` widened by `'trial'`
+ * for the hosted relay's global daily trial cap (`429 trial-capacity`). The
+ * mapped kind for the relay's 402 is `plan-required` and for the trial cap
+ * `trial-capacity` (the relay's own refusal names — the panel renders them
+ * directly).
+ */
+export interface BuilderLastError {
+  kind: string
+  scope?: 'month' | 'workflow' | 'trial'
+  resetsAt?: string
+  message?: string
+}
+
+/**
+ * The live guided-builder session as the panel renders it (the wire shape;
+ * `builder/session.ts` imports it and every `builder-event` /
+ * `builder-result` carries it verbatim). Everything on the wire is masked
+ * page text (outline entries, placeholders) or product text — never a
+ * masking mapping, never raw field values.
+ */
+export interface BuilderSessionStatus {
+  workflowId: string
+  name: string
+  /** The granted origin (bare hostname). */
+  origin: string
+  startUrl: string
+  goal: string
+  provider: 'hosted' | DraftingProviderId
+  /**
+   * 'goal-set' initial · 'proposing' a model turn is in flight ·
+   * 'first-request' the FIRST model request is composed and HELD (the
+   * privacy gate — nothing is sent until `builder-send-request` arrives;
+   * `builder-cancel` still works from here) · 'approval' a proposal awaits
+   * the panel's approve/reject · 'running' the step executes · 'confirm'
+   * the step ran + checks done, awaiting confirm/reject · 'effect-question'
+   * the data-sent hold · 'questions' the model asked ≤3 · 'pick' pick mode
+   * armed / a pick awaits its choice · 'screenshot' a screenshot request
+   * awaits grant/deny · 'value' a proposed step needs a value the user must
+   * type · 'standing-questions' the done claim was accepted, the two
+   * standing answers await confirmation · 'replay' the cold replay runs ·
+   * 'draft-ready' the draft is stored and the replay is decided (approval
+   * hand-off) · 'limit-reached' the attempt budget ran out (draft + report
+   * kept) · 'error' an honest failure (the session stays; the next user
+   * action retries).
+   */
+  status:
+    | 'goal-set'
+    | 'first-request'
+    | 'proposing'
+    | 'approval'
+    | 'running'
+    | 'confirm'
+    | 'effect-question'
+    | 'questions'
+    | 'pick'
+    | 'screenshot'
+    | 'value'
+    | 'standing-questions'
+    | 'replay'
+    | 'draft-ready'
+    | 'limit-reached'
+    | 'error'
+  /**
+   * Which kind of session this is (design decision 8): 'build' drafts a NEW
+   * workflow lineage; 'edit' revises an EXISTING approved workflow (its
+   * `workflowId` names the edited lineage and its draft lands as a new
+   * version of it).
+   */
+  mode: 'build' | 'edit'
+  startedAt: string
+  /** Confirmed steps in the session log (rejected steps never enter it). */
+  stepCount: number
+  attemptsUsed: number
+  attemptsRemaining: { session: number; day: number }
+  /** The model's last plain words for the user (may be empty mid-loop). */
+  say: string
+  /**
+   * The next model request's text, masked, set every time the session
+   * composes a turn to send. In 'first-request' it is HELD with
+   * `isFirst: true` until `builder-send-request`; every later send refreshes
+   * it with `isFirst: false` as it goes out. NEVER carries the masking value
+   * map (the privacy spec: masked placeholders only).
+   */
+  pendingRequest: { text: string; isFirst: boolean } | null
+  /**
+   * The last provider-send failure's structured facts (cap scope + reset
+   * instant + plan-required), null after a send succeeds. Mirrored onto the
+   * `builder-result` reply's errorKind/capScope/resetsAt fields.
+   */
+  lastError: BuilderLastError | null
+  /** status 'approval': the proposal awaiting approve/reject. */
+  proposal: BuilderProposalView | null
+  /** status 'confirm': the ran step's checks + one-line result. */
+  stepResult: BuilderStepResultView | null
+  /** status 'questions': the model's questions with panel-side ids. */
+  questions: Array<{ id: string; question: string }> | null
+  /** status 'screenshot': why the model asked (shown before the grant). */
+  screenshotReason: string | null
+  /** status 'pick': the picked element's outline entry (null outside the outline). */
+  picked: import('../content/outline').OutlineEntry | null
+  /** status 'value': the input name awaiting the user's value. */
+  pendingValueName: string | null
+  /** status 'effect-question': the step the question is held for (plain words). */
+  effectQuestionStep: string | null
+  /** status 'standing-questions': the answers to confirm (pre-filled from the start screen). */
+  standingAnswers: import('@bwa/drafting').StandingAnswers | null
+  /**
+   * status 'draft-ready' / 'replay': the stored draft hand-off. On an edit
+   * session `changeNote` carries the plain-text change note stored with the
+   * version (≤500 chars — the document's `changeNote` field).
+   */
+  draft: { version: number; replayPassed: boolean | null; replayError?: string; changeNote?: string } | null
+  /** status 'limit-reached'/'error': the honest failure text. */
+  error: string | null
+  /** The money block notice when a proposal was refused outright (decision 2). */
+  moneyBlocked: string | null
+}
+
+/** Reply to every `builder-*` panel request: the outcome + the fresh status. */
+export interface BuilderResultReply {
+  type: 'builder-result'
+  /** The request `type` this reply answers. */
+  request: PanelToBackground['type']
+  ok: boolean
+  error?: string
+  /** The session after the request; null when none exists. */
+  session: BuilderSessionStatus | null
+  /** `builder-start` ok: the workflow lineage the session will draft into. */
+  workflowId?: string
+  /**
+   * Structured cap/plan failure facts (the session/protocol task's Gap 3),
+   * mirrored from the session's `lastError` when a provider send failed:
+   * field NAMES mirror `DraftingFlowReply`; `capScope` is widened by
+   * `'trial'` for the hosted relay's global trial cap.
+   */
+  errorKind?: string
+  capScope?: 'month' | 'workflow' | 'trial'
+  resetsAt?: string
+}
+
+/**
+ * PUSHED to the panel after every session state change (background → panel,
+ * fire-and-forget). The panel re-renders from `session`; no other builder
+ * event shapes exist — one union, one renderer.
+ */
+export interface BuilderEvent {
+  type: 'builder-event'
+  session: BuilderSessionStatus
+}
+
+/**
+ * The usage row the builder session records per AI send (task 6.1), as the
+ * panel's debug view reads it — counts and sizes ONLY (the store's privacy
+ * rule: no prompt, answer or outline text). `route` 'hosted' rows carry
+ * null tokens/cost (the server's ledger owns them) but the same
+ * attribution, so session totals stay consistent across routes.
+ */
+export type BuilderUsageRow = import('../builder/usage').BuilderUsageRow
+
+/** The sums over one `builder-usage` reply's rows (null tokens count as 0). */
+export interface BuilderUsageTotals {
+  calls: number
+  inputTokens: number
+  outputTokens: number
+  costMicroUsd: number
+}
+
+/**
+ * `builder-get-usage` reply (task 6.1): the device usage store's rows,
+ * oldest first — one session's when the request carried `sessionId`,
+ * every stored row otherwise (the store caps at the newest 500) — and
+ * `totals` summed over exactly those rows.
+ */
+export interface BuilderUsageReply {
+  type: 'builder-usage'
+  /** Present only when the request filtered to one session. */
+  sessionId?: string
+  rows: BuilderUsageRow[]
+  totals: BuilderUsageTotals
 }
 
 /** Toolbar badge as the side panel should render it. */
@@ -1107,9 +1448,11 @@ export interface BackgroundToPanelMap {
   'drafting-copy-text': DraftingCopyTextReply
   'drafting-submit-answer': DraftingFlowReply
   'drafting-cancel': OperationResult
+  'drafting-test-key': DraftingTestKeyReply
   'connector-prepare-share': ConnectorShareTextReply
   'connector-share-recording': ConnectorShareResultReply
   'connector-delete-recording': OperationResult
+  'workflow-rename': OperationResult
   'repair-get-state': RepairStateReply
   'repair-start': RepairFlowReply
   'repair-submit-answer': RepairFlowReply
@@ -1125,6 +1468,28 @@ export interface BackgroundToPanelMap {
   'run-version-gate': VersionGateStartedReply
   'get-version-gate': VersionGateReply
   'get-autonomy-history': AutonomyHistoryReply
+  /* Guided builder (add-guided-builder): one shared reply shape — the
+     `request` field names which request it answers; `builder-event` is the
+     pushed state change (spontaneous, not a request reply). */
+  'builder-get-state': BuilderResultReply
+  'builder-start': BuilderResultReply
+  'builder-cancel': BuilderResultReply
+  'builder-approve-step': BuilderResultReply
+  'builder-reject-step': BuilderResultReply
+  'builder-confirm-step': BuilderResultReply
+  'builder-answer-effect': BuilderResultReply
+  'builder-answer-questions': BuilderResultReply
+  'builder-pick-start': BuilderResultReply
+  'builder-pick-stop': BuilderResultReply
+  'builder-pick-choice': BuilderResultReply
+  'builder-set-value': BuilderResultReply
+  'builder-grant-screenshot': BuilderResultReply
+  'builder-standing-answers': BuilderResultReply
+  'builder-send-request': BuilderResultReply
+  'builder-event': BuilderEvent
+  /* Task 6.1's debug seam: its own reply shape (a data read, not a session
+     mutation — the one builder request BuilderResultReply does not answer). */
+  'builder-get-usage': BuilderUsageReply
 }
 
 export type BackgroundToPanel = BackgroundToPanelMap[keyof BackgroundToPanelMap] | NotImplementedReply
@@ -1297,6 +1662,158 @@ export interface BringWindowForwardReply {
 export type BackgroundToExternal = BringWindowForwardReply | NotImplementedReply
 
 /* ------------------------------------------------------------------ */
+/* Background ↔ builder frame content script (add-guided-builder)      */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Commands the builder session (background) sends the dynamically
+ * registered builder-frame script (`entrypoints/builder-frame.ts`, ISOLATED
+ * world, one instance per frame). A SEPARATE union from `BackgroundToContent`
+ * on purpose: the run adapter's inpage script ignores these (its guard does
+ * not match) and the builder frame ignores run traffic — the two content
+ * scripts never answer each other's commands. Every command carries
+ * `sessionId` so a frame can drop stale traffic after a session ends.
+ */
+export type BuilderToContent =
+  /** Build a fresh outline; the frame KEEPS the id → element index and returns the masking ONCE. */
+  | { type: 'builder-outline'; sessionId: string }
+  /** The `{"outline":"more","near":id}` follow-up from the already-built index. */
+  | { type: 'builder-outline-more'; sessionId: string; near: string }
+  /** The `{"outline":"region","landmark":name}` follow-up. */
+  | { type: 'builder-outline-region'; sessionId: string; landmark: string }
+  /**
+   * Highlight the proposal target (3px amber, "Step N: kind", scrolled into
+   * view) and compute the element's ranked locator candidates. `ok: false`
+   * with `reason: 'unknown-id'` names a stale/unknown outline id.
+   */
+  | { type: 'builder-highlight-proposal'; sessionId: string; id: string; step: number; kind: string }
+  /**
+   * Resolve one locator in this frame and show EVERY match numbered ("N
+   * matches") — the ambiguity display when a target's candidates are not
+   * unique (decision 5's several-matches state).
+   */
+  | { type: 'builder-highlight-locator'; sessionId: string; locator: string }
+  /** Remove every builder visual in this frame. */
+  | { type: 'builder-clear-highlight'; sessionId: string }
+  /** Arm pick mode in this frame; the picked element arrives as `builder-picked`. */
+  | { type: 'builder-pick-start'; sessionId: string }
+  /** Disarm pick mode (the panel's "Stop pointing"). */
+  | { type: 'builder-pick-stop'; sessionId: string }
+  /**
+   * Execute ONE step in this frame (decision 1: the extension acts, as a
+   * one-step run): resolve `locators`, apply the action, then evaluate
+   * `expect` with the interpreter's assertion logic. `value` arrives ALREADY
+   * RESOLVED by the background (placeholder → captured value); `extractName`
+   * names the variable an `extract` fills. navigate steps NEVER arrive here —
+   * they run background-side in the session tab.
+   */
+  | {
+      type: 'builder-run-step'
+      sessionId: string
+      step: number
+      kind: 'click' | 'type' | 'select' | 'check' | 'extract' | 'wait_for' | 'download' | 'save_page'
+      locators: string[]
+      within?: { role: string; containsText: string }
+      value?: string
+      extractName?: string
+      expect?: { textVisible?: string; fieldEquals?: string; elementPresent?: string; timeoutMs?: number }
+    }
+  /** Evaluate `expect` against the CURRENT page (the background's navigate follow-up). */
+  | { type: 'builder-check-expect'; sessionId: string; step: number; expect: { textVisible?: string; fieldEquals?: string; elementPresent?: string; timeoutMs?: number } }
+  /** True when the page sent data within the window AFTER `sinceIso` (decision 2's observer). */
+  | { type: 'builder-data-sent-since'; sessionId: string; sinceIso: string }
+  /** Visible textual-field boxes (viewport coordinates) for the screenshot mask. */
+  | { type: 'builder-field-rects'; sessionId: string }
+  /** Cheap page probe: current URL + document readiness (the navigate wait). */
+  | { type: 'builder-page-status'; sessionId: string }
+
+/** Reply map for the builder frame commands (rides the request's sendResponse). */
+export interface BuilderContentReplyMap {
+  'builder-outline': {
+    type: 'builder-outline-result'
+    outline: import('../content/outline').PageOutline
+    /** Device-side masking mappings — returned ONCE per outline build, never with the outline again. */
+    masking: import('../content/outline').OutlineMasking[]
+    url: string
+  } | null
+  'builder-outline-more': {
+    type: 'builder-outline-more-result'
+    outline: import('../content/outline').PageOutline
+    /** Present ONLY when the frame rebuilt (every old id was stale after a navigation). */
+    masking?: import('../content/outline').OutlineMasking[]
+  } | null
+  'builder-outline-region': {
+    type: 'builder-outline-region-result'
+    outline: import('../content/outline').PageOutline
+    /** Present ONLY when the frame rebuilt (every old id was stale after a navigation). */
+    masking?: import('../content/outline').OutlineMasking[]
+  } | null
+  'builder-highlight-proposal': {
+    type: 'builder-highlight-proposal-result'
+    ok: boolean
+    reason?: 'unknown-id' | 'no-outline'
+    entry?: import('../content/outline').OutlineEntry
+    /** The element's ranked locator candidates (the run + the log step use these). */
+    locators?: Array<{ locator: string; matches: number; within?: string }>
+    /** A link target's resolved absolute href (navigate steps run from it). */
+    href?: string
+  }
+  'builder-highlight-locator': { type: 'builder-highlight-locator-result'; matched: boolean; matches: number }
+  'builder-clear-highlight': { type: 'builder-clear-highlight-result' }
+  'builder-pick-start': { type: 'builder-pick-start-result'; ok: boolean }
+  'builder-pick-stop': { type: 'builder-pick-stop-result' }
+  'builder-run-step': {
+    type: 'builder-run-step-result'
+    ok: boolean
+    /** 'not-found' | 'ambiguous' | a plain failure message. */
+    error?: string
+    matchedLocator?: string | null
+    matchCount?: number
+    /** The page URL after the action. */
+    url?: string
+    /** The expect checks' results (check/passed/expected) — decision 3's first check. */
+    checks?: Array<{ check: string; passed: boolean; expected?: string }>
+    /** An extract step's captured values (device-side page data; the log masks them). */
+    extracted?: Array<{ name: string; value: string }>
+  }
+  'builder-check-expect': {
+    type: 'builder-check-expect-result'
+    checks: Array<{ check: string; passed: boolean; expected?: string }>
+    url: string
+  }
+  'builder-data-sent-since': { type: 'builder-data-sent-since-result'; sent: boolean }
+  'builder-field-rects': { type: 'builder-field-rects-result'; rects: Array<{ x: number; y: number; width: number; height: number }> }
+  'builder-page-status': { type: 'builder-page-status-result'; url: string; ready: boolean }
+}
+
+export type BuilderContentReply = BuilderContentReplyMap[keyof BuilderContentReplyMap]
+
+/**
+ * Spontaneous builder-frame report: the user confirmed a pick (Enter) while
+ * pick mode was armed. `entry` is null when the element has no outline entry
+ * (picked outside the outline) — the session tells the panel "not in the
+ * outline" and the model gets it as context anyway.
+ */
+export interface BuilderPickedReport {
+  type: 'builder-picked'
+  sessionId: string
+  entry: import('../content/outline').OutlineEntry | null
+}
+
+/** Guard for the builder frame's command set (separate from `isBackgroundToContent`). */
+export function isBuilderToContent(value: unknown): value is BuilderToContent {
+  return hasKnownType(value, BUILDER_TO_CONTENT_TYPES)
+}
+
+/** Guard for the frame's replies + the spontaneous pick report. */
+export function isBuilderContentMessage(value: unknown): value is BuilderContentReply | BuilderPickedReport {
+  return hasKnownType(value, [
+    ...BUILDER_TO_CONTENT_TYPES.map((type) => `${type}-result`),
+    'builder-picked',
+  ])
+}
+
+/* ------------------------------------------------------------------ */
 /* Guards                                                              */
 /* ------------------------------------------------------------------ */
 
@@ -1367,6 +1884,40 @@ const PANEL_MESSAGE_TYPES = [
   'connector-prepare-share',
   'connector-share-recording',
   'connector-delete-recording',
+  'builder-get-state',
+  'builder-start',
+  'builder-cancel',
+  'builder-approve-step',
+  'builder-reject-step',
+  'builder-confirm-step',
+  'builder-answer-effect',
+  'builder-answer-questions',
+  'builder-pick-start',
+  'builder-pick-stop',
+  'builder-pick-choice',
+  'builder-set-value',
+  'builder-grant-screenshot',
+  'builder-standing-answers',
+  'builder-send-request',
+  'builder-get-usage',
+  'workflow-rename',
+  'drafting-test-key',
+] as const
+
+const BUILDER_TO_CONTENT_TYPES = [
+  'builder-outline',
+  'builder-outline-more',
+  'builder-outline-region',
+  'builder-highlight-proposal',
+  'builder-highlight-locator',
+  'builder-clear-highlight',
+  'builder-pick-start',
+  'builder-pick-stop',
+  'builder-run-step',
+  'builder-check-expect',
+  'builder-data-sent-since',
+  'builder-field-rects',
+  'builder-page-status',
 ] as const
 
 const BACKGROUND_TO_CONTENT_TYPES = [
@@ -1447,6 +1998,10 @@ const BACKGROUND_TO_PANEL_TYPES = [
   'autonomy-history',
   'connector-share-text',
   'connector-share-result',
+  'builder-result',
+  'builder-event',
+  'builder-usage',
+  'drafting-test-key-result',
 ] as const
 
 function hasKnownType(value: unknown, types: readonly string[]): boolean {

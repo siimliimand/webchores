@@ -13,8 +13,13 @@ import {
   outcomesByState,
   signInRequestsBySite,
   supportMinutes,
+  tokensPerBuiltWorkflow,
+  type AiUsageTokensInput,
 } from '../../src/pilot/metrics.js'
 import { buildReport } from '../../src/pilot/report.js'
+import { buildLaunchReport } from '../../src/pilot/launch-report.js'
+import { renderCsv, renderMarkdown } from '../../scripts/launch-report.js'
+import type { LaunchInput } from '../../src/pilot/launch-types.js'
 import type { RunStatus } from '../../src/db/schema.js'
 import type {
   ApprovalInput,
@@ -38,6 +43,12 @@ import type {
  * rule — has exactly ONE definition, pinned here with synthetic accounts,
  * so a later code change cannot silently move a gate number (design
  * decision 6). Pure: no database.
+ *
+ * The file also pins the launch report's tokens-per-built-workflow metric
+ * (add-guided-builder task 6.1, design decision 10) — it lives in
+ * metrics.ts with the other definitions, so its fixtures live here too:
+ * population, aggregation, median/p90 conventions and the "no data" /
+ * "not measured" rendering through the launch report model.
  */
 
 const DAY_MS = 24 * 60 * 60 * 1000
@@ -561,5 +572,223 @@ describe('buildReport — "Groups reported separately"', () => {
       }),
     )
     expect(report.pilots.map((pilot) => pilot.accountId)).toEqual(['acc-early', 'acc-late', 'acc-ended'])
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Tokens per built workflow (add-guided-builder task 6.1, design decision
+// 10): "the numbers the owner uses to judge whether step-by-step use costs
+// too much". The DEFINITION is frozen here: population = workflows with at
+// least one SETTLED ai_usage row of purpose 'build-step' (a step-by-step
+// build); 'draft'-only workflows are the one-shot route and would dilute
+// exactly this number, 'repair' has its own cost line, 'edit' modifies an
+// existing workflow; aggregation = Σ input and Σ output tokens over those
+// rows per workflow (kept distinguishable); median = soak's discrete rule
+// (even count → mean of the two middle values), p90 = nearest-rank
+// ⌈0.9·n⌉ (1-based, always an observed total).
+// ---------------------------------------------------------------------------
+
+function usage(overrides: Partial<AiUsageTokensInput> = {}): AiUsageTokensInput {
+  return {
+    workflowId: 'wf-1',
+    purpose: 'build-step',
+    inputTokens: 100,
+    outputTokens: 200,
+    settledAt: new Date('2026-02-02T00:00:00Z'),
+    ...overrides,
+  }
+}
+
+describe('tokensPerBuiltWorkflow — median and 90th percentile of tokens per built workflow', () => {
+  // Three built workflows: wf-a totals 300 in / 500 out (two rows),
+  // wf-b 100 in / 200 out, wf-c 200 in / 400 out.
+  const oddPopulation: AiUsageTokensInput[] = [
+    usage({ workflowId: 'wf-a', inputTokens: 100, outputTokens: 200 }),
+    usage({ workflowId: 'wf-a', inputTokens: 200, outputTokens: 300 }),
+    usage({ workflowId: 'wf-b', inputTokens: 100, outputTokens: 200 }),
+    usage({ workflowId: 'wf-b', inputTokens: 0, outputTokens: 0 }),
+    usage({ workflowId: 'wf-c', inputTokens: 200, outputTokens: 400 }),
+  ]
+
+  it('odd count: the median is the middle workflow total, input and output kept separate', () => {
+    const tokens = tokensPerBuiltWorkflow(oddPopulation)
+    expect(tokens.builtWorkflows).toBe(3)
+    expect(tokens.medianInputTokens).toBe(200) // sorted [100, 200, 300]
+    expect(tokens.medianOutputTokens).toBe(400) // sorted [200, 400, 500]
+    expect(tokens.totalInputTokens).toBe(600) // the raw beside the percentiles
+    expect(tokens.totalOutputTokens).toBe(1100)
+  })
+
+  it('p90 is nearest-rank: the observed total at rank ⌈0.9·n⌉, never interpolated', () => {
+    const tokens = tokensPerBuiltWorkflow(oddPopulation)
+    expect(tokens.p90InputTokens).toBe(300) // ⌈2.7⌉ = 3rd of [100, 200, 300]
+    expect(tokens.p90OutputTokens).toBe(500)
+  })
+
+  it('even count: the median is the mean of the two middle totals (a .5 median is honest)', () => {
+    const tokens = tokensPerBuiltWorkflow([...oddPopulation, usage({ workflowId: 'wf-d', inputTokens: 50, outputTokens: 100 })])
+    expect(tokens.builtWorkflows).toBe(4)
+    expect(tokens.medianInputTokens).toBe(150) // (100 + 200) / 2 of [50, 100, 200, 300]
+    expect(tokens.medianOutputTokens).toBe(300) // (200 + 400) / 2
+    expect(tokens.p90InputTokens).toBe(300) // ⌈3.6⌉ = 4th — the maximum is an observed total
+    expect(tokens.p90OutputTokens).toBe(500)
+  })
+
+  it('per-workflow totals sum build-step rows only — repairs, edits and drafts on the same workflow do not fold in', () => {
+    const rows = [
+      usage({ workflowId: 'wf-a', inputTokens: 100, outputTokens: 200 }),
+      usage({ workflowId: 'wf-a', purpose: 'repair', inputTokens: 90_000, outputTokens: 90_000 }),
+      usage({ workflowId: 'wf-a', purpose: 'edit', inputTokens: 80_000, outputTokens: 80_000 }),
+      usage({ workflowId: 'wf-a', purpose: 'draft', inputTokens: 70_000, outputTokens: 70_000 }),
+    ]
+    const tokens = tokensPerBuiltWorkflow(rows)
+    expect(tokens.builtWorkflows).toBe(1)
+    expect(tokens.totalInputTokens).toBe(100)
+    expect(tokens.totalOutputTokens).toBe(200)
+  })
+
+  it('a workflow with only repairs (or only edits, or only drafts) is not a built workflow', () => {
+    const rows = [
+      usage({ workflowId: 'wf-built', inputTokens: 100, outputTokens: 200 }),
+      usage({ workflowId: 'wf-repaired', purpose: 'repair', inputTokens: 500, outputTokens: 500 }),
+      usage({ workflowId: 'wf-edited', purpose: 'edit', inputTokens: 500, outputTokens: 500 }),
+      usage({ workflowId: 'wf-drafted', purpose: 'draft', inputTokens: 500, outputTokens: 500 }), // the one-shot route
+    ]
+    const tokens = tokensPerBuiltWorkflow(rows)
+    expect(tokens.builtWorkflows).toBe(1)
+    expect(tokens.medianInputTokens).toBe(100)
+    expect(tokens.medianOutputTokens).toBe(200)
+  })
+
+  it('an open reservation is not a measurement; a failed call settles to zeros and its workflow stays built', () => {
+    const rows = [
+      usage({ workflowId: 'wf-a', inputTokens: 100, outputTokens: 200, settledAt: null }), // worst case — excluded
+      usage({ workflowId: 'wf-b', inputTokens: 0, outputTokens: 0 }), // failed vendor call, settled zeros
+    ]
+    const tokens = tokensPerBuiltWorkflow(rows)
+    expect(tokens.builtWorkflows).toBe(1)
+    expect(tokens.medianInputTokens).toBe(0)
+    expect(tokens.totalInputTokens).toBe(0)
+    expect(tokens.totalOutputTokens).toBe(0)
+  })
+
+  it('rows without a workflow (deleted — workflow_id is ON DELETE SET NULL) cannot be attributed', () => {
+    const tokens = tokensPerBuiltWorkflow([usage({ workflowId: null, inputTokens: 100, outputTokens: 200 })])
+    expect(tokens.builtWorkflows).toBe(0)
+    expect(tokens.medianInputTokens).toBeNull()
+    expect(tokens.p90OutputTokens).toBeNull()
+  })
+
+  it('no settled build-step rows at all → no data: null percentiles, zero totals', () => {
+    const empty = tokensPerBuiltWorkflow([])
+    expect(empty).toEqual({
+      builtWorkflows: 0,
+      medianInputTokens: null,
+      medianOutputTokens: null,
+      p90InputTokens: null,
+      p90OutputTokens: null,
+      totalInputTokens: 0,
+      totalOutputTokens: 0,
+    })
+    // Rows exist, but none is a settled build call — still no data.
+    const onlyOtherPurposes = tokensPerBuiltWorkflow([usage({ purpose: 'draft' }), usage({ purpose: 'repair', settledAt: null })])
+    expect(onlyOtherPurposes.builtWorkflows).toBe(0)
+    expect(onlyOtherPurposes.medianOutputTokens).toBeNull()
+  })
+})
+
+// The launch report's tokens section (the model + both renderers) is a thin
+// pass-through of the pinned metric above — pinned here without a database,
+// exactly the way gate-report-repairs pins the repairs split end-to-end.
+function launchInput(parts: Partial<LaunchInput> = {}): LaunchInput {
+  return {
+    since: new Date('2026-02-01T00:00:00Z'),
+    end: new Date('2026-03-01T00:00:00Z'),
+    launch: new Date('2027-01-12T00:00:00Z'),
+    periodAccounts: [],
+    postLaunchAccounts: [],
+    workflows: [],
+    versions: [],
+    approvals: [],
+    runs: [],
+    expectedRuns: [],
+    supportEntries: [],
+    devices: [],
+    billingEvents: [],
+    aiUsage: [],
+    aiUsageAvailable: true,
+    ...parts,
+  }
+}
+
+describe('launch report tokens section — the pinned metric, rendered honestly', () => {
+  const SETTLED = new Date('2026-02-02T00:00:00Z')
+
+  function aiUsageRow(overrides: Partial<LaunchInput['aiUsage'][number]> = {}): LaunchInput['aiUsage'][number] {
+    return { accountId: 'acc-1', workflowId: 'wf-1', purpose: 'build-step', costMicroUsd: 0, inputTokens: 0, outputTokens: 0, settledAt: SETTLED, ...overrides }
+  }
+
+  it('the model carries the metric verbatim; markdown and CSV mirror the cost-line shapes', () => {
+    // wf-a totals 300 in / 500 out, wf-b 100 in / 200 out — same numbers as
+    // the two-workflow subset of the odd fixture above.
+    const model = buildLaunchReport(
+      launchInput({
+        aiUsage: [
+          aiUsageRow({ workflowId: 'wf-a', inputTokens: 100, outputTokens: 200 }),
+          aiUsageRow({ workflowId: 'wf-a', inputTokens: 200, outputTokens: 300 }),
+          aiUsageRow({ workflowId: 'wf-b', inputTokens: 100, outputTokens: 200 }),
+        ],
+      }),
+    )
+    expect(model.tokens.measured).toBe(true)
+    expect(model.tokens.builtWorkflows).toBe(2)
+    expect(model.tokens.medianInputTokens).toBe(200) // sorted [100, 300]
+    expect(model.tokens.p90InputTokens).toBe(300) // ⌈1.8⌉ = 2nd
+    expect(model.tokens.medianOutputTokens).toBe(350) // (200 + 500) / 2
+
+    const markdown = renderMarkdown(model)
+    expect(markdown).toContain('## Tokens per built workflow')
+    expect(markdown).toContain('| Guided-built workflows (a settled build-step call each) | 2 |')
+    expect(markdown).toContain('| Input tokens per built workflow — median | 200 |')
+    expect(markdown).toContain('| Input tokens per built workflow — 90th percentile | 300 |')
+    expect(markdown).toContain('| Output tokens per built workflow — median | 350 |')
+    expect(markdown).toContain('| Output tokens per built workflow — 90th percentile | 500 |')
+
+    // One flat table, cost-row conventions: value = the percentile, raw = Σ
+    // over the built workflows.
+    const csv = renderCsv(model)
+    expect(csv).toContain('tokens,built-workflows,workflows,2,400input/700output,,')
+    expect(csv).toContain('tokens,built-workflows,median-input-tokens,200,400input/2 workflows,,')
+    expect(csv).toContain('tokens,built-workflows,p90-input-tokens,300,400input/2 workflows,,')
+    expect(csv).toContain('tokens,built-workflows,median-output-tokens,350,700output/2 workflows,,')
+    expect(csv).toContain('tokens,built-workflows,p90-output-tokens,500,700output/2 workflows,,')
+    for (const line of csv.trimEnd().split('\n')) {
+      expect(line.split(',').length, line).toBeGreaterThanOrEqual(7) // every line keeps the 7-column shape
+    }
+  })
+
+  it('zero built workflows → "no data" in markdown, empty values with an honest 0 count in CSV', () => {
+    const model = buildLaunchReport(launchInput())
+    expect(model.tokens.builtWorkflows).toBe(0)
+    const markdown = renderMarkdown(model)
+    expect(markdown).toContain('| Guided-built workflows (a settled build-step call each) | 0 |')
+    expect(markdown).toContain('| Input tokens per built workflow — median | no data |')
+    expect(markdown).toContain('| Output tokens per built workflow — 90th percentile | no data |')
+    const csv = renderCsv(model)
+    expect(csv).toContain('tokens,built-workflows,workflows,0,0input/0output,,')
+    expect(csv).toContain('tokens,built-workflows,median-input-tokens,,0input/0 workflows,,')
+    expect(csv).toContain('tokens,built-workflows,p90-output-tokens,,0output/0 workflows,,')
+  })
+
+  it('without the ai_usage table (pre add-hosted-ai-drafting database) the section prints exactly "not measured"', () => {
+    const model = buildLaunchReport(launchInput({ aiUsageAvailable: false, aiUsage: [aiUsageRow({ inputTokens: 100, outputTokens: 200 })] }))
+    expect(model.tokens.measured).toBe(false)
+    expect(model.tokens.builtWorkflows).toBe(0) // the rows are not read — nothing is guessed
+    const markdown = renderMarkdown(model)
+    expect(markdown).toContain('| Guided-built workflows (a settled build-step call each) | not measured |')
+    expect(markdown).toContain('| Input tokens per built workflow — median | not measured |')
+    const csv = renderCsv(model)
+    expect(csv).toContain('tokens,built-workflows,workflows,not-measured,,,')
+    expect(csv).toContain('tokens,built-workflows,p90-input-tokens,not-measured,,,')
   })
 })

@@ -71,6 +71,18 @@ _The plan at the time of each support entry, derived from subscription history �
 
 _From `ai_usage` once that table exists (`add-hosted-ai-drafting`); until then the template shows "not measured". Feeds the pricing numbers (Final Plan 2.13)._
 
+## Tokens per built workflow
+
+| Line                   | Value        |
+| ---------------------- | ------------ |
+| Built workflows        | no data      |
+| Input tokens — median  | no data      |
+| Input tokens — p90     | no data      |
+| Output tokens — median | no data      |
+| Output tokens — p90    | no data      |
+
+_From settled `ai_usage` rows of purpose `build-step` (`add-guided-builder` task 6.1): per built workflow, the summed input and output tokens, then the median and nearest-rank p90 across built workflows, with raw totals beside. Repairs, edits and draft-only routes stay on the cost line so the routes stay comparable. `not measured` without the ledger table; `no data` when no workflow has build-step rows yet. These are the numbers the owner uses to judge whether step-by-step building costs too much (decision-log 024 §6)._
+
 ## Blind spot
 
 Unpaired devices send nothing (usage counters stay on the device), so free users who never pair are not counted. This is the report's stated blind spot.

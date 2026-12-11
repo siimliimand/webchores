@@ -987,6 +987,37 @@ describe('the plan cache (add-billing tasks 4.1/4.2)', () => {
     expect(await loadPlan()).toEqual({ paired: true, known: false, plan: 'free', entitlements: NO_ENTITLEMENTS, hostedAiAvailable: true })
   })
 
+  test('the trial snapshot rides the cache (add-guided-builder 4.4); an omission keeps the previous one', async () => {
+    await updateSettings(PAIRED)
+    // The contact carried the snapshot: it resolves for THIS pairing.
+    await savePlanCache('dev-1', 'free', { ...ENTITLEMENTS, hostedAi: false }, '2026-12-11T08:00:00.000Z', {
+      trial: { state: 'in-progress', costUsd: 0.0135 },
+    })
+    expect(await loadPlan()).toEqual({
+      paired: true,
+      known: true,
+      plan: 'free',
+      entitlements: { ...ENTITLEMENTS, hostedAi: false },
+      hostedAiAvailable: true,
+      trial: { state: 'in-progress', costUsd: 0.0135 },
+    })
+
+    // A lagging backend's next contact omits trial: the cached snapshot is
+    // kept as is (never blanked into a guessed "unused").
+    await savePlanCache('dev-1', 'free', { ...ENTITLEMENTS, hostedAi: false }, '2026-12-11T09:00:00.000Z')
+    expect((await loadPlan()).trial).toEqual({ state: 'in-progress', costUsd: 0.0135 })
+
+    // The next contact updates it (the trial got used): the fresh value wins.
+    await savePlanCache('dev-1', 'free', { ...ENTITLEMENTS, hostedAi: false }, '2026-12-11T10:00:00.000Z', {
+      trial: { state: 'used', costUsd: 0.19 },
+    })
+    expect((await loadPlan()).trial).toEqual({ state: 'used', costUsd: 0.19 })
+
+    // A re-pair: the stale trial never shows for the new pairing.
+    await updateSettings({ deviceId: 'dev-2' })
+    expect((await loadPlan()).trial).toBeUndefined()
+  })
+
   test('patchPlanEntitlement flips ONE flag of a matching cache; it never invents one', async () => {
     await updateSettings(PAIRED)
     // No cache yet: a runtime 402 cannot conjure entitlements from one answer.

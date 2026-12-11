@@ -1,10 +1,12 @@
 import type { FastifyInstance } from 'fastify'
+import { eq } from 'drizzle-orm'
 import type { Db } from '../db/client.js'
 import type { Alerts } from '../jobs/alerts.js'
 import { checkCapsAndReserve, failReservation, resolveOrCreateWorkflow, settleReservation } from '../ai/relay.js'
 import { estimateWorstCaseMicroUsd } from '../ai/pricing.js'
 import { AiVendorError } from '../ai/errors.js'
 import type { AiRouteConfig } from '../ai/config.js'
+import { user } from '../db/schema.js'
 import { loadEntitlements, planRequiredReply } from '../billing/resolve.js'
 import { requireDevice, validateBody } from './helpers.js'
 import { draftingTurnBodySchema, type DraftingTurnBody } from './schemas.js'
@@ -33,10 +35,16 @@ export const DRAFTING_BODY_LIMIT_BYTES = 512 * 1024
  * Refusal vocabulary (every shape pinned by tests):
  * - `401` — no/unknown device token (requireDevice);
  * - `402 { error: 'plan-required', entitlement: 'hostedAi' }` — the plan
- *   gate (enforcement on, free plan);
+ *   gate (enforcement on, free plan), or the account's hosted TRIAL being
+ *   spent/used-up/out-of-scope (add-guided-builder: the trial does not
+ *   renew, so the honest continuation is the upgrade path, not a 429);
  * - `413` — body over the 512 KB limit (Fastify bodyLimit; design risk:
  *   turn lists carry large snapshots);
- * - `429 { error: 'ai-cap', scope, resetsAt }` — a server-enforced cap;
+ * - `429 { error: 'ai-cap', scope, resetsAt }` — a server-enforced cap
+ *   (scope: month | workflow);
+ * - `429 { error: 'trial-capacity', resetsAt }` — the GLOBAL daily trial
+ *   cap is reached (add-guided-builder design decision 9; lifts at the
+ *   next UTC midnight — the panel offers the own-key route);
  * - `503 { error: 'hosted-ai-off' }` — the route is switched off
  *   (`AI_VENDOR` unset);
  * - `502 { error: 'ai-vendor', kind, message }` — the vendor call failed
@@ -69,14 +77,39 @@ export function registerDraftingRoutes(app: FastifyInstance, deps: DraftingRoute
       const body = request.body as DraftingTurnBody
       const ai = deps.ai
 
-      // The hostedAi entitlement gate (add-billing's ENTITLEMENT finally has
-      // its feature): enforcement off keeps today's behaviour — every plan
-      // may draft (entitlements() reports the full set) — and pilots always
-      // may. A refusal is the 402 feature answer: never an unpair trigger.
+      // THE DECISION ORDER (add-guided-builder design decision 9): the
+      // hostedAi entitlement answers first (unchanged), then the trial. With
+      // enforcement OFF every account is treated as entitled — but the trial
+      // is still RECORDED for the accounts that will need it at launch:
+      // there the REPORTED plan names them ('free' = would have no
+      // entitlement once enforced; 'pilot'/'solo' keep the plain entitled
+      // path with no trial accounting at all).
       const billing = await loadEntitlements(deps.db, device.accountId)
-      if (billing.enforced && !billing.entitlements.hostedAi) {
-        request.log.info(`[drafting] plan-required account=${device.accountId}`)
+      const trialAccount = billing.enforced ? !billing.entitlements.hostedAi : billing.plan === 'free'
+
+      // Trial rule 4: purpose 'edit' ALWAYS needs the entitlement. A body
+      // check — refused before any ledger work, so a renamed purpose cannot
+      // slip an edit into the trial's ledger.
+      if (billing.enforced && trialAccount && body.purpose === 'edit') {
+        request.log.info(`[drafting] trial edit plan-required account=${device.accountId}`)
         return planRequiredReply(reply, 'hostedAi')
+      }
+
+      // Trial rule 2 account requirement: a verified email. The device token
+      // already proves pairing; the verified email is the one requirement
+      // the device cannot vouch for, so it is read here. Entitled accounts
+      // never reach this gate (unchanged behaviour), and it never bites
+      // while enforcement is off (allowed-as-entitled, record-only).
+      if (billing.enforced && trialAccount) {
+        const [account] = await deps.db
+          .select({ emailVerified: user.emailVerified })
+          .from(user)
+          .where(eq(user.id, device.accountId))
+          .limit(1)
+        if (account?.emailVerified !== true) {
+          request.log.info(`[drafting] trial unverified account=${device.accountId}`)
+          return planRequiredReply(reply, 'hostedAi')
+        }
       }
 
       // Attribution: resolve the device's workflow client id to this
@@ -87,6 +120,11 @@ export function registerDraftingRoutes(app: FastifyInstance, deps: DraftingRoute
       const worstCaseMicroUsd = estimateWorstCaseMicroUsd(requestChars, ai.prices)
 
       // The locked cap check + worst-case reservation (design decision 4).
+      // Trial-account requests run the trial rules in the same transaction
+      // and flag their ledger rows; on the enforced path the trial rules
+      // REPLACE the monthly entitlement cap (the trial cost cap is that
+      // account's budget), while enforcement-off trial accounting keeps the
+      // monthly cap (everyone is treated as entitled) and never refuses.
       const check = await checkCapsAndReserve(deps.db, {
         accountId: device.accountId,
         workflowId,
@@ -95,12 +133,36 @@ export function registerDraftingRoutes(app: FastifyInstance, deps: DraftingRoute
         vendor: ai.vendor.id,
         model: ai.vendor.model,
         prices: ai.prices,
-        monthlyCapMicroUsd: ai.monthlyCapMicroUsd,
+        monthlyCapMicroUsd: billing.enforced && trialAccount ? null : ai.monthlyCapMicroUsd,
         workflowDailyAttempts: ai.workflowDailyAttempts,
         worstCaseMicroUsd,
         now: new Date(),
+        ...(trialAccount
+          ? {
+              trial: {
+                purpose: body.purpose,
+                enforce: billing.enforced,
+                capMicroUsd: ai.trialCapMicroUsd,
+                dailyGlobalCapMicroUsd: ai.trialDailyGlobalMicroUsd,
+                repairsPerMonth: ai.trialRepairsPerMonth,
+              },
+            }
+          : {}),
       })
       if (!check.ok) {
+        // add-guided-builder: the trial refusals map to their own bodies —
+        // trial-exhausted is the 402 upgrade answer (no reset instant), and
+        // trial-capacity is the 429 global-daily answer with the next UTC
+        // midnight as resetsAt.
+        if (check.refusal.kind === 'trial-exhausted') {
+          request.log.info(`[drafting] trial-exhausted account=${device.accountId} workflow=${workflowId}`)
+          return planRequiredReply(reply, 'hostedAi')
+        }
+        if (check.refusal.kind === 'trial-capacity') {
+          const resetsAt = check.refusal.resetsAt.toISOString()
+          request.log.info(`[drafting] trial-capacity account=${device.accountId} workflow=${workflowId} resetsAt=${resetsAt}`)
+          return reply.code(429).send({ error: 'trial-capacity', resetsAt })
+        }
         const resetsAt = check.refusal.resetsAt.toISOString()
         request.log.info(
           `[drafting] ai-cap scope=${check.refusal.kind} account=${device.accountId} workflow=${workflowId} resetsAt=${resetsAt}`,

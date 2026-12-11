@@ -770,6 +770,52 @@ describe.skipIf(!hasTestDatabase)('launch report — phase 3, free plan and cost
     expect(model.cost.perRepairMicroUsd).toBe(500)
   })
 
+  it('tokens per built workflow: build-step rows summed per workflow, settled only, medians/p90 through the real loader', async () => {
+    const input = await loadLaunchInput(db.db, { since: SINCE, end: END, launch: LAUNCH })
+    const accountIdOf = (email: string): string =>
+      input.periodAccounts.find((account) => account.email === email)!.accountId
+    const workflowIdOf = (email: string): string =>
+      input.workflows.find((workflow) => workflow.accountId === accountIdOf(email))!.workflowId
+    const workingAccount = accountIdOf('working@example.com')
+    const workingWorkflow = workflowIdOf('working@example.com')
+    const helpedWorkflow = workflowIdOf('helped@example.com')
+
+    // Two built workflows: working@example.com's totals 300 in / 500 out
+    // (two settled build-step rows), helped@example.com's 100 in / 200 out.
+    await insertAiUsage(db.db, workingAccount, { purpose: 'build-step', costMicroUsd: 0, workflowId: workingWorkflow, inputTokens: 100, outputTokens: 200 })
+    await insertAiUsage(db.db, workingAccount, { purpose: 'build-step', costMicroUsd: 0, workflowId: workingWorkflow, inputTokens: 200, outputTokens: 300 })
+    await insertAiUsage(db.db, accountIdOf('helped@example.com'), { purpose: 'build-step', costMicroUsd: 0, workflowId: helpedWorkflow, inputTokens: 100, outputTokens: 200 })
+    // An open reservation (worst case) and a repair never enter the token sums.
+    await insertAiUsage(db.db, workingAccount, {
+      purpose: 'build-step', costMicroUsd: 0, workflowId: workingWorkflow, inputTokens: 999_999, outputTokens: 999_999, settledAt: null,
+    })
+    await insertAiUsage(db.db, workingAccount, { purpose: 'repair', costMicroUsd: 0, workflowId: workingWorkflow, inputTokens: 50_000, outputTokens: 50_000 })
+
+    const model = buildLaunchReport(await loadLaunchInput(db.db, { since: SINCE, end: END, launch: LAUNCH }))
+    expect(model.tokens.measured).toBe(true)
+    expect(model.tokens.builtWorkflows).toBe(2)
+    expect(model.tokens.medianInputTokens).toBe(200) // sorted [100, 300]
+    expect(model.tokens.medianOutputTokens).toBe(350) // (200 + 500) / 2
+    expect(model.tokens.p90InputTokens).toBe(300) // ⌈1.8⌉ = 2nd
+    expect(model.tokens.p90OutputTokens).toBe(500)
+    expect(model.tokens.totalInputTokens).toBe(400)
+    expect(model.tokens.totalOutputTokens).toBe(700)
+    // The seeded cost numbers above are untouched by the token rows (0-cost
+    // rows, non-draft purposes): both sections read the same ledger without
+    // bleeding into each other.
+    expect(model.cost.draftMicroUsd).toBe(4000)
+    expect(model.cost.repairMicroUsd).toBe(500)
+
+    const markdown = renderMarkdown(model)
+    expect(markdown).toContain('## Tokens per built workflow')
+    expect(markdown).toContain('| Guided-built workflows (a settled build-step call each) | 2 |')
+    expect(markdown).toContain('| Input tokens per built workflow — median | 200 |')
+    expect(markdown).toContain('| Output tokens per built workflow — 90th percentile | 500 |')
+    const csv = renderCsv(model)
+    expect(csv).toContain('tokens,built-workflows,workflows,2,400input/700output,,')
+    expect(csv).toContain('tokens,built-workflows,median-output-tokens,350,700output/2 workflows,,')
+  })
+
   it('markdown mirrors the template: header line, hosted gate row, own-rate rows, pending, blind spot', async () => {
     // Runs AFTER the cost test — the seeded ai_usage rows show up in the cost cells.
     const markdown = renderMarkdown(buildLaunchReport(await loadLaunchInput(db.db, { since: SINCE, end: END, launch: LAUNCH })))

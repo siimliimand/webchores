@@ -117,3 +117,43 @@ describe('createAnthropicProvider — error mapping', () => {
     expect((error as DraftingApiError).message).not.toContain(API_KEY)
   })
 })
+
+describe('createAnthropicProvider — usage exposure (add-guided-builder task 6.1)', () => {
+  test('a realistic Messages reply exposes usage.input_tokens/output_tokens out of band', async () => {
+    const fake = fakeFetch([
+      jsonResponse(200, {
+        id: 'msg_01ABC',
+        type: 'message',
+        role: 'assistant',
+        content: [{ type: 'text', text: 'the reply' }],
+        model: 'claude-sonnet-5-5',
+        usage: { input_tokens: 6521, output_tokens: 1024 },
+      }),
+    ])
+    const p = provider(fake.fetch)
+    expect(p.model).toBe('claude-sonnet-5-5')
+    expect(p.lastUsage).toBeUndefined() // nothing before the first send
+    const reply = await p.send(TURNS)
+    expect(reply).toBe('the reply') // the send's return value is unchanged
+    expect(p.lastUsage).toEqual({ inputTokens: 6521, outputTokens: 1024 })
+  })
+
+  test('a reply without a usage block reports null counts — never a guess', async () => {
+    const fake = fakeFetch([jsonResponse(200, { content: [{ type: 'text', text: 'x' }] })])
+    const p = provider(fake.fetch)
+    await p.send(TURNS)
+    expect(p.lastUsage).toEqual({ inputTokens: null, outputTokens: null })
+  })
+
+  test('a malformed usage block (non-numeric counts) reports nulls; the next send overwrites', async () => {
+    const fake = fakeFetch([
+      jsonResponse(200, { content: [{ type: 'text', text: 'a' }], usage: { input_tokens: 'many', output_tokens: null } }),
+      jsonResponse(200, { content: [{ type: 'text', text: 'b' }], usage: { input_tokens: 7, output_tokens: 9 } }),
+    ])
+    const p = provider(fake.fetch)
+    await p.send(TURNS)
+    expect(p.lastUsage).toEqual({ inputTokens: null, outputTokens: null })
+    await p.send(TURNS)
+    expect(p.lastUsage).toEqual({ inputTokens: 7, outputTokens: 9 })
+  })
+})

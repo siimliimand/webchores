@@ -54,6 +54,7 @@ import type { DeliveryStatus, OperationResult, StatusSnapshot } from '../../lib/
 import type { EffectByStep } from '../../recorder/review'
 import * as api from './api'
 import { approvalBaselineFor, isRecorderInspectEnabled, pickRatingRequestRow, toDeviceNoticeRows, toExportWorkflowRows, toWorkflowRows, type AutonomyHistoryData } from './view-model'
+import { settingsMessageFor } from './settings-logic'
 import type { PlanPanelState } from './plan-logic'
 import { approvalGateFor, type ApprovalGate } from './readiness-logic'
 import { prefillValues } from './onDemand'
@@ -62,8 +63,10 @@ import { ApprovalScreen } from './components/ApprovalScreen'
 import { AccountSection } from './components/AccountSection'
 import { AwaySummarySection } from './components/AwaySummarySection'
 import { BadgeStrip } from './components/BadgeStrip'
+import { BuilderView } from './components/BuilderView'
 import { DeviceNoticesSection } from './components/DeviceNoticesSection'
 import { DraftingView } from './components/DraftingView'
+import { EditView } from './components/EditView'
 import { ExportControl } from './components/ExportControl'
 import { HelpMenu } from './components/HelpMenu'
 import { ImportControl } from './components/ImportControl'
@@ -145,6 +148,10 @@ type Screen =
   | { kind: 'repair'; workflowId: string; runId: string }
   | { kind: 'inspect'; workflowId: string }
   | { kind: 'replay-report'; workflowId: string; runId: string }
+  // add-guided-builder (tasks 4.1/4.2): the guided session screen (the
+  // DEFAULT new-workflow path) and the edit view on an approved workflow.
+  | { kind: 'builder' }
+  | { kind: 'edit'; workflowId: string }
   // add-onboarding (tasks 2.1/2.4): the first-run guide as a screen —
   // auto-shown while `onboardingSeenAt` is absent (spec "Fresh install"),
   // reopened from Help (focusCard absent → first card, spec "Skipped and
@@ -282,9 +289,12 @@ export function App() {
 
   // Task 3.3: the paused schedule's Resume action — clears the pause and
   // sets `enabledAt` (occurrences start at enablement again).
+  // add-guided-builder (task 4.3): the settings save path goes through
+  // settings-logic's mapping (`settingsMessageFor`) — the pure seam whose
+  // test pins that NO AI request can be produced here.
   const handleResumeSchedule = useCallback(
     async (workflowId: string): Promise<void> => {
-      const reply = await api.resumeSchedule(workflowId)
+      const reply = await api.dispatchSettingsMessage(settingsMessageFor({ kind: 'resume-schedule', workflowId }))
       if (reply === null || !reply.ok) setNotice({ kind: 'error', text: reply?.error ?? 'Could not resume the schedule.' })
       else setNotice({ kind: 'info', text: 'Schedule resumed — runs start at the next due time.' })
       void refresh()
@@ -305,7 +315,9 @@ export function App() {
   // missing, no notice is sent.
   const handleToggleSuccessNotices = useCallback(
     async (workflowId: string, enabled: boolean): Promise<void> => {
-      const reply = await api.setSuccessNotices(workflowId, enabled)
+      // add-guided-builder (task 4.3): dispatched through the pure settings
+      // mapping — a settings change never reaches an AI route.
+      const reply = await api.dispatchSettingsMessage(settingsMessageFor({ kind: 'success-notices', workflowId, enabled }))
       if (reply === null || !reply.ok) setNotice({ kind: 'error', text: 'Could not change the success-notice setting.' })
       void refresh()
     },
@@ -560,6 +572,20 @@ export function App() {
     [refresh],
   )
 
+  // The rename control (the `workflow-rename` direct settings message):
+  // dispatched through the pure settings mapping's seam — the same no-AI
+  // rule as every other settings change; the row's refresh shows the new
+  // name on the next poll.
+  const handleRename = useCallback(
+    async (workflowId: string, name: string): Promise<void> => {
+      const reply = await api.dispatchSettingsMessage(settingsMessageFor({ kind: 'rename', workflowId, name }))
+      if (reply === null || !reply.ok) setNotice({ kind: 'error', text: reply?.error ?? 'Could not rename the workflow.' })
+      else setNotice({ kind: 'info', text: `Renamed to “${name}”.` })
+      void refresh()
+    },
+    [refresh],
+  )
+
   const backToStatus = useCallback((): void => {
     setScreen({ kind: 'status' })
     void refresh()
@@ -599,6 +625,37 @@ export function App() {
   // reopen, or a write-refusal link (the focused card travels in
   // focusCard). Finishing or skipping returns through backToStatus, which
   // also refreshes the poll.
+  // add-guided-builder (task 4.2): the edit view on an approved workflow.
+  // The draft hand-off is the drafting routing verbatim — App loads the
+  // stored version and opens the EXISTING approval screen (the diff leads).
+  if (screen.kind === 'edit') {
+    return (
+      <main className="panel">
+        <EditView workflowId={screen.workflowId} onDone={backToStatus} onDraftValid={(workflowId, version) => void handleDraftingDraftValid(workflowId, version)} />
+      </main>
+    )
+  }
+
+  // add-guided-builder (tasks 4.1/4.4): the guided session — the DEFAULT
+  // new-workflow path. draft-ready hands the stored draft to the same
+  // approval-screen routing as every draft flow. STORE_THIN: the builder
+  // folds with the drafting routes (the background answers the honest
+  // unavailable error), so the screen folds to `null` the same way and the
+  // import drops from that bundle.
+  if (screen.kind === 'builder') {
+    return (
+      <main className="panel">
+        {STORE_THIN ? null : (
+          <BuilderView
+            onDone={backToStatus}
+            onDraftReady={(workflowId, version) => void handleDraftingDraftValid(workflowId, version)}
+            plan={planState}
+          />
+        )}
+      </main>
+    )
+  }
+
   if (screen.kind === 'onboarding') {
     return (
       <main className="panel">
@@ -688,6 +745,11 @@ export function App() {
             onDraftValid={(workflowId, version) => void handleDraftingDraftValid(workflowId, version)}
             onOpenWhatVersion1CanDo={() => setScreen({ kind: 'onboarding', focusCard: 'whatVersion1CanDo' })}
             plan={planState}
+            // add-guided-builder (task 4.3): route D (copy and paste) leaves
+            // the primary UI with the stand-alone recording path — it stays
+            // reachable only behind the recorderInspect dev flag until
+            // group 7 removes it. The code is untouched.
+            manualRouteEnabled={isRecorderInspectEnabled(devFlags)}
           />
         )}
       </main>
@@ -827,14 +889,42 @@ export function App() {
             </section>
           )}
 
-          {/* The recorder (task 2.1): always visible, above the lists.
-              Its session state comes from the status snapshot's dictated
-              `recorderSession` field (absent before integration = idle).
-              STORE_THIN (add-store-thin-build): compiled out — the fold to
-              `null` also drops the component import from the bundle. */}
+          {/* add-guided-builder (tasks 4.1/4.3, teaching-loop spec): the
+              guided session IS the new-workflow path — "New workflow from
+              the panel → a guided session starts, and no stand-alone
+              recording is offered". The recorder's stand-alone form hides
+              behind the recorderInspect dev flag (RecordSection below)
+              until group 7 removes it. STORE_THIN: the builder is not part
+              of that build — the CTA folds away (import/export remains the
+              authoring path there). */}
+          {!STORE_THIN && (
+            <section className="section" aria-label="New workflow">
+              <h2 className="section-title">New workflow</h2>
+              <div className="new-workflow-card">
+                <p className="muted">
+                  Open the page the job begins on, describe the job in your own words, and the guided builder walks through each step with you — you approve
+                  every step, then review the finished workflow.
+                </p>
+                <div className="actions">
+                  <button type="button" className="btn btn--primary" onClick={() => setScreen({ kind: 'builder' })}>
+                    Build a workflow with AI
+                  </button>
+                </div>
+              </div>
+            </section>
+          )}
+
+          {/* The recorder (task 2.1): its live-session card stays reachable
+              (Stop/Cancel for a recording already in flight), but the
+              STAND-ALONE record form (the record-first CTA) hides behind
+              the recorderInspect dev flag (add-guided-builder task 4.3 —
+              its retirement is group 7's; the code stays). STORE_THIN
+              (add-store-thin-build): compiled out — the fold to `null` also
+              drops the component import from the bundle. */}
           {STORE_THIN ? null : (
             <RecordSection
               snapshot={snapshot}
+              recordFormEnabled={isRecorderInspectEnabled(devFlags)}
               onOpenRecording={(workflowId) => setScreen({ kind: 'recording-review', workflowId })}
               onChanged={() => void refresh()}
             />
@@ -868,6 +958,12 @@ export function App() {
               onReadiness={(workflowId) => setScreen({ kind: 'readiness', workflowId })}
               onResumeSchedule={(workflowId) => void handleResumeSchedule(workflowId)}
               onToggleSuccessNotices={(workflowId, enabled) => void handleToggleSuccessNotices(workflowId, enabled)}
+              // add-guided-builder (task 4.2): the per-row Edit action opens
+              // the edit view (the request box; a stored draft reviews
+              // through the approval screen).
+              onEdit={(workflowId) => setScreen({ kind: 'edit', workflowId })}
+              // The rename control (the `workflow-rename` settings message).
+              onRename={(workflowId, name) => void handleRename(workflowId, name)}
               onDeleteWorkflow={isRecorderInspectEnabled(devFlags) ? (workflowId) => void handleDeleteWorkflow(workflowId) : undefined}
               onFlagLastRun={handleFlagRun}
               planState={planState}

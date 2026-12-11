@@ -127,6 +127,13 @@
       "when": 1796973721078,
       "tag": "0017_thankful_justice",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1796992688821,
+      "tag": "0018_hosted_trial",
+      "breakpoints": true
     }
   ]
 }

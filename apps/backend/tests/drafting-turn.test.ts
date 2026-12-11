@@ -5,18 +5,21 @@ import { buildTestEnv, createTestApp, withBearer, type TestApp } from './helpers
 import { resetEnvCacheForTests } from '../src/env.js'
 import { createVerifiedAccount, pairDevice, type Account } from './helpers/sync-fixtures.js'
 import { buildApp } from '../src/server.js'
-import { aiUsage, workflows } from '../src/db/schema.js'
+import { aiTrials, aiUsage, workflows } from '../src/db/schema.js'
 import { computeCostMicroUsd, estimateWorstCaseMicroUsd, nextMonthStart, type AiPrices } from '../src/ai/pricing.js'
 import type { AiVendor } from '../src/ai/vendor.js'
 import { LogAlerts } from '../src/jobs/alerts.js'
 
 /**
  * The hosted drafting relay (add-hosted-ai-drafting task 2.3): device auth,
- * the hostedAi entitlement gate (402), the two server-enforced caps under
- * the advisory lock (429 ai-cap with scope + resetsAt), the 512 KB body
- * limit, the ledger write (reservation → settle), the vendor error mapping
- * (502 ai-vendor), and the route-off answer (503 hosted-ai-off). Every
- * refusal the route can produce gets its own test.
+ * the server-enforced caps under the advisory lock (429 ai-cap with scope +
+ * resetsAt), the 512 KB body limit, the ledger write (reservation → settle),
+ * the vendor error mapping (502 ai-vendor), and the route-off answer (503
+ * hosted-ai-off). Every refusal the route can produce gets its own test.
+ * The plan gate is the hosted TRIAL since add-guided-builder (decision 9 of
+ * decision-log 024): a free account's first build is the trial (its rules
+ * live in tests/trial.test.ts) and 402 plan-required is the trial-spent
+ * answer — pinned here for the wire shape.
  */
 
 const TURN = '/api/v1/drafting/turn'
@@ -242,9 +245,14 @@ describe.skipIf(!hasTestDatabase)('hosted drafting relay', () => {
     await failing.close()
   })
 
-  it('answers 402 plan-required (entitlement hostedAi) for a free account while enforcement is on', async () => {
-    // Enforcement is read per call from getEnv() — flipped via process.env
-    // + the cache reset, the same seam the billing-enforcement tests use.
+  it('answers 402 plan-required (entitlement hostedAi) for a free account whose trial is spent, while enforcement is on', async () => {
+    // Decision 9 of add-guided-builder changed what a free account meets at
+    // this route: the FIRST workflow is the hosted TRIAL (allowed, covered
+    // exhaustively by tests/trial.test.ts), so a bare free account now gets
+    // 200 plus trial accounting instead of this 402. The plan-required
+    // answer remains the trial-spent/used-up shape — enforcement on, trial
+    // used (the 5.3 end state seeded directly; the full approval flow lives
+    // in trial.test.ts).
     process.env.BILLING_ENFORCED = 'true'
     resetEnvCacheForTests()
     let enforced: TestApp | null = null
@@ -252,6 +260,14 @@ describe.skipIf(!hasTestDatabase)('hosted drafting relay', () => {
       enforced = await createTestApp(db, scriptedEnv({ BILLING_ENFORCED: 'true' }))
       const freeAccount = await createVerifiedAccount(enforced, db, 'frea@example.com')
       const freeDevice = await pairDevice(enforced, freeAccount)
+      const now = new Date()
+      await db.db.insert(aiTrials).values({
+        accountId: freeAccount.userId,
+        state: 'used',
+        startedAt: now,
+        usedAt: now,
+        updatedAt: now,
+      })
       const response = await enforced.app.inject({
         method: 'POST',
         url: TURN,
@@ -264,7 +280,7 @@ describe.skipIf(!hasTestDatabase)('hosted drafting relay', () => {
         entitlement: 'hostedAi',
         message: 'AI drafting through our hosted service needs the Solo plan.',
       })
-      // No ledger row, no attempt counted: the gate precedes the caps.
+      // No ledger row, no attempt counted: the refusal precedes the caps.
       const rows = await db.db.select().from(aiUsage).where(eq(aiUsage.accountId, freeAccount.userId))
       expect(rows).toHaveLength(0)
     } finally {
@@ -317,6 +333,11 @@ describe.skipIf(!hasTestDatabase)('hosted drafting relay', () => {
         prices: PRICES,
         monthlyCapMicroUsd: 5_000_000,
         workflowDailyAttempts: 10,
+        // The trial caps are irrelevant on this entitled path; the fields
+        // are required on the config since add-guided-builder.
+        trialCapMicroUsd: 1_000_000,
+        trialDailyGlobalMicroUsd: 25_000_000,
+        trialRepairsPerMonth: 3,
       },
       authRateLimit: false,
     })) as unknown as TestApp

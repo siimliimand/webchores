@@ -1,0 +1,206 @@
+/**
+ * The guided-builder session's persisted state (add-guided-builder task 3.1;
+ * design decisions 1 and 6). One storage key in chrome.storage.local behind
+ * the injected `StorageDriver` seam — the recorder session store's shape
+ * (recorder/store.ts) with a SINGLE live session on the device (one guided
+ * session at a time, like the recorder's one recording at a time):
+ *
+ * - `builderSession` (the key lives in lib/stores.ts's STORAGE_KEYS) — the
+ *   full session state, written through on EVERY accepted transition so a
+ *   service-worker death loses at most the turn in flight.
+ *
+ * PRIVACY (privacy-compliance spec, "Page outlines are masked and bounded"):
+ * everything this store holds is masked page text (outline entries carry
+ * `{{vN}}` placeholders), placeholders and product text. The masking
+ * MAPPINGS (`OutlineMasking.value` — the real captured field values) are
+ * NEVER stored here: they go straight into the device-only recorder mapping
+ * store keyed by the session's workflow id (recorder/store.ts
+ * `saveMappingEntry`), the exact store the draft creation and the cold
+ * replay resolve placeholders through. Backup/export builders never read
+ * either conversational key (keys-exclusion.test.ts).
+ */
+
+import { STORAGE_KEYS } from '../lib/stores'
+import { getStorageDriver } from '../lib/storage'
+import type { RecordingStep } from '@bwa/workflow-schema'
+import type { DraftingTurn, GuidedAction, PageOutline as WireOutline } from '@bwa/drafting'
+import type { OutlineEntry } from '../content/outline'
+import type { BuilderLastError, BuilderSessionStatus } from '../lib/protocol'
+
+/**
+ * Why the session holds (the state machine's external waits — everything the
+ * SERVICE decides between these is derivable, so only the user-visible wait
+ * is persisted). Mirrors `BuilderSessionStatus['status']` on the wire; the
+ * two transient states ('goal-set' before the first outline, 'running' while
+ * a step executes) are re-derived after a worker restart.
+ */
+export type BuilderPersistedStatus = BuilderSessionStatus['status']
+
+/** The declared goal expectation the done gate checks the log against (task 3.5). */
+export type BuilderGoalExpect =
+  | { kind: 'download'; mime?: string }
+  | { kind: 'extract'; names: readonly string[] }
+  | { kind: 'none' }
+
+/**
+ * One pending proposal held while the panel decides (approve/reject, value,
+ * pick retarget). `locators` are the element's ranked candidates as the
+ * frame reported them (recorder locator-candidate shape); `entry` is the
+ * masked outline entry.
+ */
+export interface BuilderPendingProposal {
+  step: number
+  /** The parsed proposal (the schema step vocabulary — GuidedAction). */
+  action: GuidedAction
+  /** A navigate step's resolved address (the target link's href). */
+  navigateUrl?: string
+  entry: OutlineEntry | null
+  locators: Array<{ locator: string; matches: number; within?: string }>
+  effect: 'auto' | 'needs-approval'
+}
+
+/**
+ * One step that RAN and awaits the user's confirm/reject (decision 3's order:
+ * the checks ran, the one-line result is shown, only then the user). Held so
+ * `builder-confirm-step` can append the log entry and answer the model
+ * without re-deriving anything after a worker restart.
+ */
+export interface BuilderRanStep {
+  proposal: BuilderPendingProposal
+  /** The URL the action ran on (the log step's capture.url). */
+  url: string
+  startedAtIso: string
+  /** True when the data-sent observer fired within the window after this step. */
+  dataSent: boolean
+  checks: { expectedMet: boolean; locatorUnique: boolean; noOpenEffectQuestion: boolean }
+  checkNotes: string[]
+  resultLine: string
+  /** The expect checks' raw results (the one-step run's CheckResults). */
+  checkResults: Array<{ check: string; passed: boolean; expected?: string }>
+  /** An extract step's captured values (device-side; masked into the log never). */
+  extracted: Array<{ name: string; value: string }>
+  /** True when the target's candidates matched several elements. */
+  ambiguous: boolean
+}
+
+/** The persisted session state (builder/session.ts owns the transitions). */
+export interface BuilderSessionState {
+  /** The workflow lineage the session drafts into (the recording's id too). */
+  workflowId: string
+  /** The session's uuid — every hosted relay call carries it (ledger attribution). */
+  sessionId: string
+  /** The session tab (the start page's tab; steps act here, navigate updates it). */
+  tabId: number
+  name: string
+  /** The granted origin (bare hostname). */
+  origin: string
+  startUrl: string
+  goal: string
+  provider: 'hosted' | 'anthropic' | 'google'
+  startedAt: string
+  status: BuilderPersistedStatus
+  /**
+   * Which kind of session this is (design decision 8): 'build' drafts a new
+   * lineage; 'edit' revises an existing approved workflow — the session's
+   * workflowId IS the edited lineage and its draft lands as a new version.
+   */
+  mode: 'build' | 'edit'
+  /** EDIT-mode context (design decision 8); present only on edit sessions. */
+  edit?: {
+    /** The user's change request, in their own words. */
+    editRequest: string
+    /** Set when the model chose the CONTINUATION: the build resumes after this 1-based step number. */
+    continueAfter?: number
+  }
+  /**
+   * The next model request's text (masked) with the first-send gate flag
+   * (the privacy spec: the first request is viewable BEFORE it is sent).
+   * Never carries the masking value map.
+   */
+  pendingRequest: { text: string; isFirst: boolean } | null
+  /** The last provider-send failure's structured facts; null after a good send. */
+  lastError: BuilderLastError | null
+  /** The conversation so far (masked content only; providers re-send the whole list). */
+  turns: DraftingTurn[]
+  /** The latest outline the model was given (ids in `turns` content refer to it). */
+  outline: WireOutline | null
+  /** CONFIRMED steps only — rejected steps never enter the log (decision 6). */
+  log: RecordingStep[]
+  /** The declared goal expectation the done gate checks (task 3.5). */
+  goalExpect: BuilderGoalExpect
+  attemptsUsed: number
+  /** The model's last plain words. */
+  say: string
+  /** The pending proposal awaiting a decision. */
+  pendingProposal: BuilderPendingProposal | null
+  /** The step that ran awaiting confirm/reject. */
+  ranStep: BuilderRanStep | null
+  /** The model's questions with panel-side ids. */
+  pendingQuestions: Array<{ id: string; question: string }> | null
+  /** The pending screenshot request's reason. */
+  screenshotReason: string | null
+  /** The picked element awaiting the do-this/context choice. */
+  picked: OutlineEntry | null
+  /** The input name awaiting the user's value. */
+  pendingValueName: string | null
+  /** The effect question's step (plain words) while the data-sent hold is open. */
+  effectQuestionStep: string | null
+  /** The standing answers (from the start screen; re-confirmable after done). */
+  standingAnswers: { nothingFound: 'succeed_empty' | 'stop' | 'ask'; several: 'stop' | 'ask' }
+  /** The stored draft hand-off. */
+  draft: { version: number; replayPassed: boolean | null; replayError?: string; changeNote?: string } | null
+  /** The honest failure text ('error'/'limit-reached'). */
+  error: string | null
+  /** The money block notice when the last proposal was refused outright. */
+  moneyBlocked: string | null
+  /** True while a provider send is in flight (the restart-resume marker). */
+  awaitingReply: boolean
+  /** The last failed cold-replay report (kept with the draft at the limit — the 4.2 half). */
+  lastReport?: import('@bwa/drafting').SelfTestFailureReport
+}
+
+/* ------------------------------------------------------------------ */
+/* Mutex (local — stores.ts's lock is private there; recorder pattern) */
+/* ------------------------------------------------------------------ */
+
+const locks = new Map<string, Promise<unknown>>()
+
+function withStoreLock<T>(key: string, mutate: () => Promise<T>): Promise<T> {
+  const previous = locks.get(key) ?? Promise.resolve()
+  const next = previous.then(mutate, mutate)
+  locks.set(
+    key,
+    next.catch(() => undefined),
+  )
+  return next
+}
+
+export async function loadBuilderSession(): Promise<BuilderSessionState | null> {
+  return (await getStorageDriver().get<BuilderSessionState | null>(STORAGE_KEYS.builderSession)) ?? null
+}
+
+export async function saveBuilderSession(session: BuilderSessionState): Promise<void> {
+  await withStoreLock(STORAGE_KEYS.builderSession, () => getStorageDriver().set(STORAGE_KEYS.builderSession, session))
+}
+
+export async function clearBuilderSession(): Promise<void> {
+  await withStoreLock(STORAGE_KEYS.builderSession, () => getStorageDriver().remove(STORAGE_KEYS.builderSession))
+}
+
+/**
+ * Locked read-modify-write over the live session: the mutator receives the
+ * current state (null = idle) and returns the next one (`null` clears) plus
+ * its result — the recorder session store's exact contract, so every
+ * transition is atomic against near-simultaneous panel messages.
+ */
+export async function mutateBuilderSession<R>(
+  mutate: (current: BuilderSessionState | null) => Promise<{ next: BuilderSessionState | null; result: R }>,
+): Promise<R> {
+  return withStoreLock(STORAGE_KEYS.builderSession, async () => {
+    const current = await loadBuilderSession()
+    const outcome = await mutate(current)
+    if (outcome.next === null) await getStorageDriver().remove(STORAGE_KEYS.builderSession)
+    else await getStorageDriver().set(STORAGE_KEYS.builderSession, outcome.next)
+    return outcome.result
+  })
+}
