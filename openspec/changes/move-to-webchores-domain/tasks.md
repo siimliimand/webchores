@@ -39,7 +39,7 @@
 - [x] 5.1 Setup guides (`docs/connector/claude-setup.md`, `docs/connector/chatgpt-setup.md`): one-line note that connector links created before the move must be re-added (OAuth resource binding follows `BASE_URL`, decision-log 018)
 - [x] 5.2 Email links through the new origin: register a throwaway account at webchores.com, click the emailed verification link, confirm it opens and verifies on the new origin <!-- console mailer: link (webchores.com/api/auth/verify-email) read from the journal, click → 302; probe account deleted via /api/v1/account/delete after -->
 - [ ] 5.3 If Paddle is live by then: check the Paddle dashboard's default/return URLs name the new origin (shared check with `add-billing`)
-- [ ] 5.4 Postmark (whenever email goes live): verify the `webchores.com` sending domain (SPF/DKIM per `postmark-live-check.md`) and switch `POSTMARK_FROM` to `no-reply@webchores.com`
+- [x] 5.4 Postmark (whenever email goes live): verify the `webchores.com` sending domain (SPF/DKIM per `postmark-live-check.md`) and switch `POSTMARK_FROM` to `no-reply@webchores.com` <!-- 2026-12-11: domain verified in Postmark (DKIM TXT `20261211092400pm._domainkey` + Return-Path CNAME `pm-bounces`→`pm.mtasv.net` + DMARC TXT, all in the Cloudflare zone, DNS-only where needed); POSTMARK_TOKEN + POSTMARK_FROM set in `/etc/bwa/bwa.env`, MAILER=postmark live (boot line confirms). PRODUCTION APPROVAL submitted the same day (server 21375124, "My First Server") — review within 24 h; delivery stays gated (412 same-domain-only) until approved. AFTER approval: run §4 smoke + the three §5 live-check emails of `deploy/postmark-live-check.md` -->
 
 ## 6. Retire the old origin (only when ALL of 6.1 holds)
 
