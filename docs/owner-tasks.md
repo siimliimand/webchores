@@ -128,7 +128,9 @@ anything is uploaded. Open today: B3, B5 (account), B6, B7, B8, B10, B11.
 
   **Steps:**
   1. Choose the channel: email (`ALERTS_EMAIL`, needs §1.1) or webhook
-     (`ALERTS_WEBHOOK_URL`, e.g. a Slack/Discord incoming webhook). Set it in
+     (`ALERTS_WEBHOOK_URL`, e.g. a Slack/Discord incoming webhook, or a
+     Telegram bot: `https://api.telegram.org/bot<TOKEN>/sendMessage?chat_id=<id>`).
+     Set it in
      `/etc/bwa/bwa.env`, restart, and confirm the journal line
      `alerts channel: email` (or `webhook`).
   2. Fire one drill alert (on the server, with the env values exported from

@@ -93,9 +93,12 @@ export const envSchema = z.object({
    */
   WEB_DIST: z.string().min(1).optional(),
   /**
-   * When set, job alerts (detector-gap, stuck-expected-run, notice-undelivered,
-   * missing-schedule-alarm, unexpected-schedule, self-check-failed) POST as
-   * JSON to this webhook URL instead of only logging to stderr (task 9.12).
+   * When set, job alerts (see jobs/alerts.ts for the kind list) POST as JSON
+   * to this webhook URL instead of only logging to stderr (task 9.12).
+   * Plain receivers get `{kind, message, details?, at}`; a Telegram Bot API
+   * sendMessage URL (`https://api.telegram.org/bot<TOKEN>/sendMessage?chat_id=<id>`)
+   * is detected and gets Telegram's `{chat_id, text}` shape — the chat_id
+   * rides in the query string so this URL stays the only config.
    * Delivery never throws — a webhook failure is logged and dropped, it must
    * never break a worker.
    */

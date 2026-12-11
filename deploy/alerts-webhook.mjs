@@ -30,7 +30,50 @@ function argOf(name) {
   return i !== -1 ? args[i + 1] : undefined
 }
 
-const KINDS = ['detector-gap', 'stuck-expected-run', 'notice-undelivered', 'self-check-failed']
+const KINDS = [
+  'detector-gap',
+  'stuck-expected-run',
+  'notice-undelivered',
+  'missing-schedule-alarm',
+  'unexpected-schedule',
+  'self-check-failed',
+  'billing-reconcile-failed',
+  'ai-usage-missing',
+]
+
+// Body: plain receivers get `{ kind, message, details?, at }`; a Telegram
+// sendMessage URL (https://api.telegram.org/bot<TOKEN>/sendMessage?chat_id=…)
+// gets the Bot API shape `{ chat_id, text, disable_web_page_preview }` instead
+// — mirroring the in-process class (apps/backend/src/jobs/alerts-webhook.ts).
+function bodyFor(alert) {
+  let parsed
+  try {
+    parsed = new URL(url)
+  } catch {
+    return JSON.stringify({
+      kind: alert.kind,
+      message: alert.message,
+      ...(alert.details !== undefined ? { details: alert.details } : {}),
+      at: new Date().toISOString(),
+    })
+  }
+  if (parsed.hostname === 'api.telegram.org' && parsed.pathname.endsWith('/sendMessage')) {
+    const chatId = parsed.searchParams.get('chat_id')
+    if (!chatId) throw new Error('telegram sendMessage URL is missing the chat_id query parameter')
+    const detailLines = alert.details !== undefined ? `\n${JSON.stringify(alert.details)}` : ''
+    return JSON.stringify({
+      chat_id: chatId,
+      text: `[bwa] ${alert.kind}\n${alert.message}${detailLines}`,
+      disable_web_page_preview: true,
+    })
+  }
+  return JSON.stringify({
+    kind: alert.kind,
+    message: alert.message,
+    ...(alert.details !== undefined ? { details: alert.details } : {}),
+    at: new Date().toISOString(),
+  })
+}
 
 async function readInput() {
   const kindArg = argOf('--kind')
@@ -65,12 +108,15 @@ if (!KINDS.includes(alert.kind)) {
   process.exit(2)
 }
 
-const body = JSON.stringify({
-  kind: alert.kind,
-  message: alert.message,
-  ...(alert.details !== undefined ? { details: alert.details } : {}),
-  at: new Date().toISOString(),
-})
+let body
+try {
+  body = bodyFor(alert)
+} catch (error) {
+  // Configuration error (e.g. a Telegram sendMessage URL without chat_id):
+  // same exit contract as a failed delivery — report and exit 1.
+  console.error(`delivery failed (${error instanceof Error ? error.message : String(error)}) — alert: ${alert.kind}`)
+  process.exit(1)
+}
 
 try {
   const response = await fetch(url, {

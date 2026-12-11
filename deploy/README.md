@@ -170,6 +170,7 @@ JOBS_RECONCILIATION_CRON=5 * * * *
 JOBS_SELF_CHECK_CRON=45 3 * * *
 JOBS_RETENTION_CRON=30 3 * * *
 ALERTS_WEBHOOK_URL=https://hooks.example/…   # job alerts POST here (5 s timeout, never throws)
+                                             # Telegram works too: https://api.telegram.org/bot<TOKEN>/sendMessage?chat_id=<id>
 ALERTS_EMAIL=ops@…                           # ops mailbox for job alerts (kind 'ops-alert', rate-limited: one email per alert
                                              # kind per 15 min) — requires MAILER=postmark in production
 # At least ONE of ALERTS_WEBHOOK_URL / ALERTS_EMAIL is REQUIRED in production:
@@ -302,7 +303,10 @@ nothing is configured — i.e. development).
   (`apps/backend/src/jobs/alerts-webhook.ts`) POSTs `{ kind, message,
   details?, at }` JSON with a 5 s timeout and **never throws** (failures
   are logged, alerts are dropped — the durable record stays in the
-  database).
+  database). A Telegram Bot API `sendMessage` URL
+  (`https://api.telegram.org/bot<TOKEN>/sendMessage?chat_id=<id>`) is
+  detected and gets Telegram's `{chat_id, text}` shape instead — the
+  bot token stays in the URL path, the chat_id in the query string.
 - **Email** (`ALERTS_EMAIL`): sends through the Mailer to that address as
   kind `'ops-alert'`; **rate-limited to one email per alert kind per 15
   minutes** (a flapping detector must not become a mail bomb). Requires

@@ -111,4 +111,50 @@ describe('WebhookAlerts (task 9.12)', () => {
     await expect(alerts.alert({ kind: 'detector-gap', message: 'slow webhook' })).resolves.toBeUndefined()
     expect(errors).toHaveLength(1)
   })
+
+  it('a Telegram sendMessage URL gets the Bot API shape: chat_id from the query, kind+message as text', async () => {
+    const calls: RecordedCall[] = []
+    const alerts = new WebhookAlerts({
+      url: 'https://api.telegram.org/bot123456:ABC-secret/sendMessage?chat_id=-1009988776655',
+      fetch: async (input, init) => {
+        calls.push({ url: String(input), init: init ?? {} })
+        return okResponse()
+      },
+    })
+
+    await alerts.alert({
+      kind: 'self-check-failed',
+      message: 'Missed-run detector self-check FAILED',
+      details: { expectedRunId: '42' },
+    })
+
+    expect(calls).toHaveLength(1)
+    const call = calls[0]!
+    // The full URL — token in the path, chat_id in the query — is the fetch target.
+    expect(call.url).toBe('https://api.telegram.org/bot123456:ABC-secret/sendMessage?chat_id=-1009988776655')
+    const body = JSON.parse(String(call.init.body)) as { chat_id: string; text: string; disable_web_page_preview: boolean }
+    expect(body.chat_id).toBe('-1009988776655')
+    expect(body.text).toBe('[bwa] self-check-failed\nMissed-run detector self-check FAILED\n{"expectedRunId":"42"}')
+    expect(body.disable_web_page_preview).toBe(true)
+    // Bot API shape, not the plain payload shape.
+    expect('kind' in (JSON.parse(String(call.init.body)) as object)).toBe(false)
+  })
+
+  it('a Telegram sendMessage URL without chat_id is a config error: reported, dropped, never thrown', async () => {
+    const errors: unknown[] = []
+    const calls: RecordedCall[] = []
+    const alerts = new WebhookAlerts({
+      url: 'https://api.telegram.org/bot123456:ABC-secret/sendMessage',
+      fetch: async (input, init) => {
+        calls.push({ url: String(input), init: init ?? {} })
+        return okResponse()
+      },
+      onError: (error) => errors.push(error),
+    })
+
+    await expect(alerts.alert({ kind: 'self-check-failed', message: 'drill' })).resolves.toBeUndefined()
+    expect(calls).toHaveLength(0)
+    expect(errors).toHaveLength(1)
+    expect((errors[0] as Error).message).toContain('chat_id')
+  })
 })
