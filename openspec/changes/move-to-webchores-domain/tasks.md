@@ -30,7 +30,7 @@
 
 ## 4. Extension + store pipeline
 
-- [ ] 4.1 GitHub repository variables `PROD_WEB_ORIGIN` and `BWA_DEFAULT_BACKEND_URL` → `https://webchores.com` (Settings → Secrets and variables → Actions → Variables); the repo defaults already match <!-- BLOCKED: this repo has no GitHub remote yet — set both when it is pushed, BEFORE the first store tag -->
+- [x] 4.1 GitHub repository variables `PROD_WEB_ORIGIN` and `BWA_DEFAULT_BACKEND_URL` → `https://webchores.com` (Settings → Secrets and variables → Actions → Variables); the repo defaults already match <!-- 2026-12-11: pushed to git@github.com:siimliimand/webchores.git (public) after a secret audit — no .env/tokens/keys/passwords in any history commit, docs carry only example.com placeholders; both variables set via gh (verified) before the first store package -->
 - [x] 4.2 `apps/backend/scripts/seed-reviewer-account.ts`: `PROD_HOSTS` lists BOTH `webchores.com` and `bwa.pagepocket.app` during grace; `README-reviewer-account.md` wording updated
 - [ ] 4.3 Next store package: build from the new variables; `test:manifest` pins `https://webchores.com/*`; edit the listing's privacy-policy URL to `https://webchores.com/legal/privacy` at submission time
 
