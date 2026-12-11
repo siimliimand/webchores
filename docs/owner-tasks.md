@@ -61,10 +61,9 @@ can do the bulk on request · [CALENDAR] time-bound, do not pull forward.
 
 1. **§1.7 one-step finish** — verify the Gmail address as an Email Routing destination in the Cloudflare dashboard (add `siim.liimand@gmail.com` under Email → Email Routing → Destination addresses, then click the verification mail Cloudflare sends). Without it `support@webchores.com` mail does not deliver.
 2. **§1.1 Postmark go-live** — approval requested 2026-12-11, waiting on Postmark's review; after approval the smoke + three live-check emails remain (`deploy/postmark-live-check.md` §4–§5). Nobody outside the team can sign up until email works.
-3. **§1.10 Restricted-site sign-off** — independent of email, ~15 min of reading; must happen before the tag.
-4. **§2.1 CSP rollout** — report-only armed 2026-12-11; just use the app normally for ~a week, then read violations and flip enforcement.
+3. **§2.1 CSP rollout** — report-only armed 2026-12-11; just use the app normally for ~a week, then read violations and flip enforcement.
 
-Done since this list was written: §1.2 (alert drill, Telegram), §6.2 (Claude connector check), §1.7 (contact address; pending the one verification click above).
+Done since this list was written: §1.2 (alert drill, Telegram), §6.2 (Claude connector check), §1.7 (contact address; pending the one verification click above), §1.10 (restricted-site sign-off, decision-log 023).
 
 ---
 
@@ -231,7 +230,7 @@ anything is uploaded. Open today: B3, B5 (account), B6, B7, B8, B10, B11.
   restricted-site warning relies on. Edits go into the markdown file; it
   renders at `/legal/terms` after the next web deploy.
 
-- [ ] **1.10 Sign off the bundled restricted-site list** [YOU] — source: `harden-for-public-launch` design decision 3, `apps/extension/src/public/restricted-sites.json`
+- [x] **1.10 Sign off the bundled restricted-site list** [YOU] — source: `harden-for-public-launch` design decision 3, `apps/extension/src/public/restricted-sites.json` <!-- DONE 2026-12-11: check performed by the assistant on the owner's instruction (decision-log 023): all five entries confirmed against their LIVE terms; Indeed's dead source URL (eu-terms-of-service 404) moved to indeed.com/legal and its note updated to the Site Rules + Apply-automation clauses; LinkedIn's section heading corrected; Facebook/Instagram/Craigslist notes sharpened to the actual wording. Nothing removed, nothing added. Ships with the next extension release; re-checked at every store release. -->
 
   **Steps:** open the five entries (linkedin.com, facebook.com,
   instagram.com, craigslist.org, indeed.com). For each one, open its

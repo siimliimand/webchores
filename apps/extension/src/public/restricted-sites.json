@@ -1,35 +1,35 @@
 {
-  "updatedAt": "2026-12-10",
+  "updatedAt": "2026-12-11",
   "sites": [
     {
       "domain": "linkedin.com",
       "source": "https://www.linkedin.com/legal/user-agreement",
       "addedAt": "2026-12-10",
-      "note": "User Agreement (§8.2 Restrictions): use of bots or other automated methods to access the services is prohibited."
+      "note": "User Agreement §8.2 Don'ts (items 2 and 13): no software, scripts, crawlers, browser plugins or other means to scrape or copy the Services; no bots or other unauthorized automated methods to access the Services."
     },
     {
       "domain": "facebook.com",
-      "source": "https://www.facebook.com/terms",
+      "source": "https://www.facebook.com/legal/terms",
       "addedAt": "2026-12-10",
-      "note": "Terms of Service: accessing or collecting data from the products using automated means (without prior permission) is not allowed."
+      "note": "Terms of Service §3.2: accessing or collecting data from the Products using automated means (without prior permission) is not allowed, regardless of whether it happens while logged in."
     },
     {
       "domain": "instagram.com",
       "source": "https://help.instagram.com/581066165581870",
       "addedAt": "2026-12-10",
-      "note": "Instagram Terms of Use: collecting data using automated means without prior permission is not allowed."
+      "note": "Terms of Use §4.2: creating accounts or accessing/collecting information in an automated way without express permission is not allowed, logged in or not."
     },
     {
       "domain": "craigslist.org",
       "source": "https://www.craigslist.org/about/terms.of.use",
       "addedAt": "2026-12-10",
-      "note": "Terms of Use: scraping, harvesting or crawling of the service is expressly prohibited absent written consent."
+      "note": "Terms of Use, USE section: no software other than the App and general-purpose browsers may interact with CL; copying/collecting content via robots, spiders, scripts, scrapers or crawlers (or manual equivalents) is prohibited, with liquidated damages."
     },
     {
       "domain": "indeed.com",
-      "source": "https://www.indeed.com/legal/eu-terms-of-service",
+      "source": "https://www.indeed.com/legal",
       "addedAt": "2026-12-10",
-      "note": "Terms of Service: automated access, scraping and data harvesting are prohibited."
+      "note": "Terms of Service (Site Rules D.21, Job Seeker terms): bots, scrapers, spiders or AI agents may not access or data-mine the Site without express written permission; automating the Apply process outside Indeed's official tooling is prohibited."
     }
   ]
 }
