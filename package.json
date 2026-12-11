@@ -7,6 +7,11 @@
   "engines": {
     "node": ">=22"
   },
+  "pnpm": {
+    "overrides": {
+      "cross-spawn": "^7.1.1"
+    }
+  },
   "scripts": {
     "typecheck": "pnpm -r run typecheck",
     "lint": "eslint .",
