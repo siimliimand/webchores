@@ -59,11 +59,12 @@ can do the bulk on request · [CALENDAR] time-bound, do not pull forward.
 
 ## Start here — in this order
 
-1. **§1.1 Postmark go-live** — nobody outside the team can sign up until email works.
-2. **§1.2 Alert drill** — needs §1.1 (or the webhook channel); the drill script is ready.
-3. **§2.1 CSP rollout** — step 1 is done (report-only armed); the observation window and the enforcement flip remain.
-4. **§6.2 Claude connector check** — the one open `add-chat-connector` task; do it before the store submission.
-5. **§1.7 Contact address** — one edit that completes both the privacy policy and the terms.
+1. **§1.7 Contact address** — one decision from you, one edit that completes both the privacy policy and the terms.
+2. **§1.1 Postmark go-live** — approval requested 2026-12-11, waiting on Postmark's review; after approval the smoke + three live-check emails remain (`deploy/postmark-live-check.md` §4–§5). Nobody outside the team can sign up until email works.
+3. **§1.10 Restricted-site sign-off** — independent of email, ~15 min of reading; must happen before the tag.
+4. **§2.1 CSP rollout** — report-only armed 2026-12-11; just use the app normally for ~a week, then read violations and flip enforcement.
+
+Done since this list was written: §1.2 (alert drill, Telegram), §6.2 (Claude connector check).
 
 ---
 
@@ -509,7 +510,7 @@ still placeholder skeletons.
 
   **Done when:** one hosted draft worked end to end and its cost row is correct.
 
-- [ ] **6.2 Chat connector (route C): manual check from a real Claude account** [YOU] — source: `add-chat-connector` task 5.3 (archived), decision-log 018, `docs/connector/claude-setup.md`
+- [x] **6.2 Chat connector (route C): manual check from a real Claude account** [YOU] — source: `add-chat-connector` task 5.3 (archived), decision-log 018, `docs/connector/claude-setup.md` <!-- DONE 2026-12-11: checklist passed end to end on webchores.com (decision-log 022) — connector OAuth, four tools, unapproved draft approved, retention/revoke/History all verified; no anomalies against decision 018 -->
 
   **Before:** the latest code is deployed (done 2026-12-11; the connector is live without new env; the
   hourly retention sweep has a default schedule). Read the consent page
@@ -625,6 +626,9 @@ still placeholder skeletons.
   `apps/backend/scripts/alert-drill.ts` — dry run by default, `--yes`
   fires one `self-check-failed` drill through the production channel;
   refuses with no channel configured.
+- **§6.2 Claude connector check passed** (2026-12-11): route C verified end
+  to end on `webchores.com` from a real Claude account — decision-log 022,
+  `add-chat-connector` 5.3 closed. The last open task of that change.
 - **Encryption at rest** — the Postgres volume is on LUKS2, the reboot test
   passed, and backups are age-encrypted with a passing restore drill
   (decision-log 012 item 2, 2026-12-09). The privacy policy already states

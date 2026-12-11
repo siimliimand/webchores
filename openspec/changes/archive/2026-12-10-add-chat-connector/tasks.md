@@ -24,4 +24,4 @@
 
 - [x] 5.1 Privacy policy (shared recordings, retention, chat vendor as the user's choice), claims audit, reviewer notes paragraph, `docs/connector/claude-setup.md`
 - [x] 5.2 End-to-end: SDK client completes OAuth → lists → reads → submits an invalid draft (errors returned) → submits a valid one → the extension pulls it and shows approval → the recording is gone after the sweep
-- [ ] 5.3 Manual check from a real Claude account on production against the fixture portal recording; record the result in the decision log
+- [x] 5.3 Manual check from a real Claude account on production against the fixture portal recording; record the result in the decision log <!-- DONE 2026-12-11: owner-tasks §6.2 checklist passed end to end against webchores.com (decision-log 022): connector added via custom-connector OAuth, four tools drove the draft, unapproved draft approved in the panel, retention sweep + revoke + History line all verified -->
