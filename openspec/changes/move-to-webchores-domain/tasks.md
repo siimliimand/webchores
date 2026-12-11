@@ -2,12 +2,13 @@
 
 <!-- 2026-12-11: zone ADDED via API (it was not on Cloudflare yet) — zone id 6246084d548ba4dac979a586dc9ab4bc,
      status pending; registrar must delegate NS to kareem.ns.cloudflare.com + serena.ns.cloudflare.com.
-     A record + www CNAME (both proxied) and ssl=strict / always_use_https=on are SET (tasks 1.1 records, 1.2).
-     The redirect rule (1.1c) and cache rule (1.3 rule) are BLOCKED on token permissions (Zone: Redirect Rules Edit
-     + Cache Rules Edit) — pending. -->
-- [ ] 1.1 Verify the zone: proxied (orange) A record `webchores.com` → `185.213.25.5`; `www` record + a redirect rule `www.webchores.com` → `https://webchores.com` <!-- records SET 2026-12-11 (A apex + www CNAME, proxied); redirect rule pending token perms -->
-- [ ] 1.2 SSL/TLS: Full (strict); Always Use HTTPS on <!-- set via API 2026-12-11; live check pending zone activation -->
-- [ ] 1.3 One cache rule: bypass for `/api/*`; confirm `cf-cache-status` on `/api/v1/health` (no HIT) and on an SPA asset <!-- rule pending token perms; cf-cache-status check additionally needs zone active + origin (task 2) -->
+     ALL zone config now SET via API: A apex + www CNAME (proxied), ssl=strict, always_use_https=on,
+     redirect ruleset www→apex (301, 2 rules: query-preserving + no-query — regex_replace is Business-plan-only),
+     cache ruleset bypass /api/*. Token gained Redirect Rules + Cache Rules Edit for the rules phase.
+     LIVE checks (1.3 cf-cache-status, www 301 in the wild) wait for zone activation + origin (task 2). -->
+- [ ] 1.1 Verify the zone: proxied (orange) A record `webchores.com` → `185.213.25.5`; `www` record + a redirect rule `www.webchores.com` → `https://webchores.com` <!-- records + redirect ruleset SET 2026-12-11; live check pending zone activation -->
+- [x] 1.2 SSL/TLS: Full (strict); Always Use HTTPS on <!-- set via API 2026-12-11; re-verify live after activation -->
+- [ ] 1.3 One cache rule: bypass for `/api/*`; confirm `cf-cache-status` on `/api/v1/health` (no HIT) and on an SPA asset <!-- rule SET 2026-12-11; cf-cache-status check needs zone active + origin (task 2) -->
 - [x] 1.4 Confirm nginx's `snippets/cloudflare-realip.conf` still covers Cloudflare's current edge IP list (the snippet is zone-agnostic — no change expected)
 
 ## 2. nginx on the VPS (sudo steps as a user script, per agents.md)
