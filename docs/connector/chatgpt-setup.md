@@ -61,6 +61,11 @@ the share, or after 30 days.
 
 ## 2. Connect ChatGPT (workspace admin, once)
 
+> **Moved from `bwa.pagepocket.app`?** The connector now lives at `https://webchores.com/mcp`.
+> Connections added before the domain move must be re-created once (remove the old
+> connector, add it again with the new URL, sign in) — connector authorizations are
+> bound to the site address, so old grants stop matching after the move (decision-log 020).
+
 1. In ChatGPT (web): go to **Plugins**, select the plus button, then **Add custom MCP
    server**.
 2. Enter a name, and under **Connection** paste the connector URL. The panel shows it

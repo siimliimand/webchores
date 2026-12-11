@@ -42,6 +42,11 @@ delete the share, or after 30 days.
 
 ## 2. Connect Claude
 
+> **Moved from `bwa.pagepocket.app`?** The connector now lives at `https://webchores.com/mcp`.
+> Links added before the domain move must be re-added once (remove the old connector,
+> add it again with the new URL, sign in) — connector authorizations are bound to the
+> site address, so old grants stop matching after the move (decision-log 020).
+
 1. In Claude: **Settings → Connectors → Add custom connector**.
 2. Paste the connector URL. The panel shows it under "The connector URL to paste:" —
    it is the address of the site you paired against with `/mcp` after it, for example
