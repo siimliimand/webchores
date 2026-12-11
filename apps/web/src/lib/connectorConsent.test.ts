@@ -109,7 +109,7 @@ describe('the vendor named by the callback (add-chatgpt-connector task 3.1)', ()
 
   test('LOOK-ALIKE: a client registered as "ChatGPT" with Claude\'s callback names Claude, "ChatGPT" only as registered', () => {
     expect(LOOKALIKE.callbackHost).toBe('claude.ai') // the claude.ai callback
-    expect(consentDisplayName('claude', LOOKALIKE)).toBe('Claude') // the vendor leads
+    expect(consentDisplayName('claude')).toBe('Claude') // the vendor leads
     const lead = consentLeadParagraph('claude', LOOKALIKE)
     expect(lead).toContain('Claude wants to draft workflows for you')
     expect(lead).toContain('claude.ai')
@@ -120,7 +120,7 @@ describe('the vendor named by the callback (add-chatgpt-connector task 3.1)', ()
 
   test('CHATGPT client: the chatgpt.com callback names ChatGPT as the vendor', () => {
     expect(CHATGPT_VIEW.callbackHost).toBe('chatgpt.com')
-    expect(consentDisplayName('chatgpt', CHATGPT_VIEW)).toBe('ChatGPT')
+    expect(consentDisplayName('chatgpt')).toBe('ChatGPT')
     const lead = consentLeadParagraph('chatgpt', CHATGPT_VIEW)
     expect(lead).toContain('ChatGPT wants to draft workflows for you')
     expect(lead).toContain('chatgpt.com')
@@ -136,14 +136,18 @@ describe('the vendor named by the callback (add-chatgpt-connector task 3.1)', ()
     expect(consentRegisteredLine('chatgpt', cased)).toBeNull()
   })
 
-  test('no vendor (unknown callback / failed lookup): the registered-name copy stands unchanged', () => {
-    expect(consentDisplayName(null, LOOKALIKE)).toBe('ChatGPT')
+  test('no vendor (unknown callback / failed lookup): the registered name never leads, it shows only as secondary', () => {
+    // A look-alike client called "ChatGPT" must not become "Connect ChatGPT?"
+    // just because the vendor lookup failed.
+    expect(consentDisplayName(null)).toBe(CONSENT_FALLBACK_APP_NAME)
     expect(consentLeadParagraph(null, LOOKALIKE)).toBe(
-      'ChatGPT is asking to connect to your account so it can help you draft workflows in chat. After you answer, you go back to claude.ai to finish.',
+      'A chat app is asking to connect to your account so it can help you draft workflows in chat. After you answer, you go back to claude.ai to finish.',
     )
-    expect(consentRegisteredLine(null, LOOKALIKE)).toBeNull()
-    // The fallback name renders too.
-    expect(consentDisplayName(null, { clientName: CONSENT_FALLBACK_APP_NAME })).toBe(CONSENT_FALLBACK_APP_NAME)
+    expect(consentLeadParagraph(null, LOOKALIKE)).not.toContain('ChatGPT')
+    expect(consentRegisteredLine(null, LOOKALIKE)).toBe('Registered as “ChatGPT”.')
+    // No registered name at all: nothing secondary to show.
+    expect(consentDisplayName(null)).toBe(CONSENT_FALLBACK_APP_NAME)
+    expect(consentRegisteredLine(null, { clientName: CONSENT_FALLBACK_APP_NAME })).toBeNull()
   })
 
   test('the Settings list uses the same rule: vendor leads, registered name secondary', () => {
@@ -154,8 +158,8 @@ describe('the vendor named by the callback (add-chatgpt-connector task 3.1)', ()
     expect(connectorAppDisplayName(honestGpt)).toBe('ChatGPT')
     expect(connectorAppRegisteredLine(honestGpt)).toBeNull()
     const unknown = { clientName: 'Some app', vendor: null }
-    expect(connectorAppDisplayName(unknown)).toBe('Some app')
-    expect(connectorAppRegisteredLine(unknown)).toBeNull()
+    expect(connectorAppDisplayName(unknown)).toBe(CONSENT_FALLBACK_APP_NAME)
+    expect(connectorAppRegisteredLine(unknown)).toBe('Registered as “Some app”.')
   })
 
   test('fetchConsentVendor resolves null on any failure — a broken lookup never blocks consent', async () => {

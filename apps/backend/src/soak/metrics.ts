@@ -58,9 +58,19 @@ export interface WithdrawnOccurrence {
   dueTime: Date
 }
 
+export interface PendingOccurrence {
+  workflowId: string
+  workflowName: string
+  accountId: string
+  dueTime: Date
+  lateWindowEnd: Date
+}
+
 export interface SoakAudit {
-  /** Expected runs judged (withdrawn and user-deleted rows excluded). */
+  /** Expected runs judged (withdrawn, pending and user-deleted rows excluded). */
   judged: number
+  /** Unsettled occurrences whose late window is still open at report time: listed, not judged. */
+  pending: PendingOccurrence[]
   failures: SilentFailure[]
   withdrawn: WithdrawnOccurrence[]
   /** "zero silent failures" — the pass line holds only when this is true. */
@@ -73,6 +83,7 @@ const WAITING_RUN_STATUSES: ReadonlySet<RunStatus> = new Set(['sign-in-requested
 export function auditExpectedRuns(input: SoakInput): SoakAudit {
   const failures: SilentFailure[] = []
   const withdrawn: WithdrawnOccurrence[] = []
+  const pending: PendingOccurrence[] = []
   let judged = 0
   for (const run of input.expectedRuns) {
     if (run.dueTime < input.since || run.dueTime > input.until) continue
@@ -81,14 +92,28 @@ export function auditExpectedRuns(input: SoakInput): SoakAudit {
       withdrawn.push({ workflowId: run.workflowId, workflowName: run.workflowName, accountId: run.accountId, dueTime: run.dueTime })
       continue
     }
+    const windowOpen = run.lateWindowEnd.getTime() > input.until.getTime()
+    const settled = TERMINAL_EXPECTED_STATES.has(run.state) || run.state === 'awaiting-device'
+    const waiting = run.runStatus !== null && WAITING_RUN_STATUSES.has(run.runStatus)
+    if (!settled && !waiting && windowOpen) {
+      // No result yet, but the late window is still open at report time: the
+      // run may still start, or the device may still be off and settle as
+      // awaiting-device when the window ends. Not yet decided either way —
+      // listed as pending, never judged, never a silent failure.
+      pending.push({
+        workflowId: run.workflowId,
+        workflowName: run.workflowName,
+        accountId: run.accountId,
+        dueTime: run.dueTime,
+        lateWindowEnd: run.lateWindowEnd,
+      })
+      continue
+    }
     judged += 1
-    if (TERMINAL_EXPECTED_STATES.has(run.state)) continue // backend-confirmed terminal state
-    if (run.state === 'awaiting-device') continue // the device never came back (decision-log 007)
+    if (settled) continue // backend-confirmed terminal state, or the device never came back (decision-log 007)
     // 'expected' or 'missed-notice-sent': settled only by a waiting state
     // whose late window is still open at report time.
-    const stillWaiting =
-      run.runStatus !== null && WAITING_RUN_STATUSES.has(run.runStatus) && run.lateWindowEnd.getTime() > input.until.getTime()
-    if (stillWaiting) continue
+    if (waiting && windowOpen) continue
     failures.push({
       workflowId: run.workflowId,
       workflowName: run.workflowName,
@@ -98,7 +123,7 @@ export function auditExpectedRuns(input: SoakInput): SoakAudit {
       reason: run.runStatus !== null ? 'window-closed-waiting' : 'no-result',
     })
   }
-  return { judged, failures, withdrawn, passed: failures.length === 0 }
+  return { judged, pending, failures, withdrawn, passed: failures.length === 0 }
 }
 
 /* ------------------------------------------------------------------ */

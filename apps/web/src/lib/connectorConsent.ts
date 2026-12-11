@@ -120,32 +120,31 @@ export const CONSENT_VENDOR_NAMES: Record<ConnectorVendor, string> = {
 /**
  * The name the consent screen (and the Settings list) LEADS with: the
  * vendor from the verified callback when the backend lookup named one,
- * otherwise the registered name exactly as before (an unknown callback
- * falls back honestly — it can only be a client the allowlist does not
- * know, whose own name is then all we have).
+ * otherwise the neutral "this chat app". The client's self-declared name
+ * NEVER leads (privacy-compliance: "never from the name the client
+ * registered for itself") — a failed lookup must not turn a look-alike
+ * client called "ChatGPT" back into "Connect ChatGPT?". The registered
+ * name still shows, as the secondary line.
  */
-export function consentDisplayName(
-  vendor: ConnectorVendor | null,
-  view: Pick<ConsentQueryView, 'clientName'>,
-): string {
-  return vendor !== null ? CONSENT_VENDOR_NAMES[vendor] : view.clientName
+export function consentDisplayName(vendor: ConnectorVendor | null): string {
+  return vendor !== null ? CONSENT_VENDOR_NAMES[vendor] : CONSENT_FALLBACK_APP_NAME
 }
 
 /**
  * The consent page's lead paragraph (design decision 3): with a vendor, it
  * LEADS with the vendor's intent ("ChatGPT wants to draft workflows for
-   you") and shows where the user goes back to; without one, the previous
- * registered-name copy stands unchanged.
+   you") and shows where the user goes back to; without one, it names no
+ * app at all (the registered name is only the secondary line).
  */
 export function consentLeadParagraph(
   vendor: ConnectorVendor | null,
   view: Pick<ConsentQueryView, 'clientName' | 'callbackHost'>,
 ): string {
-  const name = consentDisplayName(vendor, view)
+  const name = consentDisplayName(vendor)
   if (vendor !== null) {
     return `${name} wants to draft workflows for you. After you answer, you go back to ${view.callbackHost} to finish.`
   }
-  return `${name} is asking to connect to your account so it can help you draft workflows in chat. After you answer, you go back to ${view.callbackHost} to finish.`
+  return `A chat app is asking to connect to your account so it can help you draft workflows in chat. After you answer, you go back to ${view.callbackHost} to finish.`
 }
 
 /**
@@ -159,9 +158,8 @@ export function consentRegisteredLine(
   vendor: ConnectorVendor | null,
   view: Pick<ConsentQueryView, 'clientName'>,
 ): string | null {
-  if (vendor === null) return null
   if (view.clientName === CONSENT_FALLBACK_APP_NAME) return null
-  if (view.clientName.toLowerCase() === CONSENT_VENDOR_NAMES[vendor].toLowerCase()) return null
+  if (vendor !== null && view.clientName.toLowerCase() === CONSENT_VENDOR_NAMES[vendor].toLowerCase()) return null
   return `Registered as “${view.clientName}”.`
 }
 
@@ -171,7 +169,7 @@ export function consentRegisteredLine(
  * secondary). Reuses the consent helpers over the app summary.
  */
 export function connectorAppDisplayName(app: Pick<ConnectorAppSummary, 'clientName' | 'vendor'>): string {
-  return consentDisplayName(app.vendor, { clientName: app.clientName })
+  return consentDisplayName(app.vendor)
 }
 
 /** The Settings row's secondary "registered as …" text, same rule as the consent page. */

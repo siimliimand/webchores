@@ -1,6 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { asc, eq, sql } from 'drizzle-orm'
-import { applyIngestEntries } from '../src/ingest/apply.js'
 import type { IngestBody } from '../src/routes/schemas.js'
 import { createTestDatabase, hasTestDatabase, type TestDatabase } from './helpers/test-db.js'
 import { createTestApp, withBearer, type TestApp } from './helpers/test-app.js'
@@ -109,11 +108,68 @@ describe.skipIf(!hasTestDatabase)('soak storage (run waits, capture method, cont
   })
 
   it('waiting → waiting: the earlier wait closes when the other kind is reported', async () => {
-    await ingest([runResultEntry({ id: 'outbox-hand-1', runId: 'run-wait-handoff', status: 'sign-in-requested', finishedAt: null })])
-    await ingest([runResultEntry({ id: 'outbox-hand-2', runId: 'run-wait-handoff', status: 'ask-human', finishedAt: null })])
+    await ingest([
+      runResultEntry({
+        id: 'outbox-hand-1',
+        runId: 'run-wait-handoff',
+        status: 'sign-in-requested',
+        finishedAt: null,
+        log: [stepLog({ stepId: 's1', status: 'failed', startedAt: '2026-11-26T09:00:00.000Z', finishedAt: '2026-11-26T09:00:02.000Z' })],
+      }),
+    ])
+    await ingest([
+      runResultEntry({
+        id: 'outbox-hand-2',
+        runId: 'run-wait-handoff',
+        status: 'ask-human',
+        finishedAt: null,
+        log: [
+          stepLog({ stepId: 's1', status: 'succeeded', startedAt: '2026-11-26T09:00:00.000Z', finishedAt: '2026-11-26T09:05:00.000Z' }),
+          stepLog({ stepId: 's2', status: 'failed', startedAt: '2026-11-26T09:05:00.000Z', finishedAt: '2026-11-26T09:05:01.000Z' }),
+        ],
+      }),
+    ])
     await ingest([runResultEntry({ id: 'outbox-hand-3', runId: 'run-wait-handoff', status: 'succeeded' })])
     const waits = await waitsOf('run-wait-handoff')
     expect(waits.map((row) => row.kind)).toEqual(['sign-in-requested', 'ask-human'])
+    for (const row of waits) expect(row.endedAt).not.toBeNull()
+  })
+
+  it('wait times come from the device record, not from arrival (results queued through a backend outage)', async () => {
+    // The device paused at 09:00:02 on day 1 and the run finished on day 2;
+    // both entries are delivered "now" (much later), as after the soak's
+    // backend-offline-day drill. The wait must keep the device's instants.
+    await ingest([
+      runResultEntry({
+        id: 'outbox-late-1',
+        runId: 'run-wait-late',
+        status: 'sign-in-requested',
+        finishedAt: null,
+        waitingOrigin: 'https://bank.example',
+        log: [stepLog({ stepId: 's1', status: 'failed', startedAt: '2026-11-26T09:00:00.000Z', finishedAt: '2026-11-26T09:00:02.000Z' })],
+      }),
+      runResultEntry({ id: 'outbox-late-2', runId: 'run-wait-late', status: 'succeeded', finishedAt: '2026-11-27T10:00:00.000Z' }),
+    ])
+    const waits = await waitsOf('run-wait-late')
+    expect(waits).toHaveLength(1)
+    expect(waits[0]!.startedAt.toISOString()).toBe('2026-11-26T09:00:02.000Z')
+    expect(waits[0]!.endedAt!.toISOString()).toBe('2026-11-27T10:00:00.000Z')
+  })
+
+  it('a sign-in wait on a second site of the same run closes the first and opens its own', async () => {
+    await ingest([
+      runResultEntry({ id: 'outbox-site-1', runId: 'run-wait-sites', status: 'sign-in-requested', finishedAt: null, waitingOrigin: 'https://a.example' }),
+    ])
+    await ingest([
+      runResultEntry({ id: 'outbox-site-2', runId: 'run-wait-sites', status: 'sign-in-requested', finishedAt: null, waitingOrigin: 'https://b.example' }),
+    ])
+    // Re-delivery of the first site's stale entry changes nothing.
+    await ingest([
+      runResultEntry({ id: 'outbox-site-1', runId: 'run-wait-sites', status: 'sign-in-requested', finishedAt: null, waitingOrigin: 'https://a.example' }),
+    ])
+    await ingest([runResultEntry({ id: 'outbox-site-3', runId: 'run-wait-sites', status: 'succeeded' })])
+    const waits = await waitsOf('run-wait-sites')
+    expect(waits.map((row) => row.siteOrigin).sort()).toEqual(['https://a.example', 'https://b.example'])
     for (const row of waits) expect(row.endedAt).not.toBeNull()
   })
 

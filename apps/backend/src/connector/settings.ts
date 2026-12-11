@@ -172,7 +172,11 @@ export async function listConnectorApps(db: Db, accountId: string): Promise<Conn
     // the FIRST match across its redirect URIs (a client registers one
     // vendor's callbacks; matching any of them names the same vendor).
     const redirectUris = Array.isArray(row.redirectUris) ? row.redirectUris.filter((uri): uri is string => typeof uri === 'string') : []
-    const vendor = redirectUris.map((uri) => vendorForRedirectUri(uri)).find((v) => v !== null) ?? null
+    // One vendor only when every allowlisted callback the client registered
+    // names the same one: a client registered with both Claude's and
+    // ChatGPT's callbacks is not labelled with whichever came first.
+    const vendors = new Set(redirectUris.map((uri) => vendorForRedirectUri(uri)).filter((v): v is ConnectorVendorId => v !== null))
+    const vendor = vendors.size === 1 ? [...vendors][0]! : null
     return {
       clientId: row.clientId,
       // RFC 7591 client_name is optional; an unnamed chat app shows a

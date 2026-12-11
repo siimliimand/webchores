@@ -802,6 +802,17 @@ describe('extractVisibleText (fix-save-page-visible-text task 1.2)', () => {
     expect(stats.framesSkipped).toBe(0)
   })
 
+  test('a same-origin frame whose document is unreadable is left out and counted as skipped', async () => {
+    const doc = liveBodyDoc('frame host', '<p>before</p><iframe id="f" src="/save/frame"></iframe>')
+    const frame = document.getElementById('f') as HTMLIFrameElement
+    // Same-origin by its src, but the browser refuses the document (it
+    // navigated to another origin, or it is sandboxed): contentDocument null.
+    Object.defineProperty(frame, 'contentDocument', { value: null, configurable: true })
+    const { text, stats } = await extractTwice(doc)
+    expect(text).toContain('before')
+    expect(stats.framesSkipped).toBe(1)
+  })
+
   test('a cross-origin frame is skipped, counted, and its document never read', async () => {
     const doc = liveBodyDoc('frame host', '<iframe id="f" src="https://frames.cross-origin.example/embed.html"></iframe>')
     const frame = document.getElementById('f') as HTMLIFrameElement

@@ -95,7 +95,12 @@ The gate report MUST split repairs per workflow per month into self-applied and 
 
 ### Requirement: The soak gate numbers come from one command
 
-One command MUST report, for a chosen window, every expected run with its final state, the silent failures among them, and a pass line that holds only when there are none. A silent failure MUST be an expected run that is not terminal, not waiting inside its late window, and not awaiting its device.
+One command MUST report, for a chosen window, every expected run with its final state, the silent failures among them, and a pass line that holds only when there are none. A silent failure MUST be an expected run whose late window has ended that is not terminal, not waiting, and not awaiting its device. An expected run with no result whose late window is still open MUST be listed as pending and not judged.
+
+#### Scenario: Window still open
+
+- **WHEN** an expected run due yesterday has no result and its late window ends in five days
+- **THEN** the report lists it as pending and does not count it as a silent failure
 
 #### Scenario: One unsettled run
 

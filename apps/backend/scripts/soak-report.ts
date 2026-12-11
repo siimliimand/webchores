@@ -394,6 +394,13 @@ export function renderMarkdown(
     }
     lines.push('')
   }
+  if (audit.pending.length > 0) {
+    lines.push(`Pending occurrences (late window still open, no result yet — not judged): ${audit.pending.length}`)
+    for (const row of audit.pending) {
+      lines.push(`- ${row.workflowName} — due ${row.dueTime.toISOString()}, window open until ${row.lateWindowEnd.toISOString()}`)
+    }
+    lines.push('')
+  }
   if (audit.withdrawn.length > 0) {
     lines.push(`Withdrawn occurrences (listed separately, not counted): ${audit.withdrawn.length}`)
     for (const row of audit.withdrawn) {
@@ -501,6 +508,10 @@ export function renderCsv(model: SoakRenderModel): string {
   lines.push(csvLine(['audit', 'silent-failures', 'passed', model.audit.passed ? 'true' : 'false']))
   for (const failure of model.audit.failures) {
     lines.push(csvLine(['audit-failure', failure.workflowName, `due=${failure.dueTime.toISOString()}`, failure.state]))
+  }
+  lines.push(csvLine(['audit', 'pending', 'count', String(model.audit.pending.length)]))
+  for (const row of model.audit.pending) {
+    lines.push(csvLine(['audit-pending', row.workflowName, `due=${row.dueTime.toISOString()}`, `window-end=${row.lateWindowEnd.toISOString()}`]))
   }
   lines.push(csvLine(['audit', 'withdrawn', 'count', String(model.audit.withdrawn.length)]))
   for (const row of model.audit.withdrawn) {

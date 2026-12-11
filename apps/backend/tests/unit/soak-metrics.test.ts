@@ -128,6 +128,20 @@ describe('auditExpectedRuns (the no-silent-failure audit)', () => {
     expect(result.failures[0]!.reason).toBe('window-closed-waiting')
   })
 
+  it('no result yet with the late window still open is pending, not judged and not a failure (spec "Window still open")', () => {
+    const result = auditExpectedRuns(
+      input({
+        expectedRuns: [
+          expectedRun({ state: 'expected', runStatus: null, dueTime: offset(UNTIL, -1), lateWindowEnd: offset(UNTIL, 5) }),
+        ],
+      }),
+    )
+    expect(result.pending).toHaveLength(1)
+    expect(result.judged).toBe(0)
+    expect(result.failures).toHaveLength(0)
+    expect(result.passed).toBe(true)
+  })
+
   it('terminal states (received, received-after-notice) pass; a missed notice with no result is a failure', () => {
     const result = auditExpectedRuns(
       input({

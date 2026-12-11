@@ -26,8 +26,10 @@ Expected runs judged: 84. Silent failures: 0 — zero silent failures: PASS.
 
 _A silent failure is an expected run in the window that is neither
 terminal, nor waiting with its late window still open at report time, nor
-`awaiting-device`. Withdrawn occurrences are listed separately below the
-table and do not count. The pass line holds only at zero — this is the
+`awaiting-device`. An occurrence with no result whose late window is
+still open at report time is PENDING — not yet decided either way — and is
+listed separately, not judged. Withdrawn occurrences are listed separately
+below the table and do not count. The pass line holds only at zero — this is the
 phase 1 gate line ("zero silent failures, and here are the N occurrences"
 when it fails)._
 

@@ -121,7 +121,7 @@ export function ConnectorConsentPage({ route }: { route: Extract<Route, { kind: 
 
   // The vendor leads; the registered name is secondary (and only when it
   // says something the vendor name does not already say).
-  const appName = consentDisplayName(vendor, view)
+  const appName = consentDisplayName(vendor)
   const registeredLine = consentRegisteredLine(vendor, view)
 
   return (

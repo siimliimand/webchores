@@ -1,4 +1,4 @@
-import { and, desc, eq, isNull, ne } from 'drizzle-orm'
+import { and, desc, eq, isNull, sql } from 'drizzle-orm'
 import type { PgBoss } from 'pg-boss'
 import { occurrenceIdentity } from '@bwa/workflow-schema'
 import { QUEUES } from '../boss.js'
@@ -262,43 +262,58 @@ async function applyRunResultEntry(
     // WAIT HISTORY (add-soak-evidence-report, design decision 1 + task 1.3):
     // the run row above is last-write-wins, so a wait followed by a terminal
     // state would be lost — the waiting periods live in `run_waits` instead.
-    // Times are the ARRIVAL instants (ctx.now): the waiting entry is
-    // delivered as the run enters waiting and the next entry as it reports
-    // another state, exactly the start/end the design records; a delayed
-    // delivery can only shift them by the delivery lag, which no soak number
-    // (day-scale spans) can feel.
     //
-    // Idempotency: a waiting entry opens the run's row for its kind ONLY
-    // when no row of that kind exists yet (open OR closed — a re-delivered
-    // wait is a no-op against the open one, a stale one against the closed)
+    // Times are the DEVICE's record, not the arrival instant: results queue
+    // on the device while the backend is unreachable (the soak's
+    // backend-offline-day drill), so arrival can lag the real wait by a day.
+    // A wait starts at the latest instant in the waiting entry's own log (the
+    // step that paused); it ends at the next entry's `finishedAt` (terminal)
+    // or, for a move to the other waiting kind, at that entry's own latest
+    // log instant. Each falls back to the arrival instant and is clamped to
+    // it, and an end is never before its start.
+    //
+    // Idempotency: a waiting entry opens a wait ONLY when the run has no
+    // wait of the same kind AND site yet (open or closed: a re-delivered wait
+    // is a no-op against the open row, a stale one against the closed row)
     // and the run was not already terminal (out-of-order delivery must not
-    // open a wait on a finished run). Any other status closes every open
+    // open a wait on a finished run). A same-kind wait on ANOTHER site (a
+    // second portal of the same workflow asks for sign-in) closes the
+    // earlier one and opens its own. Any other status closes every open
     // wait; with none open it is a no-op, so re-delivery changes nothing.
+    const entryInstant = latestEntryInstant(entry, ctx.now)
+    const closeAt = (at: Date) => sql`greatest(${runWaits.startedAt}, ${at.toISOString()}::timestamptz)`
     if (WAITING_RUN_STATUSES.has(entry.status)) {
-      // A move to the other waiting kind ends the earlier wait
-      // (sign-in-requested → ask-human); the same kind's open row is left
-      // alone (the no-op re-delivery above).
-      await tx
-        .update(runWaits)
-        .set({ endedAt: ctx.now })
-        .where(and(eq(runWaits.runId, run!.id), isNull(runWaits.endedAt), ne(runWaits.kind, entry.status)))
+      const origin = entry.waitingOrigin ?? null
       const [existing] = await tx
         .select({ id: runWaits.id })
         .from(runWaits)
-        .where(and(eq(runWaits.runId, run!.id), eq(runWaits.kind, entry.status)))
+        .where(
+          and(
+            eq(runWaits.runId, run!.id),
+            eq(runWaits.kind, entry.status),
+            origin === null ? isNull(runWaits.siteOrigin) : eq(runWaits.siteOrigin, origin),
+          ),
+        )
         .limit(1)
       if (existing === undefined && !previousTerminal) {
+        // A new wait ends every other open wait of this run (the other kind,
+        // or the same kind on another site) — one open wait per run.
+        await tx
+          .update(runWaits)
+          .set({ endedAt: closeAt(entryInstant) })
+          .where(and(eq(runWaits.runId, run!.id), isNull(runWaits.endedAt)))
         await tx.insert(runWaits).values({
           runId: run!.id,
           kind: entry.status,
-          siteOrigin: entry.waitingOrigin ?? null,
-          startedAt: ctx.now,
+          siteOrigin: origin,
+          startedAt: entryInstant,
         })
       }
     } else {
+      const endedAt = entry.finishedAt !== null ? clampToNow(new Date(entry.finishedAt), ctx.now) : ctx.now
       await tx
         .update(runWaits)
-        .set({ endedAt: ctx.now })
+        .set({ endedAt: closeAt(endedAt) })
         .where(and(eq(runWaits.runId, run!.id), isNull(runWaits.endedAt)))
     }
 
@@ -443,4 +458,26 @@ async function applyRunResultEntry(
       }
     }
   })
+}
+
+/** A device-reported instant, never later than the arrival instant. */
+function clampToNow(at: Date, now: Date): Date {
+  return Number.isNaN(at.getTime()) || at.getTime() > now.getTime() ? now : at
+}
+
+/**
+ * The latest instant the entry's own log records (step starts and ends):
+ * for a waiting entry, when the run paused. Falls back to the arrival
+ * instant when the log is empty; never later than it.
+ */
+function latestEntryInstant(entry: RunResultEntry, now: Date): Date {
+  let latest: number | null = null
+  for (const step of entry.log) {
+    for (const iso of [step.startedAt, step.finishedAt]) {
+      if (iso === null) continue
+      const ms = Date.parse(iso)
+      if (!Number.isNaN(ms) && (latest === null || ms > latest)) latest = ms
+    }
+  }
+  return latest === null ? now : clampToNow(new Date(latest), now)
 }

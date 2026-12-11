@@ -1043,6 +1043,11 @@ export function extractVisibleText(doc: Document): VisibleTextExtraction {
           const frameDoc = (el as HTMLIFrameElement).contentDocument
           if (frameDoc !== null && frameDoc.body !== null) {
             visit(frameDoc.body, frameDoc.defaultView ?? view)
+          } else if (frameDoc === null) {
+            // Same-origin by its src, but its document is unreadable (it
+            // navigated to another origin, or it is sandboxed): left out,
+            // and counted like any other frame the copy could not include.
+            stats.framesSkipped++
           }
         } else {
           stats.framesSkipped++
