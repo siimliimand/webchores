@@ -281,3 +281,54 @@ The owner delegated §1.10's check to the assistant; every entry was re-verified
 5. **Indeed — MATERIAL FINDING: the recorded source URL is dead.** `indeed.com/legal/eu-terms-of-service` returns 404 (as does `/legal/terms-of-service`); Indeed consolidated its terms at **`indeed.com/legal`** (country variants via query params; "Last Updated: 2026-09-29"). The live terms prohibit (D.21 Site Rules) "any automated system (bots, scrapers, spiders, AI or Agentic AI)" accessing or data-mining the Site without express written permission — and, directly on point for workflow automation, the Job Seeker terms prohibit "automation, scripting, or bots to automate the Indeed Apply process" outside Indeed's official vendors and tooling. Source moved; note now names both clauses. Indeed's "Permitted AI Connector" concept (approved third-party AI platforms only, prohibitions "remain in full effect") does not change the entry.
 
 No entry was removed (all five defensible against their live text) and none added — additions remain the owner's call when a site they actually workflow on earns its place under the explicit-prohibition bar (design decision 3 of `harden-for-public-launch`).
+
+## 024 — 2026-12-11 — decided — Workflows are built and edited through a guided AI session; the builder uses own key or hosted AI with one free hosted workflow; chat and copy-and-paste drafting retire after the builder's release check (amends 011)
+
+The owner's direction for the final product: every workflow is created and edited through AI guidance on the live page, step by step, with no manual configuration. The design is the OpenSpec change `add-guided-builder`. What this decides:
+
+1. **The guided builder replaces record-then-draft as the teaching path.**
+   - **Step loop:** the AI proposes one step by page-outline id and the target is highlighted. Steps that only read or navigate run at once; anything that may send data runs only after the user approves. The product checks each step without a model call, then the user confirms. A done claim is accepted only when the goal checks pass, and a cold replay closes the session.
+   - **Pointing:** the user can point at elements in pick mode, where a click selects and never reaches the page.
+   - **Editing:** goes through the same conversation. Schedule, notifications, the late-run window and the name stay direct controls with no AI call.
+   - **Recorder:** stays as the "show me" tool, for repair hand-over, and in the inspect view for hand-built pilot workflows.
+2. **Builder routes: own API key (route B, unlimited, no account) or hosted AI (route A).** 011's routes C (chat connector) and D (copy and paste) are not offered for the builder. The owner judged drafting in a chat unusable for creation, and neither route can run a live step loop.
+3. **Free plan: one hosted workflow.**
+   - **The trial:** a paired account with a verified email builds its first workflow on hosted AI for free. The trial is used up when a workflow built on it is first approved. Abandoned sessions do not use it up, but every attempt draws on a per-account trial cost cap, and a global daily cap bounds all trials together.
+   - **Repairs and edits:** hosted repairs of the trial workflow stay free within a monthly count, because a site change is not the user's doing. Hosted edits and further hosted builds need the `hostedAi` entitlement (Solo).
+   - **Model:** the trial uses the same model as paid users, because a weak first workflow loses the user.
+   - **Before launch:** while `BILLING_ENFORCED=false`, hosted AI is allowed as if entitled and the trial is only recorded.
+4. **This amends 011's pricing model.** Free still covers everything local and unlimited runs. "Drafting and repair with the user's own AI" now means the own API key only. The 011 guards are unchanged: the free plan ships at launch, and the free-to-paid threshold check still applies.
+5. **Routes C and D retire only after the builder passes its release check** (`add-guided-builder` task 7.1: at least as many working workflows as record-then-draft on the pilot's workflows, and no step run against the user's approval). Until then they keep working.
+   - **Removed then:** route D, the connector's four drafting tools, and recording sharing (`shared_recordings` dropped after a 7-day notice).
+   - **Kept:** the connector's OAuth server, consent and revocation code, behind `CONNECTOR_ENABLED=false`, for later read-only uses such as run results or statuses in chat. Connected apps are revoked with an email notice, because a connector with no tools would only confuse users.
+6. **Token cost is measured, not guessed.** Every builder call records tokens and cost per step and per session. The owner decides after testing whether step-by-step use costs too much. The cap values are recorded as assumed in 025.
+7. **Sequencing.** The build starts after the phase 2 pilot, so its findings shape the step loop.
+
+Why: building on the live page lets the AI ask while the page is in front of both sides and checks every step before the next. That removes the main weakness of drafting from a recording after the fact. Runs still use no AI, so the product's difference from per-run AI assistants stays.
+
+Revisit trigger:
+- the token tests (task 6.2) show per-workflow cost the price cannot carry
+- the builder fails its release check on the pilot's workflows
+- the trial's free-to-paid share is far below 011's threshold
+- a chat vendor offers a sanctioned way to drive a live browser session, which would reopen route C for building
+
+## 025 — 2026-12-11 — assumed — Free-trial cost caps: 1 USD per account, 25 USD per day across all trials, 3 free repairs a month for the trial workflow
+
+Starting values for decision 024's trial, set before measurement and confirmed or replaced by `add-guided-builder` task 6.2 (the owner's token tests).
+
+- `AI_TRIAL_CAP_USD=1.00`: per-account trial cost cap across all attempts.
+- `AI_TRIAL_DAILY_GLOBAL_USD=25`: total trial spend per UTC day across all accounts. When it is reached, trial requests answer `429 trial-capacity` and the panel offers the own-key route.
+- `AI_TRIAL_REPAIRS_PER_MONTH=3`: hosted repairs of the trial workflow per calendar month without the entitlement.
+
+The arithmetic, on route A's pinned model (decision 017: `google/gemini-3.5-flash`, 0.50 USD per million input tokens, 3.00 USD per million output tokens):
+
+- **One builder step:** about 10–20k input tokens (page outline capped at about 24k characters, plus the conversation so far) and about 300 output tokens, so roughly 0.01 USD.
+- **One finished workflow:** about 10 steps, plus rejections and one failed cold replay, so 15–25 calls and roughly 0.15–0.25 USD.
+- **What the caps allow:**
+  - 1 USD covers about 4–6 full attempts, enough for a user who struggles to still finish.
+  - 25 USD a day is about 100+ trials a day, far above launch traffic. Its worst case is 750 USD a month.
+  - A repair touches one step and costs about 0.02 USD, so 3 a month covers a site that changes often.
+
+These are estimates that may be 2–3× off, because outline size varies by site. All three are env values, retuned from `ai_usage` data without a release.
+
+Revisit trigger: task 6.2's measurements; the global cap binding on a normal day; trial costs per approved workflow above 0.50 USD at the median.

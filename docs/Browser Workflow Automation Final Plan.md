@@ -429,6 +429,8 @@ What the example shows:
 
 The AI builds the workflow from one recording and a short conversation. It is "ready" when a fixed list of checks passes, not when the AI is confident.
 
+**Superseded in direction by decision-log 024 (Dec 11, 2026):** workflows will be built and edited in a guided AI session on the live page, step by step, instead of from a whole recording. The readiness checklist below stays. See the `add-guided-builder` change.
+
 **What a recording contains.** The user's actions, element locators, nearby text, the page's accessibility structure, the URL, whether each action made the page send data, and the user's typed notes. Field values are replaced by typed placeholders on the device, and the mapping stays there. Screenshots are off by default; the AI may ask for one masked screenshot of a step when the structure is ambiguous.
 
 **The loop**
@@ -535,6 +537,8 @@ Rules:
 - Limit self-test and repair attempts per workflow, and set a monthly cap per account.
 - Use a plain rule first, a small model second and a person third.
 - Choose one AI vendor with EU data processing and a data processing agreement for the AI we host. The small-model candidates named in the original plan (a hosted decision model and local open models) were not evaluated for this review; test them on saved examples in phase 5.
+
+**Amended by decision-log 024 (Dec 11, 2026):** the guided builder uses only route A (hosted, with one free hosted workflow per account, caps in 025) and route B (own key). Routes C and D retire once the builder passes its release check.
 
 **Where the AI comes from: four routes (decision-log 011).** Drafting and repair can use AI the user already has, not only ours. All four routes produce the same thing, a workflow document that is validated and then approved on the device; none of them changes the rule that a normal run uses no AI.
 
