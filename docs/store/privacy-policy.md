@@ -143,8 +143,9 @@ on this device.
   the short version's sentence above and the two Deletion bullets below go live with it.
 -->
 
-A fourth drafting route lets a chat app you already use — Claude today — draft the
-workflow for you. It needs a paired device. You pick "Draft in my chat" in the panel,
+A fourth drafting route lets a chat app you already use — Claude, or ChatGPT on its
+Business, Enterprise or Edu plans — draft the workflow for you. It needs a paired
+device. You pick "Draft in my chat" in the panel,
 see exactly what will be uploaded ("This exact text will be uploaded — nothing else
 leaves this device."), and only the Share click sends it. What is sent is the same
 masked recording the other drafting routes use — placeholders, never the values behind
@@ -161,11 +162,14 @@ stop along the way: the shared recording rests on our server for the short life
 described above, on the same machine and behind the same parties named under Where
 paired data is stored.
 
-Connecting a chat app happens on a signed-in consent page that lists what the connector
+Connecting a chat app happens on a signed-in consent page that names the app by the
+address it connects from (so an app cannot borrow another app's name, and any name the
+app registered for itself is shown only as secondary text) and lists what the connector
 can do (see the recordings you explicitly shared from the extension, read the workflow
 drafting guide, send a drafted workflow to your computer as a draft for your approval)
 and what it cannot do (approve or change anything; run or schedule workflows; read your
-run results, files, credentials, or anything else in your account). You can revoke a
+run results, files, credentials, or anything else in your account). Which chat apps can
+connect at all is switched on our side one vendor at a time. You can revoke a
 connected app at any time in the web app under Settings → Connected chat apps;
 revoking signs it out immediately — its next request is refused.
 

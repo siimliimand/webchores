@@ -273,18 +273,36 @@ describe('parseCheckoutUrl / parsePortalUrl', () => {
 })
 
 describe('parseConnectorApps / parseConsentRedirect', () => {
-  test('the `{ apps: [...] }` envelope parses, including a null lastUsedAt', () => {
+  test('the `{ apps: [...] }` envelope parses, including a null lastUsedAt and the vendor', () => {
     expect(
       parseConnectorApps({
         apps: [
-          { clientId: 'mcp_1', clientName: 'Claude', createdAt: '2026-12-09T10:00:00Z', lastUsedAt: null },
-          { clientId: 'mcp_2', clientName: 'Chat app', createdAt: '2026-12-08T10:00:00Z', lastUsedAt: '2026-12-10T11:00:00Z' },
+          {
+            clientId: 'mcp_1',
+            clientName: 'Claude',
+            vendor: 'claude',
+            createdAt: '2026-12-09T10:00:00Z',
+            lastUsedAt: null,
+          },
+          {
+            clientId: 'mcp_2',
+            clientName: 'Chat app',
+            vendor: null,
+            createdAt: '2026-12-08T10:00:00Z',
+            lastUsedAt: '2026-12-10T11:00:00Z',
+          },
         ],
       }),
     ).toEqual([
-      { clientId: 'mcp_1', clientName: 'Claude', createdAt: '2026-12-09T10:00:00Z', lastUsedAt: null },
-      { clientId: 'mcp_2', clientName: 'Chat app', createdAt: '2026-12-08T10:00:00Z', lastUsedAt: '2026-12-10T11:00:00Z' },
+      { clientId: 'mcp_1', clientName: 'Claude', vendor: 'claude', createdAt: '2026-12-09T10:00:00Z', lastUsedAt: null },
+      { clientId: 'mcp_2', clientName: 'Chat app', vendor: null, createdAt: '2026-12-08T10:00:00Z', lastUsedAt: '2026-12-10T11:00:00Z' },
     ])
+    // A junk vendor value reads as null — never guessed into a name.
+    expect(
+      parseConnectorApps({
+        apps: [{ clientId: 'mcp_3', clientName: 'X', vendor: 'gemini', createdAt: '2026-12-08T10:00:00Z', lastUsedAt: null }],
+      }),
+    ).toEqual([{ clientId: 'mcp_3', clientName: 'X', vendor: null, createdAt: '2026-12-08T10:00:00Z', lastUsedAt: null }])
   })
 
   test('unrecognisable envelopes and rows are null, never guessed', () => {
@@ -591,10 +609,14 @@ describe('createApiClient', () => {
   test('listConnectorApps GETs /api/v1/connector/apps and parses the envelope', async () => {
     const { impl, calls } = fetchWith(() => ({
       status: 200,
-      body: { apps: [{ clientId: 'mcp_1', clientName: 'Claude', createdAt: '2026-12-09T10:00:00Z', lastUsedAt: null }] },
+      body: {
+        apps: [
+          { clientId: 'mcp_1', clientName: 'Claude', vendor: 'claude', createdAt: '2026-12-09T10:00:00Z', lastUsedAt: null },
+        ],
+      },
     }))
     await expect(clientWith(impl).listConnectorApps()).resolves.toEqual([
-      { clientId: 'mcp_1', clientName: 'Claude', createdAt: '2026-12-09T10:00:00Z', lastUsedAt: null },
+      { clientId: 'mcp_1', clientName: 'Claude', vendor: 'claude', createdAt: '2026-12-09T10:00:00Z', lastUsedAt: null },
     ])
     expect(calls[0]?.url).toBe('/api/v1/connector/apps')
     expect(calls[0]?.init.method).toBe('GET')

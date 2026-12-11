@@ -27,9 +27,10 @@ import {
 import type { BrowserContext } from 'playwright'
 
 /**
- * The chat connector END TO END (add-chat-connector task 5.2): the full
- * chain in ONE run against the REAL backend process (`tsx src/main.ts`,
- * throwaway Postgres, jobs on) and the REAL extension build in a real
+ * The chat connector END TO END (add-chat-connector task 5.2;
+ * add-chatgpt-connector task 2.5): the full chain in ONE run against the
+ * REAL backend process (`tsx src/main.ts`, throwaway Postgres, jobs on,
+ * `CONNECTOR_VENDORS=claude,chatgpt`) and the REAL extension build in a real
  * headless Chromium:
  *
  *   pair + record on the fixture portal → route C ("Draft in my chat"):
@@ -40,13 +41,23 @@ import type { BrowserContext } from 'playwright'
  *   REAL browser UI (authorize → the SPA sign-in → /connector/consent →
  *   Allow → the claude.ai callback intercepted with the code in its URL) →
  *   the PKCE token exchange from Node → the official MCP SDK client over
- *   the real protocol: tools/list = EXACTLY the four, list → get →
- *   submit an INVALID draft (named errors, nothing stored) → submit a VALID
- *   one (connector_drafts row) → the extension's heartbeat (a service-worker
- *   restart, the harness's contact seam) pulls the draft, imports it as an
- *   UNAPPROVED version with the connector provenance, acks, and the panel
- *   shows the workflow's "Approve v1" surface → the recording is GONE after
- *   the REAL scheduled retention sweep.
+ *   the real protocol: tools/list = EXACTLY the four (with the task-2.3
+ *   annotations), list → get → submit an INVALID draft (named errors,
+ *   nothing stored) → submit a VALID one (connector_drafts row) → the
+ *   extension's heartbeat (a service-worker restart, the harness's contact
+ *   seam) pulls the draft, imports it as an UNAPPROVED version with the
+ *   connector provenance, acks, and the panel shows the workflow's
+ *   "Approve v1" surface → the recording is GONE after the REAL scheduled
+ *   retention sweep.
+ *
+ * The SECOND test runs the same chain with the ChatGPT callback
+ * (`https://chatgpt.com/connector_platform_oauth_redirect`, decision-log
+ * 019): DCR under that callback, authorize with PKCE, the vendor-led
+ * consent page (task 3.1), the RFC 9207 `iss` on the harvested callback,
+ * the token exchange, refresh ROTATION, an annotated tools/list,
+ * submit_draft, and the device import as an unapproved draft. The retention
+ * sweep and revocation are deliberately not repeated — the first test
+ * proves them, and the Claude flow above must keep passing unchanged.
  *
  * Seams reused (nothing invented):
  * - the backend env: support/backend.ts (attachments spec) — a throwaway
@@ -157,6 +168,30 @@ test.describe('chat connector end to end (task 5.2)', () => {
   const MONTH = '2026-03'
   /** The drafted workflow's name — the chat's document, the panel row's text. */
   const DRAFT_NAME = 'Connector drafted statement'
+  /** The ChatGPT-flow test's own recording and draft names (its own share row). */
+  const GPT_RECORDING_NAME = 'ChatGPT connector statement portal'
+  const GPT_DRAFT_NAME = 'ChatGPT drafted statement'
+
+  /** The browser settings slice the pairing poll reads (stores.ts, by use). */
+  interface SettingsMirror {
+    deviceToken?: string
+    deviceId?: string
+    paired?: boolean
+    lastSyncError?: string
+  }
+
+  /** The intercepted vendor callback's URL (harvested for the code+state+iss). */
+  interface HarvestedCallback {
+    url: string | null
+  }
+
+  /** A pinned-2026-07-28 SDK client (authenticated when connected with the given token). */
+  function modernClient(): Client {
+    return new Client(
+      { name: 'connector-e2e-chat', version: '1.0.0' },
+      { versionNegotiation: { mode: { pin: '2026-07-28' } } },
+    )
+  }
 
   let db: E2eDatabase | null = null
   let backend: BackendProcess | null = null
@@ -184,10 +219,15 @@ test.describe('chat connector end to end (task 5.2)', () => {
     db = await createE2eDatabase()
     // The REAL retention cron every minute (src/env.ts's documented tunable):
     // the sweep that deletes the shared recording inside this test is the
-    // SAME scheduled job production runs, not a test-side call.
+    // SAME scheduled job production runs, not a test-side call. Both chat
+    // vendors are switched ON (add-chatgpt-connector task 2.5) — Claude's
+    // flow keeps working because `claude` stays in the list.
     backend = await spawnBackend({
       databaseUrl: db.url,
-      extraEnv: { JOBS_CONNECTOR_RETENTION_CRON: '* * * * *' },
+      extraEnv: {
+        JOBS_CONNECTOR_RETENTION_CRON: '* * * * *',
+        CONNECTOR_VENDORS: 'claude,chatgpt',
+      },
     })
   })
 
@@ -278,16 +318,9 @@ test.describe('chat connector end to end (task 5.2)', () => {
     await panel.getByLabel('Pairing code').fill(pairing.code!)
     await panel.getByRole('button', { name: 'Pair', exact: true }).click()
 
-    interface SettingsMirror {
-      deviceToken?: string
-      deviceId?: string
-      paired?: boolean
-      lastSyncError?: string
-    }
     const settings = await pollFor<SettingsMirror>(
       'the extension storing its device token (a REAL pair)',
-      async (): Promise<SettingsMirror> =>
-        (await readStorage<SettingsMirror>(panel, 'settings')) ?? {},
+      async (): Promise<SettingsMirror> => (await readStorage<SettingsMirror>(panel, 'settings')) ?? {},
       (stored) => typeof stored.deviceToken === 'string' && stored.deviceToken !== '' && stored.paired === true,
       20_000,
     )
@@ -518,9 +551,6 @@ test.describe('chat connector end to end (task 5.2)', () => {
 
     // The claude.ai callback: intercepted in the test browser (the browser
     // must never reach the real vendor) — the code+state ride its URL.
-    interface HarvestedCallback {
-      url: string | null
-    }
     const harvested: HarvestedCallback = { url: null }
     await context.route('https://claude.ai/**', (route) => {
       harvested.url = route.request().url()
@@ -538,15 +568,16 @@ test.describe('chat connector end to end (task 5.2)', () => {
     await chatPage.getByRole('button', { name: 'Sign in' }).click()
 
     // 6g. The sign-in resumes the OAuth chain: the re-GET of authorize (now
-    //     carrying a session) lands on the consent page. The signed query
-    //     carries no client_name, so the page renders the documented
-    //     CONSENT_FALLBACK_APP_NAME ('this chat app') — the callback host is
-    //     still shown honestly.
+    //     carrying a session) lands on the consent page. The page names the
+    //     VENDOR from the verified callback (add-chatgpt-connector task
+    //     3.1: claude.ai → Claude), and the signed query carries no
+    //     client_name, so there is no registered-name line at all.
     await chatPage.waitForURL(/\/connector\/consent\?/, { timeout: 30_000 })
-    await expect(chatPage.getByRole('heading', { name: 'Connect this chat app?' })).toBeVisible({ timeout: 15_000 })
-    await expect(chatPage.getByText('What this chat app can do')).toBeVisible()
-    await expect(chatPage.getByText('What this chat app cannot do')).toBeVisible()
-    await expect(chatPage.getByText('claude.ai', { exact: true })).toBeVisible()
+    await expect(chatPage.getByRole('heading', { name: 'Connect Claude?' })).toBeVisible({ timeout: 15_000 })
+    await expect(chatPage.getByText('Claude wants to draft workflows for you', { exact: false })).toBeVisible()
+    await expect(chatPage.getByText('What Claude can do')).toBeVisible()
+    await expect(chatPage.getByText('What Claude cannot do')).toBeVisible()
+    await expect(chatPage.getByText(/go back to claude\.ai/)).toBeVisible()
 
     // 6h. Allow → the SPA POSTs the decision and follows the callback out of
     //     the SPA — intercepted above, code+state harvested.
@@ -591,12 +622,6 @@ test.describe('chat connector end to end (task 5.2)', () => {
     /*    client, Bearer auth provider, pinned 2026-07-28).            */
     /* ------------------------------------------------------------- */
 
-    function modernClient(): Client {
-      return new Client(
-        { name: 'connector-e2e-chat', version: '1.0.0' },
-        { versionNegotiation: { mode: { pin: '2026-07-28' } } },
-      )
-    }
     const client = modernClient()
     await client.connect(
       new StreamableHTTPClientTransport(new URL(`${server.baseUrl}/mcp`), {
@@ -855,6 +880,363 @@ test.describe('chat connector end to end (task 5.2)', () => {
     ).rejects.toBeInstanceOf(UnauthorizedError)
     await revokedClient.close().catch(() => undefined)
     })
+
+  test('the ChatGPT callback (task 2.5): DCR → authorize with PKCE → vendor-led consent → token → refresh rotation → submit_draft → the unapproved draft import', async ({
+    runnerExtension: extension,
+    portal,
+  }) => {
+    test.skip(!db || !backend, 'Postgres unreachable — the beforeAll skip note says how to run this spec')
+    const database = db as E2eDatabase
+    const server = backend as BackendProcess
+
+    async function sql<T extends QueryResultRow>(text: string, values: unknown[] = []): Promise<T[]> {
+      return (await database.pool.query(text, values)).rows as T[]
+    }
+    const jsonPost = (path: string, body: unknown, headers: Record<string, string> = {}): RequestInit => ({
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...headers },
+      body: JSON.stringify(body),
+    })
+    const cookieHeaderOf = (response: Response): string =>
+      response.headers
+        .getSetCookie()
+        .map((cookie) => cookie.split(';', 1)[0] ?? '')
+        .filter(Boolean)
+        .join('; ')
+    const backendFetch = (path: string, init?: RequestInit): Promise<Response> =>
+      fetch(`${server.baseUrl}${path}`, init)
+
+    // The STABLE ChatGPT callback (decision-log 019): the RFC 9207 rule is
+    // what makes ChatGPT select it, so its `iss` is asserted on harvest.
+    const CHATGPT_CALLBACK = 'https://chatgpt.com/connector_platform_oauth_redirect'
+
+    const context = extension.context
+
+    /* ------------------------------------------------------------- */
+    /* 1. Account + pairing code through the REAL HTTP API.            */
+    /* ------------------------------------------------------------- */
+
+    const userEmail = `connector-gpt-e2e-${randomUUID().slice(0, 8)}@example.com`
+    const signUp = await backendFetch(
+      '/api/auth/sign-up/email',
+      jsonPost('/api/auth/sign-up/email', { name: 'Connector GPT E2E', email: userEmail, password: PASSWORD }),
+    )
+    expect(signUp.status).toBe(200)
+    const verificationToken = await pollFor<string | null>(
+      'the email-verification token in the console mailer log',
+      async () => server.output().match(/Token: ([A-Za-z0-9_.-]+)/g)?.at(-1)?.match(/Token: ([A-Za-z0-9_.-]+)/)?.[1] ?? null,
+      (token) => token !== null,
+      10_000,
+    )
+    const verify = await backendFetch(
+      `/api/auth/verify-email?token=${encodeURIComponent(verificationToken!)}&callbackURL=%2Fverified`,
+    )
+    expect([200, 302]).toContain(verify.status)
+    const signIn = await backendFetch(
+      '/api/auth/sign-in/email',
+      jsonPost('/api/auth/sign-in/email', { email: userEmail, password: PASSWORD }),
+    )
+    expect(signIn.status).toBe(200)
+    const sessionCookie = cookieHeaderOf(signIn)
+    const issued = await backendFetch('/api/v1/devices/pairing-code', { method: 'POST', headers: { cookie: sessionCookie } })
+    expect(issued.status).toBe(200)
+    const pairing = (await issued.json()) as { code?: string }
+    expect(pairing.code, 'pairing-code reply').toMatch(/^[2-9A-Z]{4}-[2-9A-Z]{4}$/)
+
+    /* ------------------------------------------------------------- */
+    /* 2. Pair the extension (the first test's steps, compressed —     */
+    /*    pairing itself is proven there).                             */
+    /* ------------------------------------------------------------- */
+
+    const panel = await openSidePanel(context, extension.extensionId)
+    await writeStorage(panel, 'settings', { backendUrl: `http://${E2E_DOMAIN}:${server.port}` })
+    await panel.reload()
+    await panel.getByLabel('Pairing code').fill(pairing.code!)
+    await panel.getByRole('button', { name: 'Pair', exact: true }).click()
+    const settings = await pollFor<SettingsMirror>(
+      'the extension storing its device token (a REAL pair)',
+      async (): Promise<SettingsMirror> => (await readStorage<SettingsMirror>(panel, 'settings')) ?? {},
+      (stored) => typeof stored.deviceToken === 'string' && stored.deviceToken !== '' && stored.paired === true,
+      20_000,
+    )
+    expect(settings.deviceId).toBeTruthy()
+
+    /* ------------------------------------------------------------- */
+    /* 3. Record + share through route C (compressed from the first    */
+    /*    test — the recording needs a marked input and a live share). */
+    /* ------------------------------------------------------------- */
+
+    const origin = portalUrl(portal)
+    await signInPortalProfile(context, origin)
+    const portalPage = await context.newPage()
+    await portalPage.goto(origin)
+    await expect(portalPage).toHaveURL(/\/statements$/)
+    await portalPage.bringToFront()
+    await panel.getByLabel('Site to record on').fill(E2E_DOMAIN)
+    await panel.getByLabel('Workflow name').fill(GPT_RECORDING_NAME)
+    await panel.getByRole('button', { name: 'Record' }).click()
+    await expect(panel.locator('.recorder-live')).toBeVisible({ timeout: 20_000 })
+    await portalPage.goto(`${origin}/statements`)
+    await portalPage.selectOption('#month-filter', MONTH)
+    await portalPage.click('#search-button')
+    await pollFor<RecorderSessionMirror | null>(
+      'the captured select and click steps',
+      async () => (await readStorage<RecorderSessionMirror | null>(panel, 'recorderSession')) ?? null,
+      (session) =>
+        session !== null &&
+        session.steps.some((step) => step.type === 'select') &&
+        session.steps.some((step) => step.type === 'click'),
+      30_000,
+    )
+    await panel.getByRole('button', { name: 'Stop' }).click()
+    await expect(panel.getByText('Recording saved.')).toBeVisible({ timeout: 20_000 })
+    const recordings = await pollFor<Record<string, RecordingDocMirror>>(
+      'the saved recording',
+      async () => (await readStorage<Record<string, RecordingDocMirror>>(panel, 'recordings')) ?? {},
+      (store) => Object.keys(store).length === 1,
+    )
+    const [workflowId, recording] = Object.entries(recordings)[0] ?? ['', undefined]
+    expect(workflowId).toBeTruthy()
+    const selectStep = recording?.steps.find((step) => step.type === 'select')
+    const marked = await panelRequest<{ ok: boolean }>(panel, {
+      type: 'recorder-update-step',
+      workflowId,
+      stepId: selectStep?.id,
+      update: { markInput: { name: 'v1', type: 'month' } },
+    })
+    expect(marked?.ok).toBe(true)
+    await portalPage.close()
+
+    const recordingRow = panel.locator('.recording-row', { hasText: GPT_RECORDING_NAME })
+    await expect(recordingRow).toBeVisible({ timeout: 20_000 })
+    await recordingRow.getByRole('button', { name: 'Open', exact: true }).click()
+    await expect(panel.getByRole('button', { name: 'Draft with AI…' })).toBeVisible({ timeout: 20_000 })
+    await panel.getByRole('button', { name: 'Draft with AI…' }).click()
+    await expect(panel.getByText('Before your first draft')).toBeVisible({ timeout: 20_000 })
+    await panel.getByRole('button', { name: 'I understand — continue' }).click()
+    await expect(panel.getByText('Choose how to draft')).toBeVisible({ timeout: 20_000 })
+    await panel.locator('input[name="drafting-route"][value="connector"]').check()
+    await panel.locator('input[name="drafting-nothing-found"][value="succeed_empty"]').check()
+    await panel.locator('input[name="drafting-several"][value="ask"]').check()
+    await panel.getByRole('button', { name: 'Start drafting' }).click()
+    await expect(panel.getByText('Your request is ready')).toBeVisible({ timeout: 20_000 })
+    await panel.getByRole('button', { name: 'Share with your chat app' }).click()
+    const sharedRows = await pollFor<Array<QueryResultRow & { id: string; text: string }>>(
+      'the shared_recordings row for the ChatGPT flow',
+      () => sql('SELECT id, text FROM shared_recordings'),
+      (rows) => rows.length === 1,
+      15_000,
+    )
+    const sharedRecordingId = sharedRows[0]!.id
+
+    /* ------------------------------------------------------------- */
+    /* 4. The ChatGPT side: AS metadata → DCR under the STABLE         */
+    /*    callback → authorize with PKCE walked through the REAL UI.   */
+    /* ------------------------------------------------------------- */
+
+    const mcpResource = `${server.baseUrl}/mcp`
+    const asMetadata = (await (
+      await fetch(`${server.baseUrl}/.well-known/oauth-authorization-server`)
+    ).json()) as {
+      issuer?: string
+      authorization_endpoint?: string
+      token_endpoint?: string
+      authorization_response_iss_parameter_supported?: boolean
+    }
+    expect(asMetadata.issuer).toBeTruthy()
+    // RFC 9207 advertised — the fact that makes ChatGPT pick the stable
+    // callback at all (decision-log 019; the unit tests pin the flag too).
+    expect(asMetadata.authorization_response_iss_parameter_supported).toBe(true)
+    const asIssuer = asMetadata.issuer!
+
+    const dcr = await backendFetch('/api/auth/oauth2/register', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        redirect_uris: [CHATGPT_CALLBACK],
+        client_name: 'ChatGPT',
+        token_endpoint_auth_method: 'none',
+      }),
+    })
+    expect(dcr.status).toBe(201)
+    const gptClientId = ((await dcr.json()) as { client_id?: string }).client_id
+    expect(gptClientId).toBeTruthy()
+
+    const { verifier, challenge } = pkce()
+    const state = randomBytes(12).toString('base64url')
+    const authorizeUrl = new URL(asMetadata.authorization_endpoint!)
+    authorizeUrl.searchParams.set('client_id', gptClientId!)
+    authorizeUrl.searchParams.set('redirect_uri', CHATGPT_CALLBACK)
+    authorizeUrl.searchParams.set('response_type', 'code')
+    authorizeUrl.searchParams.set('scope', 'drafting offline_access')
+    authorizeUrl.searchParams.set('state', state)
+    authorizeUrl.searchParams.set('code_challenge', challenge)
+    authorizeUrl.searchParams.set('code_challenge_method', 'S256')
+    authorizeUrl.searchParams.set('resource', mcpResource)
+
+    // The chatgpt.com callback: intercepted in the test browser (the browser
+    // must never reach the real vendor).
+    const harvested: HarvestedCallback = { url: null }
+    await context.route('https://chatgpt.com/**', (route) => {
+      harvested.url = route.request().url()
+      return route.fulfill({ status: 200, contentType: 'text/plain', body: 'connector e2e chatgpt callback' })
+    })
+
+    const chatPage = await context.newPage()
+    await chatPage.goto(authorizeUrl.toString())
+    await expect(chatPage).toHaveURL(/\/signin\?/)
+    await expect(chatPage.getByLabel('Email')).toBeVisible({ timeout: 15_000 })
+    await chatPage.getByLabel('Email').fill(userEmail)
+    await chatPage.getByLabel('Password').fill(PASSWORD)
+    await chatPage.getByRole('button', { name: 'Sign in' }).click()
+
+    // The vendor-led consent page (task 3.1): the chatgpt.com callback
+    // names ChatGPT — never the registered name as the lead.
+    await chatPage.waitForURL(/\/connector\/consent\?/, { timeout: 30_000 })
+    await expect(chatPage.getByRole('heading', { name: 'Connect ChatGPT?' })).toBeVisible({ timeout: 15_000 })
+    await expect(chatPage.getByText('ChatGPT wants to draft workflows for you', { exact: false })).toBeVisible()
+    await expect(chatPage.getByText(/go back to chatgpt\.com/)).toBeVisible()
+
+    await chatPage.getByRole('button', { name: 'Allow' }).click()
+    await pollFor<string | null>(
+      'the authorization code harvested from the intercepted chatgpt.com callback',
+      async () => harvested.url,
+      (url) => url !== null,
+      15_000,
+    )
+    const callbackUrl = new URL(harvested.url!)
+    expect(callbackUrl.origin + callbackUrl.pathname).toBe(CHATGPT_CALLBACK)
+    expect(callbackUrl.searchParams.get('state')).toBe(state)
+    expect(callbackUrl.searchParams.get('iss'), 'RFC 9207 issuer identification').toBe(asIssuer)
+    const code = callbackUrl.searchParams.get('code')
+    expect(code).toBeTruthy()
+    await chatPage.close()
+
+    /* ------------------------------------------------------------- */
+    /* 5. Token exchange, then REFRESH ROTATION: a refresh grants a    */
+    /*    FRESH pair (the reuseInterval-0 rotation the unit tests      */
+    /*    pin, proven here against the real process).                  */
+    /* ------------------------------------------------------------- */
+
+    const formToken = (form: Record<string, string>): Promise<Response> =>
+      backendFetch('/api/auth/oauth2/token', {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams(form).toString(),
+      })
+
+    const tokenResponse = await formToken({
+      grant_type: 'authorization_code',
+      client_id: gptClientId!,
+      code: code!,
+      redirect_uri: CHATGPT_CALLBACK,
+      code_verifier: verifier,
+      resource: mcpResource,
+    })
+    expect(tokenResponse.status).toBe(200)
+    const tokens = (await tokenResponse.json()) as { access_token?: string; refresh_token?: string }
+    expect(tokens.access_token).toBeTruthy()
+    expect(tokens.refresh_token).toBeTruthy()
+
+    const rotatedResponse = await formToken({
+      grant_type: 'refresh_token',
+      client_id: gptClientId!,
+      refresh_token: tokens.refresh_token!,
+      resource: mcpResource,
+    })
+    expect(rotatedResponse.status).toBe(200)
+    const rotated = (await rotatedResponse.json()) as { access_token?: string; refresh_token?: string }
+    expect(rotated.access_token).toBeTruthy()
+    expect(rotated.refresh_token, 'rotation issues a NEW refresh token').not.toBe(tokens.refresh_token)
+    const accessToken = rotated.access_token!
+
+    /* ------------------------------------------------------------- */
+    /* 6. The four tools over the REAL protocol, with the task-2.3     */
+    /*    annotations, then a VALID submit_draft.                      */
+    /* ------------------------------------------------------------- */
+
+    const client = modernClient()
+    await client.connect(
+      new StreamableHTTPClientTransport(new URL(`${server.baseUrl}/mcp`), {
+        authProvider: { token: async () => accessToken },
+      }),
+    )
+    try {
+      const { tools } = await client.listTools()
+      expect(tools.map((tool) => tool.name).sort()).toEqual([
+        'get_drafting_guide',
+        'get_recording',
+        'list_shared_recordings',
+        'submit_draft',
+      ])
+      // The annotations (task 2.3): three readers read-only, submit_draft not.
+      const byName = new Map(tools.map((tool) => [tool.name, tool]))
+      for (const reader of ['list_shared_recordings', 'get_recording', 'get_drafting_guide']) {
+        expect(byName.get(reader)?.annotations?.readOnlyHint, reader).toBe(true)
+      }
+      expect(byName.get('submit_draft')?.annotations?.readOnlyHint).toBe(false)
+
+      const submitted = await client.callTool({
+        name: 'submit_draft',
+        arguments: {
+          recordingId: sharedRecordingId,
+          document: {
+            id: workflowId,
+            schema: '1.0',
+            version: 1,
+            name: GPT_DRAFT_NAME,
+            kind: 'fetch',
+            permissions: { domains: [E2E_DOMAIN], writes: false },
+            inputs: {},
+            steps: [
+              {
+                id: 'n1',
+                type: 'navigate',
+                url: `${origin}/statements`,
+                expect: { textVisible: 'Month' },
+              },
+            ],
+          },
+        },
+      })
+      expect(submitted.isError).not.toBe(true)
+      expect(textOf(submitted)).toContain('sent to your extension; approve it there')
+
+      await pollFor<Array<QueryResultRow & { workflow_client_id: string }>>(
+        'the connector_drafts row for the ChatGPT submit',
+        () => sql('SELECT workflow_client_id FROM connector_drafts WHERE recording_id = $1', [sharedRecordingId]),
+        (rows) => rows.length === 1,
+        10_000,
+      )
+    } finally {
+      await client.close().catch(() => undefined)
+    }
+
+    /* ------------------------------------------------------------- */
+    /* 7. The pull: a service-worker restart heartbeats, pulls the     */
+    /*    ChatGPT-submitted draft, imports it as an UNAPPROVED version */
+    /*    with the connector provenance — the SAME path Claude uses.   */
+    /* ------------------------------------------------------------- */
+
+    await restartBackgroundWorker(context)
+    const store = await pollFor<ConnectorWorkflowStoreMirror>(
+      'the ChatGPT draft imported as an unapproved version',
+      async () => (await readStorage<ConnectorWorkflowStoreMirror>(panel, 'workflows')) ?? {},
+      (value) => value[workflowId]?.versions?.['1']?.doc !== undefined,
+      60_000,
+    )
+    const imported = store[workflowId]
+    expect(imported?.origin).toBe('ai')
+    expect(imported?.activeVersion, 'an unapproved draft activates nothing').toBeUndefined()
+    expect(Object.keys(imported?.approvals ?? {})).toHaveLength(0)
+    expect(imported?.versions?.['1']?.provenance).toEqual({ source: 'ai', route: 'connector' })
+    expect(imported?.versions?.['1']?.doc?.name).toBe(GPT_DRAFT_NAME)
+
+    await panel.getByRole('button', { name: 'Back to workflows', exact: true }).click()
+    const workflowRow = panel.locator('section[aria-label="Workflows"] .workflow-row', { hasText: GPT_DRAFT_NAME })
+    await expect(workflowRow).toBeVisible({ timeout: 20_000 })
+    await expect(workflowRow.getByRole('button', { name: 'Approve v1' })).toBeVisible()
+  })
 
   /* ------------------------------------------------------------------ */
   /* Helpers (the established spec patterns, self-contained)             */

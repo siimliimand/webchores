@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import { eq, sql } from 'drizzle-orm'
 import { createTestDatabase, hasTestDatabase, type TestDatabase } from './helpers/test-db.js'
 import { buildTestEnv, cookieHeaderFrom, createTestApp, type TestApp } from './helpers/test-app.js'
+import { createVerifiedAccount, obtainConnectorGrant } from './helpers/connector-grant.js'
 import { buildApp } from '../src/server.js'
 import { oauthClient, oauthRefreshToken, user } from '../src/db/schema.js'
 import {
@@ -263,8 +264,7 @@ describe.skipIf(!hasTestDatabase)('chat connector OAuth (plugin)', () => {
     expect(loopLocation.startsWith('/connector/consent?')).toBe(true)
   })
 
-  it('a pending two-factor challenge is NOT a session: authorize still redirects to sign-in', async () => {
-    // Enrol TOTP for a second account, then use the CHALLENGE cookie (the
+  it('a pending two-factor challenge is NOT a session: authorize still redirects to sign-in', async () => {    // Enrol TOTP for a second account, then use the CHALLENGE cookie (the
     // password was right, the second factor is not done).
     const email = 'totp-gate@example.com'
     const signUp = await app.app.inject({
@@ -330,6 +330,282 @@ describe.skipIf(!hasTestDatabase)('chat connector OAuth (plugin)', () => {
     // better-auth behavior) → the sign-in redirect, never a consent page.
     expect(res.statusCode).toBe(302)
     expect((res.headers.location as string).startsWith('/signin?')).toBe(true)
+  })
+})
+
+describe.skipIf(!hasTestDatabase)('chat connector: vendor switch (add-chatgpt-connector task 2.1)', () => {
+  /**
+   * The per-vendor switch over the REAL authorize endpoint (design decision
+   * 2): the ChatGPT callback exists on the allowlist but authorizes only
+   * while `chatgpt` is switched on in CONNECTOR_VENDORS. The default app
+   * (claude only) refuses it BEFORE any code can exist; Claude's callbacks
+   * authorize exactly as before; an app with `claude,chatgpt` grants
+   * through the ChatGPT callback end to end.
+   */
+  const CHATGPT_CALLBACK = 'https://chatgpt.com/connector_platform_oauth_redirect'
+
+  let db: TestDatabase
+  let app: TestApp
+  let account: Account
+
+  beforeAll(async () => {
+    db = await createTestDatabase('connector_vendors_off')
+    // DEFAULT env: CONNECTOR_VENDORS unset → parseConnectorVendors defaults
+    // to [claude] — production changes nothing until the owner opts in.
+    app = await createTestApp(db)
+    const created = await createVerifiedAccount(app, db, 'vendor-off@example.com')
+    account = { email: 'vendor-off@example.com', sessionCookie: created.sessionCookie, userId: created.userId }
+  })
+
+  afterAll(async () => {
+    await app.close()
+    await db.teardown()
+  })
+
+  it('refuses a switched-off vendor at authorize with no code issued', async () => {
+    // A client that REGISTERED the ChatGPT callback (registration is not
+    // vendor-gated — authorize is the boundary).
+    const reg = await registerClient(app, {
+      redirect_uris: [CHATGPT_CALLBACK],
+      client_name: 'ChatGPT',
+      token_endpoint_auth_method: 'none',
+    })
+    expect(reg.statusCode).toBe(201)
+    const clientId = (reg.json() as { client_id: string }).client_id
+    const challenge = pkce()
+    const res = await app.app.inject({
+      method: 'GET',
+      url:
+        `/api/auth/oauth2/authorize?client_id=${encodeURIComponent(clientId)}` +
+        `&redirect_uri=${encodeURIComponent(CHATGPT_CALLBACK)}` +
+        `&response_type=code&scope=drafting%20offline_access&state=gpt-off` +
+        `&code_challenge=${challenge.challenge}&code_challenge_method=S256` +
+        `&resource=${encodeURIComponent(MCP_RESOURCE)}`,
+      headers: { cookie: account.sessionCookie },
+    })
+    // The signed-in user is NOT sent to chatgpt.com and NO code exists:
+    // the provider redirects to its own local error endpoint instead (the
+    // same shape the foreign-host refusal pins — RFC 6749 §4.1.2.1).
+    expect(res.statusCode).toBe(302)
+    const location = res.headers.location as string
+    expect(location.startsWith(CHATGPT_CALLBACK)).toBe(false)
+    expect(location).toContain('error=')
+    expect(location).not.toContain('code=')
+    // And nothing was minted server-side either: no verification row for a
+    // code (the plugin stores codes hashed in the verification table).
+    const rows = await db.db.execute(sql`select identifier from verification`)
+    expect(rows.rows).toHaveLength(0)
+  })
+
+  it('leaves Claude unchanged on the same default app', async () => {
+    // The SAME server, the SAME session: Claude's hosted callback still
+    // passes redirect validation and lands on the consent page.
+    const reg = await registerClient(app, {
+      redirect_uris: [CLAUDE_CALLBACK],
+      client_name: 'Claude',
+      token_endpoint_auth_method: 'none',
+    })
+    const clientId = (reg.json() as { client_id: string }).client_id
+    const challenge = pkce()
+    const res = await app.app.inject({
+      method: 'GET',
+      url:
+        `/api/auth/oauth2/authorize?client_id=${encodeURIComponent(clientId)}` +
+        `&redirect_uri=${encodeURIComponent(CLAUDE_CALLBACK)}` +
+        `&response_type=code&scope=drafting%20offline_access&state=claude-still-on` +
+        `&code_challenge=${challenge.challenge}&code_challenge_method=S256` +
+        `&resource=${encodeURIComponent(MCP_RESOURCE)}`,
+      headers: { cookie: account.sessionCookie },
+    })
+    expect(res.statusCode).toBe(302)
+    expect((res.headers.location as string).startsWith('/connector/consent?')).toBe(true)
+  })
+})
+
+describe.skipIf(!hasTestDatabase)('chat connector: ChatGPT callback grant (add-chatgpt-connector tasks 2.1/2.2)', () => {
+  /**
+   * With `CONNECTOR_VENDORS=claude,chatgpt` the ChatGPT callback grants end
+   * to end, and every authorization response carries `iss` (RFC 9207,
+   * decision-log 019): the success redirect, the consent DENIAL redirect
+   * and the invalid-scope error redirect. ChatGPT selects its stable
+   * callback only when `iss` is on ALL of them — asserted here, not
+   * assumed.
+   */
+  const CHATGPT_CALLBACK = 'https://chatgpt.com/connector_platform_oauth_redirect'
+  const ISSUER = 'http://localhost:3000/api/auth'
+
+  let db: TestDatabase
+  let app: TestApp
+  let account: Account
+  let clientId: string
+
+  beforeAll(async () => {
+    db = await createTestDatabase('connector_vendors_gpt')
+    app = await createTestApp(db, { CONNECTOR_VENDORS: 'claude,chatgpt' })
+    const created = await createVerifiedAccount(app, db, 'vendor-gpt@example.com')
+    account = { email: 'vendor-gpt@example.com', sessionCookie: created.sessionCookie, userId: created.userId }
+    const reg = await registerClient(app, {
+      redirect_uris: [CHATGPT_CALLBACK],
+      client_name: 'ChatGPT',
+      token_endpoint_auth_method: 'none',
+    })
+    expect(reg.statusCode).toBe(201)
+    clientId = (reg.json() as { client_id: string }).client_id
+  })
+
+  afterAll(async () => {
+    await app.close()
+    await db.teardown()
+  })
+
+  /**
+   * Authorizes with the ChatGPT callback using the GIVEN pkce pair (the
+   * token exchange needs the matching verifier) and returns the
+   * signed-in redirect Location.
+   */
+  async function authorizeWithChatGPT(
+    pair: { verifier: string; challenge: string },
+    scope: string,
+    state: string,
+  ): Promise<string> {
+    const authorize = await app.app.inject({
+      method: 'GET',
+      url:
+        `/api/auth/oauth2/authorize?client_id=${encodeURIComponent(clientId)}` +
+        `&redirect_uri=${encodeURIComponent(CHATGPT_CALLBACK)}` +
+        `&response_type=code&scope=${encodeURIComponent(scope)}&state=${state}` +
+        `&code_challenge=${pair.challenge}&code_challenge_method=S256` +
+        `&resource=${encodeURIComponent(MCP_RESOURCE)}`,
+      headers: { cookie: account.sessionCookie },
+    })
+    expect(authorize.statusCode).toBe(302)
+    return authorize.headers.location as string
+  }
+
+  /** Follows a consent-page redirect with the given decision, returning the callback URL. */
+  async function decideConsent(location: string, accept: boolean): Promise<string> {
+    expect(location.startsWith('/connector/consent?')).toBe(true)
+    const consent = await app.app.inject({
+      method: 'POST',
+      url: '/api/auth/oauth2/consent',
+      headers: { cookie: account.sessionCookie, 'content-type': 'application/json' },
+      payload: { accept, oauth_query: location.split('?')[1] ?? '' },
+    })
+    expect(consent.statusCode).toBe(200)
+    const body = consent.json() as { redirect: true; url: string }
+    expect(body.redirect).toBe(true)
+    return body.url
+  }
+
+  it('grants through the ChatGPT callback: authorize → consent → code carrying iss → token', async () => {
+    const pair = pkce()
+    const codeRedirectUrl = await decideConsent(
+      await authorizeWithChatGPT(pair, 'drafting offline_access', 'gpt-on'),
+      true,
+    )
+    const redirected = new URL(codeRedirectUrl, 'http://localhost:3000')
+    // The stable ChatGPT callback, the round-tripped state, and RFC 9207
+    // issuer identification — the flag the metadata advertises (pinned in
+    // the discovery test above) made real on the ChatGPT grant.
+    expect(redirected.origin + redirected.pathname).toBe(CHATGPT_CALLBACK)
+    expect(redirected.searchParams.get('state')).toBe('gpt-on')
+    expect(redirected.searchParams.get('iss')).toBe(ISSUER)
+    const code = redirected.searchParams.get('code')
+    expect(code).toBeTruthy()
+
+    const token = await tokenRequest(app, {
+      grant_type: 'authorization_code',
+      client_id: clientId,
+      code: code!,
+      redirect_uri: CHATGPT_CALLBACK,
+      code_verifier: pair.verifier,
+      resource: MCP_RESOURCE,
+    })
+    expect(token.statusCode).toBe(200)
+    expect((token.json() as { scope: string }).scope).toBe('drafting offline_access')
+  })
+
+  it('the consent DENIAL redirect carries the error AND the issuer', async () => {
+    // A FRESH client: consent is recorded per (client, account, scopes,
+    // resource), and the grant test above consented for the first client —
+    // a second registration makes this authorize show the consent page
+    // again so the denial path can run.
+    const reg = await registerClient(app, {
+      redirect_uris: [CHATGPT_CALLBACK],
+      client_name: 'ChatGPT again',
+      token_endpoint_auth_method: 'none',
+    })
+    expect(reg.statusCode).toBe(201)
+    const denialClientId = (reg.json() as { client_id: string }).client_id
+    const pair = pkce()
+    const authorize = await app.app.inject({
+      method: 'GET',
+      url:
+        `/api/auth/oauth2/authorize?client_id=${encodeURIComponent(denialClientId)}` +
+        `&redirect_uri=${encodeURIComponent(CHATGPT_CALLBACK)}` +
+        `&response_type=code&scope=${encodeURIComponent('drafting offline_access')}&state=gpt-deny` +
+        `&code_challenge=${pair.challenge}&code_challenge_method=S256` +
+        `&resource=${encodeURIComponent(MCP_RESOURCE)}`,
+      headers: { cookie: account.sessionCookie },
+    })
+    expect(authorize.statusCode).toBe(302)
+    const denialUrl = new URL(await decideConsent(authorize.headers.location as string, false), 'http://localhost:3000')
+    expect(denialUrl.origin + denialUrl.pathname).toBe(CHATGPT_CALLBACK)
+    expect(denialUrl.searchParams.get('error')).toBe('access_denied')
+    expect(denialUrl.searchParams.get('iss')).toBe(ISSUER)
+  })
+
+  it('the invalid-scope ERROR redirect carries the error AND the issuer', async () => {
+    const pair = pkce()
+    const location = await authorizeWithChatGPT(pair, 'drafting bogus_scope', 'gpt-scope')
+    const errorUrl = new URL(location, 'http://localhost:3000')
+    // The plugin redirects an invalid SCOPE back to the client's callback
+    // with an OAuth error (a scope error is the client's to see — unlike an
+    // invalid redirect_uri, which must never reach the requested URI).
+    expect(errorUrl.origin + errorUrl.pathname).toBe(CHATGPT_CALLBACK)
+    expect(errorUrl.searchParams.get('error')).toBe('invalid_scope')
+    expect(errorUrl.searchParams.get('code')).toBeNull()
+    expect(errorUrl.searchParams.get('iss')).toBe(ISSUER)
+  })
+
+  it('the vendor lookup names the CALLBACK, never the client\'s registered name', async () => {
+    // The consent page's lookup (tasks 2.4/3.1): pure allowlist mapping —
+    // public, unauthenticated, data-free.
+    const cases: Array<[string, string | null]> = [
+      [CLAUDE_CALLBACK, 'claude'],
+      [CHATGPT_CALLBACK, 'chatgpt'],
+      // Claude Code's RFC 8252 loopback (any port) is Claude's.
+      ['http://localhost:8765/callback', 'claude'],
+      ['http://127.0.0.1:9000/callback', 'claude'],
+      // The callback_id form ChatGPT uses WITHOUT RFC 9207 is NOT allowlisted.
+      ['https://chatgpt.com/connector/oauth/abc123', null],
+      ['https://evil.example.com/callback', null],
+      ['garbage', null],
+      ['', null],
+    ]
+    for (const [uri, expected] of cases) {
+      const res = await app.app.inject({ method: 'GET', url: `/api/v1/connector/vendor?redirect_uri=${encodeURIComponent(uri)}` })
+      expect(res.statusCode).toBe(200)
+      expect(res.json(), uri).toEqual({ vendor: expected })
+    }
+  })
+
+  it('Settings: the LOOK-ALIKE client names Claude by its callback, "ChatGPT" only as the registered name', async () => {
+    // The privacy-compliance scenario: anyone can register a client called
+    // "ChatGPT"; this one even carries Claude's allowlisted callback. The
+    // list must lead with the callback's vendor, not the self-declared name.
+    const grant = await obtainConnectorGrant(app, account.sessionCookie, 'ChatGPT')
+    const list = await app.app.inject({
+      method: 'GET',
+      url: '/api/v1/connector/apps',
+      headers: { cookie: account.sessionCookie },
+    })
+    expect(list.statusCode).toBe(200)
+    const apps = (list.json() as { apps: Array<{ clientId: string; clientName: string; vendor: string | null }> }).apps
+    const lookalike = apps.find((a) => a.clientId === grant.clientId)
+    expect(lookalike).toBeTruthy()
+    expect(lookalike!.clientName).toBe('ChatGPT') // the registered name, unchanged
+    expect(lookalike!.vendor).toBe('claude') // the CALLBACK's vendor — the lead
   })
 })
 
@@ -562,10 +838,13 @@ describe.skipIf(!hasTestDatabase)('chat connector: full grant, rotation, revocat
       headers: { cookie: account.sessionCookie },
     })
     expect(list.statusCode).toBe(200)
-    const apps = (list.json() as { apps: Array<{ clientId: string; clientName: string; createdAt: string; lastUsedAt: string | null }> }).apps
+    const apps = (list.json() as { apps: Array<{ clientId: string; clientName: string; vendor: string | null; createdAt: string; lastUsedAt: string | null }> }).apps
     const mine = apps.find((a) => a.clientId === clientId)
     expect(mine).toBeTruthy()
     expect(mine!.clientName).toBe('Claude')
+    // The vendor named by the registered callback (add-chatgpt-connector
+    // task 2.4) — Claude's callback, so Claude — never a guess.
+    expect(mine!.vendor).toBe('claude')
     expect(mine!.lastUsedAt).toBeNull()
     expect(Number.isNaN(Date.parse(mine!.createdAt))).toBe(false)
     expect(apps.find((a) => a.clientId === otherId)).toBeUndefined()

@@ -1,11 +1,15 @@
 import { z } from 'zod'
+import { parseConnectorVendors } from './connector/redirect-allowlist.js'
 
 /**
  * Backend environment. Parsed with zod once at startup (or per buildApp call in
  * tests) so a misconfigured deployment fails fast with a readable message.
  *
- * Nothing here is vendor-specific: DATABASE_URL is a plain Postgres connection
- * string (Ubicloud on Hetzner in production, docker-compose in development).
+ * The infrastructure values are not vendor-specific: DATABASE_URL is a plain
+ * Postgres connection string (Ubicloud on Hetzner in production,
+ * docker-compose in development). The one vendor LIST here,
+ * `CONNECTOR_VENDORS`, names the chat vendors whose callbacks may authorize
+ * and is validated against the allowlist module's known ids at boot.
  */
 
 export const envSchema = z.object({
@@ -223,6 +227,23 @@ export const envSchema = z.object({
    * overrides it here instead of widening every page's policy.
    */
   PAYMENT_SCRIPT_ORIGIN: z.string().url().optional(),
+
+  // --- Chat connector vendors (change add-chatgpt-connector, task 2.1) -----
+
+  /**
+   * The chat vendors whose redirect callbacks may authorize, as a
+   * comma-separated list validated against the known ids at boot
+   * (`parseConnectorVendors` in src/connector/redirect-allowlist.ts — the
+   * same module that holds the URLs). Default `claude`, so production
+   * changes nothing until the owner sets `claude,chatgpt` and restarts
+   * (design decision 2: switching a vendor is a restart, not a release).
+   * Unknown ids or an empty result fail the parse — a half-typed list must
+   * never silently narrow (or widen) the allowlist at the first authorize.
+   */
+  CONNECTOR_VENDORS: z
+    .string()
+    .default('claude')
+    .transform((v) => parseConnectorVendors(v)),
 })
   // Cross-field rules: a half-configured Postmark mailer — or a production
   // deployment whose alerts would land nowhere a human reads — must fail at

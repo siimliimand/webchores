@@ -7,6 +7,7 @@ import { oauthClient, oauthRefreshToken } from '../db/schema.js'
 import { httpError, requireUser } from '../routes/helpers.js'
 import { revokeClientTokensForAccount } from './revocation.js'
 import { registerMcpRoute } from './mcp.js'
+import { vendorForRedirectUri, type ConnectorVendorId } from './redirect-allowlist.js'
 
 /**
  * The connector's Fastify surface (change add-chat-connector, task 2.2).
@@ -111,6 +112,16 @@ export function registerConnectorDiscoveryRoutes(app: FastifyInstance, deps: Con
 export interface ConnectorAppSummary {
   clientId: string
   clientName: string
+  /**
+   * The chat vendor NAMED BY THE CALLBACK (add-chatgpt-connector task 2.4,
+   * privacy-compliance spec): the allowlist entry the client's registered
+   * redirect URI matched — never the client's self-declared registration
+   * name (a look-alike client can register as "ChatGPT"; it cannot
+   * register someone else's callback). null = no allowlisted callback
+   * matched (a client granted before any vendor entry matched, or a foreign
+   * shape) — the web app then falls back to the registered name.
+   */
+  vendor: ConnectorVendorId | null
   /** When the app connected (client registration instant; ISO). */
   createdAt: string
   /** Last verified MCP request (our stamp), ISO — null = never used. */
@@ -142,6 +153,10 @@ export async function listConnectorApps(db: Db, accountId: string): Promise<Conn
       clientName: oauthClient.name,
       clientCreatedAt: oauthClient.createdAt,
       lastUsedAt: oauthClient.lastUsedAt,
+      // The registered callbacks — the vendor lookup reads THESE (the
+      // allowlist entries the authorize step matched), never the
+      // self-declared name.
+      redirectUris: oauthClient.redirectUris,
       // Coalesce for the (never observed in practice) row without a
       // createdAt: the first live grant's instant is the honest fallback.
       firstGrantAt: sql<string | null>`min(${oauthRefreshToken.createdAt})`,
@@ -149,15 +164,21 @@ export async function listConnectorApps(db: Db, accountId: string): Promise<Conn
     .from(oauthRefreshToken)
     .innerJoin(oauthClient, eq(oauthRefreshToken.clientId, oauthClient.clientId))
     .where(and(eq(oauthRefreshToken.userId, accountId), isNull(oauthRefreshToken.revoked)))
-    .groupBy(oauthClient.clientId, oauthClient.name, oauthClient.createdAt, oauthClient.lastUsedAt)
+    .groupBy(oauthClient.clientId, oauthClient.name, oauthClient.createdAt, oauthClient.lastUsedAt, oauthClient.redirectUris)
     .orderBy(desc(oauthClient.createdAt))
   return rows.map((row) => {
     const createdAt = row.clientCreatedAt ?? (row.firstGrantAt ? new Date(row.firstGrantAt) : null)
+    // The vendor is whichever allowlisted callback this client registered —
+    // the FIRST match across its redirect URIs (a client registers one
+    // vendor's callbacks; matching any of them names the same vendor).
+    const redirectUris = Array.isArray(row.redirectUris) ? row.redirectUris.filter((uri): uri is string => typeof uri === 'string') : []
+    const vendor = redirectUris.map((uri) => vendorForRedirectUri(uri)).find((v) => v !== null) ?? null
     return {
       clientId: row.clientId,
       // RFC 7591 client_name is optional; an unnamed chat app shows a
       // stable generic label rather than null (the contract pins a string).
       clientName: row.clientName ?? 'Chat app',
+      vendor,
       createdAt: (createdAt ?? new Date(0)).toISOString(),
       lastUsedAt: row.lastUsedAt ? row.lastUsedAt.toISOString() : null,
     }
@@ -183,6 +204,20 @@ export function registerConnectorRoutes(app: FastifyInstance, deps: RegisterConn
   app.get('/api/v1/connector/apps', { preValidation: [requireUser(deps)] }, async (request, reply) => {
     const apps = await listConnectorApps(deps.db, request.account!.id)
     return reply.code(200).send({ apps })
+  })
+
+  // GET /api/v1/connector/vendor?redirect_uri=… — the CONSENT PAGE's vendor
+  // lookup (add-chatgpt-connector tasks 2.4/3.1, design decision 3): which
+  // chat vendor does this callback belong to? The page cannot be trusted to
+  // parse this itself (the allowlist lives here, and a client's
+  // self-declared name proves nothing), so it asks. Deliberately
+  // UNAUTHENTICATED and data-free: the answer is only the vendor id of a
+  // fixed public allowlist mapping — never account data — so the page can
+  // render honestly without inventing a session dependency. Unknown or
+  // garbage → `vendor: null`, and the page keeps its registered-name copy.
+  app.get('/api/v1/connector/vendor', async (request, reply) => {
+    const redirectUri = (request.query as { redirect_uri?: string }).redirect_uri ?? ''
+    return reply.code(200).send({ vendor: vendorForRedirectUri(redirectUri) })
   })
 
   // DELETE /api/v1/connector/apps/:clientId — session auth; the Settings

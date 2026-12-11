@@ -293,6 +293,13 @@ describe('connector route copy', () => {
     expect(CONNECTOR_ROUTE_HINT).toContain('our server')
     expect(CONNECTOR_ROUTE_HINT).toContain('masked recording')
     expect(CONNECTOR_ROUTE_HINT).toContain('no key')
+    // add-chatgpt-connector task 3.2: the picker names the chat vendors —
+    // Claude and ChatGPT — and ChatGPT only with its workspace plans, never
+    // a consumer-account promise (decision-log 019: Business/Enterprise/Edu
+    // web, admin-gated; consumer EU/plan availability undocumented).
+    expect(CONNECTOR_ROUTE_HINT).toContain('Claude')
+    expect(CONNECTOR_ROUTE_HINT).toContain('ChatGPT (Business, Enterprise, Edu)')
+    expect(CONNECTOR_ROUTE_HINT).not.toContain('Plus')
   })
 
   test('the upload state is plain about retention (deleted on draft arrival or after 30 days)', () => {

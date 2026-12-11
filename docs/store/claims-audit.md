@@ -235,15 +235,16 @@ appears in this section, so new copy cannot ship unaudited.
 | OB35 | firstSite.buttonLabel — "Allow on this site" | The grant happens in the click via `browser.permissions.request` (`panel/OnboardingGuide.tsx`, task 2.1, in flight; the same in-gesture rule as the approval click — L14, `ApprovalScreen.tsx` `onApprove`) | Shipped with add-onboarding (in flight) |
 | OB36 | firstSite.helperText — "Chrome will ask for access to the site; nothing runs until you approve a workflow for it." | "Nothing runs until you approve a workflow for it" → L13 evidence (`bg` `schedule-version` guard: "Only an approved, active version can be scheduled"); "Chrome will ask" → the in-gesture permission prompt (L14, `browser.permissions.request` in the click) | Claim Shipped (L13/L14); the card ships with add-onboarding (in flight) |
 
-## Chat-connector claims (`add-chat-connector`)
+## Chat-connector claims (`add-chat-connector`, `add-chatgpt-connector`)
 
-These rows cover the user-facing claims the `add-chat-connector` change adds: the
-extension's route-C copy, the web consent page's can/cannot and revoke copy, the
-privacy policy's "Drafting in your chat app" section (plus its Deletion inventory
-bullets and short-version sentence), the reviewer notes' connector paragraph, and the
-setup guide `docs/connector/claude-setup.md`. They enter the mapped count when a build
+These rows cover the user-facing claims the `add-chat-connector` change adds and the
+`add-chatgpt-connector` vendor work extends: the extension's route-C copy, the web
+consent page's can/cannot and revoke copy, the privacy policy's "Drafting in your chat
+app" section (plus its Deletion inventory bullets and short-version sentence), the
+reviewer notes' connector paragraph, and the setup guides `docs/connector/claude-setup.md`
+and `docs/connector/chatgpt-setup.md`. They enter the mapped count when a build
 with the connector is tagged for submission — at which point L25 ("No AI") is
-re-audited, exactly as the own-AI section above requires. Rows are numbered C1–C14
+re-audited, exactly as the own-AI section above requires. Rows are numbered C1–C19
 (the C prefix is free; L, P, R, A, RF, H, OB and S are taken).
 
 | # | Claim | Shipped evidence | Status |
@@ -262,6 +263,11 @@ re-audited, exactly as the own-AI section above requires. Rows are numbered C1�
 | C12 | Shared recordings and pending chat drafts are in the account export and removed by account deletion (the privacy policy's Deletion bullets) | `backend/src/account/export.ts` (`sharedRecordings` and `connectorDrafts` sections, account-scoped); `backend/src/jobs/account-deletion.ts` (hard-deletes both, plus the account's `oauthClient` rows and their tokens); privacy policy "Deletion" — Download-my-data and Delete-account bullets | Shipped |
 | C13 | The chat vendor is the user's choice under their own agreement — not our subprocessor or vendor — and our server hosts are unchanged by the connector | Privacy policy "Drafting in your chat app"; `docs/legal/subprocessors.md` is UNCHANGED by this change (same hosts: Contabo, Cloudflare — verified; no chat vendor added); `openspec/changes/add-chat-connector/design.md` decision 4 + the risk row "The subprocessor list is unchanged (same hosts)"; the chat app only ever calls OUR server as its OAuth client | Shipped (an absence, evidenced like L25) |
 | C14 | A connector draft is a remote document handled exactly like a restored version: unapproved draft version, same import path, validated on the device, approval screen + readiness self-test between it and any run | `backend/src/connector/device.ts` `countPendingConnectorDrafts` (the heartbeat's `pendingDrafts`) + GET `/api/v1/connector/drafts` + the ack that deletes server-side; the extension pulls, re-validates and imports as an unapproved draft version (add-chat-connector task 4.2; device-sync spec "Draft fails device validation"); the approval screen and readiness self-test are the shipped machinery (L4/L12/L13, `panel/approval-logic.ts`, readiness views); reviewer notes "Drafting in your chat app (Claude connector)" | Shipped |
+| C15 | The consent page and the Settings list name the chat app by the address it connects from, never by the name it registered for itself — a look-alike client cannot borrow a vendor's name (the registered name is shown only as secondary text) | `backend/src/connector/redirect-allowlist.ts` `vendorForRedirectUri` (identity from the matched allowlist entry, enablement-independent); `backend/src/connector/settings.ts` `listConnectorApps` (`vendor` per row) + GET `/api/v1/connector/vendor`; `web/src/lib/connectorConsent.ts` `consentDisplayName` / `consentLeadParagraph` / `consentRegisteredLine` (+ Settings twins) — pinned by the look-alike scenario tests (`connectorConsent.test.ts`, `connector-oauth.test.ts` "LOOK-ALIKE"); rendered by `web/src/pages/ConnectorConsent.tsx` and `Settings.tsx`; privacy policy "Connecting a chat app happens on a signed-in consent page that names the app by the address it connects from…"; privacy-compliance spec "The consent screen names the vendor from its callback" | Shipped |
+| C16 | Chat vendors are switched on one at a time — ChatGPT's callback authorizes only while switched on, and production's default leaves it off until the owner flips it | `backend/src/connector/redirect-allowlist.ts` (`CONNECTOR_VENDOR_IDS`, per-entry `vendor`); `backend/src/env.ts` `CONNECTOR_VENDORS` (zod-validated at boot via `parseConnectorVendors`, default `claude`); `backend/src/auth/auth.ts` `makeConnectorRedirectValidator(env.CONNECTOR_VENDORS)`; tests: unit `tests/unit/connector-vendors.test.ts` + HTTP `connector-oauth.test.ts` "refuses a switched-off vendor at authorize with no code issued" / "leaves Claude unchanged"; privacy-compliance spec "Chat vendors are switched on one at a time"; privacy policy "Which chat apps can connect at all is switched on our side one vendor at a time" | Shipped |
+| C17 | The route picker names both chat apps — Claude and ChatGPT — and ChatGPT only with its workspace plans (no consumer promise) | `panel/drafting-logic.ts` `CONNECTOR_ROUTE_HINT` ("Claude or ChatGPT (Business, Enterprise, Edu) drafts it in your chat…"), pinned in `drafting-logic.test.ts`; sourced to decision-log 019 (Business/Enterprise/Edu web-only, admin-gated; consumer undocumented) | Shipped |
+| C18 | The connector's tools declare what they are: three read tools are read-only, `submit_draft` is a write — so ChatGPT asks before submitting | `backend/src/connector/mcp.ts` `annotations` on all four `registerTool` calls (readers `readOnlyHint: true`; submit `readOnlyHint: false, destructiveHint: false, idempotentHint: false`); pinned over the real protocol in `tests/connector-mcp.test.ts` and the e2e (`extension-connector.spec.ts` ChatGPT flow step 6); teaching-loop spec "Tool list read by a chat app" | Shipped |
+| C19 | The ChatGPT setup guide's facts: Business/Enterprise/Edu, web only, admin-gated (admins/owners create and publish; Enterprise/Edu RBAC), members authorize individually, EU: no geo restrictions documented for the workspace route, consumer accounts undocumented | `docs/decision-log.md` 019 (checked 2026-12-11: developers.openai.com plugins/build/auth — stable callback + RFC 9207 rule unchanged; help.openai.com 12584461 — availability, RBAC, web-only, the "no geo restrictions" FAQ); `docs/connector/chatgpt-setup.md` "Who can connect it" / "Plans and availability"; `CONNECTOR_ROUTE_HINT` plan naming | Shipped (sourced to decision-log 019; re-checked per its revisit triggers) |
 
 ## Site-terms warnings (`harden-for-public-launch`, shipped 2026-12-10)
 
@@ -303,7 +309,9 @@ build, and are counted when that build is tagged for submission (the
 `copy-audit.test.ts` coupling test keeps every `copy.ts` key present here until
 then).
 
-The chat-connector rows (C1–C14) are outside this count as well: they describe the
-`add-chat-connector` build, and this audit is re-run including them — together with
-the L25 ("No AI") and policy-short-version re-checks — when a build with the
-connector is tagged for submission.
+The chat-connector rows (C1–C19) are outside this count as well: they describe the
+`add-chat-connector` build plus the `add-chatgpt-connector` vendor work (C15–C19:
+the vendor-named consent screen, the per-vendor switch, the route-picker naming, the
+tool annotations and the ChatGPT setup-guide facts), and this audit is re-run
+including them — together with the L25 ("No AI") and policy-short-version re-checks —
+when a build with the connector is tagged for submission.

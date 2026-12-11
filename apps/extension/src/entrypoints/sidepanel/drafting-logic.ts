@@ -226,9 +226,15 @@ export const HOSTED_PLAN_NOTICE =
 /** Route C's picker label. */
 export const CONNECTOR_ROUTE_LABEL = 'Draft in my chat'
 
-/** Route C's picker hint — the value AND the honest data path. */
+/**
+ * Route C's picker hint — the value AND the honest data path, naming the
+ * chat apps route C serves (add-chatgpt-connector task 3.2). ChatGPT is
+ * named with its workspace plans (Business, Enterprise, Edu — the admin-
+ * gated, web-only surfaces, decision-log 019) and WITHOUT any consumer-
+ * account promise: custom MCP on consumer ChatGPT remains undocumented.
+ */
 export const CONNECTOR_ROUTE_HINT =
-  'Your chat app drafts it — no key, no copy and paste. The masked recording is uploaded to our server for your connected chat to read.'
+  'Claude or ChatGPT (Business, Enterprise, Edu) drafts it in your chat — no key, no copy and paste. The masked recording is uploaded to our server for your connected chat to read.'
 
 /**
  * Route C is PAIRED-ONLY (privacy-compliance spec: the recording passes

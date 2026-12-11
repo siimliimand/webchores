@@ -18,7 +18,9 @@ import { isDeletePhraseConfirmed, totpRequired, triggerDownload } from '../lib/d
 import {
   CONNECTED_APPS_EMPTY,
   REVOKE_ALREADY_GONE_NOTICE,
+  connectorAppDisplayName,
   connectorAppLastUsedLabel,
+  connectorAppRegisteredLine,
   isRevokeNotFound,
   revokeConnectorAppConfirmMessage,
   revokeConnectorAppDoneMessage,
@@ -488,7 +490,10 @@ function ConnectedAppsSection() {
 
   const revoke = (app: ConnectorAppSummary): void => {
     if (revokingId !== null) return
-    if (!window.confirm(revokeConnectorAppConfirmMessage(app.clientName))) return
+    // The confirm names the app by its CALLBACK vendor (task 3.1), with the
+    // registered name only as the vendor-consent page shows it.
+    const display = connectorAppDisplayName(app)
+    if (!window.confirm(revokeConnectorAppConfirmMessage(display))) return
     setRevokingId(app.clientId)
     setError(null)
     setRevokedName(null)
@@ -496,7 +501,7 @@ function ConnectedAppsSection() {
     void (async () => {
       try {
         await api.revokeConnectorApp(app.clientId)
-        setRevokedName(app.clientName)
+        setRevokedName(display)
         load()
       } catch (cause) {
         if (isRevokeNotFound(cause)) {
@@ -533,7 +538,15 @@ function ConnectedAppsSection() {
           <tbody>
             {apps.map((app) => (
               <tr key={app.clientId}>
-                <td>{app.clientName}</td>
+                <td>
+                  {/* The callback's vendor leads; the self-declared name is
+                     secondary (add-chatgpt-connector task 3.1 — a look-alike
+                     client cannot borrow a vendor's name). */}
+                  {connectorAppDisplayName(app)}
+                  {connectorAppRegisteredLine(app) !== null && (
+                    <span className="muted"> — {connectorAppRegisteredLine(app)}</span>
+                  )}
+                </td>
                 <td>{formatInstant(app.createdAt) ?? app.createdAt}</td>
                 <td>{connectorAppLastUsedLabel(app.lastUsedAt, nowMs)}</td>
                 <td>

@@ -112,9 +112,18 @@ export interface DeviceSummary {
  * pins the shape in src/connector/settings.ts). Only clients holding a LIVE
  * grant are listed — a revoked grant disappears from the list.
  */
+export type ConnectorVendor = 'claude' | 'chatgpt'
+
 export interface ConnectorAppSummary {
   clientId: string
   clientName: string
+  /**
+   * The chat vendor named by the client's registered callback
+   * (add-chatgpt-connector task 2.4) — never the self-declared registration
+   * name. null = no allowlisted callback matched; the UI then falls back to
+   * the registered name.
+   */
+  vendor: ConnectorVendor | null
   /** When the app connected (client registration instant; ISO). */
   createdAt: string
   /** Last verified connector request (ISO); null = never used. */
@@ -469,9 +478,19 @@ export function parseConnectorApps(data: unknown): ConnectorAppSummary[] | null 
     const clientName = asString(record.clientName)
     const createdAt = asString(record.createdAt)
     if (clientId === null || clientName === null || createdAt === null) return null
-    apps.push({ clientId, clientName, createdAt, lastUsedAt: asString(record.lastUsedAt) })
+    // vendor: 'claude' | 'chatgpt' | null — anything else (missing, junk)
+    // reads as null, the honest "no vendor named by this callback".
+    const vendor = record.vendor === 'claude' || record.vendor === 'chatgpt' ? record.vendor : null
+    apps.push({ clientId, clientName, vendor, createdAt, lastUsedAt: asString(record.lastUsedAt) })
   }
   return apps
+}
+
+/** `{ vendor }` (the consent page's vendor lookup) → the id or null. */
+function parseConsentVendor(data: unknown): ConnectorVendor | null {
+  const record = asRecord(data)
+  if (record === null) return null
+  return record.vendor === 'claude' || record.vendor === 'chatgpt' ? record.vendor : null
 }
 
 /** `{ redirect: true, url }` (the consent answer); null when unrecognisable. */
@@ -836,4 +855,31 @@ export async function postConsentDecision(
   const redirect = parseConsentRedirect(body)
   if (redirect === null) throw new ApiError('The server sent an unexpected response shape.', response.status, 'invalid-response')
   return redirect
+}
+
+/**
+ * GET /api/v1/connector/vendor?redirect_uri=… (add-chatgpt-connector
+ * tasks 2.4/3.1, design decision 3): which chat vendor does this callback
+ * belong to? The consent page asks the BACKEND (the allowlist lives there;
+ * the page cannot be trusted to parse it itself) and leads with the answer.
+ * NEVER throws: a failed or unrecognisable lookup resolves to null and the
+ * page falls back to its registered-name copy — a broken lookup must not
+ * block an honest consent, only degrade it.
+ */
+export async function fetchConsentVendor(
+  redirectUri: string,
+  deps: { fetchImpl?: typeof fetch; base?: string } = {},
+): Promise<ConnectorVendor | null> {
+  const fetchImpl = deps.fetchImpl ?? ((...args: Parameters<typeof fetch>) => globalThis.fetch(...args))
+  const base = deps.base ?? DEFAULT_API_BASE
+  try {
+    const response = await fetchImpl(`${base}/connector/vendor?redirect_uri=${encodeURIComponent(redirectUri)}`, {
+      method: 'GET',
+      credentials: 'same-origin',
+    })
+    if (!response.ok) return null
+    return parseConsentVendor(await responseJson(response))
+  } catch {
+    return null
+  }
 }

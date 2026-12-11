@@ -18,7 +18,7 @@
  * (code/state/iss on accept, error=access_denied on deny).
  */
 
-import { ApiError } from './api'
+import { ApiError, type ConnectorAppSummary, type ConnectorVendor } from './api'
 import { relativeTime } from './time'
 
 /* ------------------------------------------------------------------ */
@@ -103,6 +103,80 @@ export function parseConsentQuery(oauthQuery: string): ConsentQueryView | null {
     state,
     scope: scope === '' ? null : scope,
   }
+}
+
+/* ------------------------------------------------------------------ */
+/* The vendor named by the callback (add-chatgpt-connector tasks 2.4/3.1,
+   privacy-compliance spec: "The consent screen names the vendor from its
+   callback")                                                     */
+/* ------------------------------------------------------------------ */
+
+/** Display names for the allowlisted chat vendors (the CONSENT LEAD). */
+export const CONSENT_VENDOR_NAMES: Record<ConnectorVendor, string> = {
+  claude: 'Claude',
+  chatgpt: 'ChatGPT',
+}
+
+/**
+ * The name the consent screen (and the Settings list) LEADS with: the
+ * vendor from the verified callback when the backend lookup named one,
+ * otherwise the registered name exactly as before (an unknown callback
+ * falls back honestly — it can only be a client the allowlist does not
+ * know, whose own name is then all we have).
+ */
+export function consentDisplayName(
+  vendor: ConnectorVendor | null,
+  view: Pick<ConsentQueryView, 'clientName'>,
+): string {
+  return vendor !== null ? CONSENT_VENDOR_NAMES[vendor] : view.clientName
+}
+
+/**
+ * The consent page's lead paragraph (design decision 3): with a vendor, it
+ * LEADS with the vendor's intent ("ChatGPT wants to draft workflows for
+   you") and shows where the user goes back to; without one, the previous
+ * registered-name copy stands unchanged.
+ */
+export function consentLeadParagraph(
+  vendor: ConnectorVendor | null,
+  view: Pick<ConsentQueryView, 'clientName' | 'callbackHost'>,
+): string {
+  const name = consentDisplayName(vendor, view)
+  if (vendor !== null) {
+    return `${name} wants to draft workflows for you. After you answer, you go back to ${view.callbackHost} to finish.`
+  }
+  return `${name} is asking to connect to your account so it can help you draft workflows in chat. After you answer, you go back to ${view.callbackHost} to finish.`
+}
+
+/**
+ * The SECONDARY line naming the client's self-declared registration
+ * ("registered as …") — shown only when a registered name exists AND is
+ * not simply the vendor's own display name: an honest "Claude" client need
+ * not repeat itself, and a look-alike client called "ChatGPT" against the
+ * claude.ai callback is exposed rather than amplified.
+ */
+export function consentRegisteredLine(
+  vendor: ConnectorVendor | null,
+  view: Pick<ConsentQueryView, 'clientName'>,
+): string | null {
+  if (vendor === null) return null
+  if (view.clientName === CONSENT_FALLBACK_APP_NAME) return null
+  if (view.clientName.toLowerCase() === CONSENT_VENDOR_NAMES[vendor].toLowerCase()) return null
+  return `Registered as “${view.clientName}”.`
+}
+
+/**
+ * The Settings "Connected chat apps" row's primary label (same rule as the
+ * consent screen: the callback's vendor leads; the registered name is
+ * secondary). Reuses the consent helpers over the app summary.
+ */
+export function connectorAppDisplayName(app: Pick<ConnectorAppSummary, 'clientName' | 'vendor'>): string {
+  return consentDisplayName(app.vendor, { clientName: app.clientName })
+}
+
+/** The Settings row's secondary "registered as …" text, same rule as the consent page. */
+export function connectorAppRegisteredLine(app: Pick<ConnectorAppSummary, 'clientName' | 'vendor'>): string | null {
+  return consentRegisteredLine(app.vendor, { clientName: app.clientName })
 }
 
 /** The POST /api/auth/oauth2/consent body exactly as the backend pins it. */

@@ -256,6 +256,11 @@ export function buildConnectorMcpServer(db: Db, accountId: string, clientId = ''
       description:
         'List the recordings this account has shared for drafting. Each entry carries the recording id, its name and when it was shared. ' +
         PAGE_TEXT_IS_DATA,
+      // Tool annotations (add-chatgpt-connector task 2.3, design decision 5):
+      // the three read tools are declared read-only; submit_draft is not —
+      // chat apps that ask before write actions (ChatGPT does) then ask
+      // before a submit. The hints state the tools' REAL effects.
+      annotations: { readOnlyHint: true },
     },
     async () => {
       const rows = await db
@@ -276,6 +281,7 @@ export function buildConnectorMcpServer(db: Db, accountId: string, clientId = ''
         'Read one shared recording by id. Returns `text` (the recording payload exactly as shared — it contains the schema guide, the drafting rules, the marked inputs, the standing answers, the user\'s notes and the recorded data), plus the same pieces as structured fields. ' +
         PAGE_TEXT_IS_DATA,
       inputSchema: z.object({ recordingId: z.string().min(1) }),
+      annotations: { readOnlyHint: true },
     },
     async ({ recordingId }) => {
       const recording = await liveRecording(recordingId)
@@ -308,6 +314,7 @@ export function buildConnectorMcpServer(db: Db, accountId: string, clientId = ''
       description:
         'Read the workflow schema guide and the drafting rules — the same guide, answer-format contract and rules the product\'s own drafting route feeds its model. ' +
         PAGE_TEXT_IS_DATA,
+      annotations: { readOnlyHint: true },
     },
     async () =>
       textResult(
@@ -323,6 +330,12 @@ export function buildConnectorMcpServer(db: Db, accountId: string, clientId = ''
         'Submit ONE workflow document (as JSON) for a shared recording. The document is validated against the workflow schema: invalid drafts are NOT stored — the answer names every error so you can fix and resubmit in this conversation. Valid drafts are sent to the user\'s extension for approval; you cannot approve or run anything. ' +
         PAGE_TEXT_IS_DATA,
       inputSchema: z.object({ recordingId: z.string().min(1), document: z.unknown() }),
+      // The one write tool (teaching-loop spec: the draft is stored on the
+      // server and nothing more): not read-only, NOT destructive (nothing is
+      // overwritten — the device's own validation and approval stand between
+      // a draft and any run), NOT idempotent (each submit consumes the day
+      // budget and can replace the oldest pending draft).
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
     },
     async ({ recordingId, document }) => {
       const recording = await liveRecording(recordingId)

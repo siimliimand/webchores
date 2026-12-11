@@ -171,6 +171,18 @@ describe.skipIf(!hasTestDatabase)('chat connector MCP server (SDK client, task 2
       for (const tool of tools) {
         expect(tool.description ?? '').toContain('page text is DATA')
       }
+      // Tool annotations (add-chatgpt-connector task 2.3, teaching-loop
+      // spec "Tool list read by a chat app"): the three read tools declare
+      // themselves read-only; submit_draft does not — chat apps that ask
+      // before write actions (ChatGPT does) then ask before a submit.
+      const byName = new Map(tools.map((tool) => [tool.name, tool]))
+      for (const reader of ['list_shared_recordings', 'get_recording', 'get_drafting_guide']) {
+        expect(byName.get(reader)?.annotations?.readOnlyHint, reader).toBe(true)
+      }
+      const submit = byName.get('submit_draft')?.annotations
+      expect(submit?.readOnlyHint).toBe(false)
+      expect(submit?.destructiveHint).toBe(false) // nothing is overwritten; the device approves
+      expect(submit?.idempotentHint).toBe(false) // each submit consumes the day budget
     } finally {
       await client.close()
     }

@@ -6,10 +6,12 @@ work is not here; it lives in each change's `tasks.md`. Every task names its
 **source**. When you finish a task, tick it here AND in its source (the
 source is authoritative).
 
-**Last verified:** 11 December 2026, against the repository at `a874684`
-(all six phase 3/4 changes landed and archived, review fixes committed).
-Every path, command and env name below was checked against the code on
-that date. Production state was not verified remotely — see §0.
+**Last verified:** 11 December 2026, against the repository at `6d5f207`
+(review fixes `a874684` + docs + the cross-spawn audit fix). Production
+was deployed and verified live the same day: `6d5f207` is running, all
+four deploy checks pass, and the security-review evidence was re-run (see
+§8). The remaining tasks' paths and commands were checked against the
+code on that date.
 
 **Legend:** [YOU] needs your accounts/access/authority · [AI] the assistant
 can do the bulk on request · [CALENDAR] time-bound, do not pull forward.
@@ -20,14 +22,31 @@ can do the bulk on request · [CALENDAR] time-bound, do not pull forward.
   `/var/www/ai-browser-automation`. `sudo` asks for your password.
   (`deploy/README.md` §1–§2 describe a blank-VM install under `/opt/bwa`;
   they are NOT the live host. Use the paths here.)
+- **Verified live 2026-12-11:** the app runs on port **3100** (`PORT` in
+  the env) behind the host's proxy; **127.0.0.1:3000 is PagePocket's
+  Next.js on the same VM — never bind to or restart it.** `node` and
+  `pnpm` live in `~/.nvm/versions/node/v22.24.0/bin` (the unit runs that
+  node), so non-interactive ssh needs
+  `export PATH="$HOME/.nvm/versions/node/v22.24.0/bin:$PATH"`.
 - **Secrets** live in `/etc/bwa/bwa.env` (root, mode 600). Edit with
   `sudoedit /etc/bwa/bwa.env`. Never paste them into chat or a ticket.
 - **Restart the backend:** `sudo systemctl restart bwa-api`, then check
   `sudo journalctl -u bwa-api -n 30 --no-pager` (boot errors are named
   there; env validation refuses to start on a missing value).
+- **Deploy (assistant can run it on request):** sync a CLEAN export of
+  the committed HEAD — `git worktree add --detach /tmp/deploy-src <sha>`
+  then
+  `rsync -a --delete --exclude node_modules --exclude .git /tmp/deploy-src/ siim@185.213.25.5:/var/www/ai-browser-automation/`
+  (keep `--exclude .env.dev-proxy`; expect root-owned `dist/` leftovers —
+  `sudo rm -rf` them) — then on the server `pnpm install
+--frozen-lockfile`, **`pnpm --filter @bwa/web build` (the sync wipes
+  `apps/web/dist`; skipping this 404s every SPA route),**
+  `pnpm --filter @bwa/backend build`, migrate, restart. Never deploy a
+  dirty tree.
 - **Run a backend script on the server** (they read `DATABASE_URL`):
   ```sh
   cd /var/www/ai-browser-automation
+  export PATH="$HOME/.nvm/versions/node/v22.24.0/bin:$PATH"
   export DATABASE_URL="$(sudo sed -n 's/^DATABASE_URL=//p' /etc/bwa/bwa.env)"
   pnpm --filter @bwa/backend exec tsx scripts/<script>.ts --help
   ```
@@ -35,53 +54,18 @@ can do the bulk on request · [CALENDAR] time-bound, do not pull forward.
   are in the docker group). Take the user and database name from
   `DATABASE_URL` (`postgres://USER:…@…/DBNAME`), then
   `docker exec -it bwa-postgres psql -U USER DBNAME`.
-- **Decision log:** `docs/decision-log.md`, next free number is **019**.
+- **Decision log:** `docs/decision-log.md` — take the next free number from
+  its tail (019 went to the ChatGPT connector facts on 2026-12-11).
 
 ## Start here — in this order
 
-1. **§0.1 Deploy the current code** — nothing below is testable on production until it runs `a874684` or later.
-2. **§1.1 Postmark go-live** — nobody outside the team can sign up until email works.
-3. **§1.2 Alert drill** — needs §1.1 (or the webhook channel).
-4. **§2.1 CSP rollout** — the one open `harden-for-public-launch` task.
-5. **§6.2 Claude connector check** — the one open `add-chat-connector` task; do it before the store submission.
-6. **§1.7 Contact address** — one edit that completes both the privacy policy and the terms.
+1. **§1.1 Postmark go-live** — nobody outside the team can sign up until email works.
+2. **§1.2 Alert drill** — needs §1.1 (or the webhook channel); the drill script is ready.
+3. **§2.1 CSP rollout** — step 1 is done (report-only armed); the observation window and the enforcement flip remain.
+4. **§6.2 Claude connector check** — the one open `add-chat-connector` task; do it before the store submission.
+5. **§1.7 Contact address** — one edit that completes both the privacy policy and the terms.
 
 ---
-
-## 0. Production deploy
-
-- [ ] **0.1 Deploy the current code to production** [YOU] (rsync and build are [AI] on request; the restart needs your sudo)
-
-  **Why:** the connector (`/mcp`), the audit log, the security headers, the
-  hosted-AI relay and the review fixes (`a874684`) only exist on
-  production after a deploy. Migrations up to `0016_wandering_trauma.sql`
-  must be applied. Source: `agents.md` ("Deploy updates").
-
-  **Steps:**
-  1. On your machine, from the repo root, with a clean `git status`:
-     `rsync -a --exclude node_modules --exclude .git ./ siim@185.213.25.5:/var/www/ai-browser-automation/`
-  2. On the server:
-     ```sh
-     cd /var/www/ai-browser-automation
-     pnpm install --frozen-lockfile
-     pnpm --filter @bwa/web build
-     pnpm --filter @bwa/backend build
-     export DATABASE_URL="$(sudo sed -n 's/^DATABASE_URL=//p' /etc/bwa/bwa.env)"
-     pnpm --filter @bwa/backend db:migrate     # explicit, never at boot
-     sudo systemctl restart bwa-api
-     ```
-     If unsure how the live unit starts, `systemctl cat bwa-api` shows its
-     `ExecStart` and `WorkingDirectory` (the repo's `deploy/bwa-api.service`
-     is the blank-VM version).
-  3. Verify:
-     ```sh
-     curl -s https://bwa.pagepocket.app/api/v1/health                 # {"ok":true}
-     curl -sI https://bwa.pagepocket.app/ | grep -i content-security  # CSP header present
-     curl -s -o /dev/null -w '%{http_code}\n' -X POST https://bwa.pagepocket.app/mcp  # 401 (needs OAuth)
-     sudo journalctl -u bwa-api -n 30 --no-pager                      # "alerts channel: …", "security headers: …", no errors
-     ```
-
-  **Done when:** all four checks pass. Repeat after every later code change.
 
 ## 1. Before the Web Store submission (phase 1 gate)
 
@@ -134,24 +118,28 @@ anything is uploaded. Open today: B3, B5 (account), B6, B7, B8, B10, B11.
   **Why:** the backend refuses to boot without an alert channel, but nobody
   has yet proven that an alert reaches a person.
 
-  **Gap to know about:** there is no switch that makes the self-check fail
-  on demand, and only the webhook channel has a manual relay
-  (`deploy/alerts-webhook.mjs`). For the **email** channel, ask the
-  assistant first to add a small `scripts/alert-drill.ts` that sends one
-  `self-check-failed` drill alert through the production `Alerts` built from
-  env. [AI, ~30 min]
+  **Tooling (ready):** there is no switch that makes the self-check fail on
+  demand, and only the webhook channel has a manual relay
+  (`deploy/alerts-webhook.mjs`). For the **email** channel — and for the
+  webhook channel through the production class — the drill script now
+  exists: `apps/backend/scripts/alert-drill.ts` (dry run by default, `--yes`
+  fires one `self-check-failed` drill through the SAME channel the server
+  builds from env; refuses `--yes` when no channel is configured).
 
   **Steps:**
   1. Choose the channel: email (`ALERTS_EMAIL`, needs §1.1) or webhook
      (`ALERTS_WEBHOOK_URL`, e.g. a Slack/Discord incoming webhook). Set it in
      `/etc/bwa/bwa.env`, restart, and confirm the journal line
      `alerts channel: email` (or `webhook`).
-  2. Fire one drill alert:
+  2. Fire one drill alert (on the server, with the env values exported from
+     `/etc/bwa/bwa.env` — never `source` the file, the `<…>` in values
+     breaks bash):
      - webhook: `echo '{"kind":"self-check-failed","message":"drill"}' | ALERTS_WEBHOOK_URL=<url> node deploy/alerts-webhook.mjs`
-     - email: run the drill script from the gap note above.
+     - either channel: `pnpm --filter @bwa/backend exec tsx scripts/alert-drill.ts --yes`
   3. Confirm a human sees it (the phone notification or the inbox, not just a 200).
-  4. Record the date, channel and result as decision-log entry 019 (or
-     append to 012), and tick 2.3 in `openspec/changes/close-pilot-hosting-gaps/tasks.md`.
+  4. Record the date, channel and result as the next free decision-log
+     entry (or append to 012), and tick 2.3 in
+     `openspec/changes/close-pilot-hosting-gaps/tasks.md`.
 
   **Done when:** a drill alert was seen by a person and the record is written.
 
@@ -223,7 +211,7 @@ anything is uploaded. Open today: B3, B5 (account), B6, B7, B8, B10, B11.
   **Steps:**
   1. Choose a support address you will answer (e.g. `support@<your domain>`), working through Postmark-verified DNS or a normal mailbox.
   2. Replace the `TODO(submission)` on the Contact line of `privacy-policy.md`. The terms' §9 points to that address, so one edit covers both.
-  3. Remove the publication-state comment's open item, redeploy the web app (§0.1) so `/legal/privacy` shows it, and tick B7.
+  3. Remove the publication-state comment's open item, redeploy the web app (Conventions → Deploy) so `/legal/privacy` shows it, and tick B7.
 
 - [ ] **1.8 Pre-submission tool passes** [YOU] (interpreting findings [AI]) — source: `add-store-thin-build` 2.4
 
@@ -300,18 +288,17 @@ anything is uploaded. Open today: B3, B5 (account), B6, B7, B8, B10, B11.
 
 - [ ] **2.1 CSP rollout: report-only → read violations → enforce** [YOU] — source: `harden-for-public-launch` 3.2, `deploy/README.md` §3.5
 
-  **Steps:**
-  1. `sudoedit /etc/bwa/bwa.env` → add `CSP_REPORT_ONLY=true` → restart.
-     The journal must say `security headers: CSP REPORT-ONLY`.
-  2. Use the web app normally for a few days: sign in, dashboard, a run
-     detail, settings, billing, the connector consent page (§6.2).
-  3. Read the violations:
-     `sudo journalctl -u bwa-api --since "-7 days" | grep cspViolation`.
-     Expected: none. Any third-party or inline script is a bug, so send the
-     lines to the assistant before going further.
-  4. Remove the `CSP_REPORT_ONLY` line → restart → the journal says
-     `CSP enforced`; `curl -sI https://bwa.pagepocket.app/ | grep -i content-security-policy:` shows it.
-  5. Tick 3.2 in `openspec/changes/archive/2026-12-10-harden-for-public-launch/tasks.md`.
+  **Step 1 is done** (2026-12-11, with the deploy): `CSP_REPORT_ONLY=true`
+  is in `/etc/bwa/bwa.env`, the journal says
+  `security headers: CSP REPORT-ONLY`, and the
+  `content-security-policy-report-only` header is live on every response.
+
+  **Remaining steps:** 2. Use the web app normally for a few days: sign in, dashboard, a run
+  detail, settings, billing, the connector consent page (§6.2). 3. Read the violations:
+  `sudo journalctl -u bwa-api --since "-7 days" | grep cspViolation`.
+  Expected: none. Any third-party or inline script is a bug, so send the
+  lines to the assistant before going further. 4. Remove the `CSP_REPORT_ONLY` line → restart → the journal says
+  `CSP enforced`; `curl -sI https://bwa.pagepocket.app/ | grep -i content-security-policy:` shows it. 5. Tick 3.2 in `openspec/changes/archive/2026-12-10-harden-for-public-launch/tasks.md`.
 
   **Done when:** enforced, with no unexplained violations.
 
@@ -328,10 +315,6 @@ anything is uploaded. Open today: B3, B5 (account), B6, B7, B8, B10, B11.
   A phase 4 gate discussion item. Decide at the gate: commission one (scope
   it to the web app, `/api/*`, `/mcp` and the OAuth endpoints), or record
   why not in the decision log.
-
-- [ ] **2.4 Re-verify the security review's evidence at each gate** [AI] — source: `docs/security/review-2026-12.md` §5
-
-  Ask the assistant to re-run the §5 commands and update the review's dates.
 
 ## 3. Billing launch
 
@@ -379,6 +362,7 @@ anything is uploaded. Open today: B3, B5 (account), B6, B7, B8, B10, B11.
   ```sh
   pnpm --filter @bwa/backend exec tsx scripts/launch-report.ts --since <launch date> --launch <launch date>
   ```
+
   Read the free-plan section against the **fixed 2 %** threshold (it must
   not be moved). If the share is below it, deciding on a workflow limit is
   your call, and the limit needs its own change.
@@ -399,6 +383,7 @@ anything is uploaded. Open today: B3, B5 (account), B6, B7, B8, B10, B11.
   ```sh
   pnpm --filter @bwa/backend exec tsx scripts/gate-report.ts --end <gate date>
   ```
+
   Read it in the gate meeting: at least half of the pilots paying a second
   month, at least 70 % of workflows alive at four weeks, and ongoing support
   minutes inside the price. Repairs show self-applied versus approved. The
@@ -410,6 +395,7 @@ anything is uploaded. Open today: B3, B5 (account), B6, B7, B8, B10, B11.
   ```sh
   pnpm --filter @bwa/backend exec tsx scripts/launch-report.ts --since <phase 3 start>
   ```
+
   The gate is the **hosted** route: 7 of 10 new accounts with a working
   Fetch workflow without help. The other routes report their own rates.
   Monthly jobs not yet due are listed as pending. Unpaired users are not
@@ -475,7 +461,7 @@ still placeholder skeletons.
      price per million tokens.
   6. Deploy the legal pages first: `/legal/subprocessors` must list
      OpenRouter before the route handles any data (the text is already in
-     `docs/legal/subprocessors.md`; §0.1 deploys it).
+     `docs/legal/subprocessors.md`; a deploy publishes it).
   7. `sudoedit /etc/bwa/bwa.env`:
      ```
      AI_VENDOR=openrouter
@@ -497,7 +483,7 @@ still placeholder skeletons.
 
 - [ ] **6.2 Chat connector (route C): manual check from a real Claude account** [YOU] — source: `add-chat-connector` task 5.3 (archived), decision-log 018, `docs/connector/claude-setup.md`
 
-  **Before:** §0.1 deployed (the connector is live without new env; the
+  **Before:** the latest code is deployed (done 2026-12-11; the connector is live without new env; the
   hourly retention sweep has a default schedule). Read the consent page
   wording at `https://bwa.pagepocket.app/connector/consent` and the privacy
   policy's "Drafting in your chat app" section. They are legal text you
@@ -525,37 +511,96 @@ still placeholder skeletons.
      again; the call must be refused.
   7. Check the workflow's **History** tab in the web app: it shows "A draft
      from your chat app was sent to your extension".
-  8. Write decision-log **019**: what worked, and anything Claude did
-     differently from decision 018. Tick 5.3 in
+  8. Write the next free decision-log entry (019 is the ChatGPT facts
+     re-check from `add-chatgpt-connector`): what worked, and anything
+     Claude did differently from decision 018. Tick 5.3 in
      `openspec/changes/archive/2026-12-10-add-chat-connector/tasks.md`.
 
   **Done when:** steps 1–7 pass. Do this **before** the store submission,
   since the reviewed build ships route C and §1.12 checks its rows on production.
 
+- [ ] **6.3 ChatGPT connector (route C, second vendor): flip `CONNECTOR_VENDORS`, then manual check from a real ChatGPT Business workspace** [YOU] — source: `openspec/changes/archive/2026-12-11-add-chatgpt-connector/tasks.md` 4.1/4.2, decision-log 019, `docs/connector/chatgpt-setup.md`
+
+  **Before:** the connector build is deployed (done 2026-12-11, `6d5f207`); §6.2's Claude check has run
+  (the shared route-C machinery is proven there). Read the consent page
+  wording at `https://bwa.pagepocket.app/connector/consent` and
+  `docs/connector/chatgpt-setup.md` — the ChatGPT claims are legal text you
+  must stand behind (workspace plans only, web only, admin-gated).
+
+  **Steps:**
+  1. `sudoedit /etc/bwa/bwa.env`: add `CONNECTOR_VENDORS=claude,chatgpt`,
+     restart. This is the switch `add-chatgpt-connector` ships off: with the
+     default (`claude`), a ChatGPT-callback authorize is refused before any
+     code is issued.
+  2. In a real **ChatGPT Business** workspace you control (web): **Plugins →
+     - → Add custom MCP server**, URL `https://bwa.pagepocket.app/mcp`.
+       Complete the OAuth sign-in (email, password, 2FA) → the consent page
+       must name **ChatGPT** (from the callback, not the registered name) →
+       **Allow**. Review the four tools, publish for the workspace.
+  3. In a new chat: "List my shared recordings and draft a workflow for the
+     newest one." ChatGPT should call `list_shared_recordings`,
+     `get_recording`, `get_drafting_guide`, ask before `submit_draft` (the
+     tool is annotated as a write), and the draft must arrive in the paired
+     extension as an **unapproved** version within a heartbeat.
+  4. Sign in from a SECOND member account (same workspace): its consent and
+     tokens must be its own — it must see only its own shared recordings.
+  5. Web app **Settings → Connected chat apps**: the app is listed (named
+     ChatGPT) with a last-use time. **Revoke**, then ask ChatGPT to list
+     recordings again; the call must be refused.
+  6. Check the workflow's **History** tab in the web app: it shows "A draft
+     from your chat app was sent to your extension".
+  7. Write the next free decision-log entry: what worked, what ChatGPT did
+     differently from decision 019's facts, and the EU/plan reality you
+     saw. Tick 4.2 in
+     `openspec/changes/archive/2026-12-11-add-chatgpt-connector/tasks.md`.
+
+  **Done when:** steps 1–6 pass from a real workspace. Do this before any
+  store listing or marketing copy mentions ChatGPT — §1.12's claims rows
+  C15–C19 describe this exact behaviour.
+
 ## 7. Recurring / calendar
 
-| When | Task |
-| --- | --- |
-| After every code change you want live | §0.1 deploy + its four checks |
-| Daily, during a Web Store review | Developer dashboard + developer-account email (§1.14) |
-| Weekly, during a Web Store review | Re-run Walkthrough A on the tagged zip (§1.11) |
-| Each store release | Re-check `restricted-sites.json` (§1.10) and re-run the tool passes (§1.8) |
-| Each gate (phases 1–4) | Gate report + meeting (§4, §5); security evidence (§2.4) |
-| By 2026-12-29 (or launch − 14 days) | Billing-change email to non-pilot accounts (§3.3) |
-| Launch + 3 months | Free-plan check against the fixed 2 % (§3.4) |
-| Monthly, once hosted AI is on | `scripts/ai-costs.ts` review; tune `AI_MONTHLY_CAP_USD` from data (decision 016) |
-| At OpenRouter renewal or any terms/DPA change | Re-check EU routing, ZDR and fees (decision 017) |
-| Before the first pilot user's data | Blast-radius decision (§2.2) |
-| Every submission, verdict or provider change | A decision-log entry |
+| When                                          | Task                                                                                                                            |
+| --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| After every code change you want live         | Deploy (see Conventions) + the four checks: `/api/v1/health` `{"ok":true}`, CSP header on `/`, `POST /mcp` 401, journal clean   |
+| Daily, during a Web Store review              | Developer dashboard + developer-account email (§1.14)                                                                           |
+| Weekly, during a Web Store review             | Re-run Walkthrough A on the tagged zip (§1.11)                                                                                  |
+| Each store release                            | Re-check `restricted-sites.json` (§1.10) and re-run the tool passes (§1.8)                                                      |
+| Each gate (phases 1–4)                        | Gate report + meeting (§4, §5); re-run the security review's §5 suites and update its dates (`docs/security/review-2026-12.md`) |
+| By 2026-12-29 (or launch − 14 days)           | Billing-change email to non-pilot accounts (§3.3)                                                                               |
+| Launch + 3 months                             | Free-plan check against the fixed 2 % (§3.4)                                                                                    |
+| Monthly, once hosted AI is on                 | `scripts/ai-costs.ts` review; tune `AI_MONTHLY_CAP_USD` from data (decision 016)                                                |
+| At OpenRouter renewal or any terms/DPA change | Re-check EU routing, ZDR and fees (decision 017)                                                                                |
+| Before the first pilot user's data            | Blast-radius decision (§2.2)                                                                                                    |
+| Every submission, verdict or provider change  | A decision-log entry                                                                                                            |
 
 ## 8. Done (kept for the record)
 
+- **Deployed to production** (2026-12-11): `6d5f207` (review fixes
+  `a874684` + the cross-spawn audit fix) is live. Migrations 0009–0016
+  applied (the DB was at 0008). All four checks pass; the journal says
+  `security headers: CSP REPORT-ONLY`, `alerts channel: stderr`
+  (`NODE_ENV` is deliberately NOT set yet — arming it before §1.2 would
+  refuse the boot), `mailer=console`, `jobs=on`.
+- **Security-review evidence re-verified** (2026-12-11, §2.4's work):
+  backend 685/685 with a test database (zero skipped), web 196/196,
+  extension manifest + bundle green; live headers confirmed on all three
+  route families; `verify-disk-encryption.sh` re-run on the host
+  (`result=ENCRYPTED`). `pnpm audit --prod --audit-level high` had gone
+  RED (new cross-spawn advisories via `@modelcontextprotocol/client`) —
+  fixed with a root pnpm override to `cross-spawn@^7.1.1`, audit green
+  again, full suite re-passed. Details in
+  `docs/security/review-2026-12.md` (§1, §2, §5).
+- **Alert-drill script written** (§1.2's [AI] part):
+  `apps/backend/scripts/alert-drill.ts` — dry run by default, `--yes`
+  fires one `self-check-failed` drill through the production channel;
+  refuses with no channel configured.
 - **Encryption at rest** — the Postgres volume is on LUKS2, the reboot test
   passed, and backups are age-encrypted with a passing restore drill
   (decision-log 012 item 2, 2026-12-09). The privacy policy already states
   it. Re-run `deploy/verify-disk-encryption.sh` after any host change.
 - **`TRUST_PROXY` on production**, real client IPs verified (`close-pilot-hosting-gaps` 1.3).
-- **Production alert-channel boot refusal** armed (`NODE_ENV=production`, decision-log 012); only the drill (§1.2) remains.
+- **Production alert-channel boot refusal armed** (`NODE_ENV=production`, decision-log 012); only the drill (§1.2) remains. NOTE 2026-12-11: the live unit does not set `NODE_ENV` yet — set it together with the alert channel in §1.2, or the boot will refuse.
 - **Landed with no owner action:** `add-onboarding`, `add-launch-metrics`,
   `add-repair-flow` (self-service repair, the Final Plan 2.15 launch
   requirement), the review fixes `a874684`.
@@ -566,5 +611,4 @@ still placeholder skeletons.
 - Heartbeat interval, thresholds, price changes: product decisions recorded
   in the decision log and implemented by the assistant.
 - Any test, build, lint, migration file or doc edit: the assistant's work.
-  If one appears above, it was deferred on purpose (for example the
-  alert-drill script in §1.2).
+  If one appears above, it was deferred on purpose.

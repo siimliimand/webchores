@@ -6,7 +6,7 @@
  */
 
 import { describe, expect, test } from 'vitest'
-import { ApiError } from './api'
+import { ApiError, fetchConsentVendor } from './api'
 import {
   AUTHORIZE_RESUME_BASE,
   CONSENT_CANNOT_DO,
@@ -14,12 +14,18 @@ import {
   CONSENT_FALLBACK_APP_NAME,
   CONSENT_INVALID_MESSAGE,
   CONSENT_RETENTION_SENTENCE,
+  CONSENT_VENDOR_NAMES,
   CONNECTED_APPS_EMPTY,
   REVOKE_ALREADY_GONE_NOTICE,
   buildAuthorizeResumeUrl,
   buildConsentBody,
   consentDecisionErrorMessage,
+  consentDisplayName,
+  consentLeadParagraph,
+  consentRegisteredLine,
+  connectorAppDisplayName,
   connectorAppLastUsedLabel,
+  connectorAppRegisteredLine,
   isOAuthAuthorizeQuery,
   isRevokeNotFound,
   parseConsentQuery,
@@ -83,6 +89,91 @@ describe('parseConsentQuery', () => {
     const bare = parseConsentQuery('client_id=x&redirect_uri=https%3A%2F%2Fclaude.ai%2Fx&state=s&code_challenge=c')
     expect(bare?.scope).toBeNull()
     expect(bare?.clientId).toBe('x')
+  })
+})
+
+describe('the vendor named by the callback (add-chatgpt-connector task 3.1)', () => {
+  /** The look-alike scenario's query: registered name "ChatGPT", CLAUDE's callback. */
+  const LOOKALIKE_QUERY = `${SIGNED_QUERY}&client_name=${encodeURIComponent('ChatGPT')}`
+  const LOOKALIKE = parseConsentQuery(LOOKALIKE_QUERY)!
+  /** An honest ChatGPT client: the chatgpt.com callback. */
+  const CHATGPT_QUERY = SIGNED_QUERY.replace(
+    'redirect_uri=https%3A%2F%2Fclaude.ai%2Fapi%2Fmcp%2Fauth_callback',
+    `redirect_uri=${encodeURIComponent('https://chatgpt.com/connector_platform_oauth_redirect')}`,
+  )
+  const CHATGPT_VIEW = parseConsentQuery(CHATGPT_QUERY)!
+
+  test('the display names are pinned', () => {
+    expect(CONSENT_VENDOR_NAMES).toEqual({ claude: 'Claude', chatgpt: 'ChatGPT' })
+  })
+
+  test('LOOK-ALIKE: a client registered as "ChatGPT" with Claude\'s callback names Claude, "ChatGPT" only as registered', () => {
+    expect(LOOKALIKE.callbackHost).toBe('claude.ai') // the claude.ai callback
+    expect(consentDisplayName('claude', LOOKALIKE)).toBe('Claude') // the vendor leads
+    const lead = consentLeadParagraph('claude', LOOKALIKE)
+    expect(lead).toContain('Claude wants to draft workflows for you')
+    expect(lead).toContain('claude.ai')
+    // The self-declared name is demoted to the secondary line — visible,
+    // but it can no longer impersonate the vendor.
+    expect(consentRegisteredLine('claude', LOOKALIKE)).toBe('Registered as “ChatGPT”.')
+  })
+
+  test('CHATGPT client: the chatgpt.com callback names ChatGPT as the vendor', () => {
+    expect(CHATGPT_VIEW.callbackHost).toBe('chatgpt.com')
+    expect(consentDisplayName('chatgpt', CHATGPT_VIEW)).toBe('ChatGPT')
+    const lead = consentLeadParagraph('chatgpt', CHATGPT_VIEW)
+    expect(lead).toContain('ChatGPT wants to draft workflows for you')
+    expect(lead).toContain('chatgpt.com')
+    // The registered name IS the vendor name — no redundant secondary line.
+    expect(consentRegisteredLine('chatgpt', CHATGPT_VIEW)).toBeNull()
+  })
+
+  test('a differing registered name under the true vendor still shows as secondary', () => {
+    const view = parseConsentQuery(`${CHATGPT_QUERY}&client_name=${encodeURIComponent('My GPT')}`)!
+    expect(consentRegisteredLine('chatgpt', view)).toBe('Registered as “My GPT”.')
+    // Case-different only: still the same name, no line.
+    const cased = parseConsentQuery(`${CHATGPT_QUERY}&client_name=${encodeURIComponent('chatgpt')}`)!
+    expect(consentRegisteredLine('chatgpt', cased)).toBeNull()
+  })
+
+  test('no vendor (unknown callback / failed lookup): the registered-name copy stands unchanged', () => {
+    expect(consentDisplayName(null, LOOKALIKE)).toBe('ChatGPT')
+    expect(consentLeadParagraph(null, LOOKALIKE)).toBe(
+      'ChatGPT is asking to connect to your account so it can help you draft workflows in chat. After you answer, you go back to claude.ai to finish.',
+    )
+    expect(consentRegisteredLine(null, LOOKALIKE)).toBeNull()
+    // The fallback name renders too.
+    expect(consentDisplayName(null, { clientName: CONSENT_FALLBACK_APP_NAME })).toBe(CONSENT_FALLBACK_APP_NAME)
+  })
+
+  test('the Settings list uses the same rule: vendor leads, registered name secondary', () => {
+    const lookalike = { clientName: 'ChatGPT', vendor: 'claude' as const }
+    expect(connectorAppDisplayName(lookalike)).toBe('Claude')
+    expect(connectorAppRegisteredLine(lookalike)).toBe('Registered as “ChatGPT”.')
+    const honestGpt = { clientName: 'ChatGPT', vendor: 'chatgpt' as const }
+    expect(connectorAppDisplayName(honestGpt)).toBe('ChatGPT')
+    expect(connectorAppRegisteredLine(honestGpt)).toBeNull()
+    const unknown = { clientName: 'Some app', vendor: null }
+    expect(connectorAppDisplayName(unknown)).toBe('Some app')
+    expect(connectorAppRegisteredLine(unknown)).toBeNull()
+  })
+
+  test('fetchConsentVendor resolves null on any failure — a broken lookup never blocks consent', async () => {
+    const ok = (async () =>
+      new Response(JSON.stringify({ vendor: 'chatgpt' }), { status: 200 })) as unknown as typeof fetch
+    await expect(fetchConsentVendor('https://chatgpt.com/connector_platform_oauth_redirect', { fetchImpl: ok })).resolves.toBe(
+      'chatgpt',
+    )
+    const unknown = (async () => new Response(JSON.stringify({ vendor: null }), { status: 200 })) as unknown as typeof fetch
+    await expect(fetchConsentVendor('https://x.example/cb', { fetchImpl: unknown })).resolves.toBeNull()
+    const junk = (async () => new Response('not json', { status: 200 })) as unknown as typeof fetch
+    await expect(fetchConsentVendor('https://x.example/cb', { fetchImpl: junk })).resolves.toBeNull()
+    const http500 = (async () => new Response('no', { status: 500 })) as unknown as typeof fetch
+    await expect(fetchConsentVendor('https://x.example/cb', { fetchImpl: http500 })).resolves.toBeNull()
+    const offline = (async () => {
+      throw new TypeError('network down')
+    }) as unknown as typeof fetch
+    await expect(fetchConsentVendor('https://x.example/cb', { fetchImpl: offline })).resolves.toBeNull()
   })
 })
 

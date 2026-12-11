@@ -88,3 +88,13 @@ the approval click; nothing is requested at install. Full design notes, a policy
 two step-by-step walkthroughs (import/edit/run the bundled sample; pair/restore/approve a
 backup with the provided test account) are in the reviewer notes:
 `TODO(submission):` reviewer-notes URL.
+
+## Release notes (the dashboard's What's-new field, per submission)
+
+- First submission: initial listing.
+- `save_page` kind `text` now saves the page's **visible text** — the title and the rendered
+  text of the page, with line breaks between blocks. Script and style payloads (for example
+  an embedded `__INITIAL_STATE__`), hidden elements and cross-origin frame content are left
+  out, and the step log names what was excluded. **No workflow schema change**: `kind` keeps
+  its two values and its `html` default, so approved workflows need no new version and keep
+  running — their next text copy is simply smaller.

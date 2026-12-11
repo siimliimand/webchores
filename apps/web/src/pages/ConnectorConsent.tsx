@@ -1,19 +1,28 @@
 /**
- * The chat connector's consent page (add-chat-connector task 3.1). The
- * @better-auth/mcp plugin sends an authenticated user here from
- * /api/auth/oauth2/authorize with the FULL signed authorize query; the page
- * states plainly what the connector can and cannot do (privacy spec: "a
- * signed-in consent that lists what the connector can do"), then POSTs the
- * decision to /api/auth/oauth2/consent and follows the returned callback
- * URL out of the SPA (window.location.assign). All parsing and copy lives
- * in lib/connectorConsent.ts (pure, tested); this is a thin renderer.
+ * The chat connector's consent page (add-chat-connector task 3.1;
+ * add-chatgpt-connector task 3.1). The @better-auth/mcp plugin sends an
+ * authenticated user here from /api/auth/oauth2/authorize with the FULL
+ * signed authorize query; the page states plainly what the connector can
+ * and cannot do (privacy spec: "a signed-in consent that lists what the
+ * connector can do"), then POSTs the decision to
+ * /api/auth/oauth2/consent and follows the returned callback URL out of
+ * the SPA (window.location.assign). All parsing and copy lives in
+ * lib/connectorConsent.ts (pure, tested); this is a thin renderer.
  * Deliberately NOT in the nav — the page is only reached from the OAuth
  * flow, and there is no invented resume: starting again from the chat app
  * replays the whole signed chain (contract 1).
+ *
+ * The page LEADS with the chat vendor named by the client's verified
+ * callback (add-chatgpt-connector, privacy-compliance spec), asked from the
+ * backend (GET /api/v1/connector/vendor — the allowlist lives there and the
+ * page cannot be trusted to parse it itself); the client's registered name
+ * appears only as the secondary "registered as …" line when it differs.
+ * Until the lookup answers, nothing of the decision renders — a short
+ * flash of the wrong name would be a lie the user could act on.
  */
 
-import { useMemo, useState } from 'react'
-import { isAuthError, postConsentDecision } from '../lib/api'
+import { useEffect, useMemo, useState } from 'react'
+import { fetchConsentVendor, isAuthError, postConsentDecision } from '../lib/api'
 import {
   CONSENT_CANNOT_DO,
   CONSENT_CAN_DO,
@@ -21,6 +30,9 @@ import {
   CONSENT_RETENTION_SENTENCE,
   buildConsentBody,
   consentDecisionErrorMessage,
+  consentDisplayName,
+  consentLeadParagraph,
+  consentRegisteredLine,
   parseConsentQuery,
 } from '../lib/connectorConsent'
 import { href, type Route } from '../lib/router'
@@ -33,6 +45,24 @@ export function ConnectorConsentPage({ route }: { route: Extract<Route, { kind: 
   const [signedOut, setSignedOut] = useState(false)
   /** The backend's callback URL we are following out of the SPA. */
   const [following, setFollowing] = useState<string | null>(null)
+  /** The vendor the backend names for this callback: undefined while the lookup runs, null when it names none. */
+  const [vendor, setVendor] = useState<'claude' | 'chatgpt' | null | undefined>(undefined)
+
+  // The vendor lookup (design decision 3): one call per mount, before the
+  // decision UI renders. Any failure resolves null → the registered-name
+  // copy — a broken lookup degrades, never blocks, an honest consent.
+  useEffect(() => {
+    if (view === null) return
+    let cancelled = false
+    void (async () => {
+      const redirectUri = new URLSearchParams(route.oauthQuery).get('redirect_uri') ?? ''
+      const resolved = await fetchConsentVendor(redirectUri)
+      if (!cancelled) setVendor(resolved)
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [route.oauthQuery, view])
 
   const decide = (accept: boolean): void => {
     if (busy || view === null) return
@@ -77,16 +107,28 @@ export function ConnectorConsentPage({ route }: { route: Extract<Route, { kind: 
     )
   }
 
-  // parseConsentQuery already applied the CONSENT_FALLBACK_APP_NAME fallback.
-  const appName = view.clientName
+  // The vendor lookup must have RESOLVED before anything of the decision
+  // renders (a short flash of the wrong name would be a lie the user could
+  // act on); a resolved `null` falls through to the registered-name copy.
+  if (vendor === undefined) {
+    return (
+      <main className="page">
+        <h1>Connect a chat app</h1>
+        <p className="muted">Checking which chat app is asking…</p>
+      </main>
+    )
+  }
+
+  // The vendor leads; the registered name is secondary (and only when it
+  // says something the vendor name does not already say).
+  const appName = consentDisplayName(vendor, view)
+  const registeredLine = consentRegisteredLine(vendor, view)
 
   return (
     <main className="page">
       <h1>Connect {appName}?</h1>
-      <p className="muted">
-        {appName} is asking to connect to your account so it can help you draft workflows in chat. After you answer,
-        you go back to <code>{view.callbackHost}</code> to finish.
-      </p>
+      <p className="muted">{consentLeadParagraph(vendor, view)}</p>
+      {registeredLine !== null && <p className="muted">{registeredLine}</p>}
       {view.scope !== null && <p className="muted">Access requested: {view.scope}.</p>}
       <div className="stack">
         <h2>What {appName} can do</h2>

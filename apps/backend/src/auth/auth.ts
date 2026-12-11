@@ -5,7 +5,7 @@ import { mcp } from '@better-auth/mcp'
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres'
 import type { Env } from '../env.js'
 import * as schema from '../db/schema.js'
-import { validateConnectorRedirectUri } from '../connector/redirect-allowlist.js'
+import { makeConnectorRedirectValidator } from '../connector/redirect-allowlist.js'
 import type { Mailer } from './mailer.js'
 
 export type Auth = ReturnType<typeof createAuth>
@@ -55,7 +55,7 @@ export const AUTH_RATE_LIMIT_RULES: AuthRateLimitRules = {
 export interface CreateAuthOptions {
   db: NodePgDatabase<typeof schema>
   mailer: Mailer
-  env: Pick<Env, 'AUTH_SECRET' | 'BASE_URL' | 'WEB_ORIGIN'>
+  env: Pick<Env, 'AUTH_SECRET' | 'BASE_URL' | 'WEB_ORIGIN' | 'CONNECTOR_VENDORS'>
   /** Better Auth's own IP rate limiter. Tests pass false for determinism. */
   rateLimit?: boolean
   /**
@@ -187,7 +187,10 @@ export function createAuth({ db, mailer, env, rateLimit = true, rateLimitRules }
       //   metadata and the token endpoint.
       // - validateRedirectUri: the vendor allowlist
       //   (src/connector/redirect-allowlist.ts — the single place holding
-      //   Claude's verified callback URLs).
+      //   the vendor callbacks), bound to the boot-validated
+      //   CONNECTOR_VENDORS list: Claude's callbacks are always on; the
+      //   ChatGPT callback authorizes only while its vendor is switched on
+      //   (add-chatgpt-connector task 2.1, design decision 2).
       //
       // JWT access tokens (the jwt() plugin below): 1 h TTL, aud-bound to
       // `resource`, carrying sub (account), azp/client_id (client), scope and
@@ -205,7 +208,7 @@ export function createAuth({ db, mailer, env, rateLimit = true, rateLimitRules }
         clientRegistrationDefaultApplicationType: 'infer',
         refreshTokenReuseInterval: 0,
         grantTypes: ['authorization_code', 'refresh_token'],
-        validateRedirectUri: validateConnectorRedirectUri,
+        validateRedirectUri: makeConnectorRedirectValidator(env.CONNECTOR_VENDORS),
       }),
       // Session JWTs for the provider's token signing (required by the mcp()
       // plugin for JWT access tokens). disableSettingJwtHeader is the
