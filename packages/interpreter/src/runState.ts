@@ -245,6 +245,15 @@ export interface StepLogEntry {
   checkResults?: CheckResult[]
   /** Warnings such as a fallback locator matching (never page content). */
   warnings?: string[]
+  /**
+   * add-soak-evidence-report (task 1.1): the capture method that produced a
+   * download step's file ('fetch' | 'blob-catch' | 'watch' — the adapter's
+   * `DownloadMethod`). Set ONLY on a `download` step entry whose download
+   * succeeded; the backend stores it on the step log row so the per-site
+   * download-method table can count methods. Metadata only, never page
+   * content.
+   */
+  captureMethod?: 'fetch' | 'blob-catch' | 'watch'
   startedAt: string
   endedAt: string
 }
@@ -291,7 +300,21 @@ export interface RunState {
    */
   failure?: { code: string; stepId?: string; message: string; pageChanged?: 'not-found' | 'ambiguous' | 'list-missing' }
   /** Set only on waiting statuses. `message` carries the question or failure context (never page content). */
-  waiting?: { reason: WaitingReason; stepId: string; sinceIso: string; message?: string; severalAsk?: true }
+  waiting?: {
+    reason: WaitingReason
+    stepId: string
+    sinceIso: string
+    message?: string
+    severalAsk?: true
+    /**
+     * add-soak-evidence-report (task 1.1, design decision 2): the origin of
+     * the page the step waited on — scheme + host ONLY (`https://bank.example`),
+     * never a path, query or content. The sign-in request is raised per site,
+     * so the backend keeps the wait's site from this field; undefined when no
+     * page could be read (the wait is stored without an origin).
+     */
+    origin?: string
+  }
   /** Set only on `skipped-superseded`: the occurrence that superseded this one. */
   supersededBy?: OccurrenceRef
   /**

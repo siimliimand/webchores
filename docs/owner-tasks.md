@@ -423,24 +423,50 @@ still placeholder skeletons.
      `soak-daily-digest.json`, with `onFail: request_sign_in`, download
      checks, and a bumped `version` plus `changeNote` on every edit (soak finding 5).
 - [ ] **5.2 Import, approve and schedule all three** on the soak computer.
-  Delete the placeholder `soak-weekly-report.json` from the device. Check
-  that a second on-demand run of a finished occurrence asks before fetching again.
+      Delete the placeholder `soak-weekly-report.json` from the device. Check
+      that a second on-demand run of a finished occurrence asks before fetching again.
 - [ ] **5.3 Run the two-week soak** [CALENDAR]. Each day, check the web
-  app's run list: every due occurrence must reach a terminal state, or be
-  waiting inside its window. Anything else is a silent failure, so stop
-  and report it.
+      app's run list: every due occurrence must reach a terminal state, or be
+      waiting inside its window. Anything else is a silent failure, so stop
+      and report it.
+- [ ] **5.3a Run the soak evidence report weekly and keep the outputs** [YOU or AI on request]
+
+  **Why:** the soak is the phase 1 gate; the numbers the gate (and
+  decision 007's revisit) read must be captured DURING the two weeks —
+  run-log retention deletes the detail after 30 days, and a late report
+  refuses to print a shrunken window instead of quietly undercounting.
+
+  **How:** from the server (§Conventions, with `DATABASE_URL` exported):
+
+  ```sh
+  cd /var/www/ai-browser-automation
+  pnpm --filter @bwa/backend soak-report --since <soak-start-day> --until <today> --out /tmp/soak-week-1.md
+  ```
+
+  Each week, save the Markdown (and `--format csv` for the ledger) with the
+  soak log. `--account <email>` narrows everything to one account. The
+  report's four sections — the no-silent-failure audit (the pass line is
+  the gate line), session lifetime per site, download methods per site,
+  contacts per device per day plus the offline-period email count — are
+  exactly 10.3's and 10.5's numbers; `docs/pilot/soak-report-template.md`
+  mirrors the shape. Source:
+  `openspec/changes/add-soak-evidence-report/tasks.md` 2.2/3.2.
+
 - [ ] **5.4 Run the disruptive drills** (10.4). The checklist is in
-  `add-core-runner/tasks.md`: kill the service worker mid-run, close Chrome
-  overnight, sleep through a due time, revoke site access, backend offline
-  for a day, a DOM change on a fixture copy, a long weekend away, the
-  second-device move, a deleted alarm, and a disabled extension. Note the
-  date and outcome of each in the soak log.
+      `add-core-runner/tasks.md`: kill the service worker mid-run, close Chrome
+      overnight, sleep through a due time, revoke site access, backend offline
+      for a day, a DOM change on a fixture copy, a long weekend away, the
+      second-device move, a deleted alarm, and a disabled extension. Note the
+      date and outcome of each in the soak log.
 - [ ] **5.5 Triage and decide** (10.5): fix the findings (assistant); you
-  decide heartbeat 15 versus 30 minutes and the offline-email cadence from
-  the measured numbers (decision 007's revisit trigger); fill in the
-  per-site download-method and session-lifetime tables.
+      decide heartbeat 15 versus 30 minutes and the offline-email cadence from
+      the measured numbers (decision 007's revisit trigger); fill in the
+      per-site download-method and session-lifetime tables.
 - [ ] **5.6 Phase 1 gate report** (10.6): the assistant drafts it from the
-  data, and you add observations and decide the gate.
+      data, and you add observations and decide the gate. Attach the weekly
+      soak evidence reports from 5.3a as the evidence (Markdown for the report,
+      the CSV for the ledger) — the audit's pass line and the session-lifetime
+      table are the gate's soak lines.
 
 ## 6. AI drafting routes — owner actions
 

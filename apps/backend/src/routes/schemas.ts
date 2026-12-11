@@ -57,7 +57,29 @@ export const stepLogEntrySchema = z.strictObject({
    * the repair-wait ingests like any other; absent on every other entry.
    */
   outcome: z.string().min(1).optional(),
+  /**
+   * add-soak-evidence-report (task 1.1): the capture method that produced a
+   * download step's file — the device's structured record beside its
+   * "download method: …" note, stored on step_logs.capture_method for the
+   * per-site download-method table. Optional so payloads predating the
+   * field stay valid; the refinement below rejects it on any non-download
+   * step (contract drift is a 400, not silent data).
+   */
+  captureMethod: z.enum(['fetch', 'blob-catch', 'watch']).optional(),
 })
+  // Cross-field rule (add-soak-evidence-report task 1.1): the capture method
+  // is meaningless on a step that cannot produce a download — contract drift
+  // must surface as a 400, not as silent data (the same discipline as the
+  // run-result refinement below).
+  .superRefine((entry, ctx) => {
+    if (entry.captureMethod !== undefined && entry.type !== 'download') {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['captureMethod'],
+        message: 'captureMethod is only allowed on a download step',
+      })
+    }
+  })
 
 export type StepLogEntry = z.infer<typeof stepLogEntrySchema>
 
@@ -116,6 +138,15 @@ export const runResultEntrySchema = z
     changeCount: z.number().int().min(0).optional(),
     baselineSavedCount: z.number().int().min(0).optional(),
     changeLines: z.array(z.string().min(1)).max(MAX_CHANGE_LINES).optional(),
+    /**
+     * add-soak-evidence-report (task 1.1, design decision 2): the waiting
+     * page's origin — scheme + host only (`https://bank.example`), the site
+     * the backend keeps on the run wait row. Present ONLY on a waiting
+     * status (the refinement below rejects it elsewhere); optional so
+     * payloads predating the field stay valid, and so a device that could
+     * not read the page simply omits it.
+     */
+    waitingOrigin: z.string().min(1).optional(),
   })
   // Cross-field rules: fields that are meaningless without the outcome that
   // carries them — contract drift must surface as a 400, not as silent data
@@ -126,6 +157,13 @@ export const runResultEntrySchema = z
         code: 'custom',
         path: ['supersededBy'],
         message: 'supersededBy is only allowed with status "skipped-superseded"',
+      })
+    }
+    if (entry.waitingOrigin !== undefined && entry.status !== 'sign-in-requested' && entry.status !== 'ask-human') {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['waitingOrigin'],
+        message: 'waitingOrigin is only allowed with a waiting status ("sign-in-requested" or "ask-human")',
       })
     }
     if (entry.changeLines !== undefined && entry.changeCount === undefined) {

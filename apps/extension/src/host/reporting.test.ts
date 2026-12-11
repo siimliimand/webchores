@@ -126,6 +126,31 @@ describe('buildRunResultEntry (task 8.2)', () => {
     expect(entry.log).toEqual(stepLog())
   })
 
+  test('a waiting state with a page origin carries waitingOrigin; terminal states never do (add-soak-evidence-report task 1.1)', () => {
+    const entry = buildRunResultEntry(
+      makeState('sign-in-requested', {
+        occurrence,
+        log: stepLog(),
+        waiting: { reason: 'sign-in', stepId: 's1', sinceIso: recordedAt, origin: 'https://bank.example' },
+      }),
+      { workflowName: 'Monthly statement', recordedAt },
+    )
+    expect(entry.waitingOrigin).toBe('https://bank.example')
+
+    // The origin comes from state.waiting, which only a waiting state has —
+    // a succeeded run (or a wait whose page could not be read) carries none.
+    const succeeded = buildRunResultEntry(makeState('succeeded', { occurrence, log: stepLog() }), {
+      workflowName: 'Monthly statement',
+      recordedAt,
+    })
+    expect('waitingOrigin' in succeeded).toBe(false)
+    const originless = buildRunResultEntry(
+      makeState('ask-human', { occurrence, log: stepLog(), waiting: { reason: 'question', stepId: 's1', sinceIso: recordedAt } }),
+      { workflowName: 'Monthly statement', recordedAt },
+    )
+    expect('waitingOrigin' in originless).toBe(false)
+  })
+
   test('a REPLAY run is recorded but never noticed: noticeWanted false even when terminal (task 4.1 of add-recorder)', () => {
     // The additive `replay` marker rides the run state (host/replay.ts).
     const replayState = { ...makeState('succeeded', { occurrence: null, log: stepLog() }), replay: true as const }

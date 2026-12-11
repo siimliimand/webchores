@@ -1,4 +1,4 @@
-import { type AnyPgColumn, boolean, customType, index, integer, jsonb, pgTable, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core'
+import { type AnyPgColumn, boolean, customType, index, integer, jsonb, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core'
 import { sql } from 'drizzle-orm'
 import { user } from './auth.js'
 
@@ -410,11 +410,80 @@ export const stepLogs = pgTable(
     /** Doc-derived warnings (fallback locators, retries) — never page content. */
     warnings: jsonb('warnings').$type<string[]>(),
     error: text('error'),
+    /**
+     * add-soak-evidence-report (task 1.2): the capture method that produced a
+     * download step's file ('fetch' | 'blob-catch' | 'watch') — the
+     * structured field the step-log entry carries (the backend wire schema
+     * rejects it on non-download steps). Null for every other step and for
+     * pre-field payloads. Pruned with the log by the retention job.
+     */
+    captureMethod: text('capture_method'),
   },
   (table) => [
     unique('step_logs_run_seq_unique').on(table.runId, table.seq),
     index('step_logs_run_id_idx').on(table.runId),
   ],
+)
+
+/**
+ * The waiting periods of a run (add-soak-evidence-report, design decision 1):
+ * one row per waiting status a run REPORTED, with the page origin (scheme +
+ * host) of the step that waited. `runs` is upserted last-write-wins, so a
+ * run that waited for sign-in and then succeeded keeps no record of the wait
+ * on its own row — the session-lifetime measurement lives here instead. The
+ * run row keeps its current meaning; this is a pure side table (cascade on
+ * the run, pruned with the log retention).
+ *
+ * Idempotency (ingest, task 1.3): a waiting entry opens the run's row for
+ * that kind unless one already exists (open OR closed — a re-delivered or
+ * stale wait entry never reopens one); the next entry of any other status
+ * closes every open row (`ended_at` set). Partial unique index: at most one
+ * OPEN wait per (run, kind).
+ */
+export const runWaits = pgTable(
+  'run_waits',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    runId: uuid('run_id')
+      .notNull()
+      .references(() => runs.id, { onDelete: 'cascade' }),
+    /** The waiting status that opened the wait ('sign-in-requested' | 'ask-human'). */
+    kind: text('kind').$type<RunStatus>().notNull(),
+    /** The waiting page's origin (scheme + host only); null when the device could not read it. */
+    siteOrigin: text('site_origin'),
+    /** When the backend received the waiting entry (the wait's start, best known). */
+    startedAt: timestamp('started_at', { withTimezone: true }).notNull(),
+    /** When the same run next reported another state; null while the wait is open. */
+    endedAt: timestamp('ended_at', { withTimezone: true }),
+  },
+  (table) => [
+    uniqueIndex('run_waits_run_kind_open_unique')
+      .on(table.runId, table.kind)
+      .where(sql`ended_at is null`),
+    index('run_waits_run_id_idx').on(table.runId),
+  ],
+)
+
+/**
+ * Per-device per-day heartbeat counts (add-soak-evidence-report, design
+ * decision 5): how often a device made contact on each UTC day — the
+ * 15-vs-30-minute cadence measurement decision 007's revisit trigger waits
+ * for. Deliberately an AGGREGATE: no per-contact timestamps and no content
+ * (one `count` column next to the day key), so the table cannot become a
+ * contact log. Rows are pruned with the run-log retention.
+ */
+export const deviceContactDays = pgTable(
+  'device_contact_days',
+  {
+    deviceId: uuid('device_id')
+      .notNull()
+      .references(() => devices.id, { onDelete: 'cascade' }),
+    /** The UTC day the contacts belong to, `YYYY-MM-DD` (the submitDayKey convention). */
+    day: text('day').notNull(),
+    /** Heartbeats received that day (upserted with `count + 1` per contact). */
+    count: integer('count').notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.deviceId, table.day] })],
 )
 
 /**

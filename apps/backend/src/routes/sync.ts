@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify'
+import { sql } from 'drizzle-orm'
 import type { Db } from '../db/client.js'
 import { getAccountBackup, replaceAccountBackup } from '../sync/backup.js'
 import { listPendingWithdrawals, replaceDeviceRegistrations } from '../sync/registrations.js'
@@ -11,6 +12,7 @@ import { requireDevice, validateBody } from './helpers.js'
 import { loadEntitlements, planRequiredReply } from '../billing/resolve.js'
 import { writeAuditEntries } from '../sync/audit.js'
 import { countPendingConnectorDrafts } from '../connector/device.js'
+import { deviceContactDays } from '../db/schema.js'
 import {
   heartbeatBodySchema,
   syncBackupBodySchema,
@@ -44,8 +46,10 @@ export interface SyncRoutesDeps {
  *
  * - POST /api/v1/sync/heartbeat — the regular contact (service-worker start
  *   + every 15 min while Chrome runs, design decision 1): refreshes
- *   lastSeenAt (requireDevice) and compares the payload's next-due list with
- *   the device's live registrations, alerting discrepancies at once.
+ *   lastSeenAt (requireDevice), upserts the device's UTC-day contact count
+ *   (add-soak-evidence-report, design decision 5 — an aggregate per device
+ *   and day, never per-contact times) and compares the payload's next-due
+ *   list with the device's live registrations, alerting discrepancies at once.
  *   Response (pinned wire contract, harden-run-correctness design decision 8
  *   — was `204` empty before the schedule-ownership wave):
  *   `{ withdrawnWorkflows: [{ clientId, name, withdrawnAtIso }] }` — the
@@ -109,6 +113,21 @@ export function registerSyncRoutes(app: FastifyInstance, deps: SyncRoutesDeps): 
     async (request, reply) => {
       const body = request.body as HeartbeatBody
       const device = request.device!
+      // Contact count (add-soak-evidence-report, design decision 5 + task
+      // 1.4): one AGGREGATE row per device per UTC day, `count + 1` per
+      // heartbeat. The table has no per-contact timestamp — it cannot become
+      // a contact log; it answers only "how often did this device check in"
+      // (the 15- vs 30-minute cadence measurement decision 007's revisit
+      // trigger waits for). First thing in the handler, so the count lands
+      // even if a later step fails.
+      const day = new Date().toISOString().slice(0, 10)
+      await deps.db
+        .insert(deviceContactDays)
+        .values({ deviceId: device.id, day, count: 1 })
+        .onConflictDoUpdate({
+          target: [deviceContactDays.deviceId, deviceContactDays.day],
+          set: { count: sql`${deviceContactDays.count} + 1` },
+        })
       await checkSchedulerHealth(deps.db, deps.alerts ?? new LogAlerts(), {
         deviceId: device.id,
         nextDue: body.nextDue,

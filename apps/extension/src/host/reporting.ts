@@ -218,6 +218,11 @@ export function buildRunResultEntry(
           ...(params.watch.changeLines !== undefined ? { changeLines: params.watch.changeLines } : {}),
         }
       : {}),
+    // add-soak-evidence-report (task 1.1): the waiting page's origin
+    // (scheme + host only) rides waiting entries so the backend can keep the
+    // wait's site. `state.waiting` exists only while the run is waiting, so
+    // terminal entries never carry the field.
+    ...(state.waiting?.origin !== undefined ? { waitingOrigin: state.waiting.origin } : {}),
     attempts: 0,
     queuedAt: params.recordedAt,
     workflowName: params.workflowName,

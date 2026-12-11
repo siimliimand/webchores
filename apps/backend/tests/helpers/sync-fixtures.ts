@@ -90,6 +90,8 @@ export interface StepLogFactoryInput {
   matchedName?: string | null
   /** add-repair-flow (task 1.2): the free-string step outcome ('nothing-found' | 'page-changed'). */
   outcome?: string
+  /** add-soak-evidence-report (task 1.1): the download's structured capture method. */
+  captureMethod?: 'fetch' | 'blob-catch' | 'watch'
   checks?: Array<{ name: string; passed: boolean; expected?: string }>
   /** Doc-derived warnings (fallback locators, retries) — never page content. */
   warnings?: string[]
@@ -106,6 +108,7 @@ export function stepLog(input: StepLogFactoryInput = {}): {
   matchedRole?: string | null
   matchedName?: string | null
   outcome?: string
+  captureMethod?: 'fetch' | 'blob-catch' | 'watch'
   checks: Array<{ name: string; passed: boolean; expected?: string }>
   warnings?: string[]
   error?: string
@@ -120,6 +123,7 @@ export function stepLog(input: StepLogFactoryInput = {}): {
     ...(input.matchedRole !== undefined ? { matchedRole: input.matchedRole } : {}),
     ...(input.matchedName !== undefined ? { matchedName: input.matchedName } : {}),
     ...(input.outcome !== undefined ? { outcome: input.outcome } : {}),
+    ...(input.captureMethod !== undefined ? { captureMethod: input.captureMethod } : {}),
     checks: input.checks ?? [{ name: 'expected-page', passed: true, expected: 'Statements' }],
     ...(input.warnings !== undefined ? { warnings: input.warnings } : {}),
     ...(input.error !== undefined ? { error: input.error } : {}),
@@ -147,6 +151,8 @@ export interface RunResultFactoryInput {
   scheduledDueTime?: string | null
   triggerKind?: 'schedule' | 'on-demand'
   noticeWanted?: boolean
+  /** add-soak-evidence-report (task 1.1): only with a waiting status. */
+  waitingOrigin?: string
   log?: ReturnType<typeof stepLog>[]
 }
 
@@ -164,6 +170,7 @@ export function runResultEntry(input: RunResultFactoryInput = {}) {
     scheduledDueTime: input.scheduledDueTime === undefined ? '2026-12-01T08:00:00.000Z' : input.scheduledDueTime,
     triggerKind: input.triggerKind ?? ('schedule' as const),
     noticeWanted: input.noticeWanted ?? false,
+    ...(input.waitingOrigin !== undefined ? { waitingOrigin: input.waitingOrigin } : {}),
     log: input.log ?? [stepLog()],
   }
 }

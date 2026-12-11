@@ -78,9 +78,20 @@ and fully skippable. If you pair, the following reaches our server:
 - **Schedule metadata**: which schedules this device holds and the next due time of each
   (a small "heartbeat" contact about every 15 minutes while Chrome runs, plus the device's
   last-seen time). This lets the server know your computer is off rather than broken, and
-  is information about your planned local runs — it never triggers a run remotely.
+  is information about your planned local runs — it never triggers a run remotely. Each
+  heartbeat adds one to a per-day counter for your device (day and count only — the server
+  never stores the time of any individual contact), so the service can tell how often
+  devices like yours check in.
 - **Run results**: statuses and timings (for example "succeeded at 09:04", or the step
-  list of a failed run). Run results carry no page content and no files.
+  list of a failed run). Run results carry no page content and no files. When a run pauses
+  to ask you to sign in to one of the workflow's own sites, the server keeps that waiting
+  period as metadata — which site (the site's address, like `https://bank.example`, never
+  the page you were on), when the wait started and when it ended — so the service can
+  measure how long a sign-in lasts. The step list of a download records which of the
+  service's own transfer methods saved the file.
+  <!-- The waiting-period origin, the per-day heartbeat counter and the download's
+  capture method ship with the add-soak-evidence-report build; until it lands, the
+  server stores run results without them. -->
 
 ## Your own AI key
 

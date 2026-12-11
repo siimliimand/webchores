@@ -479,6 +479,13 @@ export interface RunResultOutboxEntry {
   changeCount?: number
   baselineSavedCount?: number
   changeLines?: string[]
+  /**
+   * add-soak-evidence-report (task 1.1): the waiting page's origin — scheme +
+   * host only, from the run state's `waiting.origin`. Present ONLY on a
+   * WAITING entry (the terminal entry carries no wait); the wire layer
+   * forwards it verbatim as `waitingOrigin`.
+   */
+  waitingOrigin?: string
 }
 
 /** One pending "these sites need you to sign in" email (task 6.2). */

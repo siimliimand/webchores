@@ -11,7 +11,8 @@
     "db:generate": "drizzle-kit generate",
     "db:migrate": "tsx src/db/migrate.ts",
     "db:studio": "drizzle-kit studio",
-    "ai:costs": "tsx scripts/ai-costs.ts"
+    "ai:costs": "tsx scripts/ai-costs.ts",
+    "soak-report": "tsx scripts/soak-report.ts"
   },
   "dependencies": {
     "@better-auth/drizzle-adapter": "^1.7.28",

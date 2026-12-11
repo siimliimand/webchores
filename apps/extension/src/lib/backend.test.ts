@@ -932,16 +932,46 @@ describe('toIngestEntry (the contract the backend wave must match)', () => {
         noticeWanted: false,
         triggerKind: 'scheduled',
         log: [],
+        // add-soak-evidence-report (task 1.1): the waiting page's origin
+        // rides the stored waiting entry.
+        waitingOrigin: 'https://bank.example',
       }),
     )
     expect(waiting).not.toBeNull()
     expect(waiting?.finishedAt).toBeNull()
     expect(waiting?.noticeWanted).toBe(false)
     expect(waiting?.status).toBe('sign-in-requested')
+    expect(waiting?.waitingOrigin).toBe('https://bank.example')
 
+    // A terminal entry carries no wait — no origin either.
     const onDemand = toRunResultWireEntry(makeStoredRunResult({ triggerKind: 'on-demand', scheduledDueTime: null }))
     expect(onDemand?.triggerKind).toBe('on-demand')
     expect(onDemand?.scheduledDueTime).toBeNull()
+    expect('waitingOrigin' in (onDemand ?? {})).toBe(false)
+  })
+
+  test('download steps map the structured capture method; other steps never carry one (add-soak-evidence-report task 1.1)', () => {
+    const wire = toRunResultWireEntry(
+      makeStoredRunResult({
+        id: 'entry-download',
+        log: [
+          {
+            stepId: 's1',
+            type: 'download',
+            status: 'passed',
+            startedAt: '2026-11-25T08:00:01.000Z',
+            endedAt: '2026-11-25T08:00:09.000Z',
+            captureMethod: 'watch',
+          },
+        ],
+      }),
+    )
+    expect(wire?.log[0]?.captureMethod).toBe('watch')
+
+    // A navigate entry (no captureMethod on the stored shape) maps without
+    // the field — the strictObject backend rejects it on non-download steps.
+    const plain = toRunResultWireEntry(makeStoredRunResult({ id: 'entry-plain' }))
+    expect('captureMethod' in (plain?.log[0] ?? {})).toBe(false)
   })
 
   test('skipped-superseded carries supersededBy; other statuses never do (pinned contract, task 2.1)', () => {

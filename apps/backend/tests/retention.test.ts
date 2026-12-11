@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { eq } from 'drizzle-orm'
-import { runs, stepLogs } from '../src/db/schema.js'
+import { deviceContactDays, runWaits, runs, stepLogs } from '../src/db/schema.js'
 import { runRetention, type RetentionDeps } from '../src/jobs/retention.js'
 import { createTestDatabase, hasTestDatabase, type TestDatabase } from './helpers/test-db.js'
 import { createJobAccount } from './helpers/jobs-fixtures.js'
@@ -8,7 +8,9 @@ import { createJobAccount } from './helpers/jobs-fixtures.js'
 /**
  * Retention (task 9.9, privacy spec "Run logs MUST be kept 30 days"):
  * step_logs older than the window are deleted; the run ROWS STAY as the
- * history skeleton; the deletion count is reported honestly.
+ * history skeleton; the deletion count is reported honestly. The soak
+ * instrumentation prunes WITH the run history (add-soak-evidence-report
+ * task 1.2): run_waits opened before the cutoff and whole contact-day rows.
  */
 describe.skipIf(!hasTestDatabase)('retention', () => {
   let db: TestDatabase
@@ -73,10 +75,33 @@ describe.skipIf(!hasTestDatabase)('retention', () => {
     const boundaryRunId = await insertRun('boundary-run', new Date(now - 30 * day))
     const boundaryLog = await insertLog(boundaryRunId, 0, new Date(now - 30 * day))
 
+    // Soak instrumentation prunes with the run history (add-soak-evidence-
+    // report task 1.2): an old wait on the old run, a recent wait on the
+    // recent one, and contact-day rows either side of the cutoff's day.
+    await db.db.insert(runWaits).values([
+      { runId: oldRunId, kind: 'sign-in-requested', siteOrigin: 'https://old.example', startedAt: new Date(now - 31 * day), endedAt: new Date(now - 31 * day + 5000) },
+      { runId: recentRunId, kind: 'sign-in-requested', siteOrigin: 'https://recent.example', startedAt: new Date(now - day) },
+    ])
+    const cutoffDay = new Date(now - 30 * day).toISOString().slice(0, 10)
+    const oldDay = new Date(now - 31 * day).toISOString().slice(0, 10) // strictly before the cutoff day → pruned
+    const recentDay = new Date(now - day).toISOString().slice(0, 10)
+    await db.db.insert(deviceContactDays).values([
+      { deviceId: account.deviceId, day: oldDay, count: 10 },
+      { deviceId: account.deviceId, day: cutoffDay, count: 10 }, // the cutoff day itself: < is strict → kept
+      { deviceId: account.deviceId, day: recentDay, count: 96 },
+    ])
+
     const result = await runRetention(deps, { now: new Date(now), days: 30 })
 
     expect(result.deletedLogs).toBe(2) // oldLogA + oldLogB; boundary log stays (< is strict)
     expect(result.cutoff.toISOString()).toBe(new Date(now - 30 * day).toISOString())
+    expect(result.deletedWaits).toBe(1) // the old wait; the recent one stays
+    expect(result.deletedContactDays).toBe(1) // the strictly-before row; cutoff day and recent stay
+
+    const remainingWaits = await db.db.select({ runId: runWaits.runId }).from(runWaits)
+    expect(remainingWaits.map((row) => row.runId)).toEqual([recentRunId])
+    const remainingDays = await db.db.select({ day: deviceContactDays.day }).from(deviceContactDays).orderBy(deviceContactDays.day)
+    expect(remainingDays.map((row) => row.day)).toEqual([cutoffDay, recentDay])
 
     const remainingLogIds = (await db.db.select({ id: stepLogs.id }).from(stepLogs)).map((row) => row.id)
     expect(remainingLogIds).not.toContain(oldLogA)

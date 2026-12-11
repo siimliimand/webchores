@@ -133,6 +133,9 @@ describe('download executor: ok outcomes', () => {
     const entry = state.log.find((e) => e.stepId === 'pull')
     expect(entry?.status).toBe('passed')
     expect(entry?.warnings).toContain('download method: fetch')
+    // add-soak-evidence-report (task 1.1): the method ALSO rides the entry
+    // structured — the backend's per-site method table reads this field.
+    expect(entry?.captureMethod).toBe('fetch')
     expect(entry?.checkResults).toContainEqual({ check: 'mime', passed: true, expected: 'application/pdf' })
   })
 
@@ -158,6 +161,9 @@ describe('download executor: ok outcomes', () => {
     expect(state.status).toBe('succeeded')
     const entry = state.log.find((e) => e.stepId === 'pull')
     expect(entry?.warnings).toContain('download method: watch')
+    // add-soak-evidence-report (task 1.1): the structured method — the wire
+    // spec's "Watched download" scenario (the stored step log names watch).
+    expect(entry?.captureMethod).toBe('watch')
     expect(entry?.checkResults).toEqual([
       { check: 'mime', passed: true, expected: 'application/pdf' },
       { check: 'minBytes', passed: true, expected: '100' },
@@ -262,6 +268,9 @@ describe('download executor: failure outcomes', () => {
     expect(state.status).toBe('failed-and-notified')
     expect(state.failure?.message).toContain('interrupted')
     expect(state.failure?.message).toContain('no file is reported')
+    // No file, no method — the structured captureMethod stays unset
+    // (add-soak-evidence-report task 1.1: only a SUCCESSFUL download sets it).
+    expect(state.log.find((e) => e.stepId === 'pull')?.captureMethod).toBeUndefined()
   })
 
   test('cancelled fails the step naming the reason', async () => {

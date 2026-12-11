@@ -442,6 +442,9 @@ describe('onFail policies', () => {
     expect(state.failure).toBeUndefined()
     expect(state.waiting?.reason).toBe('sign-in')
     expect(state.waiting?.stepId).toBe('go')
+    // add-soak-evidence-report (task 1.1): the waiting page's origin —
+    // scheme + host only — rides the wait for the backend's per-site table.
+    expect(state.waiting?.origin).toBe(`https://${SITE}`)
     expect(state.stepIndex).toBe(0)
     const entry = state.log[0]
     expect(entry?.status).toBe('failed')
@@ -479,6 +482,9 @@ describe('onFail policies', () => {
     expect(state.failure).toBeUndefined()
     expect(state.waiting?.reason).toBe('sign-in')
     expect(state.log[0]?.warnings?.some((w) => w.includes('login.provider.example'))).toBe(true)
+    // add-soak-evidence-report (task 1.1): the origin is the page the tab
+    // actually sat on when it waited — the SSO host, scheme + host only.
+    expect(state.waiting?.origin).toBe('https://login.provider.example')
   })
 
   test('ask_human pauses the run for the side panel', async () => {

@@ -104,6 +104,12 @@ export interface StepLogEntry {
    * whose failure waits for repair). Omitted on every other entry.
    */
   outcome?: string
+  /**
+   * add-soak-evidence-report (task 1.1): the capture method that produced a
+   * download step's file ('fetch' | 'blob-catch' | 'watch'). Present only on
+   * a successful download entry; the backend stores it on the step log row.
+   */
+  captureMethod?: string
 }
 
 /** One run result as the ingest endpoint receives it. */
@@ -148,6 +154,13 @@ export interface RunResultWireEntry {
   changeCount?: number
   baselineSavedCount?: number
   changeLines?: string[]
+  /**
+   * add-soak-evidence-report (task 1.1): the waiting page's origin — scheme +
+   * host only. Present ONLY on a waiting entry (`sign-in-requested` /
+   * `ask-human`); the backend rejects it on any other status and stores it
+   * as the run wait's site.
+   */
+  waitingOrigin?: string
 }
 
 /** One "these sites need you to sign in" email request (the sign-in flow's entry). */
@@ -435,6 +448,9 @@ function toWireLogEntry(step: StoredStepLogEntry): StepLogEntry {
     // add-repair-flow (task 1.2): the free-string outcome ('nothing-found'
     // / 'page-changed') rides when the entry carries one.
     ...(step.outcome !== undefined ? { outcome: step.outcome } : {}),
+    // add-soak-evidence-report (task 1.1): the download's structured capture
+    // method rides when the entry carries one (download steps only).
+    ...(step.captureMethod !== undefined ? { captureMethod: step.captureMethod } : {}),
   }
 }
 
@@ -480,6 +496,10 @@ export function toRunResultWireEntry(entry: RunResultOutboxEntry): RunResultWire
     ...(entry.changeCount !== undefined ? { changeCount: entry.changeCount } : {}),
     ...(entry.baselineSavedCount !== undefined ? { baselineSavedCount: entry.baselineSavedCount } : {}),
     ...(entry.changeLines !== undefined ? { changeLines: entry.changeLines } : {}),
+    // add-soak-evidence-report (task 1.1): the waiting page's origin
+    // (scheme + host only), verbatim from the stored entry — present only on
+    // waiting entries, which is how the stored shape produces it.
+    ...(entry.waitingOrigin !== undefined ? { waitingOrigin: entry.waitingOrigin } : {}),
   }
 }
 

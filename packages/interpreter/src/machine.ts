@@ -249,6 +249,13 @@ export type StepOutcome =
       /** An `output` record to append to the run state (task 3.6). */
       output?: RunOutput
       /**
+       * add-soak-evidence-report (task 1.1): the capture method that produced
+       * the download step's file — mapped onto the step log entry's
+       * `captureMethod` so the method reaches the backend's step_logs. Set
+       * only by the download executor on a successful download.
+       */
+      downloadMethod?: DownloadMethod
+      /**
        * The compare step's result (add-watch-workflows design decision 2):
        * merged onto the run state's `watchCommit` — the host commits it to
        * the seen-items store only when the run finalizes `succeeded`.
@@ -1288,6 +1295,11 @@ async function downloadExecutor(ctx: StepContext): Promise<StepOutcome> {
 
   // The method that worked, in the step log (task 7.4, engine-side record).
   ctx.logger.note(`download method: ${outcome.method}`)
+  // add-soak-evidence-report (task 1.1): the method ALSO rides the outcome
+  // structured (`entry.captureMethod`, mapped in runCurrentStep) so the
+  // backend's per-site download-method table counts methods without parsing
+  // the note text. The return below carries it past the remaining
+  // expectations/assertions, which can still fail the step.
 
   // add-email-file-attachments (task 3.1, file-capture "a missing attachment
   // is explained"): an attach-source step records WHY no upload will follow —
@@ -1325,7 +1337,7 @@ async function downloadExecutor(ctx: StepContext): Promise<StepOutcome> {
       }
     }
   }
-  return { kind: 'passed' }
+  return { kind: 'passed', downloadMethod: outcome.method }
 }
 
 registerExecutor('download', downloadExecutor)
@@ -1452,8 +1464,22 @@ async function savePageExecutor(ctx: StepContext): Promise<StepOutcome> {
   }
 
   // The save itself, in the step log (log-safe: the declared name, not the
-  // absolute path Chrome reports).
-  ctx.logger.note(`page saved: ${filename}`)
+  // absolute path Chrome reports). fix-save-page-visible-text (design
+  // decision 4; file-capture "a text copy reports what it left out"): when
+  // the outcome carries non-zero capture stats, the SAME note names them —
+  // `page saved: <filename> — <parts joined with ', '>` — so the pinned
+  // `page saved: <filename>` prefix (which the e2e suite asserts with
+  // toContain) stays intact and the log explains a size drop. Absent stats
+  // or all-zero counters leave the note exactly as before.
+  const stats = outcome.metadata.captureStats
+  const scripts = stats?.scriptsRemoved ?? 0
+  const hidden = stats?.hiddenSkipped ?? 0
+  const frames = stats?.framesSkipped ?? 0
+  const parts: string[] = []
+  if (scripts > 0) parts.push(`${scripts} script/style element${scripts === 1 ? '' : 's'} removed`)
+  if (hidden > 0) parts.push(`${hidden} hidden element${hidden === 1 ? '' : 's'} skipped`)
+  if (frames > 0) parts.push(`${frames} frame${frames === 1 ? '' : 's'} skipped`)
+  ctx.logger.note(parts.length > 0 ? `page saved: ${filename} — ${parts.join(', ')}` : `page saved: ${filename}`)
 
   // The save-specific assertions (mime / minBytes / maxBytes) against the
   // adapter-reported metadata.
@@ -2020,9 +2046,12 @@ function failRun(state: RunState, failure: { code: string; stepId?: string; mess
  * Moves the run into a waiting status. `message` carries the question or
  * failure context for the side panel; `flags.severalAsk` marks the item
  * step's `several: "ask"` pause (add-readiness-check task 2.3) — the resume
- * reads it to continue on the user's activated element.
+ * reads it to continue on the user's activated element. `origin` (add-soak-
+ * evidence-report task 1.1) is the waiting page's scheme + host, resolved by
+ * the CALLER (which holds the session) and undefined when no page could be
+ * read — the backend stores the wait without a site in that case.
  */
-function waitForUser(state: RunState, reason: WaitingReason, stepId: string, now: () => Date, message?: string, flags?: { severalAsk?: true }): RunState {
+function waitForUser(state: RunState, reason: WaitingReason, stepId: string, now: () => Date, message?: string, flags?: { severalAsk?: true }, origin?: string): RunState {
   const to: RunState['status'] = reason === 'sign-in' ? 'sign-in-requested' : 'ask-human'
   assertTransition(state.status, to, `pause ${reason}`)
   return {
@@ -2034,7 +2063,34 @@ function waitForUser(state: RunState, reason: WaitingReason, stepId: string, now
       sinceIso: now().toISOString(),
       ...(message !== undefined ? { message } : {}),
       ...(flags !== undefined ? flags : {}),
+      ...(origin !== undefined ? { origin } : {}),
     },
+  }
+}
+
+/**
+ * The waiting entry's site origin (add-soak-evidence-report task 1.1,
+ * design decision 2): scheme + host of the page the step waited on — the
+ * SAME page the step-log entries describe. Never a path, query or content.
+ * Reads the executor's session (or the adapter's live one for the navigate
+ * case, exactly like `detectSignInSignal`); undefined when nothing could be
+ * read, so an unobservable page can never invent an origin.
+ */
+async function waitingOriginOf(ctx: StepContext): Promise<string | undefined> {
+  let session = ctx.session
+  if (session === null) {
+    try {
+      session = await ctx.adapter.currentSession()
+    } catch {
+      session = null
+    }
+  }
+  if (session === null) return undefined
+  try {
+    const url = new URL(await session.currentUrl())
+    return `${url.protocol}//${url.host}`
+  } catch {
+    return undefined
   }
 }
 
@@ -2132,7 +2188,8 @@ async function applyFailure(
   if (onFail === 'request_sign_in') {
     const signal = await detectSignInSignal(ctx, doc)
     if (signal.present) {
-      const waited = waitForUser(state, 'sign-in', stepId ?? '', now)
+      const origin = await waitingOriginOf(ctx)
+      const waited = waitForUser(state, 'sign-in', stepId ?? '', now, undefined, undefined, origin)
       return appendLogWarning(waited, `sign-in signal detected: ${signal.detail ?? 'a sign-in form'}`)
     }
     return failRun(state, {
@@ -2142,7 +2199,7 @@ async function applyFailure(
     }, { pauseSchedule })
   }
   if (onFail === 'ask_human') {
-    return waitForUser(state, 'question', stepId ?? '', now, outcome.message)
+    return waitForUser(state, 'question', stepId ?? '', now, outcome.message, undefined, await waitingOriginOf(ctx))
   }
   return failRun(state, { code: outcome.code, stepId, message: outcome.message }, { pauseSchedule })
 }
@@ -2223,15 +2280,17 @@ class LoggerRecorder implements StepLogger {
  * serializes `failure`), so the host and panel know what to offer.
  * `list-missing` keeps decision 5's forced schedule pause ON THE WAIT (the
  * watch baseline requires "pause for repair"; the host pauses through the
- * same path a broken-page FAIL used).
+ * same path a broken-page FAIL used). `origin` is the waiting page's
+ * scheme + host (add-soak-evidence-report task 1.1), resolved by the caller.
  */
 function waitForPageChangedRepair(
   state: RunState,
   stepId: string,
   outcome: { code: string; message: string; pageChanged: 'not-found' | 'ambiguous' | 'list-missing' },
   now: () => Date,
+  origin?: string,
 ): RunState {
-  const waited = waitForUser(state, 'page-changed', stepId, now, outcome.message)
+  const waited = waitForUser(state, 'page-changed', stepId, now, outcome.message, undefined, origin)
   return {
     ...waited,
     failure: { code: outcome.code, stepId, message: outcome.message, pageChanged: outcome.pageChanged },
@@ -2330,6 +2389,11 @@ async function runCurrentStep(
     entry.status = 'warned'
   }
   if (logger.notes.length > 0) entry.warnings = [...(entry.warnings ?? []), ...logger.notes]
+  // add-soak-evidence-report (task 1.1): a download's structured capture
+  // method rides the entry next to its "download method: …" note — the
+  // backend's step_logs column and the per-site method table read THIS, not
+  // the note text.
+  if (outcome.kind === 'passed' && outcome.downloadMethod !== undefined) entry.captureMethod = outcome.downloadMethod
   // A retried attempt is annotated so the log shows per-attempt entries.
   const retriedAttempt = state.stepRetry?.stepId === step.id ? state.stepRetry.attempt : 0
   if (retriedAttempt > 0) {
@@ -2427,7 +2491,8 @@ async function runCurrentStep(
 
   if (outcome.kind === 'pause') {
     entry.status = 'skipped'
-    const paused = waitForUser(state, outcome.reason, step.id, now, outcome.waitingMessage, outcome.severalAsk === true ? { severalAsk: true } : undefined)
+    const origin = await waitingOriginOf(ctx)
+    const paused = waitForUser(state, outcome.reason, step.id, now, outcome.waitingMessage, outcome.severalAsk === true ? { severalAsk: true } : undefined, origin)
     return withLogEntry(paused, entry)
   }
 
@@ -2505,7 +2570,7 @@ async function runCurrentStep(
       ? { code: outcome.code, message: outcome.message, pageChanged: outcome.pageChanged }
       : null
   if (classified !== null) {
-    return waitForPageChangedRepair(failedState, step.id, classified, now)
+    return waitForPageChangedRepair(failedState, step.id, classified, now, await waitingOriginOf(ctx))
   }
   return await applyFailure(failedState, doc, outcome, now, ctx)
 }

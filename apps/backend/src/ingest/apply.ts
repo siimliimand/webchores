@@ -1,10 +1,10 @@
-import { and, desc, eq, isNull } from 'drizzle-orm'
+import { and, desc, eq, isNull, ne } from 'drizzle-orm'
 import type { PgBoss } from 'pg-boss'
 import { occurrenceIdentity } from '@bwa/workflow-schema'
 import { QUEUES } from '../boss.js'
 import type { AuthenticatedDevice } from '../pairing.js'
 import type { Db } from '../db/client.js'
-import { expectedRuns, runChangeLines, runs, scheduleRegistrations, stepLogs, workflows, workflowVersions, type RunStatus } from '../db/schema.js'
+import { expectedRuns, runChangeLines, runWaits, runs, scheduleRegistrations, stepLogs, workflows, workflowVersions, type RunStatus } from '../db/schema.js'
 import { enqueueEmailJob, runNoticeDedupeKey, type EmailJobPayload } from '../jobs/payloads.js'
 import { attachmentPollDelayMs, hasAttachOutput } from '../email/attachments.js'
 import type { IngestBody, RunResultEntry, SignInEmailEntry } from '../routes/schemas.js'
@@ -22,7 +22,14 @@ import type { IngestBody, RunResultEntry, SignInEmailEntry } from '../routes/sch
  *   entry carries `supersededBy` (the occurrence that replaced it), stored
  *   verbatim on the row.
  * - `step_logs` are replaced wholesale per run (delete + insert by seq), so a
- *   re-delivered entry cannot duplicate or append logs.
+ *   re-delivered entry cannot duplicate or append logs. A download step's
+ *   `captureMethod` (add-soak-evidence-report task 1.1) rides the entry and
+ *   is stored on the row.
+ * - The wait history (add-soak-evidence-report, design decision 1): a
+ *   waiting entry opens a `run_waits` row unless the run's row for that kind
+ *   already exists (re-delivery is a no-op) or the run was already terminal
+ *   (stale, out-of-order delivery); any other status closes the open rows.
+ *   The runs row itself keeps the last-write-wins meaning above.
  * - Expected-run matching (pinned seam 1): an entry with a scheduledDueTime
  *   matches `expected_runs` by (deviceId, occurrenceIdentity(workflowClientId,
  *   dueIso)) — the SAME identity function the device schedules with. 'expected'
@@ -183,6 +190,17 @@ async function applyRunResultEntry(
     // the schema's cross-field refinement rejects it on any other status).
     const supersededBy = entry.supersededBy ?? null
 
+    // The status BEFORE this entry: a waiting entry delivered after a
+    // terminal one is a stale re-delivery (out-of-order delivery), and it
+    // must not reopen a wait on a finished run. Read inside the same
+    // transaction, before the upsert overwrites the row.
+    const [previous] = await tx
+      .select({ status: runs.status })
+      .from(runs)
+      .where(and(eq(runs.deviceId, device.id), eq(runs.clientRunId, entry.runId)))
+      .limit(1)
+    const previousTerminal = previous !== undefined && isTerminalRunStatus(previous.status)
+
     // Duplicate-device flag (task 5.3, design decision 8 of
     // harden-run-correctness): a SCHEDULED result from a device that does not
     // own the workflow's schedule — the accepted edge where a former owner's
@@ -241,6 +259,49 @@ async function applyRunResultEntry(
       })
       .returning({ id: runs.id, noticeSentAt: runs.noticeSentAt })
 
+    // WAIT HISTORY (add-soak-evidence-report, design decision 1 + task 1.3):
+    // the run row above is last-write-wins, so a wait followed by a terminal
+    // state would be lost — the waiting periods live in `run_waits` instead.
+    // Times are the ARRIVAL instants (ctx.now): the waiting entry is
+    // delivered as the run enters waiting and the next entry as it reports
+    // another state, exactly the start/end the design records; a delayed
+    // delivery can only shift them by the delivery lag, which no soak number
+    // (day-scale spans) can feel.
+    //
+    // Idempotency: a waiting entry opens the run's row for its kind ONLY
+    // when no row of that kind exists yet (open OR closed — a re-delivered
+    // wait is a no-op against the open one, a stale one against the closed)
+    // and the run was not already terminal (out-of-order delivery must not
+    // open a wait on a finished run). Any other status closes every open
+    // wait; with none open it is a no-op, so re-delivery changes nothing.
+    if (WAITING_RUN_STATUSES.has(entry.status)) {
+      // A move to the other waiting kind ends the earlier wait
+      // (sign-in-requested → ask-human); the same kind's open row is left
+      // alone (the no-op re-delivery above).
+      await tx
+        .update(runWaits)
+        .set({ endedAt: ctx.now })
+        .where(and(eq(runWaits.runId, run!.id), isNull(runWaits.endedAt), ne(runWaits.kind, entry.status)))
+      const [existing] = await tx
+        .select({ id: runWaits.id })
+        .from(runWaits)
+        .where(and(eq(runWaits.runId, run!.id), eq(runWaits.kind, entry.status)))
+        .limit(1)
+      if (existing === undefined && !previousTerminal) {
+        await tx.insert(runWaits).values({
+          runId: run!.id,
+          kind: entry.status,
+          siteOrigin: entry.waitingOrigin ?? null,
+          startedAt: ctx.now,
+        })
+      }
+    } else {
+      await tx
+        .update(runWaits)
+        .set({ endedAt: ctx.now })
+        .where(and(eq(runWaits.runId, run!.id), isNull(runWaits.endedAt)))
+    }
+
     // Replace the run's logs wholesale (re-delivery cannot duplicate or append).
     await tx.delete(stepLogs).where(eq(stepLogs.runId, run!.id))
     if (entry.log.length > 0) {
@@ -257,6 +318,7 @@ async function applyRunResultEntry(
           checks: step.checks,
           warnings: step.warnings,
           error: step.error,
+          captureMethod: step.captureMethod ?? null,
         })),
       )
     }
