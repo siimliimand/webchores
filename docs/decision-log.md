@@ -249,3 +249,14 @@ The product's production origin has been `bwa.pagepocket.app` since 2026-12-09 (
 6. **Store pipeline.** The GitHub repository variables `PROD_WEB_ORIGIN` / `BWA_DEFAULT_BACKEND_URL` switch to `https://webchores.com` before the next store package; the listing's privacy-policy URL is edited at submission time (`add-store-thin-build` shares the pipeline).
 
 Revisit trigger: certbot renewal friction under the proxied zone (switch to a Cloudflare origin-CA cert); a pilot user objecting to Cloudflare (same trigger as decision-log 010); or the store review requiring the old origin to stay listed for the reviewed build — the grace period already covers that case.
+
+## 021 — 2026-12-11 — decided — Production alerts go to a Telegram bot webhook; the §1.2 drill passed end to end (`close-pilot-hosting-gaps` 2.3 closed)
+
+Facts and decisions:
+
+1. **Channel: Telegram, not email.** `ALERTS_WEBHOOK_URL=https://api.telegram.org/bot<TOKEN>/sendMessage?chat_id=7251418485` (owner's private chat; bot `@siim_web_chores_alerts_bot`). Email alerts via `ALERTS_EMAIL` stay unused for now — they would need Postmark (§1.1) and add nothing over the phone push. The token lives in `/etc/bwa/bwa.env` (root, mode 600) only.
+2. **Small adapter, committed (`856b2af`).** The webhook channel now detects a Telegram Bot API `sendMessage` URL and posts `{chat_id, text, disable_web_page_preview}` instead of the plain `{kind, message, details?, at}` JSON; the chat id rides in the URL query so the env var remains the single configuration. The never-throw contract is intact (missing `chat_id` = config error reported via onError, alert dropped), `deploy/alerts-webhook.mjs` mirrors it.
+3. **`NODE_ENV=production` armed together with the channel** (as owner-tasks §8's note required): the boot-time alert-channel refusal is now ACTIVE — losing both `ALERTS_WEBHOOK_URL` and `ALERTS_EMAIL` refuses the boot instead of silently falling back to stderr. Deploy of `856b2af` + migration 0017 done the same day; the four deploy checks passed.
+4. **Drill evidence (owner-tasks §1.2's done-when).** `scripts/alert-drill.ts --yes` fired a real `self-check-failed` through the production `WebhookAlerts` class; the owner confirmed the message arrived on their phone (Telegram, private chat), alongside the direct API test message. Boot line reads `alerts channel: webhook`.
+
+Revisit trigger: Telegram delivery failing repeatedly (the channel logs and drops by contract — watch for a silent gap), the bot token leaking or needing rotation (BotFather `/revoke`, then update `bwa.env`), or the owner wanting alerts mirrored to email once Postmark is approved.

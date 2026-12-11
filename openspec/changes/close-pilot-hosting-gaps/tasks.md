@@ -8,7 +8,7 @@
 
 - [x] 2.1 Add the `ALERTS_EMAIL` channel through the mailer interface, rate-limited per alert kind (15 minutes); keep the no-throw contract
 - [x] 2.2 Production startup fails without `ALERTS_WEBHOOK_URL` or `ALERTS_EMAIL`; tests for both and for the rate limit
-- [ ] 2.3 Configure one channel on production and run an alert drill (self-check failure) end to end
+- [x] 2.3 Configure one channel on production and run an alert drill (self-check failure) end to end <!-- 2026-12-11: Telegram webhook channel (decision-log 021, adapter in 856b2af), NODE_ENV=production armed; drill fired through the production class and seen by the owner on their phone -->
 
 ## 3. Encryption at rest
 

@@ -113,7 +113,7 @@ anything is uploaded. Open today: B3, B5 (account), B6, B7, B8, B10, B11.
 
   **Done when:** the smoke and all three emails arrived in a real inbox with a `sent` row each.
 
-- [ ] **1.2 Production alert drill** [YOU] — source: `close-pilot-hosting-gaps` 2.3, `deploy/README.md` §5
+- [x] **1.2 Production alert drill** [YOU] — source: `close-pilot-hosting-gaps` 2.3, `deploy/README.md` §5 <!-- DONE 2026-12-11: Telegram webhook channel (`ALERTS_WEBHOOK_URL`, decision-log 021), `NODE_ENV=production` armed, boot says `alerts channel: webhook`; drill fired through the production class and SEEN on the owner's phone -->
 
   **Why:** the backend refuses to boot without an alert channel, but nobody
   has yet proven that an alert reaches a person.
@@ -630,7 +630,7 @@ still placeholder skeletons.
   (decision-log 012 item 2, 2026-12-09). The privacy policy already states
   it. Re-run `deploy/verify-disk-encryption.sh` after any host change.
 - **`TRUST_PROXY` on production**, real client IPs verified (`close-pilot-hosting-gaps` 1.3).
-- **Production alert-channel boot refusal armed** (`NODE_ENV=production`, decision-log 012); only the drill (§1.2) remains. NOTE 2026-12-11: the live unit does not set `NODE_ENV` yet — set it together with the alert channel in §1.2, or the boot will refuse.
+- **Production alert-channel boot refusal armed** (`NODE_ENV=production`, decision-log 012); only the drill (§1.2) remains. DONE 2026-12-11 (§1.2): `NODE_ENV=production` + the Telegram webhook channel are live on the unit — the boot refusal is now ACTIVE, and the drill passed (decision-log 021).
 - **Landed with no owner action:** `add-onboarding`, `add-launch-metrics`,
   `add-repair-flow` (self-service repair, the Final Plan 2.15 launch
   requirement), the review fixes `a874684`.

@@ -187,5 +187,5 @@ console.log(
   '  email:   the mail is in the ops inbox (check spam), subject "[BWA alert] self-check-failed: …".',
 );
 console.log(
-  "Then record date + channel + result as decision-log entry 019 (owner-tasks §1.2 step 4).",
+  "Then record date + channel + result as the next free decision-log entry (owner-tasks §1.2 step 4).",
 );
