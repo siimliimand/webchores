@@ -77,6 +77,10 @@ the share, or after 30 days.
    Enterprise/Edu, admins can also control which members and which tools, via RBAC and
    tool configuration).
 
+If your workspace added this connector before December 2026, when the site
+moved from bwa.pagepocket.app to webchores.com, remove it in ChatGPT and add it
+again — a connection is tied to the exact site address it was created under.
+
 What the connector can do:
 
 - See the recordings you explicitly shared from the extension.

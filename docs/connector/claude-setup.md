@@ -87,6 +87,11 @@ have allowed, with when you connected each and when it was last used. **Revoke**
 an app out immediately — its next request is refused — and you can connect it again
 from your chat app any time.
 
+If you connected Claude before December 2026, when the site moved from
+bwa.pagepocket.app to webchores.com, revoke it under **Settings → Connected
+chat apps** and connect it again — a connection is tied to the exact site
+address it was created under.
+
 ## Plans and availability
 
 - On our side the route works on a free account: the draft passes through our server,

@@ -1,14 +1,19 @@
 ## 1. Cloudflare zone (webchores.com — dashboard steps)
 
-- [ ] 1.1 Verify the zone: proxied (orange) A record `webchores.com` → `185.213.25.5`; `www` record + a redirect rule `www.webchores.com` → `https://webchores.com`
-- [ ] 1.2 SSL/TLS: Full (strict); Always Use HTTPS on
-- [ ] 1.3 One cache rule: bypass for `/api/*`; confirm `cf-cache-status` on `/api/v1/health` (no HIT) and on an SPA asset
-- [ ] 1.4 Confirm nginx's `snippets/cloudflare-realip.conf` still covers Cloudflare's current edge IP list (the snippet is zone-agnostic — no change expected)
+<!-- 2026-12-11: zone ADDED via API (it was not on Cloudflare yet) — zone id 6246084d548ba4dac979a586dc9ab4bc,
+     status pending; registrar must delegate NS to kareem.ns.cloudflare.com + serena.ns.cloudflare.com.
+     A record + www CNAME (both proxied) and ssl=strict / always_use_https=on are SET (tasks 1.1 records, 1.2).
+     The redirect rule (1.1c) and cache rule (1.3 rule) are BLOCKED on token permissions (Zone: Redirect Rules Edit
+     + Cache Rules Edit) — pending. -->
+- [ ] 1.1 Verify the zone: proxied (orange) A record `webchores.com` → `185.213.25.5`; `www` record + a redirect rule `www.webchores.com` → `https://webchores.com` <!-- records SET 2026-12-11 (A apex + www CNAME, proxied); redirect rule pending token perms -->
+- [ ] 1.2 SSL/TLS: Full (strict); Always Use HTTPS on <!-- set via API 2026-12-11; live check pending zone activation -->
+- [ ] 1.3 One cache rule: bypass for `/api/*`; confirm `cf-cache-status` on `/api/v1/health` (no HIT) and on an SPA asset <!-- rule pending token perms; cf-cache-status check additionally needs zone active + origin (task 2) -->
+- [x] 1.4 Confirm nginx's `snippets/cloudflare-realip.conf` still covers Cloudflare's current edge IP list (the snippet is zone-agnostic — no change expected)
 
 ## 2. nginx on the VPS (sudo steps as a user script, per agents.md)
 
-- [ ] 2.1 Script: issue the Let's Encrypt origin cert for `webchores.com` (+ `www.webchores.com`) with the certbot nginx plugin
-- [ ] 2.2 Script: add the webchores.com server block — same listen/realip/proxy contract as the live `bwa.pagepocket.app` block, both → `127.0.0.1:3100`; `nginx -t`; reload; old block untouched
+- [x] 2.1 Script: issue the Let's Encrypt origin cert for `webchores.com` (+ `www.webchores.com`) with the certbot nginx plugin
+- [x] 2.2 Script: add the webchores.com server block — same listen/realip/proxy contract as the live `bwa.pagepocket.app` block, both → `127.0.0.1:3100`; `nginx -t`; reload; old block untouched
 - [ ] 2.3 Verify through Cloudflare on BOTH names: health JSON, SPA root, SPA fallback (`/devices`), an unknown `/api/v1/*` route as JSON 404
 
 ## 3. Backend env + restart
@@ -20,12 +25,12 @@
 ## 4. Extension + store pipeline
 
 - [ ] 4.1 GitHub repository variables `PROD_WEB_ORIGIN` and `BWA_DEFAULT_BACKEND_URL` → `https://webchores.com` (Settings → Secrets and variables → Actions → Variables); the repo defaults already match
-- [ ] 4.2 `apps/backend/scripts/seed-reviewer-account.ts`: `PROD_HOSTS` lists BOTH `webchores.com` and `bwa.pagepocket.app` during grace; `README-reviewer-account.md` wording updated
+- [x] 4.2 `apps/backend/scripts/seed-reviewer-account.ts`: `PROD_HOSTS` lists BOTH `webchores.com` and `bwa.pagepocket.app` during grace; `README-reviewer-account.md` wording updated
 - [ ] 4.3 Next store package: build from the new variables; `test:manifest` pins `https://webchores.com/*`; edit the listing's privacy-policy URL to `https://webchores.com/legal/privacy` at submission time
 
 ## 5. Connectors, email links, billing
 
-- [ ] 5.1 Setup guides (`docs/connector/claude-setup.md`, `docs/connector/chatgpt-setup.md`): one-line note that connector links created before the move must be re-added (OAuth resource binding follows `BASE_URL`, decision-log 018)
+- [x] 5.1 Setup guides (`docs/connector/claude-setup.md`, `docs/connector/chatgpt-setup.md`): one-line note that connector links created before the move must be re-added (OAuth resource binding follows `BASE_URL`, decision-log 018)
 - [ ] 5.2 Email links through the new origin: register a throwaway account at webchores.com, click the emailed verification link, confirm it opens and verifies on the new origin
 - [ ] 5.3 If Paddle is live by then: check the Paddle dashboard's default/return URLs name the new origin (shared check with `add-billing`)
 - [ ] 5.4 Postmark (whenever email goes live): verify the `webchores.com` sending domain (SPF/DKIM per `postmark-live-check.md`) and switch `POSTMARK_FROM` to `no-reply@webchores.com`
