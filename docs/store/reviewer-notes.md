@@ -289,10 +289,10 @@ A reviewer test account with one backed-up workflow is provided.
    `apps/backend/scripts/README-reviewer-account.md` (task 1.6), then insert here: the
    web-app URL, the test account's email/password, and the current pairing code procedure
    (one-time `XXXX-XXXX` code generated in the web app). The backend for this build is
-   `bwa.pagepocket.app`.
+   `webchores.com`.
 2. **Pair.** In the side panel's **Account** section, enter the test account's one-time
    pairing code and click **Pair**. Chrome asks — inside this click — to confirm access to
-   the backend origin (`bwa.pagepocket.app`); the device fetches nothing from it before
+   the backend origin (`webchores.com`); the device fetches nothing from it before
    this grant and nothing but pairing is possible without it. Pairing is **optional**:
    skipping it leaves every core loop (schedule, run, file in Downloads, badge, away
    summary) working with zero backend calls.

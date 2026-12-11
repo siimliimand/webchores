@@ -30,7 +30,7 @@ grep -q 'trustProxy' apps/backend/src/server.ts \
 grep -q '^NODE_ENV=production' /etc/bwa/bwa.env \
   || { echo 'FATAL: /etc/bwa/bwa.env has no NODE_ENV=production — add it (with the alert channel; the boot refuses without one). sudoedit /etc/bwa/bwa.env:'; echo '  NODE_ENV=production'; exit 1; }
 grep -q '^ALERTS_EMAIL=' /etc/bwa/bwa.env \
-  || { echo 'FATAL: /etc/bwa/bwa.env has no ALERTS_EMAIL — the production alert channel. sudoedit /etc/bwa/bwa.env:'; echo '  MAILER=postmark'; echo '  POSTMARK_TOKEN=<server token>'; echo '  POSTMARK_FROM=Browser Workflow Automation <no-reply@bwa.pagepocket.app>'; echo '  ALERTS_EMAIL=<ops mailbox that receives the alerts>'; exit 1; }
+  || { echo 'FATAL: /etc/bwa/bwa.env has no ALERTS_EMAIL — the production alert channel. sudoedit /etc/bwa/bwa.env:'; echo '  MAILER=postmark'; echo '  POSTMARK_TOKEN=<server token>'; echo '  POSTMARK_FROM=Browser Workflow Automation <no-reply@webchores.com>'; echo '  ALERTS_EMAIL=<ops mailbox that receives the alerts>'; exit 1; }
 command -v pnpm >/dev/null 2>&1 || { corepack enable; corepack prepare pnpm@9.15.9 --activate; }
 
 echo "== build =="
@@ -61,7 +61,7 @@ curl -s -o /dev/null -w 'different forwarded IP: %{http_code} (expect 401)\n' -X
   -H 'content-type: application/json' -H 'X-Forwarded-For: 203.0.113.8' -d '{"code":"AAAA-BBBB"}'
 
 echo "== public health =="
-curl -s -m 15 https://bwa.pagepocket.app/api/v1/health && echo ''
+curl -s -m 15 https://webchores.com/api/v1/health && echo ''
 
 cat <<'EOF'
 == REMAINING MANUAL CHECKS (record results in decision-log 012 / the change) ==

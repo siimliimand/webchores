@@ -94,9 +94,10 @@ export const E2E_PORTAL_HOSTNAME = 'portal.e2e.test'
 /**
  * The PRODUCTION web origin added to the built manifest's
  * `externally_connectable.matches` (task 9.12). Design 15: ONE origin serves
- * the API and the web app, so the default is the SAME placeholder origin as
- * DEFAULT_BACKEND_URL (src/lib/config.ts) and they cannot drift apart. A
- * real deployment overrides it at BUILD time —
+ * the API and the web app, so the default is the production origin itself
+ * (`https://webchores.com`), the SAME origin as DEFAULT_BACKEND_URL
+ * (src/lib/config.ts), and they cannot drift apart. A future move overrides
+ * it at BUILD time —
  * `PROD_WEB_ORIGIN=https://app.example.com pnpm --filter @bwa/extension build`.
  *
  * THIS FILE RUNS IN NODE ONLY (build time; src/manifest.test.ts mirrors the
@@ -104,7 +105,7 @@ export const E2E_PORTAL_HOSTNAME = 'portal.e2e.test'
  * module: `process` is undefined in browser contexts and crashes the service
  * worker at startup.
  */
-const PROD_WEB_ORIGIN = (process.env.PROD_WEB_ORIGIN ?? 'https://backend.example.invalid').replace(/\/+$/, '')
+const PROD_WEB_ORIGIN = (process.env.PROD_WEB_ORIGIN ?? 'https://webchores.com').replace(/\/+$/, '')
 
 /**
  * The DEFAULT backend origin injected into the bundle as
@@ -112,14 +113,14 @@ const PROD_WEB_ORIGIN = (process.env.PROD_WEB_ORIGIN ?? 'https://backend.example
  * decision 16's pairing user path). Design 15: ONE origin serves the API
  * and the web app, so a real deployment sets BOTH this and PROD_WEB_ORIGIN
  * — `PROD_WEB_ORIGIN=https://… BWA_DEFAULT_BACKEND_URL=https://… pnpm
- * --filter @bwa/extension build`. The default stays the SAME placeholder
- * origin as PROD_WEB_ORIGIN so unit tests, e2e and the manifest test are
- * untouched; WITHOUT the override a production install with no `backendUrl`
- * setting fetches an unresolvable domain and can never pair. THIS FILE RUNS
- * IN NODE ONLY (see above) — the `process.env` read must never move into a
- * bundled module.
+ * --filter @bwa/extension build`. The default is the production origin
+ * itself (`https://webchores.com`), the SAME origin as PROD_WEB_ORIGIN and
+ * src/lib/config.ts's fallback, so they cannot drift apart; the build-time
+ * env override still exists and still takes precedence for a future move.
+ * THIS FILE RUNS IN NODE ONLY (see above) — the `process.env` read must
+ * never move into a bundled module.
  */
-const BWA_DEFAULT_BACKEND_URL = (process.env.BWA_DEFAULT_BACKEND_URL ?? 'https://backend.example.invalid').replace(/\/+$/, '')
+const BWA_DEFAULT_BACKEND_URL = (process.env.BWA_DEFAULT_BACKEND_URL ?? 'https://webchores.com').replace(/\/+$/, '')
 
 /**
  * Web-app origins allowed to message the extension (task 9.10 dev origins +

@@ -5,7 +5,7 @@ import { defineConfig } from 'vite'
  * The dev origin is pinned to the manifest: `externally_connectable.matches`
  * in apps/extension/wxt.config.ts allows exactly `http://localhost:5173/*`
  * and `http://127.0.0.1:5173/*`. The production origin joined them at deploy
- * (task 9.12: dev origins on every build + `https://backend.example.invalid/*`
+ * (task 9.12: dev origins on every build + `https://webchores.com/*`
  * by default on the production build — override with PROD_WEB_ORIGIN).
  *
  * `strictPort` keeps that contract honest: if 5173 is taken, the dev server

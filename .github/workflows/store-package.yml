@@ -30,10 +30,10 @@ jobs:
       # BWA_DEFAULT_BACKEND_URL; src/manifest.test.ts honours the same env,
       # so the manifest guard below stays consistent). Both come from GitHub
       # repository VARIABLES — unset they stay empty and the build keeps the
-      # placeholder defaults (`https://backend.example.invalid`, matching
-      # ci.yml). BEFORE the first real submission set the two repo variables
-      # to the live origin (`https://bwa.pagepocket.app`, one origin serves
-      # API + web app) so the packaged extension can pair and restore.
+      # compiled-in production default (`https://webchores.com`, matching
+      # ci.yml and wxt.config.ts). The two repo variables must be set to
+      # `https://webchores.com` in repo settings (one origin serves API +
+      # web app); they exist so a future origin move needs no code change.
       PROD_WEB_ORIGIN: ${{ vars.PROD_WEB_ORIGIN }}
       BWA_DEFAULT_BACKEND_URL: ${{ vars.BWA_DEFAULT_BACKEND_URL }}
     steps:

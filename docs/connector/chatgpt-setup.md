@@ -65,7 +65,7 @@ the share, or after 30 days.
    server**.
 2. Enter a name, and under **Connection** paste the connector URL. The panel shows it
    under "The connector URL to paste:" — it is the address of the site you paired
-   against with `/mcp` after it, for example `https://bwa.pagepocket.app/mcp`.
+   against with `/mcp` after it, for example `https://webchores.com/mcp`.
 3. When ChatGPT asks, complete the sign-in: it opens a sign-in page on that same site;
    sign in with the account your extension is paired to — email and password, plus your
    2FA code if you enabled one.

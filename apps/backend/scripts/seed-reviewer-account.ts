@@ -16,8 +16,9 @@ import { readFileSync } from 'node:fs'
  * - DRY RUN unless `--yes` is passed (the dry run prints the plan and makes
  *   NO network requests).
  * - `--base-url` is REQUIRED; there is no default. Point it at staging.
- * - The production host (`bwa.pagepocket.app`) is refused unless
- *   `--allow-prod` is ALSO passed.
+ * - The production hosts (`webchores.com`, plus the legacy
+ *   `bwa.pagepocket.app` kept during the migration grace period —
+ *   decision-log 020) are refused unless `--allow-prod` is ALSO passed.
  *
  * NOTE on scope: POST /api/v1/sync/backup is a FULL-STATE REPLACE of the
  * ACCOUNT's backup — workflows the payload does not mention are deleted
@@ -34,8 +35,10 @@ import { readFileSync } from 'node:fs'
 /* Configuration                                                       */
 /* ------------------------------------------------------------------ */
 
-/** The production API host — seeding it is refused without --allow-prod. */
-const PROD_HOSTS = ['bwa.pagepocket.app']
+/** The production API hosts — seeding them is refused without --allow-prod:
+ *  the current origin (`webchores.com`) plus the legacy origin
+ *  (`bwa.pagepocket.app`) kept during the migration grace (decision-log 020). */
+const PROD_HOSTS = ['webchores.com', 'bwa.pagepocket.app']
 
 /** The bundled sample the walkthrough imports; the seeded backup's document. */
 const DEFAULT_WORKFLOW_FILE = new URL('../../extension/src/public/sample-workflow.json', import.meta.url)
@@ -64,7 +67,9 @@ function usage(): string {
     '  --device-name <name>   Name recorded for the pseudo-device (default "Reviewer seed (script)").',
     '  --workflow-file <path> Backup document (default: the bundled src/public/sample-workflow.json).',
     '  --yes                  Apply. Without it: dry run, no network requests.',
-    '  --allow-prod           Permit the production host bwa.pagepocket.app (still a bad idea).',
+    '  --allow-prod           Permit the production hosts (webchores.com plus the',
+    '                         legacy bwa.pagepocket.app during the migration grace)',
+    '                         (still a bad idea).',
     '  --help                 This text.',
   ].join('\n')
 }

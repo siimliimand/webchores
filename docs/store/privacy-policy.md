@@ -8,7 +8,7 @@ describes the submitted build only. Where a statement depends on the paired (opt
 backend, it reflects what the backend actually stores today; anything still open is marked
 `TODO(submission):` and must be resolved before it goes live.
 
-PUBLICATION STATE: this page has been LIVE at bwa.pagepocket.app/legal/privacy
+PUBLICATION STATE: this page has been LIVE at webchores.com/legal/privacy
 since 2026-12-09 (the effective date below). The ONE remaining open item is the
 Contact line's support address — insert it before the store submission.
 
@@ -20,7 +20,7 @@ This policy describes Browser Workflow Automation and applies to the extension a
 submitted to the Chrome Web Store and — only if you pair — to the paired server side.
 Statements about the server reflect what it stores today.
 
-- This policy lives at [bwa.pagepocket.app/legal/privacy](https://bwa.pagepocket.app/legal/privacy)
+- This policy lives at [webchores.com/legal/privacy](https://webchores.com/legal/privacy)
   — that URL is the one in the Chrome Web Store listing.
 - Effective date: 2026-12-09 (the day this page was first published).
 - Contact: `TODO(submission):` insert the support email address before publication.
@@ -135,7 +135,7 @@ subprocessor: requests go through its European endpoint, are processed in Europe
 sent with zero-data-retention routing (your conversation is not stored after the
 request and is never used for training), and fail rather than leave the region. The
 details and one narrow legally-required screening exception are in our
-[subprocessor list](https://bwa.pagepocket.app/legal/subprocessors).
+[subprocessor list](https://webchores.com/legal/subprocessors).
 
 Your conversation itself is never stored on our server: nothing about the request or
 the answer is written to our logs or database except usage metadata — which workflow,
@@ -213,12 +213,12 @@ approve it there. Nothing your chat sends can approve, schedule or run anything.
 | `offscreen`                                                                     | Required             | Background page work some steps need, such as saving a file the page builds in memory.                                                                                      |
 | Access to a specific site                                                       | Optional             | Requested only when you approve a workflow that visits that site, inside the approval click. One site at a time — the extension never asks for all-sites access at install. |
 | `downloads`                                                                     | Optional             | Requested only when you approve a workflow that saves a file, inside the approval click. Saved files go to your Downloads folder.                                           |
-| Access to our server (`bwa.pagepocket.app`)                                     | Optional             | Requested in the click when you pair, sync or restore, so only paired devices talk to the server.                                                                           |
+| Access to our server (`webchores.com`)                                     | Optional             | Requested in the click when you pair, sync or restore, so only paired devices talk to the server.                                                                           |
 | `background`, `debugger`, `notifications`, `tabs`, `tabGroups`, `webNavigation` | Not used             | Not in the build. Closing Chrome pauses all work by design.                                                                                                                 |
 
 ## Where paired data is stored
 
-The server lives at `bwa.pagepocket.app`, on a virtual private server in the European
+The server lives at `webchores.com`, on a virtual private server in the European
 Union, with the database (PostgreSQL) on the same machine and Cloudflare in front of it.
 Traffic to and from the server is encrypted in transit (TLS).
 
@@ -230,7 +230,7 @@ Honest state of the storage, so this policy matches reality:
 - The database volume is encrypted at rest: the PostgreSQL data lives on a
   LUKS-encrypted volume, and database backups are encrypted before they leave the server.
 - The parties that can see server data are named in our public
-  [subprocessor list](https://bwa.pagepocket.app/legal/subprocessors): Contabo (the
+  [subprocessor list](https://webchores.com/legal/subprocessors): Contabo (the
   hosting provider), Cloudflare (the TLS proxy — it sees every request it proxies),
   Postmark (email, from the day transactional email goes live), Paddle (payments,
   from the first production checkout — see Paying for a plan below), and OpenRouter
@@ -256,7 +256,7 @@ You give your name, email address, billing address and payment details to Paddle
 checkout. Card details go to Paddle and never reach our servers; our server stores only
 the Paddle customer and subscription ids for your account, so it knows which plan you are
 on. Paddle is named in our
-[subprocessor list](https://bwa.pagepocket.app/legal/subprocessors). Deleting your
+[subprocessor list](https://webchores.com/legal/subprocessors). Deleting your
 account (below) cancels your subscription at Paddle first, before any data is deleted.
 
 ## Deletion

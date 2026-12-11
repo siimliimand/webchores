@@ -11,16 +11,20 @@ evidence" at the bottom).
 **DECISION (design 15): ONE origin serves everything.** The API host is also
 the web host: `/api/*` proxies to the Fastify backend, everything else is the
 static SPA. One A record, one certificate, cookies are same-origin by
-construction, no CORS anywhere. Placeholder domain throughout this runbook:
-`backend.example.invalid` — the SAME placeholder as
-`apps/extension/src/lib/config.ts` (`DEFAULT_BACKEND_URL` /
-`PROD_WEB_ORIGIN`). Replace it with your real domain at provision time, in
-**all** of: DNS, Caddyfile, `/etc/bwa/bwa.env`, the Postmark sender domain,
-and the extension build command.
+construction, no CORS anywhere. The production origin throughout this runbook
+is `https://webchores.com` — the SAME origin that
+`apps/extension/src/lib/config.ts` (`DEFAULT_BACKEND_URL`) and
+`wxt.config.ts` compile in as their defaults. Build/env overrides
+(`PROD_WEB_ORIGIN`, `BWA_DEFAULT_BACKEND_URL`, `BASE_URL`/`WEB_ORIGIN`)
+still exist and still take precedence, so a future origin move needs no code
+change — it updates DNS, Caddyfile, `/etc/bwa/bwa.env`, the Postmark sender
+domain, and the extension build command together.
 
 ## LIVE PRODUCTION NOTE (2026-12-09)
 
-Production **runs** at `https://bwa.pagepocket.app`: a Contabo EU VPS
+Production **runs** at `https://webchores.com` (moved from `bwa.pagepocket.app`
+per decision-log 020; the old name keeps serving during the migration grace
+until `openspec/changes/move-to-webchores-domain` task 6 retires it): a Contabo EU VPS
 (Ubuntu 24.04) with **nginx** as the reverse proxy (NOT Caddy — it would
 conflict with the nginx already serving PagePocket), the backend bound to
 **127.0.0.1:3100** (port 3000 is PagePocket's), Postgres 16 as a **local
@@ -69,7 +73,7 @@ the API — they are both under `/api`, so exactly one proxy rule covers them.
 ## 1. Provision checklist (the user's part)
 
 - [ ] **VM**: Ubuntu 22.04 (Ubicloud on Hetzner, EU/DE per decision-log 004). 1 vCPU / 1–2 GB is plenty to start. Create user `bwa` with ssh access; check out the repo to `/opt/bwa`.
-- [ ] **DNS**: one A record → `backend.example.invalid` (replace everywhere). No separate web record — one origin serves both (design 15). AAAA optional.
+- [ ] **DNS**: one A record → `webchores.com`. No separate web record — one origin serves both (design 15). AAAA optional.
 - [ ] **Postgres**: Ubicloud managed PostgreSQL (EU). Note host, port, database, user, password → these become `DATABASE_URL` in `/etc/bwa/bwa.env`. Ubicloud requires SSL: append `?sslmode=require` to the URL (node-postgres honours it; verify with `psql "$DATABASE_URL" -c 'select 1'`). Nothing in the code is vendor-specific — it is a plain connection string.
 - [ ] **Postgres client tools on the VM**: `sudo apt-get install -y postgresql-client-16` (matches the server major version; needed by the backup + drill scripts). Record the installed versions: `pg_dump --version`, `pg_restore --version` — **the dump/restore client major version must be ≥ the server major version** (16 for Ubicloud's default). If the distro ships an older `postgresql-client`, add the PGDG apt repo.
 - [ ] **Caddy**: `sudo apt install -y caddy` (official repo) or download the single binary.
@@ -88,7 +92,7 @@ corepack enable                              # pnpm per packageManager
 
 # 2. Install + build (web first — deploy mode C serves its dist)
 pnpm install --frozen-lockfile
-PROD_WEB_ORIGIN=https://backend.example.invalid pnpm --filter @bwa/extension build
+PROD_WEB_ORIGIN=https://webchores.com pnpm --filter @bwa/extension build
 pnpm --filter @bwa/web build                 # → apps/web/dist (Caddy's root)
 pnpm --filter @bwa/backend build             # → apps/backend/dist/src (start via tsx loader — see §bwa-api.service)
 
@@ -112,7 +116,7 @@ sudo systemctl enable --now bwa-api.service
 sudo systemctl enable --now bwa-backup.timer
 
 # 6. Caddy
-sudo cp deploy/Caddyfile /etc/caddy/Caddyfile      # replace the placeholder domain first!
+sudo cp deploy/Caddyfile /etc/caddy/Caddyfile      # the domain (webchores.com) is already set
 sudo caddy validate --config /etc/caddy/Caddyfile
 sudo systemctl reload caddy                        # first start: fetches the TLS cert
 ```
@@ -120,10 +124,10 @@ sudo systemctl reload caddy                        # first start: fetches the TL
 ### Verify
 
 ```sh
-curl -s https://backend.example.invalid/api/v1/health          # {"ok":true}
-curl -s https://backend.example.invalid/ | head -3             # the SPA index
-curl -s https://backend.example.invalid/devices | head -3      # SPA fallback → index
-curl -s -X POST https://backend.example.invalid/api/auth/sign-up/email \
+curl -s https://webchores.com/api/v1/health          # {"ok":true}
+curl -s https://webchores.com/ | head -3             # the SPA index
+curl -s https://webchores.com/devices | head -3      # SPA fallback → index
+curl -s -X POST https://webchores.com/api/auth/sign-up/email \
   -H 'content-type: application/json' \
   -d '{"name":"Ops","email":"ops@your-domain","password":"…"}'  # Better Auth live
 sudo journalctl -u bwa-api -f                                  # "jobs=on" line at boot
@@ -150,8 +154,8 @@ backend reads, with the task that introduced it, is listed in
 ```
 DATABASE_URL=postgres://<user>:<pass>@<db-host>:5432/<db>?sslmode=require
 AUTH_SECRET=<openssl rand -base64 32>
-BASE_URL=https://backend.example.invalid     # public origin; Better Auth email links
-WEB_ORIGIN=https://backend.example.invalid   # trusted origin + notification-email links
+BASE_URL=https://webchores.com               # public origin; Better Auth email links
+WEB_ORIGIN=https://webchores.com            # trusted origin + notification-email links
 PORT=3100                                    # nginx proxies 127.0.0.1:3100 on the live host (blank-VM path: 3000 behind Caddy)
 NODE_ENV=production                          # arms the production rules — the boot REFUSES to start without an alert channel (below)
 TRUST_PROXY=127.0.0.1                        # trust nginx on loopback ONLY; request.ip becomes the client IP nginx wrote from the
@@ -159,7 +163,7 @@ TRUST_PROXY=127.0.0.1                        # trust nginx on loopback ONLY; req
                                              # could then spoof X-Forwarded-For and dodge the per-IP rate limits.
 MAILER=postmark
 POSTMARK_TOKEN=<Postmark server token>
-POSTMARK_FROM=Browser Workflow Automation <no-reply@backend.example.invalid>
+POSTMARK_FROM=Browser Workflow Automation <no-reply@webchores.com>
 JOBS_ENABLED=true                            # crons below are pg-boss schedules (UTC)
 JOBS_MISSED_RUN_CRON=*/10 * * * *
 JOBS_RECONCILIATION_CRON=5 * * * *
@@ -191,7 +195,7 @@ LOG_LEVEL=info
 
 **The CSRF/origin contract**: Better Auth checks the browser's `Origin`
 header against its trusted origins (`WEB_ORIGIN` + `BASE_URL`). Because
-everything is one origin, the browser always sends `https://backend.example.invalid`
+everything is one origin, the browser always sends `https://webchores.com`
 and both envs name exactly that — no CORS config exists anywhere by design.
 Do not add a second origin for the web app; if you ever split them, both
 origins must be added to the trusted list and the manifest.
@@ -339,11 +343,11 @@ configure NOW** — the email channel only arms once Postmark goes live (per
 One build-time variable carries the production origin:
 
 ```sh
-PROD_WEB_ORIGIN=https://backend.example.invalid pnpm --filter @bwa/extension build
+PROD_WEB_ORIGIN=https://webchores.com pnpm --filter @bwa/extension build
 ```
 
 - The built manifest's `externally_connectable.matches` gains
-  `https://backend.example.invalid/*` **in addition to** the dev origins
+  `https://webchores.com/*` **in addition to** the dev origins
   (`localhost:5173`, `127.0.0.1:5173`) — pinned per-variant by
   `src/manifest.test.ts`. It is a manifest KEY, not a permission: the
   install-warning budget is unchanged.
@@ -363,10 +367,12 @@ PROD_WEB_ORIGIN=https://backend.example.invalid pnpm --filter @bwa/extension bui
   → must be 0: `process` is undefined in a service worker, and one stray
   reference crashes the extension at startup (this bit the first 9.12 build
   when a build-time constant briefly lived in a bundled module — the
-  constant now lives only in `wxt.config.ts`, which runs in Node). At
-  provision time also update `apps/extension/src/lib/config.ts`'s
-  `DEFAULT_BACKEND_URL` defaults to the real domain IF you want the
-  placeholder gone from source (optional — settings override it).
+  constant now lives only in `wxt.config.ts`, which runs in Node). The
+  source defaults already name the real domain: `config.ts`'s
+  `DEFAULT_BACKEND_URL` and `wxt.config.ts` compile `https://webchores.com`
+  in, so an UNSET build still pairs; the `PROD_WEB_ORIGIN` /
+  `BWA_DEFAULT_BACKEND_URL` build overrides exist for a future origin move
+  (optional — settings override the default either way).
 
 ## 7. First-incident notes (from the jobs wave, for deploy)
 

@@ -50,7 +50,7 @@ function usage(): string {
     'Optional:',
     '  --token <token>   Postmark SERVER token (else $POSTMARK_TOKEN).',
     '  --from <addr>     Full From header, e.g. "Browser Workflow Automation',
-    '                    <no-reply@bwa.pagepocket.app>" (else $POSTMARK_FROM).',
+    '                    <no-reply@webchores.com>" (else $POSTMARK_FROM).',
     '  --yes             Actually send. Without it: dry run, no network requests.',
     '  --help            This text.',
   ].join('\n')

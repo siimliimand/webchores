@@ -6,7 +6,7 @@ your data. This page names every party that stores account data for the paired
 your subscription payments — in plain terms, everyone besides us that can see server or
 payment data, what they do, what they can see, and where. We add a party to this list
 before it handles any data, and the list is reviewed before each addition. See also the
-[privacy policy](https://bwa.pagepocket.app/legal/privacy).
+[privacy policy](https://webchores.com/legal/privacy).
 
 ## Contabo (virtual private server hosting)
 
@@ -22,11 +22,11 @@ runs the whole service: the web server, the API and the PostgreSQL database.
 
 ## Cloudflare (CDN and TLS proxy)
 
-Cloudflare sits in front of `bwa.pagepocket.app`. TLS for the site terminates at
+Cloudflare sits in front of `webchores.com`. TLS for the site terminates at
 Cloudflare's edge, and Cloudflare forwards each request to our server, so Cloudflare
 sees every request it proxies.
 
-- **Purpose**: proxies and protects `bwa.pagepocket.app`; terminates TLS at its edge
+- **Purpose**: proxies and protects `webchores.com`; terminates TLS at its edge
   and forwards requests to our server.
 - **Data seen**: every request that goes through the proxy — the addresses and URLs
   contacted, IP addresses and timestamps, and request and response contents in

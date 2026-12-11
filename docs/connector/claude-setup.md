@@ -45,7 +45,7 @@ delete the share, or after 30 days.
 1. In Claude: **Settings → Connectors → Add custom connector**.
 2. Paste the connector URL. The panel shows it under "The connector URL to paste:" —
    it is the address of the site you paired against with `/mcp` after it, for example
-   `https://bwa.pagepocket.app/mcp`.
+   `https://webchores.com/mcp`.
 3. Sign in when Claude asks. Claude opens a sign-in page on that same site; sign in
    with the account your extension is paired to — email and password, plus your 2FA
    code if you enabled one.

@@ -44,13 +44,14 @@ const OUTPUT_DIR_NAME = STORE_THIN ? "chrome-mv3-store" : "chrome-mv3";
 
 /**
  * The production web origin (task 9.12). Mirrors src/lib/config.ts: the
- * default is the same placeholder origin as DEFAULT_BACKEND_URL (design 15:
- * one origin serves API + web); an override at BUILD time
+ * default is the production origin itself (`https://webchores.com`,
+ * DEFAULT_BACKEND_URL's compiled-in fallback — design 15: one origin serves
+ * API + web); an override at BUILD time
  * (`PROD_WEB_ORIGIN=… pnpm --filter @bwa/extension build`) is honoured here
  * because the test reads the same process env the build used in CI pipelines
  * that set both. Nothing else may appear in externally_connectable.matches.
  */
-const PROD_ORIGIN = (process.env.PROD_WEB_ORIGIN ?? "https://backend.example.invalid").replace(
+const PROD_ORIGIN = (process.env.PROD_WEB_ORIGIN ?? "https://webchores.com").replace(
   /\/+$/,
   "",
 );

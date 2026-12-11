@@ -149,7 +149,7 @@ No new env or secrets for the web app itself: the client uses same-origin
 backend env (trusted-origin + email links — already the deploy wave's job).
 The extension manifest's `externally_connectable` lists the production
 origin since the deploy wave (task 9.12: default build =
-dev origins + `https://backend.example.invalid/*`, override with
+dev origins + `https://webchores.com/*`, override with
 `PROD_WEB_ORIGIN` at build time).
 
 ## The email link format (the bring-forward contract)

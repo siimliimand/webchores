@@ -1,6 +1,6 @@
 # Caddyfile — the production serving mode (task 9.12, design 15).
 #
-# ONE origin (backend.example.invalid — replace everywhere) serves:
+# ONE origin (webchores.com) serves:
 #   /api/*   → reverse proxy to the Fastify backend on 127.0.0.1:3000
 #              (covers BOTH route families: /api/v1/* contract routes and
 #              /api/auth/* Better Auth — one rule, they share the prefix)
@@ -17,7 +17,7 @@
 #   sudo caddy validate --config /etc/caddy/Caddyfile
 #   sudo systemctl reload caddy                     # fetches the TLS cert on first start
 
-backend.example.invalid {
+webchores.com {
 	# Automatic HTTPS is implicit: Caddy obtains + renews the certificate
 	# for this site address (ACME HTTP-01 via port 80, which must stay open).
 

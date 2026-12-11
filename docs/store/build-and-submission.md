@@ -11,7 +11,7 @@ Everything here assumes the repo state AFTER the `add-store-thin-build` change i
 1. **Sample ships in the build.** The manifest guard (`apps/extension/src/manifest.test.ts`, sample test) fails if `.output/chrome-mv3/sample-workflow.json` is absent — or `.output/chrome-mv3-store/sample-workflow.json` for the store variant (the guard reads whichever dir the `STORE_THIN` env selected, same as the build). NOTE (found 2026-12-09): WXT 0.21.5 resolves `publicDir` against the project root, NOT `srcDir`, so with `srcDir: 'src'` the file at `src/public/` is **not copied today**. `wxt.config.ts` needs `publicDir: 'src/public'` (or the file moves to `apps/extension/public/`) — orchestrator-owned fix; until it lands, `package:store` and `test:manifest` abort by design.
 2. **`zip` (Info-ZIP) on PATH** for `scripts/store-pack.mjs` (`apt-get install zip`; every GitHub ubuntu runner has it). No npm dependency is added for packaging.
 3. **Node 22 + pnpm 9.15.9** (same as CI).
-4. **Repository variables set in GitHub** (Settings → Secrets and variables → Actions → Variables): `PROD_WEB_ORIGIN` and `BWA_DEFAULT_BACKEND_URL` = `https://bwa.pagepocket.app` (one origin serves API + web app). `.github/workflows/store-package.yml` reads both at build time; **unset they stay empty and the zip carries the `backend.example.invalid` placeholder** — an extension built that way can never pair. Do not skip this.
+4. **Repository variables set in GitHub** (Settings → Secrets and variables → Actions → Variables): `PROD_WEB_ORIGIN` and `BWA_DEFAULT_BACKEND_URL` = `https://webchores.com` (one origin serves API + web app). `.github/workflows/store-package.yml` reads both at build time; **unset they stay empty and the zip carries the compiled-in `https://webchores.com` default** (`wxt.config.ts`), so an unset build still pairs — the variables exist so a future origin move needs only a GitHub settings change, and they must be set to the same `https://webchores.com` the source compiles in. Do not skip this.
 
 ## 1. Branch and tag (orchestrator; design decision 7)
 
@@ -34,8 +34,8 @@ The submission artefact is the **STORE_THIN build variant** (add-store-thin-buil
 
 ```sh
 pnpm install --frozen-lockfile
-PROD_WEB_ORIGIN=https://bwa.pagepocket.app \
-BWA_DEFAULT_BACKEND_URL=https://bwa.pagepocket.app \
+PROD_WEB_ORIGIN=https://webchores.com \
+BWA_DEFAULT_BACKEND_URL=https://webchores.com \
 pnpm --filter @bwa/extension package:store     # STORE_THIN=1 wxt build && node scripts/store-pack.mjs
 STORE_THIN=1 pnpm --filter @bwa/extension test:manifest   # 8 guards incl. the shipped-sample + recorder-free checks
 STORE_THIN=1 node apps/extension/scripts/check-permission-warnings.mjs   # must print PASS, exit 0
@@ -118,7 +118,7 @@ Record the printed SHA next to the tag SHA in the decision log (one line: "soak 
 Evidence:
 
 - The shipped background service worker registers `onMessageExternal` (`src/entrypoints/background.ts:1110`) handling exactly ONE message type: `bring-window-forward` (`src/lib/protocol.ts:577`).
-- The sign-in email deep-links to `https://bwa.pagepocket.app/bring-forward?ext=<extensionId>&site=<site>` (`apps/web/src/lib/bringForward.ts:49` — the link contract; origin LIVE since 2026-12-09 per `docs/decision-log.md` 008-era entries), and that landing page sends the message to the extension (`apps/web/src/lib/bringForward.ts:100`). That is the "sign-in email link" decision 6 names — it ships, so the origin ships.
+- The sign-in email deep-links to `https://webchores.com/bring-forward?ext=<extensionId>&site=<site>` (`apps/web/src/lib/bringForward.ts:49` — the link contract; origin LIVE since 2026-12-09 per `docs/decision-log.md` 008-era entries), and that landing page sends the message to the extension (`apps/web/src/lib/bringForward.ts:100`). That is the "sign-in email link" decision 6 names — it ships, so the origin ships.
 - `externally_connectable` is a manifest KEY, not a permission: it adds no install warning (decision 6 says as much), so it costs the warning budget nothing.
 - Reviewer-facing surface is minimal: the web app can only ask the extension to focus an existing automation window; nothing is fetched, executed or configured from the web. If it is removed, the email's bring-forward button dead-ends (web app shows "extension didn't respond") — a UX regression for the paired path, which decision 10 explicitly includes in the review.
 

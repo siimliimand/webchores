@@ -19,10 +19,12 @@ email worker persisting every outcome to `email_log`.
 
 ## 1. DNS: authenticate the product domain (DKIM + Return-Path/SPF)
 
-The product origin is `bwa.pagepocket.app` (decision-log 010). Postmark
-authenticates per SENDER DOMAIN, not per subdomain — add the registrable
-domain (e.g. `pagepocket.app`) if `bwa` is a subdomain; senders on that
-domain are then verified for the whole domain.
+The product origin is `webchores.com` (origin of record since decision-log
+020), and the sending
+domain is the SAME `webchores.com` — the origin is no longer a subdomain of
+a separate registrable domain. Postmark authenticates per SENDER DOMAIN, so
+verify `webchores.com` itself; senders on that domain are then verified for
+the whole domain.
 
 1. Postmark dashboard → **Sender Signatures** → **Add Domain** → the product
    domain.
@@ -54,7 +56,7 @@ Check: `dig +short TXT <dkim-hostname>.<domain>` returns the key;
 1. Create/choose the Postmark **Server** (e.g. "BWA production") and copy its
    **Server Token** — this is `POSTMARK_TOKEN`.
 2. The sender address: `POSTMARK_FROM=Browser Workflow Automation
-   <no-reply@bwa.pagepocket.app>`. Once the domain is verified, ANY address on
+   <no-reply@webchores.com>`. Once the domain is verified, ANY address on
    it may send — no separate signature needed.
 
 ## 3. Server env: switch the mailer
@@ -65,7 +67,7 @@ On the VM (deploy/README.md §3 conventions):
 sudoedit /etc/bwa/bwa.env
 #   MAILER=postmark                      (was: MAILER=console)
 #   POSTMARK_TOKEN=<server token from §2>
-#   POSTMARK_FROM=Browser Workflow Automation <no-reply@bwa.pagepocket.app>
+#   POSTMARK_FROM=Browser Workflow Automation <no-reply@webchores.com>
 sudo systemctl restart bwa-api
 journalctl -u bwa-api -n 20        # boots clean; env validation in src/env.ts
                                    # refuses to start if token/from are missing
@@ -100,7 +102,7 @@ each, verify BOTH sides: the inbox (inbox, not spam) and the server
 user and database name from `DATABASE_URL` in `/etc/bwa/bwa.env`). A `sent` row plus an inbox delivery is the pass mark.
 
 - [ ] **Sign-up verification** — create a brand-new account through the web
-  app (`https://bwa.pagepocket.app`) using a real inbox; the verification
+  app (`https://webchores.com`) using a real inbox; the verification
   email must arrive and the link must verify the account. This is the
   gate the console mailer could never open. (Auth emails do NOT appear in
   `email_log` — Better Auth sends them through the mailer outside the

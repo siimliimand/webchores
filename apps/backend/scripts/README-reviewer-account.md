@@ -100,7 +100,9 @@ its hash).
 
 - **Dry run by default**; the dry run makes no network requests.
 - **`--base-url` is required** — there is no default target.
-- **Production is refused**: any host on `bwa.pagepocket.app` aborts unless
+- **Production is refused**: any host on `webchores.com` (the current
+  origin) or `bwa.pagepocket.app` (the legacy origin, still serving during
+  the migration grace period — decision-log 020) aborts unless
   `--allow-prod` is also passed (don't).
 - `https` is enforced (plain `http` is accepted only for localhost).
 - The device token is never printed in full (first 6 chars + length only).

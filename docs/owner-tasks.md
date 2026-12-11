@@ -88,7 +88,7 @@ anything is uploaded. Open today: B3, B5 (account), B6, B7, B8, B10, B11.
      ```
      MAILER=postmark
      POSTMARK_TOKEN=<server token>
-     POSTMARK_FROM=Browser Workflow Automation <no-reply@bwa.pagepocket.app>
+     POSTMARK_FROM=Browser Workflow Automation <no-reply@webchores.com>
      ALERTS_EMAIL=<an inbox you read daily>
      ```
      Restart and check the journal (conventions above).
@@ -103,7 +103,7 @@ anything is uploaded. Open today: B3, B5 (account), B6, B7, B8, B10, B11.
      ```
      Postmark → Activity must say **Delivered**, and the mail must be in the inbox, not spam.
   5. The three natural emails (`postmark-live-check.md` §5): sign up a new
-     account on `https://bwa.pagepocket.app` (verification email), pair a
+     account on `https://webchores.com` (verification email), pair a
      device and run a workflow with email notices on (run notice), and let a
      scheduled run pass its window with the computer on but Chrome closed
      (missed-run email). For each, check the inbox and the database:
@@ -146,7 +146,7 @@ anything is uploaded. Open today: B3, B5 (account), B6, B7, B8, B10, B11.
 - [ ] **1.3 Reviewer test account** [YOU] (script is ready) — source: `add-store-thin-build` 1.6, claims audit B5, `apps/backend/scripts/README-reviewer-account.md`
 
   **Decide first:** the README assumes a staging server, but **no staging
-  exists**, and the store build talks to `bwa.pagepocket.app`. The reviewer
+  exists**, and the store build talks to `webchores.com`. The reviewer
   must therefore use a **dedicated reviewer account on production**. The
   script refuses production unless `--allow-prod` is passed. That is
   correct here, and only because the account is dedicated: the backup POST
@@ -154,7 +154,7 @@ anything is uploaded. Open today: B3, B5 (account), B6, B7, B8, B10, B11.
 
   **Steps** (after §1.1, so the account can be verified by email):
   1. Create a mailbox for the reviewer (e.g. `cws-reviewer@<your domain>`).
-  2. Sign up at `https://bwa.pagepocket.app` with it, click the verification
+  2. Sign up at `https://webchores.com` with it, click the verification
      link, and do NOT enable two-factor (the script signs in with a password only).
   3. Do NOT record it with `pilot-record.ts` now. Pilot status is simply
      "has a `pilot_accounts` row", so the account would be counted in the
@@ -164,7 +164,7 @@ anything is uploaded. Open today: B3, B5 (account), B6, B7, B8, B10, B11.
   4. Dry run, then apply (from the repo, your machine or the server):
      ```sh
      pnpm --filter @bwa/backend exec tsx scripts/seed-reviewer-account.ts \
-       --base-url https://bwa.pagepocket.app --email <reviewer> --password <pw> --allow-prod
+       --base-url https://webchores.com --email <reviewer> --password <pw> --allow-prod
      # read the printed plan, then add --yes
      ```
   5. Verify by hand: install the store build in a clean Chrome profile, pair
@@ -216,7 +216,7 @@ anything is uploaded. Open today: B3, B5 (account), B6, B7, B8, B10, B11.
 - [ ] **1.8 Pre-submission tool passes** [YOU] (interpreting findings [AI]) — source: `add-store-thin-build` 2.4
 
   **Steps:**
-  1. Build the store package: `PROD_WEB_ORIGIN=https://bwa.pagepocket.app BWA_DEFAULT_BACKEND_URL=https://bwa.pagepocket.app pnpm --filter @bwa/extension package:store`.
+  1. Build the store package: `PROD_WEB_ORIGIN=https://webchores.com BWA_DEFAULT_BACKEND_URL=https://webchores.com pnpm --filter @bwa/extension package:store`.
   2. Run Chrome's **Extension Update Testing Tool** against the zip (old version → new) and note the permission warnings it reports.
   3. In a Chrome devtools console on any extension page: `chrome.management.getPermissionWarningsByManifest(<manifest JSON string>)` with the built `manifest.json`. It should report no warnings at install (all site access is optional).
   4. Paste both outputs to the assistant; fix anything found; tick 2.4.
@@ -257,12 +257,12 @@ anything is uploaded. Open today: B3, B5 (account), B6, B7, B8, B10, B11.
   **Steps:**
   1. In GitHub → repo **Settings → Secrets and variables → Actions → Variables**,
      set `PROD_WEB_ORIGIN` and `BWA_DEFAULT_BACKEND_URL` to
-     `https://bwa.pagepocket.app` (this closes B3; `store-package.yml` reads them).
+     `https://webchores.com` (this closes B3; `store-package.yml` reads them).
   2. Tag and push: `git tag store/v1 && git push origin store/v1`. The
      `store-package` workflow builds the zip; download it from the run's artifacts.
   3. Chrome Web Store developer dashboard → **New item** → upload the zip →
      fill in the listing from `docs/store/listing.md`, the privacy URL
-     `https://bwa.pagepocket.app/legal/privacy`, permission justifications,
+     `https://webchores.com/legal/privacy`, permission justifications,
      and the reviewer notes (1.5) with the reviewer credentials (1.3).
      Set visibility to **Unlisted**. Submit.
   4. Record the item ID and date in `submission-and-follow-up.md` §1 and as
@@ -298,7 +298,7 @@ anything is uploaded. Open today: B3, B5 (account), B6, B7, B8, B10, B11.
   `sudo journalctl -u bwa-api --since "-7 days" | grep cspViolation`.
   Expected: none. Any third-party or inline script is a bug, so send the
   lines to the assistant before going further. 4. Remove the `CSP_REPORT_ONLY` line → restart → the journal says
-  `CSP enforced`; `curl -sI https://bwa.pagepocket.app/ | grep -i content-security-policy:` shows it. 5. Tick 3.2 in `openspec/changes/archive/2026-12-10-harden-for-public-launch/tasks.md`.
+  `CSP enforced`; `curl -sI https://webchores.com/ | grep -i content-security-policy:` shows it. 5. Tick 3.2 in `openspec/changes/archive/2026-12-10-harden-for-public-launch/tasks.md`.
 
   **Done when:** enforced, with no unexplained violations.
 
@@ -511,7 +511,7 @@ still placeholder skeletons.
 
   **Before:** the latest code is deployed (done 2026-12-11; the connector is live without new env; the
   hourly retention sweep has a default schedule). Read the consent page
-  wording at `https://bwa.pagepocket.app/connector/consent` and the privacy
+  wording at `https://webchores.com/connector/consent` and the privacy
   policy's "Drafting in your chat app" section. They are legal text you
   must stand behind.
 
@@ -520,7 +520,7 @@ still placeholder skeletons.
      on any site you have allowed → **Draft in my chat** → read the preview →
      **Share**.
   2. In Claude (web): **Settings → Connectors → Add custom connector**, URL
-     `https://bwa.pagepocket.app/mcp`. Sign in when asked (email, password,
+     `https://webchores.com/mcp`. Sign in when asked (email, password,
      two-factor if enabled) → the consent page → **Allow**.
   3. In a new chat: "List my shared recordings and draft a workflow for the
      newest one." Claude calls `list_shared_recordings`, `get_recording`,
@@ -551,7 +551,7 @@ still placeholder skeletons.
   (`ebbedc8` or later — deploy first; production was last verified at
   `6d5f207`); §6.2's Claude check has run
   (the shared route-C machinery is proven there). Read the consent page
-  wording at `https://bwa.pagepocket.app/connector/consent` and
+  wording at `https://webchores.com/connector/consent` and
   `docs/connector/chatgpt-setup.md` — the ChatGPT claims are legal text you
   must stand behind (workspace plans only, web only, admin-gated).
 
@@ -561,7 +561,7 @@ still placeholder skeletons.
      default (`claude`), a ChatGPT-callback authorize is refused before any
      code is issued.
   2. In a real **ChatGPT Business** workspace you control (web): **Plugins →
-     - → Add custom MCP server**, URL `https://bwa.pagepocket.app/mcp`.
+     - → Add custom MCP server**, URL `https://webchores.com/mcp`.
        Complete the OAuth sign-in (email, password, 2FA) → the consent page
        must name **ChatGPT** (from the callback, not the registered name) →
        **Allow**. Review the four tools, publish for the workspace.
