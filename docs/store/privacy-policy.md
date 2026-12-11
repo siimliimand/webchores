@@ -9,8 +9,10 @@ backend, it reflects what the backend actually stores today; anything still open
 `TODO(submission):` and must be resolved before it goes live.
 
 PUBLICATION STATE: this page has been LIVE at webchores.com/legal/privacy
-since 2026-12-09 (the effective date below). The ONE remaining open item is the
-Contact line's support address — insert it before the store submission.
+since 2026-12-09 (the effective date below). All open items resolved:
+the Contact line names support@webchores.com (2026-12-11, owner task §1.7;
+the address is a real inbox — Cloudflare Email Routing forwarding to the
+operator's mailbox).
 
 The encryption-at-rest statements below describe the post-migration state; the
 migration is complete (decision-log 012), so the page may stay published.
@@ -23,7 +25,7 @@ Statements about the server reflect what it stores today.
 - This policy lives at [webchores.com/legal/privacy](https://webchores.com/legal/privacy)
   — that URL is the one in the Chrome Web Store listing.
 - Effective date: 2026-12-09 (the day this page was first published).
-- Contact: `TODO(submission):` insert the support email address before publication.
+- Contact: [support@webchores.com](mailto:support@webchores.com).
 
 ## The short version
 

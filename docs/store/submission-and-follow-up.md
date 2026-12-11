@@ -28,7 +28,7 @@ Pre-submission gates:    docs/store/claims-audit.md gate blockers — all closed
                          getPermissionWarningsByManifest — no warnings (date: ) [task 2.4]
                          Sample walkthrough executed on the tagged artefact     [B10]
 Reviewer notes URL:      (TODO(submission))
-Privacy policy URL:      (TODO(submission))
+Privacy policy URL:      https://webchores.com/legal/privacy (live since 2026-12-09; contact address added 2026-12-11)
 Support request sent:    (date — docs/store/cws-support-request.md)
 Decision-log entry:      (NNN + date, added at submission — not by this file)
 ```
