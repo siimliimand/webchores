@@ -173,6 +173,9 @@ export function outlineEntryLine(entry: OutlineEntry | null): string | null {
 
 /** How the step will run: asked first, or on its own (navigation/reading). */
 export function proposalEffectLine(proposal: BuilderProposalView): string {
+  if (proposal.leavesTo !== undefined) {
+    return `This link opens another site, ${proposal.leavesTo}. Allow it and the session continues there.`
+  }
   return proposal.effect === 'needs-approval' ? 'This step asks you before anything happens.' : 'This step runs on its own — it only reads or moves around.'
 }
 

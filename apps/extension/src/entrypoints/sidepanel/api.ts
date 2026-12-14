@@ -556,6 +556,20 @@ export async function requestProviderOriginPermission(provider: DraftingProvider
   }
 }
 
+/**
+ * Request site access for the site a builder step's link opens — IN THE
+ * PANEL, from the approve click (the live user gesture; call it before any
+ * other await in the handler). Per-scheme patterns, never `*://` (soak
+ * finding 1). Resolves false when the user refused or the prompt failed.
+ */
+export async function requestBuilderSiteAccess(host: string): Promise<boolean> {
+  try {
+    return (await browser.permissions.request({ origins: [`http://*.${host}/*`, `https://*.${host}/*`] })) === true
+  } catch {
+    return false
+  }
+}
+
 /** The drafting session + key + disclosure + attempt state for one workflow. */
 export async function draftingGetState(workflowId: string): Promise<DraftingStateReply | null> {
   return replyOf<DraftingStateReply>(await send({ type: 'drafting-get-state', workflowId }), 'drafting-state')

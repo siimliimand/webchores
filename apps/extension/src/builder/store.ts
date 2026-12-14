@@ -54,6 +54,8 @@ export interface BuilderPendingProposal {
   action: GuidedAction
   /** A navigate step's resolved address (the target link's href). */
   navigateUrl?: string
+  /** The OTHER site (hostname) this link opens — the user allows it before the step runs. */
+  leavesTo?: string
   entry: OutlineEntry | null
   locators: Array<{ locator: string; matches: number; within?: string }>
   effect: 'auto' | 'needs-approval'
@@ -94,6 +96,8 @@ export interface BuilderSessionState {
   name: string
   /** The granted origin (bare hostname). */
   origin: string
+  /** Further sites the user allowed during the session (a link led there). Absent on older sessions. */
+  extraOrigins?: string[]
   startUrl: string
   goal: string
   provider: 'hosted' | 'anthropic' | 'google'

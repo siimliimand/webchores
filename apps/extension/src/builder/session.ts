@@ -269,6 +269,9 @@ export const BUILDER_FRAME_SCRIPT_ID = 'bwa-builder-frame'
  */
 export const BUILDER_SESSION_MAX_TURNS = 60
 
+/** The step kinds that write a value (type text, pick an option, tick a box). */
+const VALUE_KINDS: ReadonlySet<string> = new Set(['type', 'select', 'check'])
+
 export const BUILDER_FRAME_SCRIPT_PATH = 'builder-frame.js'
 /** The MAIN-world data-sent observer — the RECORDER's script, reused verbatim. */
 export const BUILDER_OBSERVE_SCRIPT_ID = 'bwa-recorder-observe'
@@ -567,6 +570,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
               ...(proposal.action.expect !== undefined ? { expectText: proposal.action.expect.text } : {}),
               entry: proposal.entry,
               effect: proposal.effect,
+              ...(proposal.leavesTo !== undefined ? { leavesTo: proposal.leavesTo } : {}),
             },
       stepResult:
         session.ranStep === null
@@ -741,6 +745,40 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
       ...(Array.isArray(record.locators) ? { locators: record.locators as Array<{ locator: string; matches: number; within?: string }> } : {}),
       ...(typeof record.href === 'string' ? { href: record.href } : {}),
     }
+  }
+
+  /**
+   * After a step ran, the page may be a different one (a link opened a new
+   * page): the model must see what is on the page NOW to choose the next
+   * step. Rebuilds the outline and appends it to the latest user turn (one
+   * turn — never two user turns in a row). A page that cannot be read yet
+   * leaves the turn as it is; the model can still ask for the outline.
+   */
+  async function attachFreshOutline(session: BuilderSessionState): Promise<void> {
+    const outline = await buildFreshOutline(session)
+    const last = session.turns.at(-1)
+    if (outline === null || last === undefined || last.role !== 'user') return
+    session.outline = outline
+    session.turns = [...session.turns.slice(0, -1), { role: 'user', content: `${last.content}\n\n${buildOutlineTurn(outline).content}` }]
+  }
+
+  /** True when the URL's host is the session's start site or one the user allowed during it. */
+  function sessionCovers(session: BuilderSessionState, url: string): boolean {
+    return [session.origin, ...(session.extraOrigins ?? [])].some((origin) => withinOrigin(url, origin))
+  }
+
+  function hostOf(url: string): string | null {
+    try {
+      const host = new URL(url).hostname.toLowerCase()
+      return hostnamePattern.test(host) ? host : null
+    } catch {
+      return null
+    }
+  }
+
+  /** Every site the session may act on: the start site plus the ones the user allowed. */
+  function sessionPatterns(session: BuilderSessionState): string[] {
+    return [session.origin, ...(session.extraOrigins ?? [])].flatMap((origin) => builderOriginPatterns(origin))
   }
 
   function withinOrigin(url: string, origin: string): boolean {
@@ -1307,6 +1345,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
       workflowId: session.workflowId,
       name: baseline.doc.name,
       origin: session.origin,
+      ...(session.extraOrigins !== undefined ? { extraOrigins: session.extraOrigins } : {}),
       startedAt: session.startedAt,
       log: newLogSteps,
       declaredInputs,
@@ -1430,18 +1469,21 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
       effect: verdict,
     }
 
-    // A navigate needs the target link's address; off-site navigates need
-    // explicit approval (design decision 1's risk table).
+    // A navigate needs the target link's address; a link (navigate or click)
+    // that leads to ANOTHER site needs the user's approval and site access
+    // first (design decision 1's risk table) — the panel asks for both.
     let offSite = false
-    if (action.kind === 'navigate') {
-      if (highlight.href === undefined) {
-        session.turns = [
-          ...session.turns,
-          buildUnrunnableTurn('a navigate step needs a LINK target that carries an address — propose the click on the link instead'),
-        ]
-        return false
-      }
-      if (!withinOrigin(highlight.href, session.origin)) offSite = true
+    if (action.kind === 'navigate' && highlight.href === undefined) {
+      session.turns = [
+        ...session.turns,
+        buildUnrunnableTurn('a navigate step needs a LINK target that carries an address — propose the click on the link instead'),
+      ]
+      return false
+    }
+    if ((action.kind === 'navigate' || action.kind === 'click') && highlight.href !== undefined && !sessionCovers(session, highlight.href)) {
+      offSite = true
+      const host = hostOf(highlight.href)
+      if (host !== null) proposal.leavesTo = host
     }
     // A navigate runs from the link's address — carried through the run
     // request (the background performs it in the session tab).
@@ -1451,12 +1493,20 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
 
     // A type/select/check value must resolve to a literal: a {{vN}} with a
     // captured mapping, or a user-typed value for a bare input name.
-    // Neither → hold for `builder-set-value`.
-    if (action.value !== undefined && action.kind !== 'extract') {
-      const resolved = await resolveValue(session, action.value)
+    // Neither → hold for `builder-set-value`. Any other step kind never
+    // writes a value: a stray one (models attach labels like
+    // "view_invoice_action" to clicks) is dropped, never asked for.
+    if (action.value !== undefined && !VALUE_KINDS.has(action.kind) && action.kind !== 'extract') {
+      const { value: _dropped, ...withoutValue } = action
+      void _dropped
+      proposal.action = withoutValue
+    }
+    const value = proposal.action.value
+    if (value !== undefined && proposal.action.kind !== 'extract') {
+      const resolved = await resolveValue(session, value)
       if (resolved === null) {
         session.pendingProposal = proposal
-        session.pendingValueName = bareInputName(action.value) ?? placeholderName(actionValueUnwrap(action.value))
+        session.pendingValueName = bareInputName(value) ?? placeholderName(actionValueUnwrap(value))
         session.status = 'value'
         return true
       }
@@ -1616,6 +1666,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
       workflowId: session.workflowId,
       name: session.name,
       origin: session.origin,
+      ...(session.extraOrigins !== undefined ? { extraOrigins: session.extraOrigins } : {}),
       startedAt: session.startedAt,
       log: session.log,
       declaredInputs,
@@ -1951,7 +2002,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     async reattach() {
       const existing = await loadBuilderSession()
       if (existing === null) return
-      await registerBuilderScripts(deps.scripting, builderOriginPatterns(existing.origin)).catch(() => {})
+      await registerBuilderScripts(deps.scripting, sessionPatterns(existing)).catch(() => {})
       await ensureFrame(existing)
       // A worker death mid-turn left `awaitingReply` set with the pending
       // user turn persisted — the honest resume is a fresh send (an attempt,
@@ -1979,6 +2030,17 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
       return thisStep(async (session) => {
         if (session.status !== 'approval' || session.pendingProposal === null) {
           return { ok: false, error: 'No proposal is waiting for approval.' }
+        }
+        // A link to another site: the panel asked for access with the
+        // approval click; without it the page there could not be read.
+        const leavesTo = session.pendingProposal.leavesTo
+        if (leavesTo !== undefined) {
+          const granted = await deps.permissions.contains({ origins: builderOriginPatterns(leavesTo) })
+          if (!granted) {
+            return { ok: false, error: `Access to ${leavesTo} was not allowed — the step did not run. Allow it, or reject the step.` }
+          }
+          if (!(session.extraOrigins ?? []).includes(leavesTo)) session.extraOrigins = [...(session.extraOrigins ?? []), leavesTo]
+          await registerBuilderScripts(deps.scripting, sessionPatterns(session))
         }
         return runPendingProposal(session)
       })
@@ -2017,6 +2079,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
               },
             }),
           ]
+          await attachFreshOutline(session)
           await tabCommand(session, { type: 'builder-clear-highlight', sessionId: session.sessionId })
           return { ok: true, stop: false }
         }
@@ -2082,6 +2145,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
             user: keptAnyway ? { kind: 'confirmed', keptAnyway: true } : { kind: 'confirmed' },
           }),
         ]
+        await attachFreshOutline(session)
         await tabCommand(session, { type: 'builder-clear-highlight', sessionId: session.sessionId })
         return { ok: true, stop: false }
       })
@@ -2112,6 +2176,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
               },
             }),
           ]
+          await attachFreshOutline(session)
           await tabCommand(session, { type: 'builder-clear-highlight', sessionId: session.sessionId })
           return { ok: true, stop: false }
         }

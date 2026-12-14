@@ -552,6 +552,54 @@ describe('questions and values', () => {
   await settled()
   })
 
+  test('a stray value on a click is dropped — never asked for', async () => {
+    const h = harness()
+    h.answers = [proposalAnswer('e1', 'click', 'Open the invoice', ', "value": "view_invoice_action"'), QUESTIONS_ANSWER]
+    await startSession(h)
+    const state = await waitForState((s) => s?.status === 'confirm', 'confirm')
+    expect(state.pendingValueName).toBeNull()
+    expect(h.runCalls[0]?.value).toBeUndefined()
+  await settled()
+  })
+
+  test('a link to ANOTHER site holds for approval naming the site; approve without access is refused, with access it runs and joins the draft domains', async () => {
+    let granted = false
+    const h = harness(
+      {
+        permissions: { contains: async (request) => (request.origins.some((origin) => origin.includes('pay.example')) ? granted : true) },
+      },
+      { runOutcomes: [], dataSent: [], highlightMissing: [], hrefs: { e1: 'https://invoice.pay.example/i/42' } },
+    )
+    h.answers = [proposalAnswer('e1', 'click', 'View the invoice'), QUESTIONS_ANSWER]
+    await startSession(h)
+    const held = await waitForState((s) => s?.status === 'approval', 'approval')
+    expect(held.pendingProposal?.leavesTo).toBe('invoice.pay.example')
+    expect((await h.service.state())?.proposal?.leavesTo).toBe('invoice.pay.example')
+    const refused = await h.service.approveStep()
+    expect(refused.ok).toBe(false)
+    expect(h.runCalls).toHaveLength(0)
+    granted = true
+    expect((await h.service.approveStep()).ok).toBe(true)
+    const ran = await waitForState((s) => s?.status === 'confirm', 'confirm')
+    expect(ran.extraOrigins).toEqual(['invoice.pay.example'])
+    expect(h.runCalls.map((call) => call.kind)).toEqual(['click'])
+  await settled()
+  })
+
+  test('after a confirmed step the next turn carries the CURRENT page outline', async () => {
+    const h = harness()
+    h.answers = [proposalAnswer('e1', 'click', 'Click Reports'), QUESTIONS_ANSWER]
+    await startSession(h)
+    await waitForState((s) => s?.status === 'confirm', 'confirm')
+    const outlinesBefore = h.sent.filter((command) => command.type === 'builder-outline').length
+    expect((await h.service.confirmStep()).ok).toBe(true)
+    const state = await waitForState((s) => s?.status === 'questions', 'questions')
+    expect(h.sent.filter((command) => command.type === 'builder-outline').length).toBe(outlinesBefore + 1)
+    const resultTurn = state.turns.find((turn) => turn.content.includes('The user CONFIRMED'))
+    expect(resultTurn?.content).toContain('REFRESHED PAGE OUTLINE')
+  await settled()
+  })
+
   test('a type step with a bare input name holds for the value; the typed value lands in the mapping store', async () => {
     const h = harness()
     h.answers = [

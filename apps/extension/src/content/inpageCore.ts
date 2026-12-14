@@ -274,7 +274,8 @@ function dispatch(el: Element, event: Event): void {
 /**
  * Applies one plain DOM event to the resolved element. Semantics mirror the
  * engine's fake adapter so engine tests and this page side agree:
- * - `click` → `el.click()` (an untrusted but otherwise ordinary click).
+ * - `click` → `el.click()` (an untrusted but otherwise ordinary click); a
+ *   link that would open a new tab opens in the same tab instead.
  * - `input` → focus, set the value, dispatch `input` (what a keystroke leaves behind).
  * - `change` → set the value (or the checked state for checkbox/radio, where
  *   the page's "field value" IS the checked state), then dispatch `change`.
@@ -285,10 +286,23 @@ export function applyEvent(el: Element, event: PlainEvent): EventApplied {
   try {
     switch (event.kind) {
       case 'click': {
-        if (el instanceof HTMLElement) {
-          el.click()
-        } else {
-          dispatch(el, new MouseEvent('click', { bubbles: true, cancelable: true }))
+        // A link that opens a NEW tab/window (target="_blank" or a named
+        // target) would leave the automation tab behind — and Chrome blocks
+        // an untrusted click's popup anyway. Open it in THIS tab: the target
+        // is switched to _self for the one click and restored right after
+        // (the navigation's target is fixed at click time).
+        const anchor = el.closest('a[href]')
+        const target = anchor?.getAttribute('target') ?? null
+        const retarget = anchor !== null && anchor !== undefined && target !== null && !['', '_self', '_top', '_parent'].includes(target.toLowerCase())
+        if (retarget) anchor.setAttribute('target', '_self')
+        try {
+          if (el instanceof HTMLElement) {
+            el.click()
+          } else {
+            dispatch(el, new MouseEvent('click', { bubbles: true, cancelable: true }))
+          }
+        } finally {
+          if (retarget && target !== null) anchor.setAttribute('target', target)
         }
         return { ok: true }
       }

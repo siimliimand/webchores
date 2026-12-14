@@ -173,6 +173,8 @@ export function sessionRecordingFrom(state: {
   workflowId: string
   name: string
   origin: string
+  /** Further sites the session was allowed onto (a link led there). */
+  extraOrigins?: readonly string[]
   startedAt: string
   log: ReadonlyArray<RecordingStep>
   declaredInputs: Record<string, { type: InputType }>
@@ -185,7 +187,7 @@ export function sessionRecordingFrom(state: {
     workflowId: state.workflowId,
     name: state.name,
     capturedAt: state.capturedAt,
-    domains: [state.origin],
+    domains: [state.origin, ...(state.extraOrigins ?? []).filter((origin) => origin !== state.origin)],
     inputs: { ...state.declaredInputs },
     steps: [...state.log],
   }

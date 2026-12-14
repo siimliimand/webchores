@@ -1093,6 +1093,8 @@ export interface BuilderProposalView {
   expectText?: string
   entry: import('../content/outline').OutlineEntry | null
   effect: 'auto' | 'needs-approval'
+  /** The other site this step's link opens: the panel asks for access to it with the approval. */
+  leavesTo?: string
 }
 
 /** The three automatic per-step checks + the one-line result (decision 3). */

@@ -129,6 +129,21 @@ describe('applyEvent', () => {
     expect(events[0]?.isTrusted).toBe(false) // plain events BY DESIGN (no debugger)
   })
 
+  test('a link that opens a new tab is clicked with target _self, and its target is restored', () => {
+    const doc = docWith('<a id="a" href="https://pay.example/inv/1" target="_blank"><span id="s">View Invoice</span></a>')
+    const anchor = doc.getElementById('a')
+    const inner = doc.getElementById('s')
+    if (anchor === null || inner === null) throw new Error('fixture broken')
+    let targetAtClick: string | null = null
+    anchor.addEventListener('click', (event) => {
+      targetAtClick = anchor.getAttribute('target')
+      event.preventDefault() // jsdom: no real navigation
+    })
+    expect(applyEvent(inner, { kind: 'click' }).ok).toBe(true)
+    expect(targetAtClick).toBe('_self')
+    expect(anchor.getAttribute('target')).toBe('_blank')
+  })
+
   test('input sets the value and dispatches a bubbling input event', () => {
     const doc = docWith('<input id="f"/>')
     const el = doc.getElementById('f')

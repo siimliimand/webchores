@@ -353,9 +353,29 @@ export function BuilderSessionPane({ controller, onDone, onDraftReady, plan = nu
           {proposalExpectLine(proposal) !== null && <p className="muted">{proposalExpectLine(proposal)}</p>}
           {canApprove(proposal) && (
             <div className="actions" data-approve-actions>
-              <button type="button" className="btn btn--primary" onClick={() => void run(api.builderApproveStep)} disabled={busy}>
-                Approve — run this step
-              </button>
+              {proposal.leavesTo !== undefined ? (
+                <button
+                  type="button"
+                  className="btn btn--primary"
+                  data-allow-site
+                  onClick={() => {
+                    // The permission prompt FIRST, inside the click (user gesture).
+                    const leavesTo = proposal.leavesTo as string
+                    const access = api.requestBuilderSiteAccess(leavesTo)
+                    void run(async () => {
+                      await access
+                      return api.builderApproveStep()
+                    })
+                  }}
+                  disabled={busy}
+                >
+                  Allow {proposal.leavesTo} and open it
+                </button>
+              ) : (
+                <button type="button" className="btn btn--primary" onClick={() => void run(api.builderApproveStep)} disabled={busy}>
+                  Approve — run this step
+                </button>
+              )}
             </div>
           )}
           <RejectControl busy={busy} dataReject="pre-run" onReject={(words) => void run(() => api.builderRejectStep(words))} />
