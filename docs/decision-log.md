@@ -332,3 +332,23 @@ The arithmetic, on route A's pinned model (decision 017: `google/gemini-3.5-flas
 These are estimates that may be 2–3× off, because outline size varies by site. All three are env values, retuned from `ai_usage` data without a release.
 
 Revisit trigger: task 6.2's measurements; the global cap binding on a normal day; trial costs per approved workflow above 0.50 USD at the median.
+
+## 026 — 2026-12-14 — decided — Production pins DeepSeek Flash (OpenRouter's `~deepseek/deepseek-flash-latest`) at 0.026/0.26 USD per million tokens (amends 016/017's model and price pins; caps unchanged)
+
+The owner switched the hosted-AI model pin and supplied current pricing on going live (2026-12-14). Verified against OpenRouter's public model metadata at pin time: the id is one of OpenRouter's **latest aliases** (`~` prefix — always redirects to the newest member of the family; `~deepseek/deepseek-flash-latest` resolved to `deepseek/deepseek-v4.1-flash-1017`, 1M context). The tilde is part of the id — the tilde-free spelling does not exist and would fail every call. Prices from the same metadata, confirmed by the owner: `AI_INPUT_USD_PER_MTOK=0.026`, `AI_OUTPUT_USD_PER_MTOK=0.26`.
+
+Pinned production env (in `/etc/bwa/bwa.env`, installed via `deploy/enable-hosted-ai.sh`; the key lives only there, never in the repo):
+
+- `AI_VENDOR=openrouter` (decision 017: EU in-region endpoint, ZDR pinned per request), `AI_MODEL=~deepseek/deepseek-flash-latest`.
+- `AI_INPUT_USD_PER_MTOK=0.026`, `AI_OUTPUT_USD_PER_MTOK=0.26` — the ledger stores per-row prices, so a later price or alias move never rewrites history.
+- `AI_MONTHLY_CAP_USD=5`, `AI_WORKFLOW_DAILY_ATTEMPTS=10` — unchanged from 016/017.
+- Trial caps unset: 025's defaults apply (1 USD / 25 USD-day / 3 repairs).
+
+At the new prices 025's arithmetic shifts ~20×: one builder step ≈ 0.0005 USD, one finished workflow ≈ 0.01 USD, so the 1 USD trial cap covers ~100 finished attempts. The caps stay as pinned until 6.2's token tests measure real usage — generosity is bounded by the global 25 USD/day, not the per-account cap.
+
+Two accepted risks, recorded:
+
+1. **The alias moves without a config change.** `latest` can jump to a newer, pricier or differently-licensed model with no deploy. The per-row ledger keeps exact costs so the shift is visible in `ai_usage`; a deliberate pin change is a decision-log line (this entry's own rule).
+2. **EU endpoint eligibility is proven by the first real call, not at pin time.** Decision 017's rule stands: a model not on OpenRouter's EU in-region list fails closed (the request errors rather than leaving the region). The adapter pins `eu.openrouter.ai` + `provider.zdr: true`; the first production drafting turn is the eligibility proof — a region failure means this alias's underlying provider is not EU-listed and the pin must move to one that is.
+
+Revisit trigger: the first hosted turn failing with a region/eligibility error; a ledger cost jump after a silent alias move; 6.2's measurements.
