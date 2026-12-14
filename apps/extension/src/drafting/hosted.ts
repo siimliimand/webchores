@@ -147,6 +147,11 @@ export function createHostedProvider(deps: HostedProviderDeps): DraftingProvider
           if (trial !== undefined) {
             throw new DraftingApiError('trial_capacity', 'The hosted AI trial cap for your account is reached (the global daily trial limit).', trial)
           }
+          // The guided session's turn cap (decision-log 027): no reset — a new
+          // session starts a new count, so no cap/reset fields ride it.
+          if (readStringField(body, 'scope') === 'session') {
+            throw new DraftingApiError('ai_cap', 'This build session used all its AI turns. The confirmed steps are kept — start a new session to continue.')
+          }
           const cap = readCap(body)
           throw new DraftingApiError(
             'ai_cap',

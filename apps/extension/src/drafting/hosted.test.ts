@@ -112,6 +112,14 @@ describe('hosted drafting provider', () => {
     await expect(network.send(TURNS)).rejects.toMatchObject({ kind: 'network' })
   })
 
+  test('maps the guided session turn cap (429 scope session) to its own message', async () => {
+    const provider = createHostedProvider(deps({ fetch: fetchJson(429, { error: 'ai-cap', scope: 'session', resetsAt: '2026-12-14T00:00:00.000Z' }) }))
+    const error = await draftingError(provider.send(TURNS))
+    expect(error.kind).toBe('ai_cap')
+    expect(error.message).toContain('session used all its AI turns')
+    expect(error.capScope).toBeUndefined()
+  })
+
   test('a proxy HTML error page (Cloudflare on 5xx) never reaches the user as markup', async () => {
     const html: HostedFetch = async () => new Response('<!DOCTYPE html>\n<!--[if lt IE 7]> <html class="no-js ie6 oldie"> <![endif]-->', { status: 502 })
     const error = await draftingError(createHostedProvider(deps({ fetch: html })).send(TURNS))
