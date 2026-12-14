@@ -252,7 +252,7 @@ test.describe('extension pick mode', () => {
    * THE scenario (recorder spec "Pointing at Delete"): hover the Delete
    * button — the pick-hover highlight with "button Delete" shows in the
    * extension's own closed layer; click it — the page receives no click and
-   * nothing is deleted; Enter confirms the pick; Esc and stop() hand the
+   * nothing is deleted; the click itself confirms the pick; Esc and stop() hand the
    * page its events back.
    */
   test('pointing at Delete selects it, the highlight shows, and nothing is deleted', async ({
@@ -313,15 +313,8 @@ test.describe('extension pick mode', () => {
 
     await expect.poll(() => page.evaluate('window.__deleteClicks ?? 0')).toBe(0)
     await expect(page.getByRole('table', { name: 'Notices' })).toBeVisible() // nothing was deleted
-    // The click SELECTED the button (recorder spec: "the button is selected")…
-    await expect.poll(() => page.evaluate('window.__pickHandle?.selected()?.tagName ?? ""')).toBe('BUTTON')
-    // …and pick mode is still armed (a click never confirms on its own).
-    await expect.poll(async () => (await shadowState(page)).ringCount).toBe(1)
-
-    /* ------------------------------------------------------------ */
-    /* Enter: the pick. After it, the page is free again.            */
-    /* ------------------------------------------------------------ */
-    await page.keyboard.press('Enter')
+    // The click IS the pick (the panel says "click an element"): the
+    // button was selected and confirmed in one go.
     await expect.poll(() => page.evaluate('window.__picked ?? ""')).toBe('BUTTON Delete')
     // Pick mode stopped itself: the hover ring cleared, events reach the page.
     await expect.poll(async () => (await shadowState(page)).ringCount).toBe(0)

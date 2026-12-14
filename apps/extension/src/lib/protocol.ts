@@ -1760,7 +1760,13 @@ export interface BuilderContentReplyMap {
   }
   'builder-highlight-locator': { type: 'builder-highlight-locator-result'; matched: boolean; matches: number }
   'builder-clear-highlight': { type: 'builder-clear-highlight-result' }
-  'builder-pick-start': { type: 'builder-pick-start-result'; ok: boolean }
+  'builder-pick-start': {
+    type: 'builder-pick-start-result'
+    ok: boolean
+    /** Present when the frame had to (re)build its outline to arm pick mode — adopt like any outline reply. */
+    outline?: import('../content/outline').PageOutline
+    masking?: import('../content/outline').OutlineBuild['masking']
+  }
   'builder-pick-stop': { type: 'builder-pick-stop-result' }
   'builder-run-step': {
     type: 'builder-run-step-result'

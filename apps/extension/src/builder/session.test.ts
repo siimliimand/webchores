@@ -87,6 +87,8 @@ interface Harness {
   driver: MemoryDriver
   /** The edit session's scripted baseline (design decision 8); null = nothing approved. */
   editBaseline: import('../lib/stores').LatestApprovedDoc | null
+  /** The deps the service was built over (wrap a seam via `rebuild`). */
+  deps: BuilderSessionDeps
 }
 
 function harness(overrides: Partial<BuilderSessionDeps> = {}, frame: FrameScript = { runOutcomes: [], dataSent: [], highlightMissing: [], hrefs: {} }): Harness {
@@ -110,6 +112,7 @@ function harness(overrides: Partial<BuilderSessionDeps> = {}, frame: FrameScript
     runCalls,
     driver,
     editBaseline: null,
+    deps: null as unknown as BuilderSessionDeps,
     service: null as unknown as ReturnType<typeof createBuilderSession>,
     rebuild: (depsOverrides: Partial<BuilderSessionDeps> = {}) => createBuilderSession({ ...deps, ...depsOverrides }),
   }
@@ -205,6 +208,7 @@ function harness(overrides: Partial<BuilderSessionDeps> = {}, frame: FrameScript
     },
     ...overrides,
   }
+  h.deps = deps
   h.service = createBuilderSession(deps)
   return h
 }
@@ -283,6 +287,33 @@ describe('start (the start-page session, teaching-loop spec)', () => {
     const rawSession = await h.driver.get<unknown>(STORAGE_KEYS.builderSession)
     expect(JSON.stringify(rawSession)).not.toContain('Acme Ltd')
   await settled()
+  })
+
+  test('injects the frame into the open start page when it does not answer (registrations reach only later loads)', async () => {
+    const h = harness()
+    const injected: number[] = []
+    let frameLive = false
+    const service = h.rebuild({
+      injectFrame: async (tabId) => {
+        injected.push(tabId)
+        frameLive = true
+      },
+      sendToTab: async (tab, message) => (frameLive ? h.deps.sendToTab(tab, message) : null),
+    })
+    const result = await service.start(startInput())
+    expect(result.ok).toBe(true)
+    expect(injected).toEqual([7])
+    const state = await loadBuilderSession()
+    expect(state?.status).toBe('first-request')
+    expect(state?.outline).not.toBeNull()
+  })
+
+  test('does not inject when the frame already answers', async () => {
+    const h = harness()
+    const injected: number[] = []
+    const service = h.rebuild({ injectFrame: async (tabId) => void injected.push(tabId) })
+    expect((await service.start(startInput())).ok).toBe(true)
+    expect(injected).toEqual([])
   })
 
   test('refuses an ungranted origin honestly', async () => {
@@ -754,6 +785,52 @@ describe('pick mode (the user can point)', () => {
     if (refused.ok) throw new Error('the choice must refuse without a pick')
     expect(refused.error).toContain('No element was picked')
   await settled()
+  })
+})
+
+describe('pick mode — re-pointing and a frame-built outline', () => {
+  test('"point again" re-arms the frame after a pick and clears the shown pick', async () => {
+    const h = harness()
+    h.answers = [QUESTIONS_ANSWER]
+    await startSession(h)
+    await waitForState((s) => s?.status === 'questions', 'questions')
+    await h.service.pickStart()
+    const state = (await loadBuilderSession()) as BuilderSessionState
+    await h.service.handlePickedReport({ id: 'e2', role: 'button', name: 'Search', nearby: '' }, state.sessionId)
+    await waitForState((s) => s?.picked?.id === 'e2', 'the picked entry')
+    const before = h.sent.filter((command) => command.type === 'builder-pick-start').length
+    expect((await h.service.pickStart()).ok).toBe(true)
+    expect(h.sent.filter((command) => command.type === 'builder-pick-start').length).toBe(before + 1)
+    await waitForState((s) => s?.status === 'pick' && s.picked === null, 'pointing again')
+    await settled()
+  })
+
+  test('an outline the frame built to arm pick mode is adopted (masking stays device-side)', async () => {
+    const h = harness()
+    h.answers = [QUESTIONS_ANSWER]
+    const base = h.deps.sendToTab
+    const service = h.rebuild({
+      sendToTab: async (tab, message) =>
+        message.type === 'builder-pick-start'
+          ? {
+              type: 'builder-pick-start-result',
+              ok: true,
+              outline: { entries: [{ id: 'e9', role: 'button', name: 'Fresh', nearby: '' }], truncated: false },
+              masking: [{ placeholderName: 'v1', type: 'text', value: 'Other Ltd' }],
+            }
+          : base(tab, message),
+    })
+    h.service = service
+    await startSession(h)
+    await waitForState((s) => s?.status === 'questions', 'questions')
+    expect((await service.pickStart()).ok).toBe(true)
+    const state = await waitForState((s) => s?.status === 'pick', 'pick')
+    expect(state.outline?.entries.some((entry) => entry.id === 'e9')).toBe(true)
+    // v1 was taken by the start page's "Acme Ltd": the fresh value is renamed, never overwritten.
+    const mappings = await loadMappingEntries(state.workflowId)
+    expect(mappings.v1?.value).toBe('Acme Ltd')
+    expect(Object.values(mappings).some((entry) => entry?.value === 'Other Ltd')).toBe(true)
+    await settled()
   })
 })
 

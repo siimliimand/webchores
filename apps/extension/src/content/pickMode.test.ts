@@ -108,7 +108,7 @@ afterEach(() => {
 /* ------------------------------------------------------------------ */
 
 describe('interception', () => {
-  test('a page click never fires the page listener, is preventDefault-ed, and selects the clicked element', () => {
+  test('a page click never fires the page listener, is preventDefault-ed, and picks the clicked element', () => {
     const button = document.createElement('button')
     button.textContent = 'Delete'
     document.body.appendChild(button)
@@ -120,10 +120,10 @@ describe('interception', () => {
 
     expect(notCanceled).toBe(false) // preventDefault ran
     expect(h.pageHits('click')).toBe(0) // the page received nothing
-    expect(h.hoverCalls.at(-1)).toBe(button) // the click SELECTED it
-    expect(h.hoverChanges.at(-1)).toBe(button)
-    expect(h.handle.selected()).toBe(button)
-    expect(h.picked.length).toBe(0) // a click never confirms on its own
+    expect(h.hoverCalls).toContain(button) // the click SELECTED it…
+    expect(h.picked).toEqual([button]) // …and confirmed it: the click is the pick
+    expect(h.handle.selected()).toBe(null) // pick mode has stopped
+    expect(h.hoverChanges.at(-1)).toBe(null)
   })
 
   test('pointerdown, mousedown and keydown are swallowed the same way', () => {
@@ -144,7 +144,24 @@ describe('interception', () => {
     expect(h.cancelled).toBe(0)
   })
 
-  test('a click re-selects even when hovering somewhere else, and resets the widen walk', () => {
+  test('a click outside the current selection picks the clicked element', () => {
+    const list = document.createElement('ul')
+    const item = document.createElement('li')
+    const inner = document.createElement('span')
+    const other = document.createElement('p')
+    list.append(item)
+    item.append(inner)
+    document.body.append(list, other)
+    const h = harness()
+    cleanup.push(() => h.handle.stop())
+
+    hover(inner)
+    h.handle.widen() // selection: item
+    fire(other, 'click') // elsewhere: the clicked element wins
+    expect(h.picked).toEqual([other])
+  })
+
+  test('a click inside a widened selection picks the widened element', () => {
     const list = document.createElement('ul')
     const item = document.createElement('li')
     const inner = document.createElement('span')
@@ -158,10 +175,8 @@ describe('interception', () => {
     h.handle.widen() // selection: item, stack: [inner]
     expect(h.handle.selected()).toBe(item)
 
-    fire(list, 'click') // a fresh click: selection = list, history dropped
-    expect(h.handle.selected()).toBe(list)
-    h.handle.narrow() // nothing to narrow back to
-    expect(h.handle.selected()).toBe(list)
+    fire(inner, 'click') // the click lands inside the widened item
+    expect(h.picked).toEqual([item])
   })
 
   test('hover tracks the element under the pointer (mouseover, composedPath target)', () => {

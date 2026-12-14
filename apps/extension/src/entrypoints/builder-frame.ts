@@ -25,8 +25,21 @@
 import { browser, defineUnlistedScript } from '#imports'
 import { isBuilderToContent, type BuilderPickedReport } from '../lib/protocol'
 import { createBuilderFrame } from '../content/builderFrame'
+import { OVERLAY_HOST_ATTRIBUTE } from '../content/overlay'
+
+/** Set on the isolated world's window once a controller runs here. */
+const INSTALLED_FLAG = '__bwaBuilderFrameInstalled'
 
 export default defineUnlistedScript(() => {
+  // The background injects into an already-loaded page when the frame does
+  // not answer; the registration may inject too — ONE controller per world.
+  const marker = window as unknown as Record<string, unknown>
+  if (marker[INSTALLED_FLAG] === true) return
+  marker[INSTALLED_FLAG] = true
+  // An overlay host left by an ORPHANED controller (the extension was
+  // reloaded under this page) would make the new overlay refuse to mount.
+  for (const stale of document.querySelectorAll(`[${OVERLAY_HOST_ATTRIBUTE}]`)) stale.remove()
+
   const frame = createBuilderFrame({
     doc: document,
     postBackground: (message: BuilderPickedReport) => {

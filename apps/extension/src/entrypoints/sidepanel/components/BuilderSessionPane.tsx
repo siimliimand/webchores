@@ -430,7 +430,9 @@ export function BuilderSessionPane({ controller, onDone, onDraftReady, plan = nu
       {pane === 'pick' ? (
         <div className="card builder-pick">
           <h2 className="section-title">Point at the element</h2>
-          <p className="muted">Click an element in the page to point at it, then say what it means.</p>
+          <p className="muted">
+            Click an element in the page to point at it, then say what it means. To pick the larger area around an element, scroll up over it before clicking.
+          </p>
           {session.picked !== null && (
             <p className="builder-picked" data-picked-line>
               {pickedLine(session.picked)}
@@ -451,6 +453,11 @@ export function BuilderSessionPane({ controller, onDone, onDraftReady, plan = nu
             <button type="button" className="btn" disabled={busy || session.picked === null} onClick={() => void run(() => api.builderPickChoice('context', pickInstruction))}>
               This is what I meant
             </button>
+            {session.picked !== null && (
+              <button type="button" className="btn" onClick={() => void run(api.builderPickStart)} disabled={busy}>
+                Point again
+              </button>
+            )}
             <button type="button" className="btn btn--hold" onClick={() => void run(api.builderPickStop)} disabled={busy}>
               Stop pointing
             </button>

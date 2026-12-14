@@ -29,7 +29,8 @@
  * dispatch it in tests, Playwright's `mouse.move` fires it in real Chrome —
  * PointerEvent is the modern alternative but jsdom does not implement it.
  * The element under the pointer is the selection; a click (intercepted)
- * re-selects the clicked element; Arrow Up / wheel-up widens to the parent
+ * selects the clicked element AND confirms it (a click inside a widened
+ * selection confirms the widened element); Arrow Up / wheel-up widens to the parent
  * (composed — crosses open shadow roots), Arrow Down / wheel-down narrows
  * back through a small stack of the elements widening walked over, Enter
  * confirms (`onPick(element)`), Esc cancels (`onCancel()` + full cleanup).
@@ -113,7 +114,17 @@ export function startPickMode(deps: PickModeDeps): PickModeHandle {
     return null
   }
 
-  /** The real target of an event: `composedPath()[0]` when it is an element (shadow trees included). */
+  /** True when `node` is `ancestor` or sits under it (crossing open shadow roots). */
+  function composedContains(ancestor: Element, node: Element): boolean {
+    let current: Element | null = node
+    while (current !== null) {
+      if (current === ancestor) return true
+      current = composedParentElement(current)
+    }
+    return false
+  }
+
+  /** The real target of an event:`composedPath()[0]` when it is an element (shadow trees included). */
   function elementFromEvent(event: Event): Element | null {
     const path = typeof event.composedPath === 'function' ? event.composedPath() : []
     for (const node of path) {
@@ -168,9 +179,14 @@ export function startPickMode(deps: PickModeDeps): PickModeHandle {
     }
     if (event.type === 'click') {
       // A click SELECTS the element under the pointer (the recorder spec's
-      // "Pointing at Delete" scenario) — it never reaches the page.
+      // "Pointing at Delete" scenario) — it never reaches the page — and
+      // CONFIRMS it: the panel tells the user to "click an element", so the
+      // click is the pick (Enter stays as the keyboard path). A click inside
+      // a selection the user widened keeps the widened element.
       const target = elementFromEvent(event)
-      if (target !== null) select(target)
+      if (target === null) return
+      if (selected === null || !composedContains(selected, target)) select(target)
+      confirm()
     }
   }
 

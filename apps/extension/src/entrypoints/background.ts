@@ -2406,6 +2406,14 @@ export default defineBackground(() => {
           registerContentScripts: (scripts) => scriptingRegistrator.register(scripts),
           unregisterContentScripts: (filter) => scriptingRegistrator.unregister(filter),
         },
+        // Registered scripts reach only pages loaded AFTER the registration:
+        // the open start page gets the pair injected here (main frame — the
+        // builder commands target frameId 0). Both scripts guard against a
+        // second install in the same page.
+        injectFrame: async (tabId) => {
+          await browser.scripting.executeScript({ target: { tabId }, files: ['/recorder-observe.js'], world: 'MAIN' })
+          await browser.scripting.executeScript({ target: { tabId }, files: ['/builder-frame.js'] })
+        },
         sendToTab: (tab, message) => sendBuilderCommand(tab, message),
         runStep: (tab, request) => runBuilderStepInTab(tab, request),
         dataSentSince: async (tab, sinceIso) => {

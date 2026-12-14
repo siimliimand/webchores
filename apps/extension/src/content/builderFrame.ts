@@ -136,7 +136,14 @@ export function createBuilderFrame(deps: BuilderFrameDeps = {}): BuilderFrameCon
       doc,
       onPick: (element) => {
         pick = null
-        const entry = outlineBuild !== null ? outlineBuild.index.entryFor(element) : null
+        const entry = nearestEntry(element)
+        if (entry === null) {
+          // Nothing a step can target here (a blank area, a wrapper the
+          // outline skips): keep pointing instead of reporting a pick the
+          // panel cannot show.
+          startPick(sessionId)
+          return
+        }
         deps.postBackground?.({ type: 'builder-picked', sessionId: pickSessionId ?? sessionId, entry })
         overlayOf().clear()
       },
@@ -144,6 +151,23 @@ export function createBuilderFrame(deps: BuilderFrameDeps = {}): BuilderFrameCon
         pick = null
       },
     })
+  }
+
+  /**
+   * The outline entry for a picked element: the element itself or its
+   * nearest outlined ancestor (a click usually lands on the text or icon
+   * INSIDE the button the outline lists). Crosses open shadow roots.
+   */
+  function nearestEntry(element: Element): ReturnType<OutlineBuild['index']['entryFor']> {
+    if (outlineBuild === null) return null
+    let current: Element | null = element
+    while (current !== null) {
+      const entry = outlineBuild.index.entryFor(current)
+      if (entry !== null) return entry
+      const parentNode: Node | null = current.parentNode
+      current = current.parentElement ?? (parentNode !== null && 'host' in parentNode ? (parentNode as ShadowRoot).host : null)
+    }
+    return null
   }
 
   function stopPick(): void {
@@ -344,8 +368,24 @@ export function createBuilderFrame(deps: BuilderFrameDeps = {}): BuilderFrameCon
         return { type: 'builder-clear-highlight-result' }
       }
       case 'builder-pick-start': {
+        // The pick reports an OUTLINE entry, so the frame needs a live index:
+        // build one when this frame has none (it was injected after the
+        // session's first outline) or rebuild a stale one, and hand the
+        // fresh outline + masking back for the session to adopt.
+        let fresh: OutlineBuild | null = null
+        if (outlineBuild === null) {
+          outlineBuild = buildOutline(doc)
+          fresh = outlineBuild
+        } else {
+          const indexed = ensureFreshIndex()
+          if (indexed !== null && indexed.rebuilt) fresh = indexed.build
+        }
         startPick(command.sessionId)
-        return { type: 'builder-pick-start-result', ok: true }
+        return {
+          type: 'builder-pick-start-result',
+          ok: true,
+          ...(fresh !== null ? { outline: fresh.outline, masking: fresh.masking } : {}),
+        }
       }
       case 'builder-pick-stop': {
         stopPick()

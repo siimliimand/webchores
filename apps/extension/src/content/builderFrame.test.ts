@@ -146,9 +146,8 @@ describe('pick mode', () => {
       pageHits += 1
     })
     const target = document.getElementById('go') as Element
+    // The click IS the pick (no Enter needed — the panel says "click").
     target.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
-    // A click SELECTS; Enter CONFIRMS (the recorder spec's pick model).
-    target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
     await new Promise((resolve) => setTimeout(resolve, 0))
     expect(pageHits).toBe(0) // the page NEVER received the click
     expect(reports).toHaveLength(1)
@@ -158,17 +157,41 @@ describe('pick mode', () => {
     expect(report.entry?.name).toBe('Go')
   })
 
-  test('a pick OUTSIDE the outline reports entry: null ("say so")', async () => {
-    stage('<div id="off">decoration</div>')
+  test('a click on the text INSIDE a button reports the button (nearest outlined ancestor)', async () => {
+    stage('<button id="go"><span id="label">Go</span></button>')
     const controller = frame()
     await buildOutlineInFrame(controller)
     await controller.handleCommand({ type: 'builder-pick-start', sessionId: 's1' })
-    const off = document.getElementById('off') as Element
-    off.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
-    off.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    ;(document.getElementById('label') as Element).dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
     await new Promise((resolve) => setTimeout(resolve, 0))
-    const report = reports.at(-1) as { entry: unknown }
-    expect(report.entry).toBeNull()
+    expect(reports).toHaveLength(1)
+    expect((reports[0] as { entry: { name: string } | null }).entry?.name).toBe('Go')
+  })
+
+  test('a click OUTSIDE the outline reports nothing and keeps pointing', async () => {
+    stage('<div id="off">decoration</div><button id="go">Go</button>')
+    const controller = frame()
+    await buildOutlineInFrame(controller)
+    await controller.handleCommand({ type: 'builder-pick-start', sessionId: 's1' })
+    ;(document.getElementById('off') as Element).dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(reports).toHaveLength(0)
+    // Still armed: the next click on a real target is the pick.
+    ;(document.getElementById('go') as Element).dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect((reports.at(-1) as { entry: { name: string } | null }).entry?.name).toBe('Go')
+  })
+
+  test('pick-start without an outline builds one and returns it with its masking', async () => {
+    stage('<button id="go">Go</button>')
+    const controller = frame()
+    const started = await controller.handleCommand({ type: 'builder-pick-start', sessionId: 's1' })
+    if (started === null || started.type !== 'builder-pick-start-result') throw new Error('wrong reply')
+    expect(started.outline?.entries.some((entry) => entry.name === 'Go')).toBe(true)
+    expect(Array.isArray(started.masking)).toBe(true)
+    ;(document.getElementById('go') as Element).dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect((reports.at(-1) as { entry: { name: string } | null }).entry?.name).toBe('Go')
   })
 
   test('pick-stop removes the interception (events reach the page again)', async () => {

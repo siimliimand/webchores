@@ -202,6 +202,14 @@ export interface BuilderSessionDeps {
   tabs: BuilderTabs
   permissions: { contains(request: { origins: string[] }): Promise<boolean> }
   scripting: BuilderScripting
+  /**
+   * Injects the builder frame (+ its MAIN-world observer) into an ALREADY
+   * LOADED tab. Registered content scripts only reach pages loaded after the
+   * registration, so the start page that is open when the session starts
+   * (and every page open across an extension reload) needs this. Optional:
+   * without it the session relies on the registration alone.
+   */
+  injectFrame?(tabId: number): Promise<void>
   /** One builder command to the session's MAIN frame; null when the frame did not answer. */
   sendToTab(tab: BuilderTabTarget, message: BuilderToContent): Promise<unknown | null>
   /** Executes ONE step (background wiring: navigate via tabs.update + the frame command set). */
@@ -604,6 +612,18 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     } catch {
       return null
     }
+  }
+
+  /**
+   * Makes sure the session tab's main frame runs the builder frame: probes
+   * it, and injects it when nothing answers (the open start page, or a page
+   * left over from before an extension reload).
+   */
+  async function ensureFrame(session: BuilderSessionState): Promise<void> {
+    const probe = await tabCommand(session, { type: 'builder-page-status', sessionId: session.sessionId })
+    if (typeof probe === 'object' && probe !== null && (probe as { type?: unknown }).type === 'builder-page-status-result') return
+    if (deps.injectFrame === undefined) return
+    await deps.injectFrame(session.tabId).catch(() => {})
   }
 
   function isOutlineReply(
@@ -1840,6 +1860,9 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
         return { ok: false, error: `Registering the builder scripts failed: ${error instanceof Error ? error.message : String(error)}` }
       }
 
+      // The open start page loaded BEFORE the registration: inject now.
+      await ensureFrame(session)
+
       // First turn: the start page's outline + the goal (build) or the
       // approved document's plain-language view + the change request (edit).
       const outline = await buildFreshOutline(session)
@@ -1895,6 +1918,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
       const existing = await loadBuilderSession()
       if (existing === null) return
       await registerBuilderScripts(deps.scripting, builderOriginPatterns(existing.origin)).catch(() => {})
+      await ensureFrame(existing)
       // A worker death mid-turn left `awaitingReply` set with the pending
       // user turn persisted — the honest resume is a fresh send (an attempt,
       // budget-checked inside the loop).
@@ -2073,10 +2097,17 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
 
     async pickStart() {
       return thisStep(async (session) => {
-        if (session.status === 'pick') return { ok: true, stop: true }
+        // Already pointing with nothing picked: nothing to do. With a pick
+        // shown, this is "point again" — re-arm in the page.
+        if (session.status === 'pick' && session.picked === null) return { ok: true, stop: true }
+        await ensureFrame(session)
         const reply = await tabCommand(session, { type: 'builder-pick-start', sessionId: session.sessionId })
         const ok = typeof reply === 'object' && reply !== null && (reply as { ok?: unknown }).ok === true
         if (!ok) return { ok: false, error: 'Pick mode could not start in the page — reload the page and try again.' }
+        // The frame (re)built its outline to arm pick mode: adopt it so the
+        // masking mappings stay device-side and the session's outline
+        // matches the ids the pick will report.
+        if (isOutlineReply(reply)) session.outline = await adoptOutline(session, reply.outline, reply.masking ?? [])
         session.picked = null
         session.status = 'pick'
         return { ok: true, stop: true }
