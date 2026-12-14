@@ -232,6 +232,11 @@ function errorTextFrom(raw: string, response: Response): string {
       : undefined)
   if (message !== undefined) return message.slice(0, 300)
   const trimmed = raw.trim()
+  // An HTML body is a proxy's error page (Cloudflare replaces the relay's
+  // JSON on 5xx) — markup is useless to the user, the status says it all.
+  if (/^<(!doctype|html)/i.test(trimmed)) {
+    return `the server answered ${response.status} without details — the service may be restarting or the AI vendor failed; try again in a minute`
+  }
   if (trimmed !== '') return trimmed.slice(0, 300)
   return `${response.status} ${response.statusText}`.trim()
 }

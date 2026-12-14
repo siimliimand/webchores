@@ -112,6 +112,14 @@ describe('hosted drafting provider', () => {
     await expect(network.send(TURNS)).rejects.toMatchObject({ kind: 'network' })
   })
 
+  test('a proxy HTML error page (Cloudflare on 5xx) never reaches the user as markup', async () => {
+    const html: HostedFetch = async () => new Response('<!DOCTYPE html>\n<!--[if lt IE 7]> <html class="no-js ie6 oldie"> <![endif]-->', { status: 502 })
+    const error = await draftingError(createHostedProvider(deps({ fetch: html })).send(TURNS))
+    expect(error.kind).toBe('provider')
+    expect(error.message).not.toContain('<')
+    expect(error.message).toContain('502')
+  })
+
   test('maps a fetch failure to network', async () => {
     const offline: HostedFetch = async () => {
       throw new TypeError('fetch failed')
