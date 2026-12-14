@@ -101,7 +101,7 @@ function badgeTexts(overlay: Overlay): string[] {
   )
 }
 
-let built: Overlay[] = []
+const built: Overlay[] = []
 
 afterEach(() => {
   for (const overlay of built.splice(0)) overlay.destroy()

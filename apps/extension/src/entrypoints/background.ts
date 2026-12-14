@@ -144,7 +144,6 @@ import {
   type BuilderRunOutcome,
   type BuilderRunRequest,
   type BuilderSession,
-  type BuilderSessionDeps,
   type BuilderTabTarget,
 } from '../builder/session'
 import { canAttempt, recordAttempt, attemptsRemaining } from '../drafting/attempts'

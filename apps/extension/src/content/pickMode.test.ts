@@ -97,7 +97,7 @@ function hover(element: Element): void {
   fire(element, 'mouseover')
 }
 
-let cleanup: Array<() => void> = []
+const cleanup: Array<() => void> = []
 
 afterEach(() => {
   for (const stop of cleanup.splice(0)) stop()

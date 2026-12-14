@@ -2,9 +2,9 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { randomUUID } from 'node:crypto'
 import { and, eq, sql } from 'drizzle-orm'
 import { createTestDatabase, hasTestDatabase, type TestDatabase } from './helpers/test-db.js'
-import { createTestApp, withBearer, type TestApp } from './helpers/test-app.js'
+import { createTestApp, withBearer } from './helpers/test-app.js'
 import { resetEnvCacheForTests } from '../src/env.js'
-import { createVerifiedAccount, pairDevice, workflowDoc, type Account } from './helpers/sync-fixtures.js'
+import { createVerifiedAccount, pairDevice, workflowDoc } from './helpers/sync-fixtures.js'
 import { aiTrials, aiUsage, user, workflows, type AiTrialState } from '../src/db/schema.js'
 import { estimateWorstCaseMicroUsd, type AiPrices } from '../src/ai/pricing.js'
 import { nextUtcMidnight } from '../src/ai/trial.js'
@@ -141,11 +141,6 @@ async function seedSpend(
 async function trialState(db: TestDatabase, accountId: string): Promise<AiTrialState> {
   const [row] = await db.db.select({ state: aiTrials.state }).from(aiTrials).where(eq(aiTrials.accountId, accountId))
   return row?.state ?? 'unused'
-}
-
-interface PairedDevice {
-  token: string
-  deviceId: string
 }
 
 describe.skipIf(!hasTestDatabase)('hosted trial', () => {

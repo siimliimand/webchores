@@ -27,7 +27,7 @@ import { MemoryDriver, setStorageDriver } from '../lib/storage'
 import { STORAGE_KEYS, type VersionProvenance } from '../lib/stores'
 import type { WorkflowDocument } from '@bwa/workflow-schema'
 import { validateWorkflow } from '@bwa/workflow-schema'
-import type { DraftingProvider, DraftingTurn } from '@bwa/drafting'
+import type { DraftingTurn } from '@bwa/drafting'
 import type { BuilderToContent } from '../lib/protocol'
 import { loadMappingEntries, saveMappingEntry, saveRecording, loadRecording } from '../recorder/store'
 import { canAttempt, recordAttempt, attemptsRemaining } from '../drafting/attempts'
@@ -35,7 +35,6 @@ import { DraftingApiError } from '../drafting/errors'
 import { createBuilderSession, type BuilderSessionDeps, type BuilderRunOutcome } from './session'
 import { loadBuilderSession, type BuilderSessionState } from './store'
 import { loadBuilderUsage } from './usage'
-import type { DraftingSelfTestRun } from '../drafting/service'
 
 const NOW = 1_800_000_000_000
 

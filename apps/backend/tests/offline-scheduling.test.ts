@@ -327,6 +327,8 @@ describe.skipIf(!hasTestDatabase)('offline-aware scheduling (integration)', () =
       hostedAiAvailable: false,
       // add-chat-connector (additive): no connector drafts for this account.
       pendingDrafts: 0,
+      // add-guided-builder (additive): the trial snapshot of a fresh account.
+      trial: { state: 'unused', costUsd: 0 },
     })
     const fresh = alerts().sent.slice(alertsBefore)
     expect(fresh).toHaveLength(1)
@@ -356,6 +358,8 @@ describe.skipIf(!hasTestDatabase)('offline-aware scheduling (integration)', () =
       hostedAiAvailable: false,
       // add-chat-connector (additive): no connector drafts for this account.
       pendingDrafts: 0,
+      // add-guided-builder (additive): the trial snapshot of a fresh account.
+      trial: { state: 'unused', costUsd: 0 },
     })
     expect(alerts().sent.length).toBe(beforeFull)
 

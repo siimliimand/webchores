@@ -359,6 +359,60 @@ describe('beatNow / handleHeartbeatAlarm / onWorkerStart', () => {
     expect(t.fetch.calls).toHaveLength(1)
   })
 
+  test('concurrent start beats are ONE contact (single-flight): the second awaits the first', async () => {
+    await pair()
+    // The worker-start wiring fires `onWorkerStart` from the top-level
+    // revival path AND onStartup/onInstalled on the same worker start. With
+    // the alarms just wiped (extension update, Chrome restart), two racing
+    // beats both reported the same schedules missing and the backend's
+    // missing-schedule-alarm channel fired twice per schedule for one event.
+    let releaseContact: (() => void) | undefined
+    const gate = new Promise<void>((resolve) => {
+      releaseContact = resolve
+    })
+    t.respond(async () => {
+      await gate
+      return jsonResponse(200, { withdrawnWorkflows: [] })
+    })
+
+    const first = t.heartbeat.onWorkerStart()
+    const second = t.heartbeat.onWorkerStart()
+    releaseContact?.()
+    const [a, b] = await Promise.all([first, second])
+
+    expect(a).toEqual({ outcome: 'sent', schedules: 0 })
+    expect(b).toEqual({ outcome: 'sent', schedules: 0 })
+    expect(t.fetch.calls).toHaveLength(1) // ONE POST — the duplicate contact is gone
+    // The periodic cadence is armed regardless of who won the beat.
+    expect(t.alarms.created.get(HEARTBEAT_ALARM)?.periodInMinutes).toBe(HEARTBEAT_INTERVAL_MINUTES)
+  })
+
+  test('a beat racing the periodic alarm shares the contact; the NEXT beat starts fresh', async () => {
+    await pair()
+    let releaseContact: (() => void) | undefined
+    const gate = new Promise<void>((resolve) => {
+      releaseContact = resolve
+    })
+    t.respond(async () => {
+      await gate
+      return jsonResponse(200, { withdrawnWorkflows: [] })
+    })
+
+    const started = t.heartbeat.beatNow()
+    const alarmBeat = t.heartbeat.handleHeartbeatAlarm(HEARTBEAT_ALARM)
+    releaseContact?.()
+    expect(await started).toEqual({ outcome: 'sent', schedules: 0 })
+    expect(await alarmBeat).toEqual({ outcome: 'sent', schedules: 0 })
+    expect(t.fetch.calls).toHaveLength(1)
+
+    // The slot cleared on settle: the next 15-minute beat contacts again.
+    // (t.respond swaps in a fresh fetch — its counter starts at zero.)
+    t.respond(() => jsonResponse(200, { withdrawnWorkflows: [] }))
+    const next = await t.heartbeat.handleHeartbeatAlarm(HEARTBEAT_ALARM)
+    expect(next).toEqual({ outcome: 'sent', schedules: 0 })
+    expect(t.fetch.calls).toHaveLength(1)
+  })
+
   test('the backend client contract: `200 { withdrawnWorkflows }` ok, non-2xx BackendError (pinned wire shapes)', async () => {
     const { createBackendClient } = await import('../lib/backend')
     const ok = new FakeFetch(() => jsonResponse(200, { withdrawnWorkflows: [] }))

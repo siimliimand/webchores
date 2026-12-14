@@ -102,7 +102,7 @@ import { selfTestFailureReportFrom, type DraftingSelfTestRun } from '../drafting
 import type { DraftingProviderWithUsage } from '../drafting/providerUsage'
 import { DraftingApiError } from '../drafting/errors'
 import type { LatestApprovedDoc, VersionProvenance } from '../lib/stores'
-import { isOffscreenToBackground, type BuilderLastError, type BuilderSessionStatus, type BuilderQuestionAnswer, type BuilderToContent } from '../lib/protocol'
+import { isOffscreenToBackground, type BuilderSessionStatus, type BuilderQuestionAnswer, type BuilderToContent } from '../lib/protocol'
 import { allChecksPass, evaluateStepChecks } from './checks'
 import { classifyEffect, moneyBlockNotice } from './effectGate'
 import { goalChecks } from './goalChecks'

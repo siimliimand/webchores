@@ -19,7 +19,10 @@
  * expected runs and alerts the missing ones at once.
  *
  * STRUCTURE follows schedule-sync.ts: alarm-name constants, a pure payload
- * builder (unit-tested), an outcome union, never-throws handlers. Unpaired →
+ * builder (unit-tested), an outcome union, never-throws handlers, and a
+ * SINGLE-FLIGHT beat (concurrent start paths share one contact — the
+ * lifecycle wiring fires `onWorkerStart` more than once per worker start).
+ * Unpaired →
  * no-op (nothing to authenticate with). Failures persist `heartbeatError` in
  * the device settings (cleared on success — a silent dead contact loop would
  * read as "computer off" to the backend) and NEVER crash the worker.
@@ -224,7 +227,11 @@ export interface Heartbeat {
    * alarms this module does not own.
    */
   handleHeartbeatAlarm(name: string): Promise<HeartbeatOutcome | null>
-  /** One contact attempt right now (e.g. after pairing). */
+  /**
+   * One contact attempt right now (e.g. after pairing). Single-flight: while
+   * a beat is already in flight this returns THAT beat's outcome instead of
+   * starting a second concurrent contact.
+   */
   beatNow(): Promise<HeartbeatOutcome>
 }
 
@@ -304,6 +311,10 @@ export function createHeartbeat(deps: HeartbeatDeps): Heartbeat {
       if (result.plan !== undefined && result.entitlements !== undefined && settings.deviceId !== undefined) {
         await savePlanCache(settings.deviceId, result.plan, result.entitlements, deps.now().toISOString(), {
           hostedAiAvailable: result.hostedAiAvailable,
+          // add-guided-builder (task 4.4): the trial snapshot rides the same
+          // way — cached when carried, kept as is when a lagging backend
+          // omits it.
+          trial: result.trial,
         })
       }
       // add-chat-connector (task 4.2, design decision 5): the reply's
@@ -368,20 +379,48 @@ export function createHeartbeat(deps: HeartbeatDeps): Heartbeat {
     }
   }
 
+  /**
+   * SINGLE-FLIGHT: at most one beat in flight, later callers await it. The
+   * worker-start wiring fires `onWorkerStart` from every lifecycle path there
+   * is (background.ts: the top-level revival path AND `onStartup` /
+   * `onInstalled` fire on the same worker start), so a browser start or an
+   * extension update ran TWO concurrent beats — and on exactly those events
+   * the schedule alarms were just wiped, so BOTH beats built their payloads
+   * before either heal re-armed, both reported the same schedules in
+   * `missing`, and the backend's `missing-schedule-alarm` channel fired twice
+   * per schedule for one lost-alarm event (the design's steady state is ONE
+   * alert per report: "loud on every beat before the heal"). The post-contact
+   * duties were all idempotent by deliberate design (withdrawals, flags,
+   * drafts) — keeping ONE beat makes them run once instead of leaning on
+   * that idempotence. The slot clears on settle, so the 15-minute periodic
+   * cadence and sequential beats start fresh contacts as before.
+   */
+  let inFlight: Promise<HeartbeatOutcome> | null = null
+  function beat(): Promise<HeartbeatOutcome> {
+    if (inFlight !== null) return inFlight
+    const running = beatNow().finally(() => {
+      if (inFlight === running) inFlight = null
+    })
+    inFlight = running
+    return running
+  }
+
   return {
-    beatNow,
+    beatNow: beat,
 
     async handleHeartbeatAlarm(name: string): Promise<HeartbeatOutcome | null> {
       if (name !== HEARTBEAT_ALARM) return null
       // The periodic alarm keeps firing on its own — no re-arm needed.
-      return beatNow()
+      return beat()
     },
 
     async onWorkerStart(): Promise<HeartbeatOutcome> {
       // Catch-up arming: alarms are wiped on extension updates, so the
-      // cadence is rebuilt on every start path (idempotent).
+      // cadence is rebuilt on every start path (idempotent). ALWAYS armed,
+      // even when this start joins a beat already in flight — the cadence
+      // does not depend on the contact.
       armNextBeat()
-      return beatNow()
+      return beat()
     },
   }
 }

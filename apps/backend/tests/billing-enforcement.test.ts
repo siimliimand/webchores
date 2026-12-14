@@ -155,6 +155,8 @@ describe.skipIf(!hasTestDatabase)('billing enforcement on — free account, devi
       hostedAiAvailable: false,
       // add-chat-connector (additive): no drafts for this fresh account.
       pendingDrafts: 0,
+      // add-guided-builder (additive): the trial snapshot of a fresh account.
+      trial: { state: 'unused', costUsd: 0 },
     })
   })
 
@@ -345,6 +347,8 @@ describe.skipIf(!hasTestDatabase)('billing enforcement off — the pre-launch be
       hostedAiAvailable: false,
       // add-chat-connector (additive): no drafts for this fresh account.
       pendingDrafts: 0,
+      // add-guided-builder (additive): the trial snapshot of a fresh account.
+      trial: { state: 'unused', costUsd: 0 },
     })
   })
 

@@ -17,7 +17,7 @@
  * nothing throws, no alert().
  */
 
-import { useCallback, useState } from 'react'
+import { useState } from 'react'
 import type { DraftingProviderId } from '@bwa/drafting'
 import type { NothingFoundAction, SeveralAction } from '@bwa/workflow-schema'
 import * as api from '../api'
