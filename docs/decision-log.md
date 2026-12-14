@@ -352,3 +352,16 @@ Two accepted risks, recorded:
 2. **EU endpoint eligibility is proven by the first real call, not at pin time.** Decision 017's rule stands: a model not on OpenRouter's EU in-region list fails closed (the request errors rather than leaving the region). The adapter pins `eu.openrouter.ai` + `provider.zdr: true`; the first production drafting turn is the eligibility proof — a region failure means this alias's underlying provider is not EU-listed and the pin must move to one that is.
 
 Revisit trigger: the first hosted turn failing with a region/eligibility error; a ledger cost jump after a silent alias move; 6.2's measurements.
+
+## 027 — 2026-12-14 — decided — Guided-builder turns are not attempts: a per-session turn cap replaces the 3/10 attempt limits for step turns; a failed expected-result check can be overridden by the user (amends 016's daily attempt cap for purposes build-step/edit, and add-guided-builder decision 3)
+
+The owner's first real guided build (2026-12-14) showed the loop too rigid to finish a workflow: every AI turn counted as an attempt (3 per session on the device, 10 per workflow per day on device and server), so a session stopped after about three steps; and a step whose model-declared expectation had no automatic check (or a wrongly guessed one) could only be rejected, never kept. The add-guided-builder design (decision 7) meant the 3/10 limits for fixing a failed cold replay, not for step turns.
+
+Decided by the owner:
+
+1. **Step turns are bounded by a per-session turn cap, not by the attempt limits.** Device: `BUILDER_SESSION_MAX_TURNS = 60`; only a failed cold replay's feedback turn is an attempt (checked against and recorded in the 3-per-session / 10-per-day budget). Server: purposes `build-step` and `edit` are capped per session id (`AI_GUIDED_SESSION_MAX_TURNS`, default 60; 429 `ai-cap` scope `session`) and neither count toward nor are refused by `AI_WORKFLOW_DAILY_ATTEMPTS`. A loose backstop — `AI_GUIDED_WORKFLOW_DAILY_TURNS`, default 200 guided turns per workflow per rolling day (scope `workflow`) — stops a modified client from minting a fresh session id per call. Money stays bounded by the monthly and trial cost caps (one step ≈ 0.0005 USD at 026's prices).
+2. **The user may keep a step whose only failed check is the expected result** ("It worked — keep this step anyway"); the model is told its expectation was wrong. A target not matched uniquely, or an open effect question, still blocks (a replay could not repeat the step). A step with no automatic check is no longer a failure: the user's confirmation is the check.
+
+Fixed alongside (bugs, not decisions): the model's `expect.urlIncludes` was never evaluated (now checked by the background against the tab's address), and a click that loads a new page no longer reports "the page did not answer" — the background waits for the new page and checks the expectation there; a step that acted but missed its expectation reaches the confirm pane instead of being re-proposed as if nothing happened.
+
+Revisit trigger: 6.2's token measurements; a session hitting 60 turns in normal use; abuse visible in `ai_usage` under the guided purposes.

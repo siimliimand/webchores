@@ -135,6 +135,8 @@ export function registerDraftingRoutes(app: FastifyInstance, deps: DraftingRoute
         prices: ai.prices,
         monthlyCapMicroUsd: billing.enforced && trialAccount ? null : ai.monthlyCapMicroUsd,
         workflowDailyAttempts: ai.workflowDailyAttempts,
+        guidedSessionMaxTurns: ai.guidedSessionMaxTurns,
+        guidedWorkflowDailyTurns: ai.guidedWorkflowDailyTurns,
         worstCaseMicroUsd,
         now: new Date(),
         ...(trialAccount

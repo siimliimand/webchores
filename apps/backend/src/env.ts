@@ -223,6 +223,15 @@ export const envSchema = z.object({
   AI_TRIAL_DAILY_GLOBAL_USD: z.coerce.number().positive().default(25),
   /** Hosted repairs of the trial workflow per UTC month (decision-025 assumed: 3). */
   AI_TRIAL_REPAIRS_PER_MONTH: z.coerce.number().int().positive().default(3),
+  /**
+   * Guided-session turns (add-guided-builder, decision-log 027): purposes
+   * build-step/edit are bounded per SESSION (one turn per step, question or
+   * outline follow-up) instead of by the per-workflow daily ATTEMPT cap, plus
+   * a loose per-workflow daily backstop against a client minting a fresh
+   * session id per call. Money stays bounded by the cost caps.
+   */
+  AI_GUIDED_SESSION_MAX_TURNS: z.coerce.number().int().positive().default(60),
+  AI_GUIDED_WORKFLOW_DAILY_TURNS: z.coerce.number().int().positive().default(200),
 
   // --- Security headers (change harden-for-public-launch, tasks 3.1/3.2) ---
 

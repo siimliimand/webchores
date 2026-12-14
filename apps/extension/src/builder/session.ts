@@ -262,6 +262,13 @@ export interface BuilderSessionDeps {
 /* ------------------------------------------------------------------ */
 
 export const BUILDER_FRAME_SCRIPT_ID = 'bwa-builder-frame'
+/**
+ * AI turns one guided session may send (owner decision 2026-12-14,
+ * decision-log 027): a step needs at least one turn, plus questions and
+ * outline follow-ups. The server enforces the same cap per session id.
+ */
+export const BUILDER_SESSION_MAX_TURNS = 60
+
 export const BUILDER_FRAME_SCRIPT_PATH = 'builder-frame.js'
 /** The MAIN-world data-sent observer — the RECORDER's script, reused verbatim. */
 export const BUILDER_OBSERVE_SCRIPT_ID = 'bwa-recorder-observe'
@@ -509,7 +516,8 @@ export interface BuilderSession {
 
   approveStep(): Promise<BuilderOutcome>
   rejectStep(words?: string): Promise<BuilderOutcome>
-  confirmStep(): Promise<BuilderOutcome>
+  /** `keepAnyway`: keep a step whose only failed check is the expected result (the user saw it work). */
+  confirmStep(keepAnyway?: boolean): Promise<BuilderOutcome>
   answerEffect(answer: 'changes' | 'show-only'): Promise<BuilderOutcome>
   answerQuestions(answers: BuilderQuestionAnswer[]): Promise<BuilderOutcome>
   pickStart(): Promise<BuilderOutcome>
@@ -543,6 +551,8 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
       stepCount: session.log.length,
       attemptsUsed: session.attemptsUsed,
       attemptsRemaining: remaining,
+      turnsUsed: session.turnsUsed ?? 0,
+      turnsMax: BUILDER_SESSION_MAX_TURNS,
       say: session.say,
       pendingRequest: session.pendingRequest,
       lastError: session.lastError,
@@ -787,13 +797,25 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
           if (current === null || current.workflowId !== workflowId) return { next: null, result: { stop: true as const, turns: [] as DraftingTurn[] } }
           const session: BuilderSessionState = current
 
-          // The budget is checked BEFORE the attempt is recorded (decision 6).
-          const allowed = await deps.canAttempt(workflowId, session.attemptsUsed, now().getTime())
-          if (!allowed) {
+          // Step turns are NOT attempts (design decision 7: the 3/10 attempt
+          // limits apply to fixing a failed cold replay). Every turn counts
+          // toward the session's turn cap; only a replay-fix turn is checked
+          // against — and recorded in — the attempt budget (decision 6).
+          const isAttempt = session.pendingTurnIsAttempt === true
+          if ((session.turnsUsed ?? 0) >= BUILDER_SESSION_MAX_TURNS) {
             session.status = 'limit-reached'
             session.awaitingReply = false
-            session.error = 'The AI attempt limit is reached (3 per session, 10 per workflow per day). The draft and the last report are kept.'
+            session.error = `This session used its ${BUILDER_SESSION_MAX_TURNS} AI turns. The confirmed steps are kept — start a new session to continue.`
             return { next: session, result: { stop: true as const, turns: [] } }
+          }
+          if (isAttempt) {
+            const allowed = await deps.canAttempt(workflowId, session.attemptsUsed, now().getTime())
+            if (!allowed) {
+              session.status = 'limit-reached'
+              session.awaitingReply = false
+              session.error = 'The limit for fixing a failed test run is reached (3 per session, 10 per workflow per day). The draft and the last report are kept.'
+              return { next: session, result: { stop: true as const, turns: [] } }
+            }
           }
 
           const last = session.turns.at(-1)
@@ -812,8 +834,12 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
           session.pendingRequest = { text: last.content, isFirst: false }
           // A fresh send supersedes the previous failure's structured facts.
           session.lastError = null
-          await deps.recordAttempt(workflowId, now().getTime())
-          session.attemptsUsed += 1
+          if (isAttempt) {
+            await deps.recordAttempt(workflowId, now().getTime())
+            session.attemptsUsed += 1
+          }
+          session.pendingTurnIsAttempt = false
+          session.turnsUsed = (session.turnsUsed ?? 0) + 1
           return { next: session, result: { stop: false as const, turns: session.turns } }
         })
         await emitFresh()
@@ -1486,7 +1512,13 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
         : {}),
     })
 
-    if (!outcome.ok) {
+    // A step that ACTED but missed its expected result carries its check
+    // results: it goes to the confirm pane (the failed check shows there and
+    // the user decides — the page already changed, so re-proposing as if
+    // nothing happened would be wrong). Only a step that never acted is
+    // unrunnable.
+    const acted = (outcome.checks ?? []).length > 0
+    if (!outcome.ok && !acted) {
       // The step failed to act: the model learns why and proposes again —
       // nothing entered the log (decision 6).
       session.pendingProposal = null
@@ -1632,6 +1664,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
         session.draft = { version, replayPassed: false, replayError: run.error }
         session.lastReport = { step: 'the draft replay', check: 'the replay could not start', message: run.error }
         session.turns = [...session.turns, buildGuidedReplayFeedback(session.lastReport)]
+        session.pendingTurnIsAttempt = true
         stop = false
       } else {
         const report = selfTestFailureReportFrom(run.report)
@@ -1643,6 +1676,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
           session.draft = { version, replayPassed: false }
           session.lastReport = report
           session.turns = [...session.turns, buildGuidedReplayFeedback(report)]
+          session.pendingTurnIsAttempt = true
           stop = false
         }
       }
@@ -1990,15 +2024,19 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
       })
     },
 
-    async confirmStep() {
+    async confirmStep(keepAnyway = false) {
       return thisStep(async (session) => {
         const ran = session.ranStep
         if (session.status !== 'confirm' || ran === null) {
           return { ok: false, error: 'No step is awaiting confirmation.' }
         }
-        if (!allChecksPass(ran.checks)) {
-          // Decision 3: no confirm when a check failed — a confirm arriving
-          // anyway is refused honestly.
+        // Decision 3, softened (owner decision 2026-12-14): the user may keep
+        // a step whose ONLY failed check is the expected result — they saw
+        // it work, the model's expectation was wrong. A target that is not
+        // found uniquely, or an open effect question, still blocks: a replay
+        // could not repeat that step.
+        const keptAnyway = keepAnyway && !ran.checks.expectedMet && ran.checks.locatorUnique && ran.checks.noOpenEffectQuestion
+        if (!allChecksPass(ran.checks) && !keptAnyway) {
           return { ok: false, error: 'A check failed for this step — it cannot be confirmed.' }
         }
         const isExtract = ran.proposal.action.kind === 'extract'
@@ -2041,7 +2079,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
             },
             ...(ran.checkNotes.length > 0 ? { checkNotes: ran.checkNotes } : {}),
             resultLine: ran.resultLine,
-            user: { kind: 'confirmed' },
+            user: keptAnyway ? { kind: 'confirmed', keptAnyway: true } : { kind: 'confirmed' },
           }),
         ]
         await tabCommand(session, { type: 'builder-clear-highlight', sessionId: session.sessionId })

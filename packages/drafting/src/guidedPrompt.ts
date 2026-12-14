@@ -191,7 +191,8 @@ export interface StepResultInput {
   /** The extension's one-line result, shown to the user (e.g. "Now on 'Monthly reports'"). */
   resultLine: string
   /** The user's decision: confirmed, or rejected with the user's words. */
-  user: { kind: 'confirmed' } | { kind: 'rejected'; words: string }
+  /** `keptAnyway`: the user kept the step although the expected-result check failed. */
+  user: { kind: 'confirmed'; keptAnyway?: boolean } | { kind: 'rejected'; words: string }
 }
 
 /** The step proposal rendered as one readable line for the result turn. */
@@ -219,7 +220,11 @@ export function buildStepResultTurn(input: StepResultInput): DraftingTurn {
   lines.push(`- No unanswered effect question: ${yesNo(input.checks.noOpenEffectQuestion)}`)
   for (const note of input.checkNotes ?? []) lines.push(`- Detail: ${note}`)
   lines.push(`One-line result: ${input.resultLine}`)
-  if (input.user.kind === 'confirmed') {
+  if (input.user.kind === 'confirmed' && input.user.keptAnyway === true) {
+    lines.push(
+      'The user KEPT the step although the expected-result check failed: the step did what they wanted, so YOUR expectation was wrong. Declare expectations that match what the page really shows (or only "text" when unsure).',
+    )
+  } else if (input.user.kind === 'confirmed') {
     lines.push('The user CONFIRMED the step.')
   } else {
     lines.push(

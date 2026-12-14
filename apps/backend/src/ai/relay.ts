@@ -46,6 +46,7 @@ import type { AiUsageReport } from './vendor.js'
 export type AiCapRefusal =
   | { kind: 'month'; resetsAt: Date }
   | { kind: 'workflow'; resetsAt: Date }
+  | { kind: 'session'; resetsAt: Date }
   | { kind: 'trial-exhausted' }
   | { kind: 'trial-capacity'; resetsAt: Date }
 
@@ -64,8 +65,12 @@ export interface CapCheckInput {
    * monthly cap must not double-refuse it). Every other request checks it.
    */
   monthlyCapMicroUsd: number | null
-  /** Daily attempts per workflow (applies to entitled AND trial requests). */
+  /** Daily attempts per workflow (applies to entitled AND trial requests; not to guided turns). */
   workflowDailyAttempts: number
+  /** Guided turns (build-step/edit) per session (default 60). */
+  guidedSessionMaxTurns?: number
+  /** Guided turns per workflow per rolling day — the backstop (default 200). */
+  guidedWorkflowDailyTurns?: number
   /** The request's worst-case cost, micro-USD (pricing.ts estimate). */
   worstCaseMicroUsd: number
   now: Date
@@ -82,6 +87,20 @@ export type CapCheckOutcome =
   | { ok: false; refusal: AiCapRefusal }
 
 const DAY_MS = 24 * 60 * 60 * 1000
+
+/**
+ * The guided-session purposes (add-guided-builder): one AI turn per step,
+ * question or outline follow-up — a session of N steps needs well over N
+ * turns, so the per-workflow DAILY ATTEMPT cap (sized for whole-draft
+ * attempts) would stop a build after a handful of steps. Their bound is a
+ * per-session turn cap instead; money stays bounded by the monthly/trial
+ * cost caps either way. (Owner decision 2026-12-14, decision-log 027.)
+ */
+const GUIDED_PURPOSES: readonly AiUsagePurpose[] = ['build-step', 'edit']
+
+export function isGuidedPurpose(purpose: AiUsagePurpose): boolean {
+  return GUIDED_PURPOSES.includes(purpose)
+}
 
 /**
  * Runs the locked cap check and inserts the worst-case reservation row.
@@ -129,8 +148,42 @@ export async function checkCapsAndReserve(db: Db, input: CapCheckInput): Promise
       }
     }
 
+    // Guided turns: the per-SESSION turn cap replaces the daily attempt cap,
+    // with a loose per-workflow daily backstop (a client minting a fresh
+    // session id per call still meets it).
+    if (isGuidedPurpose(input.purpose)) {
+      const sessionRows = await tx.execute(sql`
+        select count(*)::int as turns
+        from ai_usage
+        where account_id = ${input.accountId}
+          and session_id = ${input.sessionId}
+      `)
+      const turns = Number((sessionRows.rows[0] as { turns?: unknown } | undefined)?.turns ?? 0)
+      if (turns >= (input.guidedSessionMaxTurns ?? 60)) {
+        // No reset: a new session starts a new count.
+        return { ok: false, refusal: { kind: 'session', resetsAt: input.now } }
+      }
+      const guidedWindowStart = new Date(input.now.getTime() - DAY_MS)
+      const guidedRows = await tx.execute(sql`
+        select count(*)::int as turns, min(created_at) as oldest
+        from ai_usage
+        where account_id = ${input.accountId}
+          and workflow_id = ${input.workflowId}
+          and created_at > ${guidedWindowStart.toISOString()}::timestamptz
+          and purpose in ('build-step', 'edit')
+      `)
+      const guidedTurns = Number((guidedRows.rows[0] as { turns?: unknown } | undefined)?.turns ?? 0)
+      if (guidedTurns >= (input.guidedWorkflowDailyTurns ?? 200)) {
+        const oldestRaw = (guidedRows.rows[0] as { oldest?: unknown } | undefined)?.oldest
+        const oldest = oldestRaw instanceof Date ? oldestRaw : new Date(input.now)
+        return { ok: false, refusal: { kind: 'workflow', resetsAt: new Date(oldest.getTime() + DAY_MS) } }
+      }
+    }
+
     // Daily attempt cap: the workflow's rows in the rolling 24h window
     // (reserved or settled — an attempt is an attempt, design decision 6).
+    // Guided-session turns are not attempts (see GUIDED_PURPOSES): they
+    // neither count toward nor are refused by it.
     const windowStart = new Date(input.now.getTime() - DAY_MS)
     const attemptRows = await tx.execute(sql`
       select count(*)::int as attempts, min(created_at) as oldest
@@ -138,9 +191,10 @@ export async function checkCapsAndReserve(db: Db, input: CapCheckInput): Promise
       where account_id = ${input.accountId}
         and workflow_id = ${input.workflowId}
         and created_at > ${windowStart.toISOString()}::timestamptz
+        and purpose not in ('build-step', 'edit')
     `)
     const attempts = Number((attemptRows.rows[0] as { attempts?: unknown } | undefined)?.attempts ?? 0)
-    if (attempts >= input.workflowDailyAttempts) {
+    if (!isGuidedPurpose(input.purpose) && attempts >= input.workflowDailyAttempts) {
       const oldestRaw = (attemptRows.rows[0] as { oldest?: unknown } | undefined)?.oldest
       // The refusal lifts when the OLDEST counted attempt ages out of the
       // window (now + 24h is the honest fallback for a malformed read).

@@ -128,7 +128,12 @@ export interface BuilderSessionState {
   log: RecordingStep[]
   /** The declared goal expectation the done gate checks (task 3.5). */
   goalExpect: BuilderGoalExpect
+  /** Replay-FIX attempts used (the 3-per-session / 10-per-day budget applies only to these). */
   attemptsUsed: number
+  /** Every AI turn this session sent (bounded by BUILDER_SESSION_MAX_TURNS). Absent on older persisted sessions. */
+  turnsUsed?: number
+  /** True when the pending user turn is a failed replay's report — the one kind of send that is an ATTEMPT. */
+  pendingTurnIsAttempt?: boolean
   /** The model's last plain words. */
   say: string
   /** The pending proposal awaiting a decision. */

@@ -212,6 +212,11 @@ const CHECK_LABELS = {
  * renders while any check failed — the background refuses a confirm that
  * arrives anyway, and the failure notes show instead.
  */
+/** True when the ONLY failed check is the expected result — the user may keep the step anyway. */
+export function canKeepAnyway(stepResult: BuilderStepResultView | null): boolean {
+  return stepResult !== null && !stepResult.checks.expectedMet && stepResult.checks.locatorUnique && stepResult.checks.noOpenEffectQuestion
+}
+
 export function canConfirm(stepResult: BuilderStepResultView | null): boolean {
   return stepResult !== null && stepResult.checks.expectedMet && stepResult.checks.locatorUnique && stepResult.checks.noOpenEffectQuestion
 }
@@ -255,7 +260,11 @@ export function toCheckView(stepResult: BuilderStepResultView | null): BuilderCh
  * (drafting-logic's counter, reused verbatim so both views read alike).
  */
 export function builderCounterLine(session: BuilderSessionStatus): string {
-  return `Steps confirmed: ${session.stepCount} · ${attemptCounterText(session.attemptsRemaining)}`
+  const turns =
+    session.turnsMax !== undefined ? `AI turns: ${session.turnsUsed ?? 0} of ${session.turnsMax}` : attemptCounterText(session.attemptsRemaining)
+  // The attempt budget only matters once a test run failed and is being fixed.
+  const fixes = session.attemptsUsed > 0 ? ` · fixing the test run: ${attemptCounterText(session.attemptsRemaining)}` : ''
+  return `Steps confirmed: ${session.stepCount} · ${turns}${fixes}`
 }
 
 /* ------------------------------------------------------------------ */

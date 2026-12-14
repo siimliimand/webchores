@@ -888,6 +888,63 @@ async function sendBuilderCommand(tab: BuilderTabTarget, message: unknown): Prom
   }
 }
 
+type BuilderCheck = { check: string; passed: boolean; expected?: string }
+
+/** Polls the session tab until a builder frame answers with a ready page; its URL, or null at the deadline. */
+async function waitForBuilderPage(tab: BuilderTabTarget): Promise<string | null> {
+  const deadline = Date.now() + BUILDER_NAVIGATE_SETTLE_MS
+  while (Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, BUILDER_NAVIGATE_POLL_MS))
+    const reply = await sendBuilderCommand(tab, { type: 'builder-page-status', sessionId: tab.sessionId })
+    if (typeof reply === 'object' && reply !== null && (reply as { type?: unknown }).type === 'builder-page-status-result') {
+      const status = reply as { ready?: boolean; url?: string }
+      if (status.ready === true && typeof status.url === 'string') return status.url
+    }
+  }
+  return null
+}
+
+/** The urlIncludes check: polls the page's address for a few seconds (a click's navigation may still be starting). */
+async function waitForUrlIncludes(tab: BuilderTabTarget, needle: string, knownUrl: string | undefined): Promise<{ check: BuilderCheck; url?: string }> {
+  const deadline = Date.now() + 8_000
+  let url = knownUrl
+  for (;;) {
+    if (url !== undefined && url.includes(needle)) return { check: { check: 'urlIncludes', passed: true, expected: needle }, url }
+    if (Date.now() >= deadline) return { check: { check: 'urlIncludes', passed: false, expected: needle }, ...(url !== undefined ? { url } : {}) }
+    await new Promise((resolve) => setTimeout(resolve, BUILDER_NAVIGATE_POLL_MS))
+    try {
+      const current = await browser.tabs.get(tab.tabId)
+      if (typeof current.url === 'string') url = current.url
+    } catch {
+      // The tab is gone: the check fails at the deadline.
+    }
+  }
+}
+
+/** The step's expected result checked on the page the step landed on (page checks in the frame, the address here). */
+async function checkExpectInTab(tab: BuilderTabTarget, request: BuilderRunRequest, landedUrl: string): Promise<{ url: string; checks: BuilderCheck[] }> {
+  const { urlIncludes, ...pageExpect } = request.expect ?? {}
+  const checks: BuilderCheck[] = []
+  if (Object.keys(pageExpect).some((key) => key !== 'timeoutMs')) {
+    const expectReply = await sendBuilderCommand(tab, {
+      type: 'builder-check-expect',
+      sessionId: tab.sessionId,
+      step: request.step,
+      expect: pageExpect,
+    })
+    if (typeof expectReply === 'object' && expectReply !== null && Array.isArray((expectReply as { checks?: unknown }).checks)) {
+      checks.push(...(expectReply as { checks: BuilderCheck[] }).checks)
+    }
+  }
+  let url = landedUrl
+  if (urlIncludes !== undefined && urlIncludes !== '') {
+    const urlCheck = await waitForUrlIncludes(tab, urlIncludes, landedUrl)
+    checks.push(urlCheck.check)
+    if (urlCheck.url !== undefined) url = urlCheck.url
+  }
+  return { url, checks }
+}
+
 /** How long a navigate step may take to settle before the run reports failure. */
 const BUILDER_NAVIGATE_SETTLE_MS = 20_000
 const BUILDER_NAVIGATE_POLL_MS = 500
@@ -921,17 +978,8 @@ async function runBuilderStepInTab(tab: BuilderTabTarget, request: BuilderRunReq
       }
     }
     if (landedUrl === null) return { ok: false, error: 'the page did not finish loading within 20 seconds' }
-    const expectReply = await sendBuilderCommand(tab, {
-      type: 'builder-check-expect',
-      sessionId: tab.sessionId,
-      step: request.step,
-      expect: request.expect ?? {},
-    })
-    const checks =
-      typeof expectReply === 'object' && expectReply !== null && Array.isArray((expectReply as { checks?: unknown }).checks)
-        ? ((expectReply as { checks: Array<{ check: string; passed: boolean; expected?: string }> }).checks ?? [])
-        : []
-    return { ok: true, url: landedUrl, checks }
+    const settled = await checkExpectInTab(tab, request, landedUrl)
+    return { ok: true, url: settled.url, checks: settled.checks }
   }
   const reply = await sendBuilderCommand(tab, {
     type: 'builder-run-step',
@@ -949,7 +997,19 @@ async function runBuilderStepInTab(tab: BuilderTabTarget, request: BuilderRunReq
     reply === null ||
     (reply as { type?: unknown }).type !== 'builder-run-step-result'
   ) {
-    return { ok: false, error: 'the page did not answer (it may be navigating — continue from the panel)' }
+    // The usual reason: the click LOADED A NEW PAGE, which tore down the
+    // frame before it answered. Wait for the new page, then check the
+    // expected result there — a navigating click is a normal step.
+    const landed = await waitForBuilderPage(tab)
+    if (landed === null) return { ok: false, error: 'the page did not answer and no new page finished loading within 20 seconds' }
+    const settled = await checkExpectInTab(tab, request, landed)
+    const failed = settled.checks.find((check) => !check.passed)
+    return {
+      ok: failed === undefined,
+      ...(failed !== undefined ? { error: `the expected result was not met (${failed.check})` } : {}),
+      url: settled.url,
+      checks: settled.checks,
+    }
   }
   const result = reply as {
     ok?: boolean
@@ -959,6 +1019,18 @@ async function runBuilderStepInTab(tab: BuilderTabTarget, request: BuilderRunReq
     url?: string
     checks?: Array<{ check: string; passed: boolean; expected?: string }>
     extracted?: Array<{ name: string; value: string }>
+  }
+  // The address check is the background's (the frame cannot see a
+  // navigation it started): wait briefly for the URL to settle.
+  const urlIncludes = request.expect?.urlIncludes
+  if (urlIncludes !== undefined && urlIncludes !== '') {
+    const urlCheck = await waitForUrlIncludes(tab, urlIncludes, result.url)
+    result.checks = [...(result.checks ?? []), urlCheck.check]
+    if (urlCheck.url !== undefined) result.url = urlCheck.url
+    if (!urlCheck.check.passed && result.ok === true) {
+      result.ok = false
+      result.error = 'the expected result was not met (urlIncludes)'
+    }
   }
   return {
     ok: result.ok === true,
@@ -2044,7 +2116,7 @@ function dispatchBuilderDecision(
     case 'builder-approve-step':
       return builder.approveStep()
     case 'builder-confirm-step':
-      return builder.confirmStep()
+      return builder.confirmStep(raw.keepAnyway === true)
     case 'builder-answer-effect':
       return builder.answerEffect(raw.answer)
     case 'builder-answer-questions':

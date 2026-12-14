@@ -380,7 +380,7 @@ export type PanelToBackground =
    */
   | { type: 'builder-reject-step'; words?: string }
   /** The user CONFIRMED the step that ran and passed its checks. */
-  | { type: 'builder-confirm-step' }
+  | { type: 'builder-confirm-step'; keepAnyway?: boolean }
   /**
    * The effect question's answer (decision 2's data-sent hold): the step ran
    * and the page sent data — `changes` drops the step from the session log
@@ -1182,6 +1182,9 @@ export interface BuilderSessionStatus {
   stepCount: number
   attemptsUsed: number
   attemptsRemaining: { session: number; day: number }
+  /** AI turns this session sent, and the session's turn cap (step turns are not attempts). */
+  turnsUsed?: number
+  turnsMax?: number
   /** The model's last plain words for the user (may be empty mid-loop). */
   say: string
   /**

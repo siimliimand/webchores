@@ -37,6 +37,7 @@ import {
   OWN_KEY_OFFER_LINE,
   SENT_TEXT_NOTE,
   builderCounterLine,
+  canKeepAnyway,
   builderPane,
   builderRouteLabel,
   builderWorking,
@@ -361,7 +362,15 @@ export function BuilderSessionPane({ controller, onDone, onDraftReady, plan = nu
         </div>
       )}
 
-      {pane === 'confirm' && <ConfirmPane session={session} busy={busy} onConfirm={() => void run(api.builderConfirmStep)} onReject={(words) => void run(() => api.builderRejectStep(words))} />}
+      {pane === 'confirm' && (
+        <ConfirmPane
+          session={session}
+          busy={busy}
+          onConfirm={() => void run(() => api.builderConfirmStep())}
+          onKeepAnyway={() => void run(() => api.builderConfirmStep(true))}
+          onReject={(words) => void run(() => api.builderRejectStep(words))}
+        />
+      )}
 
       {pane === 'effect-question' && (
         <div className="card builder-effect" role="alert">
@@ -765,16 +774,19 @@ function ConfirmPane({
   session,
   busy,
   onConfirm,
+  onKeepAnyway,
   onReject,
 }: {
   session: BuilderSessionStatus
   busy: boolean
   onConfirm: () => void
+  onKeepAnyway: () => void
   onReject: (words?: string) => void
 }) {
   const check = toCheckView(session.stepResult)
   if (check === null || session.stepResult === null) return null
   const confirmable = canConfirm(session.stepResult)
+  const keepable = !confirmable && canKeepAnyway(session.stepResult)
   return (
     <div className="card builder-confirm" data-confirm-card data-confirmable={confirmable ? 'true' : 'false'}>
       <h2 className="section-title">Step {session.stepResult.step} ran</h2>
@@ -795,11 +807,21 @@ function ConfirmPane({
           ))}
         </div>
       )}
-      {!confirmable && <p className="muted">A check failed — this step cannot be confirmed. Reject it (with words, if you like) and the AI tries again.</p>}
+      {keepable && (
+        <p className="muted">The automatic check did not find the expected result. If the page shows what you wanted, keep the step anyway — the AI learns its expectation was wrong.</p>
+      )}
+      {!confirmable && !keepable && (
+        <p className="muted">A check failed — this step cannot be confirmed. Reject it (with words, if you like) and the AI tries again.</p>
+      )}
       <div className="actions">
         {confirmable && (
           <button type="button" className="btn btn--primary" onClick={onConfirm} disabled={busy}>
             Confirm — keep this step
+          </button>
+        )}
+        {keepable && (
+          <button type="button" className="btn btn--primary" data-keep-anyway onClick={onKeepAnyway} disabled={busy}>
+            It worked — keep this step anyway
           </button>
         )}
       </div>

@@ -510,7 +510,7 @@ describe.skipIf(!hasTestDatabase)('hosted trial', () => {
 
   it('a modified client cannot bypass the trial: omitted purpose defaults to draft (still trial-checked), renamed purpose cannot dodge the daily attempt cap, an unverified email refuses', async () => {
     await withEnforced(async () => {
-      const app = await createTestApp(db, scriptedEnv({ BILLING_ENFORCED: 'true', AI_WORKFLOW_DAILY_ATTEMPTS: '2' }))
+      const app = await createTestApp(db, scriptedEnv({ BILLING_ENFORCED: 'true', AI_WORKFLOW_DAILY_ATTEMPTS: '2', AI_GUIDED_WORKFLOW_DAILY_TURNS: '2' }))
 
       // A used-trial account omitting `purpose` (old-client shape or an
       // omission on purpose): the default is 'draft' → the build rules run →
@@ -528,27 +528,25 @@ describe.skipIf(!hasTestDatabase)('hosted trial', () => {
       expect(omitted.statusCode).toBe(402)
       expect(omitted.json()).toEqual(PLAN_REQUIRED_BODY)
 
-      // Renaming the purpose to the builder's own value does not dodge the
-      // per-workflow daily attempt cap: build-step counts like every call.
+      // Renaming the purpose to the builder's own value moves the call onto
+      // the GUIDED caps (decision-log 027): a fresh session id per call does
+      // not escape the per-workflow daily guided backstop.
       const flooder = await createVerifiedAccount(app, db, 'sneakb@example.com')
       const floodDevice = await pairDevice(app, flooder)
-      for (let i = 0; i < 2; i += 1) {
+      let floodStatus = 200
+      let floodBody: unknown = null
+      for (let i = 0; i < 5 && floodStatus === 200; i += 1) {
         const call = await app.app.inject({
           method: 'POST',
           url: TURN,
           headers: withBearer(floodDevice.token),
           payload: turnBody({ purpose: 'build-step', sessionId: randomUUID() }),
         })
-        expect(call.statusCode).toBe(200)
+        floodStatus = call.statusCode
+        floodBody = call.json()
       }
-      const third = await app.app.inject({
-        method: 'POST',
-        url: TURN,
-        headers: withBearer(floodDevice.token),
-        payload: turnBody({ purpose: 'build-step', sessionId: randomUUID() }),
-      })
-      expect(third.statusCode).toBe(429)
-      expect(third.json()).toMatchObject({ error: 'ai-cap', scope: 'workflow' })
+      expect(floodStatus).toBe(429)
+      expect(floodBody).toMatchObject({ error: 'ai-cap', scope: 'workflow' })
 
       // The one trial requirement the device cannot vouch for: a verified
       // email. Un-verify and the trial refuses; re-verify and it reopens.

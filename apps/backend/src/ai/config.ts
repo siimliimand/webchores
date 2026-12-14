@@ -27,6 +27,10 @@ export interface AiRouteConfig {
   trialDailyGlobalMicroUsd: number
   /** Hosted repairs of the trial workflow per UTC month. */
   trialRepairsPerMonth: number
+  /** Guided turns (build-step/edit) per session. */
+  guidedSessionMaxTurns: number
+  /** Guided turns per workflow per rolling day (the backstop). */
+  guidedWorkflowDailyTurns: number
 }
 
 /** Builds the route-A config, or null when the route is off (AI_VENDOR unset). */
@@ -63,6 +67,8 @@ export function buildAiRouteConfig(env: Env): AiRouteConfig | null {
     trialCapMicroUsd: Math.round(env.AI_TRIAL_CAP_USD * 1_000_000),
     trialDailyGlobalMicroUsd: Math.round(env.AI_TRIAL_DAILY_GLOBAL_USD * 1_000_000),
     trialRepairsPerMonth: env.AI_TRIAL_REPAIRS_PER_MONTH,
+    guidedSessionMaxTurns: env.AI_GUIDED_SESSION_MAX_TURNS,
+    guidedWorkflowDailyTurns: env.AI_GUIDED_WORKFLOW_DAILY_TURNS,
   }
 }
 

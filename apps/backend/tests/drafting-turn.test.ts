@@ -207,6 +207,35 @@ describe.skipIf(!hasTestDatabase)('hosted drafting relay', () => {
     await capped.close()
   })
 
+  it('guided turns (build-step) are not attempts: a per-session cap and a per-workflow daily backstop bound them instead', async () => {
+    // Daily attempts 1, guided session cap 2, guided daily backstop 3.
+    const guided = await createTestApp(
+      db,
+      scriptedEnv({ AI_WORKFLOW_DAILY_ATTEMPTS: '1', AI_GUIDED_SESSION_MAX_TURNS: '2', AI_GUIDED_WORKFLOW_DAILY_TURNS: '3' }),
+    )
+    const guidedAccount = await createVerifiedAccount(guided, db, 'gale@example.com')
+    const guidedDevice = await pairDevice(guided, guidedAccount)
+    const call = (sessionId: string, purpose = 'build-step') =>
+      guided.app.inject({ method: 'POST', url: TURN, headers: withBearer(guidedDevice.token), payload: turnBody({ purpose, sessionId }) })
+
+    const sessionA = '55555555-5555-4555-8555-555555555555'
+    // Two turns in one session, past the daily ATTEMPT cap of 1: allowed.
+    expect((await call(sessionA)).statusCode).toBe(200)
+    expect((await call(sessionA)).statusCode).toBe(200)
+    // The third turn of the same session meets the session cap.
+    const capped = await call(sessionA)
+    expect(capped.statusCode).toBe(429)
+    expect(capped.json()).toMatchObject({ error: 'ai-cap', scope: 'session' })
+    // A new session continues — until the workflow's daily guided backstop (3).
+    expect((await call('66666666-6666-4666-8666-666666666666')).statusCode).toBe(200)
+    const backstop = await call('77777777-7777-4777-8777-777777777777')
+    expect(backstop.statusCode).toBe(429)
+    expect(backstop.json()).toMatchObject({ error: 'ai-cap', scope: 'workflow' })
+    // Guided turns never used the workflow's daily ATTEMPT: a draft call still goes through once.
+    expect((await call('88888888-8888-4888-8888-888888888888', 'draft')).statusCode).toBe(200)
+    await guided.close()
+  })
+
   it('rejects a body over 512 KB with 413', async () => {
     const huge = await app.app.inject({
       method: 'POST',
@@ -338,6 +367,8 @@ describe.skipIf(!hasTestDatabase)('hosted drafting relay', () => {
         trialCapMicroUsd: 1_000_000,
         trialDailyGlobalMicroUsd: 25_000_000,
         trialRepairsPerMonth: 3,
+        guidedSessionMaxTurns: 60,
+        guidedWorkflowDailyTurns: 200,
       },
       authRateLimit: false,
     })) as unknown as TestApp

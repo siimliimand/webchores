@@ -829,8 +829,8 @@ export async function builderRejectStep(words?: string): Promise<BuilderResultRe
 }
 
 /** Confirm the step that ran and passed its checks. */
-export async function builderConfirmStep(): Promise<BuilderResultReply | null> {
-  return replyOf<BuilderResultReply>(await send({ type: 'builder-confirm-step' }), 'builder-result')
+export async function builderConfirmStep(keepAnyway = false): Promise<BuilderResultReply | null> {
+  return replyOf<BuilderResultReply>(await send({ type: 'builder-confirm-step', ...(keepAnyway ? { keepAnyway: true } : {}) }), 'builder-result')
 }
 
 /** The effect question's answer after a step made the page send data. */

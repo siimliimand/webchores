@@ -47,9 +47,13 @@ export function locatorUniquelyMatches(locators: ReadonlyArray<{ matches: number
   return locators.some((candidate) => candidate.matches === 1)
 }
 
-/** True when any declared expect check failed (or none ever ran — an honest fail). */
+/**
+ * True when every declared expect check passed. A step with NO automatic
+ * check (the model described the result only in words) is not a failure:
+ * the user's own confirmation is the check (owner decision 2026-12-14 — a
+ * blocked first step left no way forward).
+ */
 export function expectedResultMet(checkResults: ReadonlyArray<{ check: string; passed: boolean; expected?: string }>): boolean {
-  if (checkResults.length === 0) return false
   return checkResults.every((result) => result.passed)
 }
 
@@ -58,7 +62,7 @@ export function evaluateStepChecks(input: StepCheckInput): StepChecks {
   const notes: string[] = []
   const expectedMet = expectedResultMet(input.checkResults)
   if (input.checkResults.length === 0) {
-    notes.push('The step declared no expected result to check.')
+    notes.push('There is no automatic check for this step — confirm only if the page now shows what you expected.')
   } else {
     for (const result of input.checkResults) {
       if (!result.passed) {

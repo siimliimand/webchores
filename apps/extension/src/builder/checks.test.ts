@@ -23,8 +23,8 @@ describe('expectedResultMet', () => {
     ).toBe(false)
   })
 
-  test('no declared checks is an honest fail', () => {
-    expect(expectedResultMet([])).toBe(false)
+  test('no declared checks is not a failure (the user confirms)', () => {
+    expect(expectedResultMet([])).toBe(true)
   })
 })
 
@@ -77,15 +77,15 @@ describe('evaluateStepChecks', () => {
     expect(allChecksPass(checks)).toBe(false)
   })
 
-  test('no declared expect produces the honest note and fails', () => {
+  test('no declared expect produces the honest note but does not block', () => {
     const checks = evaluateStepChecks({
       checkResults: [],
       locators: [{ locator: 'css=body', matches: 1 }],
       effectQuestionOpen: false,
     })
-    expect(checks.expectedMet).toBe(false)
-    expect(checks.notes.join(' ')).toContain('no expected result')
-    expect(allChecksPass(checks)).toBe(false)
+    expect(checks.expectedMet).toBe(true)
+    expect(checks.notes.join(' ')).toContain('no automatic check')
+    expect(allChecksPass(checks)).toBe(true)
   })
 
   test('an open effect question is the third leg (decision 2 → 3 interplay)', () => {

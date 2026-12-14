@@ -384,10 +384,36 @@ describe('BuilderView confirm pane', () => {
     expect(card?.getAttribute('data-confirmable')).toBe('false')
     expect(buttonsWith('Confirm — keep this step')).toHaveLength(0)
     expect(container.querySelector('[data-check-failed]')?.textContent).toContain('The heading “Monthly reports” is not on the page.')
-    expect(container.textContent).toContain('cannot be confirmed')
+    // Only the expected result failed: the user may keep the step anyway.
+    expect(container.querySelector('[data-keep-anyway]')).not.toBeNull()
+    await clickButton('It worked — keep this step anyway')
+    expect(api.builderConfirmStep).toHaveBeenCalledWith(true)
     // Reject stays available, with the optional words field behind it.
     await clickButton('Reject this step')
     expect(container.querySelector('input[aria-label="Why is this step wrong (optional)"]')).not.toBeNull()
+  })
+
+  test('a target not found uniquely blocks the step: no keep-anyway', async () => {
+    vi.mocked(api.builderGetState).mockResolvedValue(
+      replyWith(
+        session({
+          status: 'confirm',
+          stepResult: {
+            step: 3,
+            resultLine: 'Clicked.',
+            checks: { expectedMet: false, locatorUnique: false, noOpenEffectQuestion: true },
+            checkNotes: ['No locator candidate matches only the acted-on element (match counts: 3).'],
+          },
+        }),
+      ),
+    )
+    render(<BuilderView onDone={vi.fn()} onDraftReady={vi.fn()} />)
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(container.querySelector('[data-keep-anyway]')).toBeNull()
+    expect(container.textContent).toContain('cannot be confirmed')
   })
 
   test('reject with words sends builder-reject-step with them; the confirm send is pinned', async () => {
