@@ -8,7 +8,7 @@ import type { Page } from 'playwright'
 
 import { expect, seedOnboardingSeen, test as base } from '../support/fixtures.js'
 import { E2E_OTHER_SITE_HOSTNAME, E2E_PORTAL_HOSTNAME, launchWithExtension, portalUrl, resolveRunnerExtensionPath, type ExtensionSession, type Portal } from '../support/harness.js'
-import { openSidePanel, panelRequest } from '../support/runner.js'
+import { openPanelPage, openSidePanel, panelRequest } from '../support/runner.js'
 
 /**
  * The guided builder FOLLOWS A NEW TAB on a site it has no access to (the
@@ -165,7 +165,7 @@ test.describe('guided builder — the whole session moves to the new tab', () =>
   test('a blank-first tab: the panel asks for the site, then the session and pointing work there', async ({ sessionExtension, portal }) => {
     test.setTimeout(120_000)
     const { panel, state } = await startSession(sessionExtension, portal)
-    await panel.getByRole('button', { name: 'Build a workflow with AI' }).click()
+    await panel.getByRole('button', { name: 'New workflow' }).click()
     const opened = sessionExtension.context.waitForEvent('page', { predicate: (candidate) => candidate !== panel })
     await proposeClick(sessionExtension, panel, state, 'View invoice')
     const invoice = await opened
@@ -349,6 +349,7 @@ test.describe('guided builder — the whole session moves to the new tab', () =>
 
     // The builder made the workflow, so its recording offers no second way to.
     const statusPanel = await openSidePanel(context, sessionExtension.extensionId)
+    await openPanelPage(statusPanel, 'Recordings')
     const row = statusPanel.locator('.recording-row')
     await expect(row.getByRole('button')).toHaveText(['Open', 'Delete'])
     await row.getByRole('button', { name: 'Open' }).click()
@@ -358,7 +359,9 @@ test.describe('guided builder — the whole session moves to the new tab', () =>
     // It has nothing to fill in, so no trial is asked for: every check
     // passed, and the readiness view leads to the approval.
     const checks = await openSidePanel(context, sessionExtension.extensionId)
-    await checks.getByRole('button', { name: 'Readiness' }).first().click({ timeout: 10_000 })
+    await checks.locator('.workflow-open').click({ timeout: 10_000 })
+    const job = checks.locator('.workflow-details')
+    await job.locator('.menu-row', { hasText: 'Checks' }).click()
     await expect(checks.locator('li[data-readiness-id="trials-confirmed"]')).toContainText('no values to fill in')
     await expect(checks.getByRole('button', { name: 'Run a trial' })).toHaveCount(0)
     await expect(checks.locator('.readiness-status--pass')).toHaveCount(7)
@@ -368,13 +371,12 @@ test.describe('guided builder — the whole session moves to the new tab', () =>
 
     // Back in the builder before the approval: the draft, not a jump.
     const builder = await openSidePanel(context, sessionExtension.extensionId)
-    const open = builder.getByRole('button', { name: 'Build a workflow with AI' }).first()
+    const open = builder.getByRole('button', { name: 'New workflow' })
     await open.click()
     await expect(builder.getByRole('button', { name: 'Start a new workflow' })).toBeVisible()
     await checks.getByRole('button', { name: /^Approve/ }).click()
-    await expect(checks.locator('.chip--approved').first()).toBeVisible()
-    // "Run now" runs at once, and the workflow's own row says what happens.
-    const job = checks.locator('.workflow-row')
+    // The review began on the workflow's page, so it ends there.
+    // "Run now" runs at once, and the page says what happens.
     const linksBeforeRun = links
     await job.getByRole('button', { name: 'Run now' }).click()
     await expect(job.locator('[data-run-now]')).toContainText(/Starting|Running now/)
@@ -385,19 +387,19 @@ test.describe('guided builder — the whole session moves to the new tab', () =>
     expect(links).toBe(linksBeforeRun + 1)
     // A schedule picked in the panel really starts it: due within two minutes.
     const linksBeforeSchedule = links
-    await job.getByRole('button', { name: 'Schedule' }).click()
+    await job.locator('.menu-row', { hasText: 'Schedule' }).click()
     const due = new Date(Date.now() + 90_000)
     const time = `${String(due.getHours()).padStart(2, '0')}:${String(due.getMinutes()).padStart(2, '0')}`
     await job.locator('.schedule-form select').first().selectOption({ label: 'Every day' })
     await job.getByLabel('Time').fill(time)
     await job.getByRole('button', { name: 'Save' }).click()
     await expect(job.locator('[data-schedule]')).toContainText(`Runs by itself every day at ${time}. Next: `)
-    await expect(job.locator('.chip--scheduled')).toBeVisible()
-    await expect(job.locator('.version-item')).toHaveCount(1) // a setting, not a new version
+    await expect(job.locator('.workflow-state')).toHaveText('On schedule')
+    await expect(job.getByText('Version 1 is in use', { exact: false })).toBeVisible() // a setting, not a new version
     await expect.poll(() => links, { timeout: 120_000 }).toBe(linksBeforeSchedule + 1)
     await expect(job.locator('[data-run-now]')).toHaveCount(0, { timeout: 60_000 })
     await expect(job.locator('.last-run')).toContainText('Succeeded · just now')
-    await job.getByRole('button', { name: 'Schedule' }).click()
+    await job.locator('.menu-row', { hasText: 'Schedule' }).click()
     await job.locator('.schedule-form select').first().selectOption({ index: 0 })
     await job.getByRole('button', { name: 'Save' }).click()
     await expect(job.locator('[data-schedule]')).toHaveCount(0)

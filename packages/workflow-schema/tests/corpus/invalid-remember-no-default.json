@@ -1,0 +1,12 @@
+{
+  "id": "wf_remember_no_default",
+  "schema": "1.0",
+  "version": 1,
+  "name": "Remembered page without a start",
+  "kind": "fetch",
+  "permissions": { "domains": ["shop.example"], "writes": false },
+  "inputs": { "page": { "type": "number", "remember": { "add": 1 } } },
+  "steps": [
+    { "id": "open", "type": "navigate", "url": "https://shop.example/products?page={{page}}", "expect": { "textVisible": "Products" } }
+  ]
+}

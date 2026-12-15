@@ -165,6 +165,8 @@ interface Arm {
   pendingCleanup: Array<Promise<void>>
   /** Set from `DownloadArmOptions.attach`: this step's bytes feed an email attachment (add-email-file-attachments). */
   attach?: { stepId: string }
+  /** A repeated step keeps every file: a same-named one gets a number (`DownloadArmOptions.keepBoth`). */
+  keepBoth?: true
   createdAt: number
 }
 
@@ -257,7 +259,7 @@ export function createChromeDownloadHooks(deps: DownloadHooksDeps): DownloadHook
       suggest({ filename: fullName(arm, siteName), conflictAction: 'uniquify' })
       return
     }
-    suggest({ filename: fullName(arm), conflictAction: 'overwrite' })
+    suggest({ filename: fullName(arm), conflictAction: arm.keepBoth === true ? 'uniquify' : 'overwrite' })
   }
   const determiningInstalled = { value: false }
 
@@ -469,6 +471,7 @@ export function createChromeDownloadHooks(deps: DownloadHooksDeps): DownloadHook
         id: `arm-${deps.now().getTime()}-${Math.floor(Math.random() * 1e6)}`,
         methods: [...methods],
         ...(opts?.saveName !== undefined ? { saveName: opts.saveName } : {}),
+        ...(opts?.keepBoth === true ? { keepBoth: true as const } : {}),
         siteKey: opts?.siteKey ?? '',
         targetSignature: opts?.targetSignature ?? '',
         isPlainLink: false,
@@ -718,7 +721,7 @@ export function createChromeDownloadHooks(deps: DownloadHooksDeps): DownloadHook
       ...(deps.saveTimeoutMs !== undefined ? { timeoutMs: deps.saveTimeoutMs } : {}),
     }
     try {
-      const saved: SavedFile = await saveCapturedFile(saverDeps, fullName(arm), bytes, mime)
+      const saved: SavedFile = await saveCapturedFile(saverDeps, fullName(arm), bytes, mime, arm.keepBoth === true ? { conflictAction: 'uniquify' } : {})
       // add-email-file-attachments (task 3.1): an attach-source step captured
       // by a BYTE method keeps its bytes (≤10 MB — pre-capped; larger files
       // are never stored, the step log's note explains it) in the offscreen

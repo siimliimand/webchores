@@ -1,4 +1,4 @@
-import type { CompareStep, ExtractStep, WorkflowDocument, Within } from './schema'
+import type { CollectStep, CompareStep, ExtractStep, WorkflowDocument, Within } from './schema'
 
 /**
  * Watch helpers (add-watch-workflows; design decisions 1 and 4), shared by
@@ -53,6 +53,20 @@ export function resolveCompareSource(
     if (step !== undefined && step.type === 'extract' && extractFillName(step) === compare.source) {
       found = { step, index }
     }
+  }
+  return found
+}
+
+/**
+ * The earlier `extract` step whose variable a collect step's `source` names:
+ * the LAST extract before the collect filling the name (add-workflow-memory),
+ * the same rule as `resolveCompareSource`. Null when none does.
+ */
+export function resolveCollectSource(doc: Pick<WorkflowDocument, 'steps'>, collect: CollectStep): ExtractStep | null {
+  const index = doc.steps.findIndex((candidate) => candidate.type === 'collect' && candidate.id === collect.id)
+  let found: ExtractStep | null = null
+  for (const candidate of doc.steps.slice(0, index === -1 ? 0 : index)) {
+    if (candidate.type === 'extract' && extractFillName(candidate) === collect.source) found = candidate
   }
   return found
 }

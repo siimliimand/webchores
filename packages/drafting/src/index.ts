@@ -67,6 +67,7 @@ export {
   buildQuestionAnswersTurn,
   buildScreenshotOutcomeTurn,
   buildStepResultTurn,
+  buildWentBackTurn,
   type EditSessionStartInput,
   type GuidedSessionStartInput,
   type OutlineEntry,

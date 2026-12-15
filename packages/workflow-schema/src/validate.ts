@@ -5,13 +5,15 @@ import { recordingDocumentSchema, type RecordingDocument } from './recording'
 import {
   ACTING_STEP_TYPES,
   PAGE_STEP_TYPES,
+  parseItemLocator,
   parseLocator,
   workflowDocumentSchema,
+  type CollectStep,
   type CompareStep,
   type WorkflowDocument,
   type WorkflowStep,
 } from './schema'
-import { isTableSource, resolveCompareSource } from './watch'
+import { extractFillName, isTableSource, resolveCompareSource } from './watch'
 
 /**
  * The one validator, shared by extension and backend (design.md decision 3).
@@ -23,6 +25,7 @@ import { isTableSource, resolveCompareSource } from './watch'
  * 2. semantic — the rules a JSON Schema cannot express, in contractual order:
  *    unique step ids → expect on page steps → effect rules → locator order →
  *    loop cap → step references → compare shape (add-watch-workflows) →
+ *    collect shape and remembered inputs (add-workflow-memory) →
  *    attachments → includeChanges → cases.item → site boundary →
  *    placeholders → idempotency key → watch key/catch-up → late window →
  *    input names/defaults.
@@ -55,6 +58,8 @@ export const VALIDATION_CODES = {
   WRITES_FORBIDDEN: 'WRITES_FORBIDDEN',
   STEP_TYPE_UNKNOWN: 'STEP_TYPE_UNKNOWN',
   COMPARE_INVALID: 'COMPARE_INVALID',
+  COLLECT_INVALID: 'COLLECT_INVALID',
+  REMEMBER_INVALID: 'REMEMBER_INVALID',
   INCLUDE_CHANGES_INVALID: 'INCLUDE_CHANGES_INVALID',
   IDEMPOTENCY_KEY_FORBIDDEN: 'IDEMPOTENCY_KEY_FORBIDDEN',
   CATCH_UP_FORBIDDEN: 'CATCH_UP_FORBIDDEN',
@@ -68,6 +73,7 @@ export const VALIDATION_CODES = {
   LOCATOR_UNKNOWN: 'LOCATOR_UNKNOWN',
   LOCATOR_ORDER: 'LOCATOR_ORDER',
   LOOP_CAP_MISSING: 'LOOP_CAP_MISSING',
+  LOOP_EACH_INVALID: 'LOOP_EACH_INVALID',
   STEP_REF_UNKNOWN: 'STEP_REF_UNKNOWN',
   CASES_ITEM_INVALID: 'CASES_ITEM_INVALID',
   DOMAIN_MISMATCH: 'DOMAIN_MISMATCH',
@@ -118,7 +124,7 @@ function mapStructuralIssue(issue: $ZodIssue, root: unknown): ValidationIssue {
     return {
       code: 'STEP_TYPE_UNKNOWN',
       path,
-      message: `Unknown step type ${named}. Schema version 1 allows only the fixed 16-step vocabulary.`,
+      message: `Unknown step type ${named}. Schema version 1 allows only the fixed 17-step vocabulary.`,
     }
   }
   return {
@@ -234,6 +240,45 @@ function loopCapIssues(doc: WorkflowDocument): ValidationIssue[] {
         stepId: step.id,
         message: `Loop step "${step.id}" must declare "maxIterations" (1..1000); an unbounded loop must not run.`,
       })
+    }
+  })
+  return issues
+}
+
+/**
+ * LOOP_EACH_INVALID: a loop over the items of a page list names that list
+ * with known locators, has no second condition, and its body really reaches
+ * the current item — a body without `nth={{<id>_item}}|…` would do the same
+ * item every time.
+ */
+function loopEachIssues(doc: WorkflowDocument): ValidationIssue[] {
+  const issues: ValidationIssue[] = []
+  doc.steps.forEach((step, index) => {
+    if (step.type !== 'loop' || step.each === undefined) return
+    const fail = (message: string): void => {
+      issues.push({ code: 'LOOP_EACH_INVALID', path: `steps[${index}].each`, stepId: step.id, message })
+    }
+    if (step.over !== undefined || step.while !== undefined) {
+      fail(`Loop step "${step.id}" declares "each" together with "over" or "while"; declare exactly one.`)
+    }
+    for (const locator of step.each) {
+      if (parseLocator(locator) === null || parseItemLocator(locator) !== null) {
+        fail(`Loop step "${step.id}" names its items with "${locator}", which is not a locator for a whole list.`)
+      }
+    }
+    const item = `${step.id}_item`
+    const reachesItem = doc.steps.some(
+      (body) =>
+        step.steps.includes(body.id) &&
+        'target' in body &&
+        body.target !== undefined &&
+        body.target.locators.every((locator) => {
+          const position = parseItemLocator(locator)?.position
+          return position !== undefined && extractPlaceholderNames(position).includes(item)
+        }),
+    )
+    if (!reachesItem) {
+      fail(`Loop step "${step.id}" repeats for each item, but no step it repeats acts on the current one; give one a target of "nth={{${item}}}|<list locator>".`)
     }
   })
   return issues
@@ -438,12 +483,23 @@ function placeholderIssues(doc: WorkflowDocument): ValidationIssue[] {
     if (target?.within !== undefined) {
       scan(target.within.containsText, at('.target.within.containsText'), step.id, available)
     }
+    target?.locators.forEach((locator, locatorIndex) => {
+      const item = parseItemLocator(locator)
+      if (item !== null) scan(item.position, at(`.target.locators[${locatorIndex}]`), step.id, available)
+    })
+    if (step.type === 'loop' && (step.over !== undefined || step.each !== undefined)) available.add(`${step.id}_item`)
     if (step.type === 'navigate') scan(step.url, at('.url'), step.id, available)
     if (step.type === 'type' || step.type === 'select' || step.type === 'check') {
       scan(step.value, at('.value'), step.id, available)
     }
     if (step.type === 'download' || step.type === 'save_page') {
       scan(step.saveAs, at('.saveAs'), step.id, available)
+    }
+    if (step.type === 'collect') {
+      scan(step.saveAs, at('.saveAs'), step.id, available)
+      for (const [column, template] of Object.entries(step.values ?? {})) {
+        scan(template, at(`.values.${column}`), step.id, available)
+      }
     }
     if (step.type === 'output') {
       scan(step.subject, at('.subject'), step.id, available)
@@ -629,6 +685,192 @@ function compareIssues(doc: WorkflowDocument): ValidationIssue[] {
 }
 
 /**
+ * The collection's column names as the document declares them: the named
+ * `columns`, or the keys of `values`. Null for a table source without
+ * `columns` — its headers are a property of the page, not of the document.
+ */
+export function declaredCollectColumns(step: CollectStep): string[] | null {
+  if (step.columns !== undefined) return step.columns.map((column) => column.name)
+  if (step.values !== undefined) return Object.keys(step.values)
+  return null
+}
+
+/** True when `saveAs` is a plain relative path inside Downloads: no drive, no leading slash, no `..`. */
+function isRelativeDownloadsPath(path: string): boolean {
+  if (path.startsWith('/') || path.startsWith('\\') || /^[A-Za-z]:/.test(path)) return false
+  return !path.split(/[\\/]/).some((part) => part === '..')
+}
+
+/**
+ * COLLECT_INVALID (add-workflow-memory task 1.2; design decision 4). A
+ * `collect` step belongs to a `fetch` document, has exactly one row source
+ * (`source`, a list or table an earlier `extract` read, or `values`), declares
+ * columns that are readable (a table header or row locators, never both), a
+ * `key` that names declared columns, and a `saveAs` that stays inside
+ * Downloads. What only the page knows (that a key header exists in a table
+ * with no declared `columns`) is checked at run time.
+ */
+function collectIssues(doc: WorkflowDocument): ValidationIssue[] {
+  const issues: ValidationIssue[] = []
+  const seenFiles = new Map<string, string>()
+  doc.steps.forEach((step, index) => {
+    if (step.type !== 'collect') return
+    const fail = (suffix: string, message: string): void => {
+      issues.push({ code: 'COLLECT_INVALID', path: `steps[${index}]${suffix}`, stepId: step.id, message })
+    }
+    if (doc.kind !== 'fetch') {
+      fail('', `Step "${step.id}" is a collect step, but only a fetch workflow collects data; a watch workflow must not contain one.`)
+      return
+    }
+    if ((step.source === undefined) === (step.values === undefined)) {
+      fail(
+        '',
+        step.source === undefined
+          ? `Collect step "${step.id}" declares no row source; declare exactly one of "source" (a list or table) or "values".`
+          : `Collect step "${step.id}" declares both "source" and "values"; declare exactly one row source.`,
+      )
+      return
+    }
+
+    let tableSource = false
+    if (step.source !== undefined) {
+      const fills = doc.steps.slice(0, index).filter(
+        (candidate): candidate is Extract<WorkflowStep, { type: 'extract' }> =>
+          candidate.type === 'extract' && extractFillName(candidate) === step.source,
+      )
+      const fill = fills[fills.length - 1]
+      if (fill === undefined) {
+        fail('.source', `Collect step "${step.id}" reads source "${step.source}", which no earlier extract step fills; a collect must read a list or table that an earlier extract step reads.`)
+      } else if (fill.target.within === undefined) {
+        fail('.source', `Collect step "${step.id}" reads source "${step.source}" from extract step "${fill.id}", which reads a single value; give that extract step a container scope (target.within) so it reads a list or table.`)
+      } else {
+        tableSource = isTableSource(fill.target.within)
+        if (!tableSource && step.columns === undefined) {
+          fail('.columns', `Collect step "${step.id}" reads a list (a ${fill.target.within.role} container) without "columns"; a list must declare columns, each read from locators inside one row.`)
+        }
+      }
+    } else if (step.columns !== undefined) {
+      fail('.columns', `Collect step "${step.id}" declares "values", which names its own columns; remove "columns".`)
+    }
+
+    const names = new Set<string>()
+    step.columns?.forEach((column, columnIndex) => {
+      const at = `.columns[${columnIndex}]`
+      if (names.has(column.name)) {
+        fail(`${at}.name`, `Collect step "${step.id}" names the column "${column.name}" twice; column names must be unique.`)
+      }
+      names.add(column.name)
+      if ((column.field === undefined) === (column.locators === undefined)) {
+        fail(at, `Column "${column.name}" of collect step "${step.id}" must declare exactly one of "field" (a table header) or "locators" (inside one row).`)
+      }
+      if (column.field !== undefined && step.source !== undefined && !tableSource) {
+        fail(`${at}.field`, `Column "${column.name}" of collect step "${step.id}" reads a table header, but its source is a list; read it with locators inside one row.`)
+      }
+      let previousRank = -1
+      column.locators?.forEach((locator, locatorIndex) => {
+        const parsed = parseLocator(locator)
+        if (parsed === null) {
+          fail(`${at}.locators[${locatorIndex}]`, `Column "${column.name}" of collect step "${step.id}" uses unknown locator "${locator}". Supported classes: role=, label=, attr:<name>=, text=, css=, pos=.`)
+        } else if (parsed.rank < previousRank) {
+          fail(`${at}.locators[${locatorIndex}]`, `Column "${column.name}" of collect step "${step.id}" lists structural locator "${locator}" after a more semantic one; reorder them: role, then label, then attributes, then nearby text, then CSS path and position last.`)
+        } else {
+          previousRank = parsed.rank
+        }
+      })
+    })
+
+    const declared = declaredCollectColumns(step)
+    if (declared !== null) {
+      step.key?.forEach((keyName, keyIndex) => {
+        if (!declared.includes(keyName)) {
+          fail(`.key[${keyIndex}]`, `Collect step "${step.id}" has the key "${keyName}", which is not one of its columns (${declared.join(', ')}).`)
+        }
+      })
+    }
+
+    if (!step.saveAs.toLowerCase().endsWith('.csv') || !isRelativeDownloadsPath(step.saveAs)) {
+      fail('.saveAs', `Collect step "${step.id}" saves to "${step.saveAs}"; it must be a relative path inside Downloads that ends in .csv, with no ".." part.`)
+    }
+    if ((step.mode ?? 'append') === 'append' && extractPlaceholderNames(step.saveAs).length > 0) {
+      fail('.saveAs', `Collect step "${step.id}" appends to one file, so its saveAs "${step.saveAs}" must not contain a placeholder; use mode "per_run" for a file named by a value.`)
+    }
+    const other = seenFiles.get(step.saveAs)
+    if (other !== undefined) {
+      fail('.saveAs', `Collect steps "${other}" and "${step.id}" both save to "${step.saveAs}"; each collect step needs its own file.`)
+    } else {
+      seenFiles.set(step.saveAs, step.id)
+    }
+  })
+  return issues
+}
+
+/** The variables a step can set for `remember.from`: an extract's fill name or a transform's `set`. */
+function remembersFromVariable(doc: WorkflowDocument, name: string): boolean {
+  return doc.steps.some(
+    (step) => (step.type === 'extract' && extractFillName(step) === name) || (step.type === 'transform' && step.set === name),
+  )
+}
+
+/**
+ * REMEMBER_INVALID (add-workflow-memory task 1.2): a remembered input has a
+ * fixed default and exactly one way to get its next value; `add` is for
+ * number inputs and `from` names a variable some step sets. It lives only in
+ * a fetch workflow, and replaces the idempotency key and `catchUp: each`.
+ */
+function rememberIssues(doc: WorkflowDocument): ValidationIssue[] {
+  const issues: ValidationIssue[] = []
+  for (const [name, input] of Object.entries(doc.inputs)) {
+    const remember = input.remember
+    if (remember === undefined) continue
+    const path = `inputs.${name}`
+    const fail = (suffix: string, message: string): void => {
+      issues.push({ code: 'REMEMBER_INVALID', path: `${path}${suffix}`, message })
+    }
+    if (doc.kind !== 'fetch') {
+      fail('.remember', `Input "${name}" is remembered, but only a fetch workflow remembers values; a watch workflow keeps its seen items instead.`)
+      continue
+    }
+    if ((remember.add === undefined) === (remember.from === undefined)) {
+      fail('.remember', `Input "${name}" must remember with exactly one of "add" (grow by a whole number) or "from" (a variable a step reads).`)
+    }
+    if (input.default === undefined || isTimeRelativeDefault(input)) {
+      fail('.default', `Remembered input "${name}" needs a fixed default: the value the first run starts with.`)
+    }
+    if (remember.add !== undefined) {
+      if (remember.add === 0) fail('.remember.add', `Input "${name}" adds 0 after each run, which never moves; use a whole number other than 0.`)
+      if (input.type !== 'number') fail('.remember.add', `Input "${name}" is of type "${input.type}"; "add" is only valid for number inputs.`)
+    }
+    if (remember.from !== undefined && !remembersFromVariable(doc, remember.from)) {
+      fail('.remember.from', `Input "${name}" remembers the variable "${remember.from}", which no extract or transform step sets.`)
+    }
+  }
+  return issues
+}
+
+/** A remembered input replaces the idempotency key and the catch-up of every missed run. */
+function rememberCatchUpIssues(doc: WorkflowDocument): ValidationIssue[] {
+  if (doc.kind !== 'fetch') return []
+  const remembered = Object.entries(doc.inputs).find(([, input]) => input.remember !== undefined)
+  if (remembered === undefined) return []
+  const issues: ValidationIssue[] = []
+  if (doc.idempotencyKey !== undefined) {
+    issues.push({
+      code: 'IDEMPOTENCY_KEY_FORBIDDEN',
+      path: 'idempotencyKey',
+      message: `A workflow with the remembered input "${remembered[0]}" must not declare an idempotencyKey ("${doc.idempotencyKey}"); the remembered value tells one run from the next.`,
+    })
+  }
+  if (doc.trigger?.catchUp === 'each') {
+    issues.push({
+      code: 'CATCH_UP_FORBIDDEN',
+      path: 'trigger.catchUp',
+      message: `The trigger declares catchUp "each", but the workflow remembers the input "${remembered[0]}"; every missed run would read the same page. Remove the declaration: it catches up once.`,
+    })
+  }
+  return issues
+}
+
+/**
  * INCLUDE_CHANGES_INVALID (design decision 7 of add-watch-workflows): only an
  * `email_notice` output may declare `includeChanges` — the changed lines
  * travel inside the notice email; a local file never carries them.
@@ -721,11 +963,15 @@ function duplicateIdIssues(doc: ValidationFragment): ValidationIssue[] {
 function semanticIssues(doc: WorkflowDocument): ValidationIssue[] {
   return [
     ...compareIssues(doc),
+    ...collectIssues(doc),
+    ...rememberIssues(doc),
+    ...rememberCatchUpIssues(doc),
     ...duplicateIdIssues(doc),
     ...pageStepIssues(doc),
     ...effectIssues(doc),
     ...locatorIssues(doc),
     ...loopCapIssues(doc),
+    ...loopEachIssues(doc),
     ...stepRefIssues(doc),
     ...attachIssues(doc),
     ...includeChangesIssues(doc),

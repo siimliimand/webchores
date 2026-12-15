@@ -44,6 +44,45 @@ export interface DraftingRequestInput {
   schemaGuide?: string
 }
 
+/**
+ * The ONE full example of the memory features (add-workflow-memory task
+ * 6.1): a remembered page number and a `collect` step that adds each page's
+ * products to one growing CSV. `prompt.test.ts` validates it with the real
+ * validator, so the guide never teaches a document the device refuses.
+ */
+export const MEMORY_EXAMPLE = {
+  id: 'wf_products',
+  schema: '1.0',
+  version: 1,
+  name: 'Collect products page by page',
+  kind: 'fetch',
+  permissions: { domains: ['shop.example'], writes: false },
+  inputs: { page: { type: 'number', default: 1, remember: { add: 1 } } },
+  steps: [
+    { id: 'open', type: 'navigate', url: 'https://shop.example/products?page={{page}}', expect: { textVisible: 'Products' } },
+    {
+      id: 'read',
+      type: 'extract',
+      set: 'products',
+      target: { locators: ['role=listitem'], within: { role: 'list', containsText: 'Products' } },
+      expect: { textVisible: 'Products' },
+    },
+    {
+      id: 'save',
+      type: 'collect',
+      source: 'products',
+      columns: [
+        { name: 'Name', locators: ['role=heading'] },
+        { name: 'Link', locators: ['role=link'], read: 'link' },
+      ],
+      key: ['Link'],
+      mode: 'append',
+      onEmpty: 'stop',
+      saveAs: 'WebChores/products.csv',
+    },
+  ],
+} as const
+
 /** Builds the first user-turn text of a drafting session. */
 export function buildDraftingRequest(input: DraftingRequestInput): string {
   const guide = input.schemaGuide ?? SCHEMA_GUIDE
@@ -72,6 +111,10 @@ export function buildDraftingRequest(input: DraftingRequestInput): string {
   lines.push(
     '5. Reuse the recorded locator candidates for targets; keep locators in ranked order (role, label, attr, text, css, pos).',
   )
+  lines.push(
+    '6. REMEMBERING BETWEEN RUNS (optional, fetch workflows only — use it only when the user wants a job that continues where the last run stopped, or that gathers rows over many runs). An input may declare "remember": { "add": 1 } (a number input that grows by that whole number after each successful run) or { "from": "<variable>" } (takes a value an earlier extract or transform step read from the page, such as a "next page" number); it needs a fixed "default" as its first value. A "collect" step reads the rows of a list or table an earlier extract step filled ("source": "<that step\'s set variable>", with named "columns" and optional "key" columns that stop the same row being added twice) or takes "values" (one row of {{placeholders}}), and writes them to ONE CSV file in the Downloads folder ("saveAs", for example "WebChores/products.csv"; "mode": "append" keeps one growing file, "per_run" makes a new dated file each run). "onEmpty": "stop" (default) ends the run as failed with the schedule paused when no rows are left; "accept" lets an empty page succeed. Nothing leaves the computer and a failed run changes nothing. Complete example that validates:',
+  )
+  lines.push(JSON.stringify(MEMORY_EXAMPLE))
   lines.push('')
   lines.push('=== MARKED INPUTS ===')
   if (input.markedInputs.length === 0) {

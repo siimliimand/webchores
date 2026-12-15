@@ -834,7 +834,7 @@ describe('toDeviceNoticeRows', () => {
   test('maps the notices oldest-first with relative times; undefined reads as empty', () => {
     const notices: DeviceNotice[] = [
       { id: 'withdrawn:wf_a', kind: 'withdrawn', workflowId: 'wf_a', workflowName: 'Daily report', text: '“Daily report” is now scheduled on another device — its schedule was disabled here.', at: '2026-01-01T10:00:00.000Z' },
-      { id: 'schedule-paused:wf_b', kind: 'schedule-paused', workflowId: 'wf_b', workflowName: 'Monthly statement', text: '“Monthly statement” failed and its schedule is paused — no more runs until you resume it below.', at: '2026-01-01T10:30:00.000Z' },
+      { id: 'schedule-paused:wf_b', kind: 'schedule-paused', workflowId: 'wf_b', workflowName: 'Monthly statement', text: '“Monthly statement” failed and its schedule is paused — no more runs until you resume it on the workflow’s page.', at: '2026-01-01T10:30:00.000Z' },
     ]
     const rows: DeviceNoticeRow[] = toDeviceNoticeRows(notices, NOW)
     expect(rows.map((row) => row.kind)).toEqual(['withdrawn', 'schedule-paused'])

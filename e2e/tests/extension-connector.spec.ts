@@ -18,6 +18,8 @@ import {
 import {
   E2E_DOMAIN,
   fillPortalSignIn,
+  openPanelPage,
+  openRecordForm,
   openSidePanel,
   panelRequest,
   pollFor,
@@ -315,6 +317,7 @@ test.describe('chat connector end to end (task 5.2)', () => {
     await writeStorage(panel, 'settings', { backendUrl: `http://${E2E_DOMAIN}:${server.port}` })
     await panel.reload()
 
+    await openPanelPage(panel, 'Account')
     await panel.getByLabel('Pairing code').fill(pairing.code!)
     await panel.getByRole('button', { name: 'Pair', exact: true }).click()
 
@@ -341,6 +344,7 @@ test.describe('chat connector end to end (task 5.2)', () => {
     await expect(portalPage).toHaveURL(/\/statements$/)
 
     await portalPage.bringToFront()
+    await openRecordForm(panel)
     await panel.getByLabel('Site to record on').fill(E2E_DOMAIN)
     await panel.getByLabel('Workflow name').fill(RECORDING_NAME)
     await panel.getByRole('button', { name: 'Record' }).click()
@@ -792,15 +796,16 @@ test.describe('chat connector end to end (task 5.2)', () => {
     expect(imported?.versions?.['1']?.doc?.name).toBe(DRAFT_NAME)
 
     // The panel's approval surface (the task's "shows approval"): the
-    // workflow row offers the unapproved draft version's Approve button —
+    // workflow's card offers the unapproved draft version's Review button —
     // the SAME surface an approval-screen draft hands to. The draft stays
     // UNAPPROVED: the chat can never approve (the teaching-loop rule).
     // The panel still sits on route C's shared stage — back to the status
     // view first (the stage's own affordance).
-    await panel.getByRole('button', { name: 'Back to workflows', exact: true }).click()
+    await panel.getByRole('button', { name: 'Done', exact: true }).click()
+    await openPanelPage(panel, 'Workflows')
     const workflowRow = panel.locator('section[aria-label="Workflows"] .workflow-row', { hasText: DRAFT_NAME })
     await expect(workflowRow).toBeVisible({ timeout: 20_000 })
-    await expect(workflowRow.getByRole('button', { name: 'Approve v1' })).toBeVisible()
+    await expect(workflowRow.getByRole('button', { name: 'Review', exact: true })).toBeVisible()
 
     // The ack reached the server: the draft row is deleted immediately, and
     // the FIRST ack tombstoned the recording for the chat's fix window.
@@ -951,6 +956,7 @@ test.describe('chat connector end to end (task 5.2)', () => {
     const panel = await openSidePanel(context, extension.extensionId)
     await writeStorage(panel, 'settings', { backendUrl: `http://${E2E_DOMAIN}:${server.port}` })
     await panel.reload()
+    await openPanelPage(panel, 'Account')
     await panel.getByLabel('Pairing code').fill(pairing.code!)
     await panel.getByRole('button', { name: 'Pair', exact: true }).click()
     const settings = await pollFor<SettingsMirror>(
@@ -972,6 +978,7 @@ test.describe('chat connector end to end (task 5.2)', () => {
     await portalPage.goto(origin)
     await expect(portalPage).toHaveURL(/\/statements$/)
     await portalPage.bringToFront()
+    await openRecordForm(panel)
     await panel.getByLabel('Site to record on').fill(E2E_DOMAIN)
     await panel.getByLabel('Workflow name').fill(GPT_RECORDING_NAME)
     await panel.getByRole('button', { name: 'Record' }).click()
@@ -1232,10 +1239,11 @@ test.describe('chat connector end to end (task 5.2)', () => {
     expect(imported?.versions?.['1']?.provenance).toEqual({ source: 'ai', route: 'connector' })
     expect(imported?.versions?.['1']?.doc?.name).toBe(GPT_DRAFT_NAME)
 
-    await panel.getByRole('button', { name: 'Back to workflows', exact: true }).click()
+    await panel.getByRole('button', { name: 'Done', exact: true }).click()
+    await openPanelPage(panel, 'Workflows')
     const workflowRow = panel.locator('section[aria-label="Workflows"] .workflow-row', { hasText: GPT_DRAFT_NAME })
     await expect(workflowRow).toBeVisible({ timeout: 20_000 })
-    await expect(workflowRow.getByRole('button', { name: 'Approve v1' })).toBeVisible()
+    await expect(workflowRow.getByRole('button', { name: 'Review', exact: true })).toBeVisible()
   })
 
   /* ------------------------------------------------------------------ */

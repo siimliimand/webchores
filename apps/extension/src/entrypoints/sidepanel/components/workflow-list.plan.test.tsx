@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 /**
- * The WorkflowList plan prompts (add-billing task 4.2, jsdom): the
- * email-notices prompt renders under a row whose success-notices toggle is
- * ON, ONLY when the device is PAIRED and the cached entitlements say the
+ * The plan prompts of the workflow pages (add-billing task 4.2, jsdom): the
+ * email-notices prompt renders on a workflow's page while its success-notices
+ * switch is ON, ONLY when the device is PAIRED and the cached entitlements say the
  * plan lacks the entitlement. Pinned here:
  *
  * - paired free + toggle on → the pinned sentence + the Billing link;
@@ -13,13 +13,14 @@
  * - the TENTH-WORKFLOW SPIRIT (billing spec): a free plan does not gate the
  *   list's local actions — every row still renders Run now / Approve, and a
  *   list of ten unapproved+approved rows carries no plan gating of any
- *   button (only the opted-in notices line mentions the plan).
+ *   button (only the workflow's page mentions the plan).
  */
 
 import { act } from 'react'
 import { createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, test } from 'vitest'
+import { WorkflowDetails } from './WorkflowDetails'
 import { WorkflowList } from './WorkflowList'
 import type { WorkflowRow } from '../view-model'
 import { toPlanPanelState, UPGRADE_LINK_LABEL, type PlanPanelState } from '../plan-logic'
@@ -68,14 +69,24 @@ function render(ui: React.ReactNode): void {
 const NO_ACTIONS = {
   onRunNow: () => {},
   onApprove: () => {},
+  onBack: () => {},
+  onSetSchedule: async () => null,
+  onResumeSchedule: () => {},
+  onToggleSuccessNotices: () => {},
+  onHistory: () => {},
+  onReadiness: () => {},
+  onEdit: () => {},
+  onRename: () => {},
+  onDelete: () => {},
+  onFlagLastRun: async () => null,
 }
 
-describe('WorkflowList plan prompts (add-billing task 4.2)', () => {
+describe('workflow plan prompts (add-billing task 4.2)', () => {
   test('paired free + the toggle ON: the prompt names the Solo plan and links to Billing', () => {
     render(
-      createElement(WorkflowList, {
+      createElement(WorkflowDetails, {
         ...NO_ACTIONS,
-        rows: [row({ successNotices: true })],
+        row: row({ successNotices: true }),
         planState: paired('free', FREE),
       }),
     )
@@ -88,9 +99,9 @@ describe('WorkflowList plan prompts (add-billing task 4.2)', () => {
 
   test('the toggle OFF (the default): no prompt even on a free plan — the prompt lives at the choice', () => {
     render(
-      createElement(WorkflowList, {
+      createElement(WorkflowDetails, {
         ...NO_ACTIONS,
-        rows: [row({ successNotices: false })],
+        row: row({ successNotices: false }),
         planState: paired('free', FREE),
       }),
     )
@@ -99,9 +110,9 @@ describe('WorkflowList plan prompts (add-billing task 4.2)', () => {
 
   test('paired solo: no prompt — the entitlement is the user\u2019s', () => {
     render(
-      createElement(WorkflowList, {
+      createElement(WorkflowDetails, {
         ...NO_ACTIONS,
-        rows: [row({ successNotices: true })],
+        row: row({ successNotices: true }),
         planState: paired('solo', FULL),
       }),
     )
@@ -110,9 +121,9 @@ describe('WorkflowList plan prompts (add-billing task 4.2)', () => {
 
   test('unpaired (local-only mode): no prompt with the toggle ON — and no plan text anywhere', () => {
     render(
-      createElement(WorkflowList, {
+      createElement(WorkflowDetails, {
         ...NO_ACTIONS,
-        rows: [row({ successNotices: true })],
+        row: row({ successNotices: true }),
         planState: toPlanPanelState({ paired: false, plan: 'free', entitlements: FREE }),
       }),
     )
@@ -122,9 +133,8 @@ describe('WorkflowList plan prompts (add-billing task 4.2)', () => {
   })
 
   test('the tenth-workflow spirit: a free plan never gates the list\u2019s LOCAL actions', () => {
-    // Ten rows on a paired FREE plan, mixed approved/unapproved, one with
-    // the notices toggle ON: every local action stays present and enabled,
-    // and the ONLY plan wording is the opted-in notices prompt.
+    // Ten cards, one with the notices switch ON: every local action stays
+    // present and enabled, and no card mentions the plan.
     const rows = Array.from({ length: 10 }, (_, index) =>
       row({
         workflowId: `wf_${index}`,
@@ -137,20 +147,16 @@ describe('WorkflowList plan prompts (add-billing task 4.2)', () => {
     )
     render(
       createElement(WorkflowList, {
-        ...NO_ACTIONS,
+        onRunNow: () => {},
+        onApprove: () => {},
+        onOpen: () => {},
         rows,
-        planState: paired('free', FREE),
       }),
     )
-    expect(container.querySelectorAll('[data-plan-prompt="emailNotices"]')).toHaveLength(1) // only the opted-in row
+    expect(container.querySelector('[data-plan-prompt]')).toBeNull() // plan words live on the workflow's page
     const runButtons = Array.from(container.querySelectorAll('button')).filter((button) => button.textContent === 'Run now')
     expect(runButtons).toHaveLength(10)
     expect(runButtons.every((button) => !button.disabled)).toBe(true) // local runs are never gated
     expect(container.querySelectorAll('.btn--primary')).toHaveLength(0) // no version is awaiting approval in this fixture
-    // No prompt names attachments/watchEmails/backup here — those live at
-    // their own choice points (approval screen / account section).
-    expect(container.querySelector('[data-plan-prompt="attachments"]')).toBeNull()
-    expect(container.querySelector('[data-plan-prompt="watchEmails"]')).toBeNull()
-    expect(container.querySelector('[data-plan-prompt="backup"]')).toBeNull()
   })
 })

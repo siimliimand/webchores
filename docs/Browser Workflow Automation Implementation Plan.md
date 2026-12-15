@@ -274,7 +274,7 @@ Five to ten paying pilot users run real workflows. We learn whether they pay a s
 
 ## Operation (weeks 14 to 17)
 
-- Weekly 15-minute check-in per user. Ask one standing question: "What did it ask you to do this week that annoyed you?"
+- Weekly 15-minute check-in per user. Ask one standing question: "What did it ask you to do this week that annoyed you?" In the first check-in also ask: "Where do you notice a message within 10 minutes?" Record the app named, and each time a user missed a notice; both feed the notice-channel options in Final Plan section 2.18.
 - Every failure is triaged the same day: our bug, site change, or user error. Log it.
 - Support minutes are logged in half-hour blocks, in two buckets: **setup** (onboarding, building the workflow, first runs) and **ongoing** (everything after the workflow is approved and scheduled). Only the ongoing bucket feeds the pricing gate; phase 3 is meant to remove most of the setup bucket, and the setup number is the baseline it is measured against.
 - Nothing is silently fixed for a user: every fix becomes a workflow version with a note, mirroring the product's own rules.
@@ -311,7 +311,7 @@ Sizes assume the same team. Each keeps its gate from the Final Plan.
 | 3. AI teaching | 6 to 8 weeks | Recording analysis, drafting, self-test loop, at most three questions, readiness check, device approval screen. One drafting core behind a provider interface, delivered in this order: copy and paste (route D, cheapest, works with any chat), own API key (route B), hosted AI (route A, vendor contracted with an EU data processing agreement), then the Claude chat connector (route C: remote MCP server with OAuth). ChatGPT and Gemini connectors follow in phase 4 or later, when their availability allows. Every route is measured separately against the gate | 7 of 10 new users get a working Fetch workflow without our help, on the hosted route; the other routes report their own rate |
 | 4. Repair, Watch, launch | 4 to 5 weeks | Repair flow with approval, Watch workflows, real billing, the free plan and its measurements (upgrade share, AI route per user, support minutes on free users), web app completion, security review, privacy documents (including the own-AI routes), public listing | Support minutes per paying customer are within what the price covers |
 | 5. Write workflows | 6 to 7 weeks | Move with approvals, upload step, forwarded-email and webhook triggers (remember Gmail's verification link and sender checks), document reading | A pilot with no wrong or duplicate saves |
-| 6. Options | By evidence | Companion extension, templates, Edge, integrations (cloud runs are not planned: decision-log 006) | Each option's own condition from Final Plan section 2.18 |
+| 6. Options | By evidence | Companion extension, templates, Edge, integrations, more notice channels (cloud runs are not planned: decision-log 006) | Each option's own condition from Final Plan section 2.18 |
 
 Public launch lands around week 27 to 29 after a clean run through phases 3 and 4 (phase 3 starts in week 19).
 

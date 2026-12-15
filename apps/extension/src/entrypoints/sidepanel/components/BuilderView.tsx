@@ -120,7 +120,7 @@ export function BuilderView({ onDone, onDraftReady, plan = null }: BuilderViewPr
     return (
       <section className="builder" aria-label="Build a workflow">
         <button type="button" className="btn btn--link" onClick={onDone}>
-          ← Back to workflows
+          ← Back
         </button>
         <p className="muted">Loading the builder state…</p>
       </section>
@@ -130,7 +130,7 @@ export function BuilderView({ onDone, onDraftReady, plan = null }: BuilderViewPr
     return (
       <section className="builder" aria-label="Build a workflow">
         <button type="button" className="btn btn--link" onClick={onDone}>
-          ← Back to workflows
+          ← Back
         </button>
         <p className="notice notice--error" role="alert">
           The guided builder is not available right now — the background did not answer. Reopen this screen in a moment.
@@ -162,7 +162,7 @@ export function BuilderView({ onDone, onDraftReady, plan = null }: BuilderViewPr
   return (
     <section className="builder" aria-label="Build a workflow">
       <button type="button" className="btn btn--link" onClick={onDone}>
-        ← Back to workflows
+        ← Back
       </button>
       <h1 className="approval-title">Build a workflow</h1>
       <p className="muted">
@@ -190,7 +190,7 @@ export function BuilderView({ onDone, onDraftReady, plan = null }: BuilderViewPr
       />
       <p className="muted">The session starts on the page open in the current tab — open the page the job begins on first.</p>
 
-      <h2 className="section-title">Choose the AI route</h2>
+      <h2 className="section-title">Which AI should help?</h2>
       <BuilderRoutePicker route={route} setRoute={setRoute} keys={keys} plan={plan} busy={busy} />
 
       <BuilderKeySettings

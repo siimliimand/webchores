@@ -42,6 +42,8 @@ describe('computeApprovalRequest', () => {
     ])
     expect(computeApprovalRequest(docWith(['download'], ['a.example'])).optionalPermissions).toEqual(['downloads'])
     expect(computeApprovalRequest(docWith(['save_page'], ['a.example'])).optionalPermissions).toEqual(['downloads'])
+    // add-workflow-memory (task 4.5): a collect step writes its CSV into Downloads.
+    expect(computeApprovalRequest(docWith(['collect'], ['a.example'])).optionalPermissions).toEqual(['downloads'])
   })
 
   test('one domain requests exactly the sorted http+https pair (soak finding, Chrome 158)', () => {

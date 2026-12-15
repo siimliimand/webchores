@@ -6,6 +6,8 @@ import { expect, test } from '../support/fixtures.js'
 import { portalUrl } from '../support/harness.js'
 import {
   E2E_DOMAIN,
+  openPanelPage,
+  openRecordForm,
   openSidePanel,
   pollFor,
   readBadgeText,
@@ -106,7 +108,7 @@ test.describe('extension onboarding', () => {
     // The guide REPLACES the status view on first run: no Workflows section,
     // no app header.
     await expect(panel.locator('section[aria-label="Workflows"]')).toHaveCount(0)
-    await expect(panel.getByRole('heading', { name: 'WebChores: Browser Workflow Automation' })).toHaveCount(0)
+    await expect(panel.getByRole('heading', { name: 'WebChores' })).toHaveCount(0)
 
     /* -------------------------------------------------------------- */
     /* Step 2 — cards 2–3: the profile question with BOTH answers.      */
@@ -185,7 +187,7 @@ test.describe('extension onboarding', () => {
 
     await guide.getByRole('button', { name: 'Done' }).click()
     // The status view is back: the app header and the Workflows section.
-    await expect(panel.getByRole('heading', { name: 'WebChores: Browser Workflow Automation' })).toBeVisible()
+    await expect(panel.getByRole('heading', { name: 'WebChores' })).toBeVisible()
     await expect(panel.locator('section[aria-label="Workflows"]')).toBeVisible()
     await expect(panel.locator('section.onboarding')).toHaveCount(0)
 
@@ -224,6 +226,7 @@ test.describe('extension onboarding', () => {
     const portalPage = await extension.context.newPage()
     await portalPage.goto(origin) // signed-out portal → /signin
     await portalPage.bringToFront()
+    await openRecordForm(panel)
     await panel.getByLabel('Site to record on').fill('portal.e2e.test')
     await panel.getByLabel('Workflow name').fill('Post-guide recording')
     await panel.getByRole('button', { name: 'Record' }).click()
@@ -272,6 +275,7 @@ test.describe('extension onboarding', () => {
     /* -------------------------------------------------------------- */
     const workflowFile = test.info().outputPath('onboarding-scheduled.v1.workflow.json')
     writeFileSync(workflowFile, JSON.stringify(doc, null, 2))
+    await openPanelPage(panel, 'Workflow files')
     await panel.getByLabel('Import workflow JSON').setInputFiles(workflowFile)
 
     const approvalScreen = panel.locator('section.approval')
@@ -302,12 +306,12 @@ test.describe('extension onboarding', () => {
     expect(Number.isNaN(Date.parse(shown[doc.id] ?? ''))).toBe(false)
 
     // Approve (the auto-grant resolves the permission request) → back to the
-    // list, where the version shows the approved/scheduled chips.
+    // list, where the card says it is on schedule.
     await panel.getByRole('button', { name: 'Approve and grant access' }).click()
     await expect(approvalScreen).not.toBeVisible({ timeout: 20_000 })
     const row = panel.locator('section[aria-label="Workflows"] .workflow-row', { hasText: 'Scheduled statement check' })
     await expect(row).toBeVisible({ timeout: 20_000 })
-    await expect(row.locator('.chip--scheduled')).toBeVisible()
+    await expect(row.locator('.workflow-state')).toHaveText('On schedule')
 
     /* -------------------------------------------------------------- */
     /* Step 7 — the note is ONCE per workflow: import a version-2 doc    */
@@ -318,6 +322,7 @@ test.describe('extension onboarding', () => {
     const v2 = validateWorkflowAgainstSchema(scheduledWorkflowDoc(origin, 2))
     const v2File = test.info().outputPath('onboarding-scheduled.v2.workflow.json')
     writeFileSync(v2File, JSON.stringify(v2, null, 2))
+    await openPanelPage(panel, 'Workflow files')
     await panel.getByLabel('Import workflow JSON').setInputFiles(v2File)
     await expect(approvalScreen).toBeVisible()
     await expect(panel.getByRole('heading', { name: /Approve “Scheduled statement check” version 2/ })).toBeVisible()

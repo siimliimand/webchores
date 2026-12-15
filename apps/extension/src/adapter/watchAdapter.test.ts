@@ -159,6 +159,22 @@ describe('ChromePageSession.readRows (add-watch-workflows task 2.2)', () => {
     expect(result.rows).toEqual([])
   })
 
+  test('columns ride the read-rows command and the cells come back (add-workflow-memory task 3.4)', async () => {
+    const { bus, tabId, session } = await liveSession()
+    const cells = { Name: 'Kettle' }
+    const commands: unknown[] = []
+    const reply = (message: unknown): Reply => {
+      commands.push(message)
+      return { type: 'read-rows-result', result: { matched: true, locatorIndex: 0, matchedLocator: 'css=li', rows: [{ text: 'Kettle', cells }] } }
+    }
+    bus.addFrame(tabId, { frameId: 0, url: 'https://portal.example/notices', reply })
+    const columns = [{ name: 'Name', locators: ['role=heading'] }]
+    const result = await session.readRows({ locators: ['css=li'] }, columns)
+    expect(result.rows).toEqual([{ text: 'Kettle', cells }])
+    expect(commands).toHaveLength(1)
+    expect((commands[0] as { columns?: unknown }).columns).toEqual(columns)
+  })
+
   test('no read-rows reply at all maps to a plain miss with empty rows', async () => {
     const { bus, tabId, session } = await liveSession()
     bus.addFrame(tabId, { frameId: 0, url: 'https://portal.example/notices', reply: { type: 'captcha-present-result', present: false } })

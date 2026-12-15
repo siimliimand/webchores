@@ -154,7 +154,7 @@ export function OnboardingView({ startCard, onDone, requestSiteAccess, restricte
   return (
     <section className="onboarding" aria-label={copy.guide.title}>
       <button type="button" className="btn btn--link" onClick={endGuide}>
-        ← Back to workflows
+        ← Back
       </button>
 
       <h1 className="approval-title">{copy.guide.title}</h1>

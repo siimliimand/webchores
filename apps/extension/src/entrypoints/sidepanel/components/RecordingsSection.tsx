@@ -78,7 +78,6 @@ export function RecordingsSection({ snapshot, now, reloadKey, inspectEnabled, on
   if (raw === null && loadError === null) {
     return (
       <section className="section" aria-label="Recordings">
-        <h2 className="section-title">Recordings</h2>
         <p className="muted">Loading recordings…</p>
       </section>
     )
@@ -113,7 +112,7 @@ export function RecordingsSection({ snapshot, now, reloadKey, inspectEnabled, on
         }))
         return
       }
-      setFeedback((prev) => ({ ...prev, [workflowId]: { kind: 'info', text: 'Draft version created — approve it in the workflow list.' } }))
+      setFeedback((prev) => ({ ...prev, [workflowId]: { kind: 'info', text: 'Draft version created — review it on the Workflows tab.' } }))
       onChanged()
     })
   }
@@ -155,14 +154,13 @@ export function RecordingsSection({ snapshot, now, reloadKey, inspectEnabled, on
 
   return (
     <section className="section" aria-label="Recordings">
-      <h2 className="section-title">Recordings</h2>
       {loadError !== null && (
         <p className="notice notice--error" role="alert">
           {loadError}
         </p>
       )}
       {rows !== null && rows.length === 0 && (
-        <p className="empty">No recordings yet — record one above.</p>
+        <p className="empty">No recordings yet. Building a workflow makes one.</p>
       )}
       {rows.length > 0 && (
         <ul className="recording-list">
@@ -268,9 +266,9 @@ function RecordingRow(props: RecordingRowProps) {
         Captured {row.capturedLabel} · {row.stepCount} {row.stepCount === 1 ? 'step' : 'steps'} · {row.domains.join(', ')}
       </p>
       <p className="recording-chips">
-        {row.signInSuspended && <span className="chip chip--signin">sign-in suspended</span>}
-        {row.hasDraft && <span className="chip chip--approved">draft created</span>}
-        {lastRunIsReplay && <span className="chip chip--running">replay</span>}
+        {row.signInSuspended && <span className="chip chip--signin" title="Recording paused while you signed in; nothing typed on login pages is stored">sign-in suspended</span>}
+        {row.hasDraft && <span className="chip chip--approved" title="A draft workflow was built from this recording. Review and approve it before it can run">draft created</span>}
+        {lastRunIsReplay && <span className="chip chip--running" title="The last run was a replay of this recording to check that it still works">replay</span>}
       </p>
 
       {(lastRunIsReplay || freshRunId !== undefined) && (

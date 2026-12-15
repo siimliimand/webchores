@@ -1,4 +1,4 @@
-import type { BrowserContext, Page } from 'playwright'
+import type { BrowserContext, Locator, Page } from 'playwright'
 
 import type { WorkflowDocument } from '@bwa/workflow-schema'
 import { validateWorkflow } from '@bwa/workflow-schema'
@@ -62,6 +62,8 @@ export interface RunHistoryRecord {
     occurrence?: { id: string; dueTimeIso: string } | null
     failure?: { code: string; stepId?: string; message: string }
     waiting?: { reason: string; stepId: string; sinceIso: string } | null
+    /** The input values the run used (workflow memory specs read the page it started from). */
+    resolvedInputs?: Record<string, string>
   }
   recordedAt: string
 }
@@ -285,6 +287,33 @@ export async function openSidePanel(context: BrowserContext, extensionId: string
   const page = await context.newPage()
   await page.goto(`chrome-extension://${extensionId}/sidepanel.html`)
   return page
+}
+
+/**
+ * Opens a page of the panel the way a user does (decision 035): a tab at the
+ * bottom, or a row on the Settings tab. Works wherever the tabs show, so not
+ * from a task screen such as the approval screen.
+ */
+export async function openPanelPage(panel: Page, name: 'Workflows' | 'Activity' | 'Settings' | 'Account' | 'Workflow files' | 'Recordings'): Promise<void> {
+  const below = name === 'Account' || name === 'Workflow files' || name === 'Recordings'
+  await panel.getByRole('navigation', { name: 'Pages' }).getByRole('button', { name: below ? 'Settings' : name }).click()
+  if (below) await panel.locator('.menu-row', { hasText: name }).click()
+}
+
+/**
+ * Opens the stand-alone record form. It is developer tooling since
+ * add-guided-builder (task 4.3), so this sets its dev flag first.
+ */
+export async function openRecordForm(panel: Page): Promise<void> {
+  await writeStorage(panel, 'devFlags', { recorderInspect: true })
+  await openPanelPage(panel, 'Recordings')
+}
+
+/** Opens one workflow's page from its card, and returns the page. */
+export async function openWorkflowPage(panel: Page, workflowName: string): Promise<Locator> {
+  await openPanelPage(panel, 'Workflows')
+  await panel.locator('.workflow-open', { hasText: workflowName }).click()
+  return panel.locator('.workflow-details')
 }
 
 /**

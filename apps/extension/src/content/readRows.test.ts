@@ -117,3 +117,70 @@ describe('readRowsInDocument (add-watch-workflows task 2.2)', () => {
     expect(reply.rows).toEqual([{ text: '1001' }]) // no headers → no fields
   })
 })
+
+describe('readRowsInDocument with columns (add-workflow-memory task 3.4)', () => {
+  const GRID_WITHIN = { role: 'list', containsText: 'Products' }
+  const cards = `<div role="list"><h2>Products</h2>
+    <ul>
+      <li><h3>Kettle</h3><a href="/kettle">More</a><span class="price">25</span></li>
+      <li><h3>Toaster</h3><a href="https://shop.example/toaster">More</a></li>
+      <li><h3>Mug</h3></li>
+    </ul></div>`
+  const columns = [
+    { name: 'Name', locators: ['role=heading'] },
+    { name: 'Link', locators: ['role=link'], read: 'link' as const },
+    { name: 'Price', locators: ['css=.price'] },
+  ]
+
+  test('product cards give each card its own name, link address and price', () => {
+    const reply = readRowsInDocument(docWith(cards), ['css=li'], GRID_WITHIN, columns)
+    expect(reply.ok).toBe(true)
+    if (!reply.ok) return
+    expect(reply.rows).toHaveLength(3)
+    expect(reply.rows[0]?.cells).toEqual({ Name: 'Kettle', Link: expect.stringContaining('/kettle'), Price: '25' })
+    expect(reply.rows[1]?.cells).toEqual({ Name: 'Toaster', Link: 'https://shop.example/toaster' })
+    // A card without a link or a price simply has no such cell.
+    expect(reply.rows[2]?.cells).toEqual({ Name: 'Mug' })
+  })
+
+  test('the link address is resolved against the page, even for a relative href', () => {
+    const reply = readRowsInDocument(docWith(`<base href="https://shop.example/products/">${cards}`), ['css=li'], GRID_WITHIN, columns)
+    if (!reply.ok) throw new Error('expected rows')
+    expect(reply.rows[0]?.cells?.Link).toBe('https://shop.example/kettle')
+  })
+
+  test('a column locator only sees inside its own row', () => {
+    const reply = readRowsInDocument(docWith(cards), ['css=li'], GRID_WITHIN, [{ name: 'Name', locators: ['role=heading'] }])
+    if (!reply.ok) throw new Error('expected rows')
+    // The page has an h2 "Products" outside the rows; no row picks it up.
+    expect(reply.rows.map((row) => row.cells?.Name)).toEqual(['Kettle', 'Toaster', 'Mug'])
+  })
+
+  test('several matches inside one row are reported as ambiguous', () => {
+    const doc = docWith(`<div role="list"><h2>Products</h2><ul><li><h3>Kettle</h3><h3>Kettle XL</h3></li></ul></div>`)
+    const reply = readRowsInDocument(doc, ['css=li'], GRID_WITHIN, [{ name: 'Name', locators: ['role=heading'] }])
+    if (!reply.ok) throw new Error('expected rows')
+    expect(reply.rows[0]?.ambiguous).toEqual(['Name'])
+  })
+
+  test('locators of a column fall through in order, like other targets', () => {
+    const reply = readRowsInDocument(docWith(cards), ['css=li'], GRID_WITHIN, [{ name: 'Name', locators: ['role=banner', 'role=heading'] }])
+    if (!reply.ok) throw new Error('expected rows')
+    expect(reply.rows[0]?.cells?.Name).toBe('Kettle')
+  })
+
+  test('a table keeps reading its cells by header, and columns add locator cells next to them', () => {
+    const doc = docWith(`<table><caption>Orders</caption><thead><tr><th>Order</th><th>Total</th></tr></thead>
+      <tbody><tr><td>A-1</td><td>10</td></tr><tr><td>A-2</td><td>20</td></tr></tbody></table>`)
+    const reply = readRowsInDocument(doc, ['css=tbody tr'], TABLE_WITHIN, [{ name: 'Order', field: 'Order' }])
+    if (!reply.ok) throw new Error('expected rows')
+    expect(reply.rows[0]?.fields).toEqual({ Order: 'A-1', Total: '10' })
+    expect(reply.rows[0]?.cells).toEqual({})
+  })
+
+  test('without columns the rows carry no cells', () => {
+    const reply = readRowsInDocument(docWith(cards), ['css=li'], GRID_WITHIN)
+    if (!reply.ok) throw new Error('expected rows')
+    expect(reply.rows.every((row) => row.cells === undefined)).toBe(true)
+  })
+})

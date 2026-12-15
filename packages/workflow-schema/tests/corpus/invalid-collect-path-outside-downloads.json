@@ -1,0 +1,13 @@
+{
+  "id": "wf_collect_path",
+  "schema": "1.0",
+  "version": 1,
+  "name": "Collect outside Downloads",
+  "kind": "fetch",
+  "permissions": { "domains": ["shop.example"], "writes": false },
+  "inputs": {},
+  "steps": [
+    { "id": "open", "type": "navigate", "url": "https://shop.example/products", "expect": { "textVisible": "Products" } },
+    { "id": "save", "type": "collect", "values": { "Name": "x" }, "saveAs": "../products.csv" }
+  ]
+}

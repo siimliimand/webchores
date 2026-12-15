@@ -319,3 +319,13 @@ describe('within scope resolution (task 2.3)', () => {
     expect(link?.matchCount).toBe(1)
   })
 })
+
+describe('one item of a list (nth=…|…)', () => {
+  test('answers the n-th visible match in page order, and nothing past the end', () => {
+    document.body.innerHTML = '<ul><li><a>One</a></li><li hidden><a>Gone</a></li><li><a>Two</a></li></ul>'
+    expect(resolveLocator('nth=2|css=li a', document)?.element.textContent).toBe('Two')
+    expect(resolveLocator('nth=2|css=li a', document)?.matchCount).toBe(1)
+    expect(resolveLocator('nth=3|css=li a', document)).toBeNull()
+    expect(resolveLocator('nth={{x}}|css=li a', document)).toBeNull()
+  })
+})

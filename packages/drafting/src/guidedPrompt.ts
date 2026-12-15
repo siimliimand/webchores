@@ -200,6 +200,7 @@ function describeActionLine(action: GuidedAction): string {
   const parts = [`${action.kind} on outline id "${action.target}"`]
   if (action.value !== undefined) parts.push(`with value ${action.value}`)
   if (action.expect !== undefined) parts.push(`expecting: ${action.expect.text}`)
+  if (action.each === true) parts.push('as the first of the steps repeated for each item')
   return parts.join(', ')
 }
 
@@ -233,6 +234,21 @@ export function buildStepResultTurn(input: StepResultInput): DraftingTurn {
   }
   lines.push('')
   lines.push(CONTINUE_LINE)
+  return { role: 'user', content: lines.join('\n') }
+}
+
+/**
+ * The user turn after `"back": true`: the session is on the earlier page
+ * again. `repeated` names the items when this ended a "for each item" part.
+ */
+export function buildWentBackTurn(input: { repeated?: { count: number } } = {}): DraftingTurn {
+  const lines = ['The session went back to the page it came from, and going back is now a step of the workflow.']
+  if (input.repeated !== undefined) {
+    lines.push(
+      `The steps you did for the one item are now repeated for each item of the list (${input.repeated.count} on the page today). Do NOT do another item. Claim done when nothing else is needed.`,
+    )
+  }
+  lines.push('', CONTINUE_LINE)
   return { role: 'user', content: lines.join('\n') }
 }
 

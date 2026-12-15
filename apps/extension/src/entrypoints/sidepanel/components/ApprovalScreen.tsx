@@ -38,6 +38,8 @@ import {
   type PermissionOutcome,
 } from '../approval-logic'
 import { buildApprovalDiff } from '../view-model'
+import { EMPTY_MEMORY, type MemorySnapshot } from '../memory-logic'
+import { loadMemorySnapshot } from '../memory-store-access'
 import type { ApprovalGate } from '../readiness-logic'
 import { planPrompt, UPGRADE_LINK_LABEL, type PlanPanelState } from '../plan-logic'
 import { approvalSchedulePlan } from '../settings-logic'
@@ -123,7 +125,18 @@ export function ApprovalScreen({ workflowId, version, doc, effectByStep, baselin
   // The once-guard for the marker write: the module locks too, but this
   // ref is the honest "once per open" against a re-render double-write.
   const noteMarkedRef = useRef(false)
-  const view = buildApprovalView(doc, { singleSessionNoteShown: noteShown })
+  // add-workflow-memory (task 5.1): what this device already holds for the workflow.
+  const [memory, setMemory] = useState<MemorySnapshot>(EMPTY_MEMORY)
+  useEffect(() => {
+    let alive = true
+    void loadMemorySnapshot(workflowId).then((snapshot) => {
+      if (alive) setMemory(snapshot)
+    })
+    return () => {
+      alive = false
+    }
+  }, [workflowId])
+  const view = buildApprovalView(doc, { singleSessionNoteShown: noteShown, memory })
   const plan = planPermissionRequest(doc)
   // Task 2.2: the diff against the last version approved on this device.
   // The note is the NEWER document's changeNote and shows even when the
@@ -305,7 +318,7 @@ export function ApprovalScreen({ workflowId, version, doc, effectByStep, baselin
   return (
     <section className="approval" aria-label={`Approve ${view.name} version ${version}`}>
       <button type="button" className="btn btn--link" onClick={onDone} disabled={flow.phase === 'busy' || flow.phase === 'recording'}>
-        ← Back to workflows
+        ← Back
       </button>
 
       <h1 className="approval-title">
@@ -388,21 +401,32 @@ export function ApprovalScreen({ workflowId, version, doc, effectByStep, baselin
       {/* add-readiness-check (task 4.2): the readiness gate BEFORE the
           access ask — for a gated origin (recording/ai) that is not ready,
           the report shows here and the Approve (schedule) button does not
-          render at all; "Open the readiness view" is the fix path. */}
+          render at all; "Go through the checks" is the fix path. */}
       {gate !== undefined && (
         <div className="readiness-gate" role="note">
           <p className="notice notice--warn">
-            This workflow taught itself to the panel — the schedule option stays hidden until the readiness checklist passes.
+            You can approve this workflow once it has passed these checks.
           </p>
           {gate.report !== undefined && <ReadinessItemsList items={gate.report.items} />}
           {onOpenReadiness !== undefined && (
             <div className="actions">
               <button type="button" className="btn btn--primary" onClick={onOpenReadiness}>
-                Open the readiness view
+                Go through the checks
               </button>
             </div>
           )}
         </div>
+      )}
+
+      {view.memoryLines.length > 0 && (
+        <>
+          <h2 className="section-title">What it remembers</h2>
+          <ul className="approval-memory">
+            {view.memoryLines.map((line) => (
+              <li key={line}>{line}</li>
+            ))}
+          </ul>
+        </>
       )}
 
       <h2 className="section-title">Access</h2>
@@ -494,7 +518,7 @@ export function ApprovalScreen({ workflowId, version, doc, effectByStep, baselin
         </button>
         {terminal && (
           <button type="button" className="btn" onClick={onDone}>
-            Back to workflows
+            Done
           </button>
         )}
       </div>

@@ -1,0 +1,40 @@
+{
+  "id": "wf_cvkeskus_part_time_links",
+  "schema": "1.0",
+  "version": 1,
+  "name": "CV Keskus: part-time job links, one page a day",
+  "kind": "fetch",
+  "trigger": { "type": "schedule", "cron": "0 9 * * *", "timezone": "Europe/Tallinn" },
+  "permissions": { "domains": ["www.cvkeskus.ee"], "writes": false },
+  "inputs": {
+    "start": { "type": "number", "default": 0, "remember": { "add": 30 } }
+  },
+  "steps": [
+    {
+      "id": "open",
+      "type": "navigate",
+      "url": "https://www.cvkeskus.ee/toopakkumised?op=search&search%5Bjob_salary%5D=3&search%5Blocations%5D%5B%5D=3&search%5Bwork_time%5D%5B%5D=2&search%5Bkeyword%5D=&start={{start}}",
+      "expect": { "elementPresent": "css=article[data-component=jobad]", "timeoutMs": 20000 }
+    },
+    {
+      "id": "read",
+      "type": "extract",
+      "set": "ads",
+      "target": {
+        "locators": ["css=article[data-component=jobad]"],
+        "within": { "role": "main", "containsText": "Loo tööpakkumiste teavitus" }
+      },
+      "expect": { "elementPresent": "css=article[data-component=jobad]" }
+    },
+    {
+      "id": "save",
+      "type": "collect",
+      "source": "ads",
+      "columns": [{ "name": "Link", "locators": ["css=a.jobad-url"], "read": "link" }],
+      "key": ["Link"],
+      "mode": "append",
+      "onEmpty": "stop",
+      "saveAs": "WebChores/cvkeskus-part-time.csv"
+    }
+  ]
+}

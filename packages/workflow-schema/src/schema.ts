@@ -31,6 +31,7 @@ export const STEP_TYPES = [
   'download',
   'save_page',
   'compare',
+  'collect',
   'output',
   'ask_human',
 ] as const
@@ -98,6 +99,21 @@ export type CompareReportMode = (typeof COMPARE_REPORT_MODES)[number]
 /** What `save_page` serializes: the styled snapshot, or plain text (task 7.7). Defaults to `html`. */
 export const SAVE_PAGE_KINDS = ['html', 'text'] as const
 export type SavePageKind = (typeof SAVE_PAGE_KINDS)[number]
+
+/** How a collection is saved (add-workflow-memory): one growing file, or a new file per run. Absent means `append`. */
+export const COLLECT_MODES = ['append', 'per_run'] as const
+export type CollectMode = (typeof COLLECT_MODES)[number]
+
+/** What a `collect` step does with a list that is found but has no rows. Absent means `stop`. */
+export const COLLECT_ON_EMPTY = ['stop', 'accept'] as const
+export type CollectOnEmpty = (typeof COLLECT_ON_EMPTY)[number]
+
+export const COLLECT_SEPARATORS = ['comma', 'semicolon'] as const
+export type CollectSeparator = (typeof COLLECT_SEPARATORS)[number]
+
+/** What a collected column takes from its element: its text (default) or its link address. */
+export const COLUMN_READS = ['text', 'link'] as const
+export type ColumnRead = (typeof COLUMN_READS)[number]
 
 export const FAILURE_THENS = ['pause_and_notify', 'stop'] as const
 export type FailureThen = (typeof FAILURE_THENS)[number]
@@ -180,8 +196,27 @@ export interface ParsedLocator {
   rank: number
 }
 
-/** Returns the locator class and rank, or null when the locator syntax is unknown. */
+/** One item of a list: `nth=<n>|<locator>`, n from 1, or a placeholder a loop fills in (`nth={{each_item}}|css=…`). */
+const ITEM_LOCATOR_PATTERN = /^nth=([1-9]\d*|\{\{\s*[A-Za-z_][A-Za-z0-9_]*\s*\}\})\|(.+)$/s
+
+export interface ItemLocator {
+  /** The 1-based position, or the placeholder that names it. */
+  position: string
+  /** The locator that answers every item of the list. */
+  list: string
+}
+
+/** Splits `nth=<n>|<locator>`; null for any other locator (one item of an item is not a locator). */
+export function parseItemLocator(locator: string): ItemLocator | null {
+  const match = ITEM_LOCATOR_PATTERN.exec(locator)
+  if (match === null || match[1] === undefined || match[2] === undefined) return null
+  return match[2].startsWith('nth=') ? null : { position: match[1], list: match[2] }
+}
+
+/** Returns the locator class and rank, or null when the locator syntax is unknown. An item locator has its list's class. */
 export function parseLocator(locator: string): ParsedLocator | null {
+  const item = parseItemLocator(locator)
+  if (item !== null) return parseLocator(item.list)
   for (const kind of LOCATOR_CLASSES) {
     if (LOCATOR_PATTERNS[kind].test(locator)) return { kind, rank: LOCATOR_RANKS[kind] }
   }
@@ -345,6 +380,14 @@ const loopStepSchema = z.strictObject({
   type: z.literal('loop'),
   over: z.string().optional(),
   while: branchOperandSchema.optional(),
+  /**
+   * Repeats the body for each item of a list on the page: ranked locators
+   * that answer EVERY item. The body reaches the current one through
+   * `nth={{<loop id>_item}}|<locator>`. `maxIterations` is how many items are
+   * done at most; the rest are left out with a warning (LOOP_EACH_INVALID
+   * holds the rules the JSON Schema cannot express).
+   */
+  each: z.array(z.string().min(1)).min(1).optional(),
   /** Required in practice; enforced semantically (LOOP_CAP_MISSING) so the JSON Schema stays a superset. */
   maxIterations: z.number().int().min(1).max(1000).optional(),
   steps: z.array(stepIdSchema).min(1),
@@ -400,6 +443,42 @@ const compareStepSchema = z.strictObject({
   onFail: onFailSchema,
 })
 
+/**
+ * One collected column (add-workflow-memory design decision 4): read from a
+ * table header (`field`) or from locators that apply INSIDE one row
+ * (`locators`). Exactly one of the two, and a unique name, are semantic rules
+ * (`COLLECT_INVALID` in `validate.ts`) so the JSON Schema stays a superset.
+ */
+export const collectColumnSchema = z.strictObject({
+  name: z.string().min(1),
+  field: z.string().min(1).optional(),
+  locators: z.array(z.string()).min(1).optional(),
+  /** Absent means `text`. */
+  read: z.enum(COLUMN_READS).optional(),
+})
+export type CollectColumn = z.infer<typeof collectColumnSchema>
+
+/**
+ * The `collect` step (add-workflow-memory task 1.1): adds rows from a list or
+ * table (`source`, a variable an earlier `extract` filled) or one row of named
+ * values per run (`values`) to a collection kept on the device. Which row
+ * source is used, the key, columns and the file path are semantic rules
+ * (`COLLECT_INVALID`), as for `compare`.
+ */
+const collectStepSchema = z.strictObject({
+  id: stepIdSchema,
+  type: z.literal('collect'),
+  source: z.string().min(1).optional(),
+  values: z.record(z.string(), z.string()).optional(),
+  columns: z.array(collectColumnSchema).min(1).optional(),
+  key: z.array(z.string().min(1)).min(1).optional(),
+  mode: z.enum(COLLECT_MODES).optional(),
+  onEmpty: z.enum(COLLECT_ON_EMPTY).optional(),
+  saveAs: z.string().min(1),
+  separator: z.enum(COLLECT_SEPARATORS).optional(),
+  onFail: onFailSchema,
+})
+
 const outputStepSchema = z.strictObject({
   id: stepIdSchema,
   type: z.literal('output'),
@@ -435,7 +514,7 @@ const askHumanStepSchema = z.strictObject({
 })
 
 /**
- * The 16 schema-1 step schemas, in vocabulary order. Exported additively for
+ * The 17 schema-1 step schemas, in vocabulary order. Exported additively for
  * the recording document (tasks 1.1 of add-recorder, design decision 1): the
  * recording union extends each member with `capture` metadata, built from
  * THIS array so the two unions cannot drift.
@@ -455,6 +534,7 @@ export const workflowStepSchemaMembers = [
   downloadStepSchema,
   savePageStepSchema,
   compareStepSchema,
+  collectStepSchema,
   outputStepSchema,
   askHumanStepSchema,
 ] as const
@@ -464,6 +544,8 @@ export type WorkflowStep = z.infer<typeof stepSchema>
 
 /** The Watch comparison step (add-watch-workflows). */
 export type CompareStep = Extract<WorkflowStep, { type: 'compare' }>
+/** The collecting step (add-workflow-memory). */
+export type CollectStep = Extract<WorkflowStep, { type: 'collect' }>
 /** The extraction step whose variable a compare's `source` names. */
 export type ExtractStep = Extract<WorkflowStep, { type: 'extract' }>
 
@@ -530,10 +612,23 @@ export const permissionsSchema = z.strictObject({
 })
 export type Permissions = z.infer<typeof permissionsSchema>
 
+/**
+ * A remembered input (add-workflow-memory task 1.1): after each successful
+ * run its value either grows by `add` or takes the variable `from`. Exactly
+ * one of the two, a fixed default and a number type for `add` are semantic
+ * rules (`REMEMBER_INVALID`), so the JSON Schema stays a superset.
+ */
+export const rememberSchema = z.strictObject({
+  add: z.number().int().optional(),
+  from: z.string().regex(identifierPattern, 'from must be a variable name (letters, digits, underscore)').optional(),
+})
+export type Remember = z.infer<typeof rememberSchema>
+
 export const inputSchema = z.strictObject({
   type: z.enum(INPUT_TYPES),
   default: z.union([z.string(), z.number()]).optional(),
   required: z.boolean().optional(),
+  remember: rememberSchema.optional(),
 })
 export type WorkflowInput = z.infer<typeof inputSchema>
 
@@ -590,7 +685,7 @@ export const workflowDocumentSchema = z.strictObject({
    * add-version-history-and-diff, design decision 4): shown by the extension
    * as TEXT labelled "Note from the author of this version" — never as
    * markup — next to the computed diff, which stays the truth when the two
-   * disagree. Hand-authored pilot fixes carry one (agents.md authoring rule).
+   * disagree. Hand-authored pilot fixes carry one (docs/soak-findings.md finding 5).
    */
   changeNote: z
     .string()

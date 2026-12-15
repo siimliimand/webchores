@@ -1,12 +1,12 @@
 ## Context
 
-Decision-log 010 lists five hosting deviations to close before the first pilot user. `agents.md` records the live setup: Cloudflare (orange cloud) → nginx on the VPS with `snippets/cloudflare-realip.conf` → backend on `127.0.0.1:3100`; Postgres 16 in Docker (`bwa-pgdata` volume); secrets in `/etc/bwa/bwa.env`; sudo needs a password, so privileged steps are scripts the user runs.
+Decision-log 010 lists five hosting deviations to close before the first pilot user. `docs/production-server.md` records the live setup: Cloudflare (orange cloud) → nginx on the VPS with `snippets/cloudflare-realip.conf` → backend on `127.0.0.1:3100`; Postgres 16 in Docker (`bwa-pgdata` volume); secrets in `/etc/bwa/bwa.env`; sudo needs a password, so privileged steps are scripts the user runs.
 
 ## Goals / Non-Goals
 
 **Goals:** every decision-log 010 item is closed or explicitly re-accepted with a written reason; the privacy policy and subprocessor list are true and public; per-IP limits work behind the proxy chain; no production alert can be lost to stderr.
 
-**Non-Goals:** migrating to managed Postgres unless the encryption check forces it; account deletion; Postmark rollout (still last, per `agents.md`).
+**Non-Goals:** migrating to managed Postgres unless the encryption check forces it; account deletion; Postmark rollout (still last, per `docs/production-server.md`).
 
 ## Decisions
 

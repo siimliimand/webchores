@@ -67,7 +67,8 @@ export function previousMonth(referenceTime: Date): string {
 
 /**
  * Resolves the workflow's inputs for one run: each input takes its override,
- * then its default. `previous_month` (month inputs only) resolves against
+ * then (for a remembered input, add-workflow-memory) its stored value, then
+ * its default. `stored` holds only values the device kept between runs. `previous_month` (month inputs only) resolves against
  * `referenceTime` — the occurrence's due time. Number inputs are coerced to
  * strings so all values interpolate uniformly.
  */
@@ -75,6 +76,7 @@ export function resolveInputs(
   doc: WorkflowDocument,
   overrides: Record<string, string>,
   referenceTime: Date,
+  stored: Record<string, string> = {},
 ): ResolveInputsResult {
   for (const name of Object.keys(overrides)) {
     if (!(name in doc.inputs)) {
@@ -91,7 +93,9 @@ export function resolveInputs(
 
   const values: InputValues = {}
   for (const [name, input] of Object.entries(doc.inputs)) {
-    const raw: string | number | undefined = name in overrides ? overrides[name] : input.default
+    const storedValue = input.remember !== undefined ? stored[name] : undefined
+    const raw: string | number | undefined =
+      name in overrides ? overrides[name] : storedValue !== undefined ? storedValue : input.default
     if (raw === undefined) {
       if (input.required === true) {
         return {

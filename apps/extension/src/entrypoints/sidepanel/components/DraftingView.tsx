@@ -533,7 +533,7 @@ export function DraftingView({ workflowId, onDone, onDraftValid, onOpenWhatVersi
     return (
       <section className="drafting" aria-label="Draft with AI">
         <button type="button" className="btn btn--link" onClick={onDone}>
-          ← Back to workflows
+          ← Back
         </button>
         <p className="notice notice--error" role="alert">
           {text}
@@ -555,7 +555,7 @@ export function DraftingView({ workflowId, onDone, onDraftValid, onOpenWhatVersi
   const counter = attemptCounterText(state.attempts)
   const backLink = (
     <button type="button" className="btn btn--link" onClick={onDone}>
-      ← Back to workflows
+      ← Back
     </button>
   )
   const heading = (
@@ -831,7 +831,7 @@ export function DraftingView({ workflowId, onDone, onDraftValid, onOpenWhatVersi
         </div>
         <div className="actions">
           <button type="button" className="btn" onClick={onDone}>
-            Back to workflows
+            Done
           </button>
         </div>
       </section>

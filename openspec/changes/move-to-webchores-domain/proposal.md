@@ -9,7 +9,7 @@ Production lives at `bwa.pagepocket.app` — a subdomain borrowed from the separ
 - **Continuity during migration:** nginx serves BOTH names (same backend on `127.0.0.1:3100`) for a grace period. No redirect on `/api/*` — a 301 would turn paired devices' POSTs into GETs and break them. Retirement of the old name happens only when the written criteria in tasks hold.
 - **Server env:** `/etc/bwa/bwa.env` switches `BASE_URL`/`WEB_ORIGIN` to the new origin (Better Auth trusted origins + every generated link); `POSTMARK_FROM` moves when Postmark goes live. Consequence, documented: MCP connector grants issued under the old issuer must be re-linked by their users (the OAuth resource binding follows `BASE_URL`, decision-log 018).
 - **Store pipeline:** GitHub repository variables `PROD_WEB_ORIGIN` / `BWA_DEFAULT_BACKEND_URL` → `https://webchores.com`; the listing's privacy-policy URL is edited at submission time.
-- Decision-log entry 020 records the decision; `agents.md` carries the live-server note.
+- Decision-log entry 020 records the decision; `docs/production-server.md` carries the live-server note.
 
 Out of scope: changing hosting providers or the serving architecture; splitting web/API origins; Postmark go-live itself (only the sender-domain records are prepared); anything beyond the listed criteria for retiring `bwa.pagepocket.app`.
 
@@ -26,7 +26,7 @@ Out of scope: changing hosting providers or the serving architecture; splitting 
 
 ## Impact
 
-- Server (executed on the live VM per `agents.md`; sudo steps handed to the user as scripts): nginx site config (new server block + cert), `/etc/bwa/bwa.env`, Cloudflare zone settings for `webchores.com`.
+- Server (executed on the live VM per `docs/production-server.md`; sudo steps handed to the user as scripts): nginx site config (new server block + cert), `/etc/bwa/bwa.env`, Cloudflare zone settings for `webchores.com`.
 - Extension: no source change beyond this commit's renamed build defaults; GitHub repo variables updated before the next store package (`add-store-thin-build`'s pipeline reads them).
 - Backend: `seed-reviewer-account.ts` lists BOTH production hosts in its `PROD_HOSTS` guard during grace.
 - Docs: deploy runbook, store docs, legal pages, connector setup guides — renamed in this commit; the setup guides gain the connector re-link note.

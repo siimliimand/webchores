@@ -64,6 +64,10 @@ export const captureMetaSchema = z.strictObject({
   moneyLocked: z.literal(true).optional(),
   /** The declared input's name when this step's value is a marked, changing input (task 2.8). */
   valueInput: z.string().optional(),
+  /** Guided builder: this step opens one item of a list and the steps from here on are done for each item. `locator` answers every item. */
+  each: z.strictObject({ locator: z.string().min(1), count: z.number().int().min(1) }).optional(),
+  /** Guided builder: this navigate step goes back to the list and ends the repeated steps. */
+  endsEach: z.literal(true).optional(),
   /** Masked screenshot reference when the user agreed and the structure was ambiguous (task 2.9). */
   screenshot: z.string().optional(),
 })
@@ -77,7 +81,7 @@ export type CaptureMeta = z.infer<typeof captureMetaSchema>
  * and the extended members listed explicitly — the array stays the single
  * source of truth; only the extension is spelled out here.
  */
-const [navigate, click, typeStep, select, check, waitFor, extract, transform, assert, branch, loop, download, savePage, compare, output, askHuman] =
+const [navigate, click, typeStep, select, check, waitFor, extract, transform, assert, branch, loop, download, savePage, compare, collect, output, askHuman] =
   workflowStepSchemaMembers
 
 export const recordingStepSchema = z.discriminatedUnion('type', [
@@ -95,6 +99,7 @@ export const recordingStepSchema = z.discriminatedUnion('type', [
   download.extend({ capture: captureMetaSchema }),
   savePage.extend({ capture: captureMetaSchema }),
   compare.extend({ capture: captureMetaSchema }),
+  collect.extend({ capture: captureMetaSchema }),
   output.extend({ capture: captureMetaSchema }),
   askHuman.extend({ capture: captureMetaSchema }),
 ])

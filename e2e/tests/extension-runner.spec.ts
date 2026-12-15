@@ -7,6 +7,7 @@ import { portalUrl } from '../support/harness.js'
 import {
   STORAGE_KEYS,
   goldenWorkflowDoc,
+  openPanelPage,
   openSidePanel,
   panelRequest,
   pollFor,
@@ -38,19 +39,19 @@ test.describe('extension runner', () => {
 
     // The side panel tested as a TAB.
     const panel = await openSidePanel(extension.context, extension.extensionId)
-    await expect(panel.getByRole('heading', { name: 'WebChores: Browser Workflow Automation' })).toBeVisible()
+    await expect(panel.getByRole('heading', { name: 'WebChores' })).toBeVisible()
 
-    // Connection indicator + badge strip need the first status snapshot.
-    await expect(panel.getByText('Connected to background.')).toBeVisible()
+    // The badge strip needs the first status snapshot.
     const badge = panel.locator('.badge-chip')
     await expect(badge).toHaveClass(/badge-chip--idle/)
     await expect(badge).toContainText('Idle')
 
-    // Empty workflow list.
-    await expect(panel.getByText('No workflows imported yet.')).toBeVisible()
+    // No workflow yet: one thing to do.
+    await expect(panel.getByRole('button', { name: 'New workflow' })).toBeVisible()
 
     // The file-import control is always offered (add-store-thin-build task
     // 1.3 — no dev flag anymore; import is the authoring path).
+    await openPanelPage(panel, 'Workflow files')
     const importInput = panel.getByLabel('Import workflow JSON')
     await expect(importInput).toBeEnabled()
 
@@ -71,6 +72,7 @@ test.describe('extension runner', () => {
     // Import through the file control: write the doc to a temp JSON file.
     const workflowFile = test.info().outputPath('golden-path.workflow.json')
     writeFileSync(workflowFile, JSON.stringify(doc, null, 2))
+    await openPanelPage(panel, 'Workflow files')
     await panel.getByLabel('Import workflow JSON').setInputFiles(workflowFile)
 
     // A successful import opens the approval screen built by renderWorkflow.
@@ -100,19 +102,19 @@ test.describe('extension runner', () => {
     )
     expect(workflows['e2e_golden_path']?.activeVersion).toBe(1)
 
-    // Back on the status view, the row shows the chips and Run now.
+    // Back on the status view, the card says how it runs and offers Run now.
     const row = panel.locator('.workflow-row', { hasText: 'Golden path workflow' })
     await expect(row).toBeVisible()
-    await expect(row.locator('.chip--approved')).toBeVisible()
-    // The document has no schedule: it never starts by itself, and the row does not claim it.
-    await expect(row.locator('.chip--scheduled')).toHaveCount(0)
-    await expect(row.locator('.chip--active')).toBeVisible()
+    // The document has no schedule: it never starts by itself, and the card does not claim it.
+    await expect(row.locator('.workflow-state')).toHaveText('Runs when you start it')
+    await expect(row.locator('[data-schedule]')).toHaveCount(0)
     await expect(row.getByRole('button', { name: 'Run now' })).toBeEnabled()
 
     // Export (add-store-thin-build task 1.3): the export control lists the
     // workflow at its ACTIVE version; clicking downloads the stored
     // document as <workflow-id>.v<n>.json, and the file carries the
     // document verbatim (the portable-file round-trip's UI half).
+    await openPanelPage(panel, 'Workflow files')
     const exportButton = panel.getByRole('button', { name: 'Export “Golden path workflow” v1' })
     await expect(exportButton).toBeVisible()
     const downloadPromise = panel.waitForEvent('download')
@@ -130,6 +132,7 @@ test.describe('extension runner', () => {
     })
     expect(reimport.ok, JSON.stringify(reimport)).toBe(true)
     expect(reimport.version).toBe(1)
+    await openPanelPage(panel, 'Workflows')
 
     // Run on demand. NOTE (group-4 design): the run-on-demand reply only
     // arrives after the FIRST STEP executed (the handler awaits

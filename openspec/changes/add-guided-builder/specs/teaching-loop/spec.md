@@ -142,6 +142,20 @@ Every guided-session and edit call MUST record its purpose, the session and step
 - **WHEN** a six-step session runs on the own-key route
 - **THEN** the device's usage store holds one row per call with step index and tokens, and no row holds page text
 
+### Requirement: Building runs on the own-key or hosted route
+
+The user MUST be able to build a workflow with their own API key for a supported provider, without a paired account, or on the hosted route. Every route MUST produce a document that is validated and stored as an unapproved draft version.
+
+#### Scenario: Own key on an unpaired device
+
+- **WHEN** an unpaired user with an API key completes a guided session
+- **THEN** a draft version exists and the approval screen is shown for it
+
+#### Scenario: No copy-and-paste route
+
+- **WHEN** the user opens the route picker
+- **THEN** it offers the own-key and hosted routes only
+
 ## MODIFIED Requirements
 
 ### Requirement: Drafts come from the recording and the conversation
@@ -158,20 +172,6 @@ The agent MUST build each draft from the guided session's confirmed steps, the u
 - **WHEN** drafting finishes
 - **THEN** the result is stored as a draft version of the workflow, not as loose output
 
-### Requirement: Drafting runs through a route the user chooses
-
-The user MUST be able to build a workflow with their own API key for a supported provider, without a paired account, or on the hosted route. Every route MUST produce a document that is validated and stored as an unapproved draft version.
-
-#### Scenario: Own key on an unpaired device
-
-- **WHEN** an unpaired user with an API key completes a guided session
-- **THEN** a draft version exists and the approval screen is shown for it
-
-#### Scenario: No copy-and-paste route
-
-- **WHEN** the user opens the route picker
-- **THEN** it offers the own-key and hosted routes only
-
 ### Requirement: The product asks the standing questions
 
 The two standing questions MUST be asked by the product before the cold replay, after the session's done claim is accepted, and stored in the workflow's standing answers. Questions from the model MUST be limited to three per turn.
@@ -185,12 +185,12 @@ The two standing questions MUST be asked by the product before the cold replay, 
 
 The hosted route MUST be offered to every user. It MUST send a request only for a paired account with the hosted-AI entitlement, an available trial, or a trial-workflow repair within its monthly count. Otherwise the panel MUST show the upgrade path and the own-key route.
 
-#### Scenario: Free account picks hosted with trial used
+#### Scenario: Free account picks hosted
 
 - **WHEN** a paired free-plan user with a used trial chooses the hosted route for a new workflow
 - **THEN** no request is sent and the panel links to the upgrade page and the own-key setup
 
-#### Scenario: Solo account builds
+#### Scenario: Solo account drafts
 
 - **WHEN** a Solo user builds on the hosted route
 - **THEN** each proposal is parsed and validated, and the result is stored as an unapproved draft version as on the own-key route
@@ -224,6 +224,11 @@ Every hosted AI call MUST record the account, the workflow, the purpose (build-s
 - **THEN** its usage row has purpose build-step and is marked as a trial call
 
 ## REMOVED Requirements
+
+### Requirement: Drafting runs through a route the user chooses
+
+**Reason**: The copy-and-paste route cannot run the live step loop and is removed (decision-log 024).
+**Migration**: Replaced by "Building runs on the own-key or hosted route" above.
 
 ### Requirement: A chat connector can draft from a shared recording
 

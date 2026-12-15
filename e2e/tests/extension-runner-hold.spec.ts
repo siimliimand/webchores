@@ -5,6 +5,7 @@ import {
   approveViaBackground,
   captchaWorkflowDoc,
   importViaBackground,
+  openPanelPage,
   openSidePanel,
   panelRequest,
   pollFor,
@@ -71,7 +72,8 @@ test.describe('extension runner: hold and restart', () => {
     expect(queued).toHaveLength(1)
 
     // Engage the hold through the PANEL (the user action under test).
-    await panel.getByRole('button', { name: 'Engage hold' }).click()
+    await openPanelPage(panel, 'Activity')
+    await panel.getByRole('button', { name: 'Stop everything' }).click()
 
     // A ends `stopped-by-user`.
     const historyA = await pollFor<RunHistoryRecord[]>(
@@ -94,7 +96,7 @@ test.describe('extension runner: hold and restart', () => {
     expect(badgeText).toBe('!')
     // The banner (role=alert) announces the hold; the click notice says the
     // same, so scope to the banner to keep the locator strict.
-    await expect(panel.getByRole('alert')).toContainText('Runs are on hold.')
+    await expect(panel.getByRole('alert')).toContainText('Everything is stopped.')
 
     // B stays queued while held: still there, never started.
     await expect
@@ -102,7 +104,7 @@ test.describe('extension runner: hold and restart', () => {
       .toEqual(expect.arrayContaining([expect.objectContaining({ workflowId: docB.id })]))
 
     // Release the hold through the PANEL.
-    await panel.getByRole('button', { name: 'Release' }).click()
+    await panel.getByRole('button', { name: 'Resume' }).click()
 
     // B starts (leaves the queue) and runs to its recorded end state. On the
     // fixture captcha page the interpreter's probe ALWAYS matches, so the
@@ -180,8 +182,8 @@ test.describe('extension runner: hold and restart', () => {
 
       // Release the hold through the relaunched panel: the run starts and
       // completes.
-      await expect(panel2.getByRole('alert')).toContainText('Runs are on hold.')
-      await panel2.getByRole('button', { name: 'Release' }).click()
+      await expect(panel2.getByRole('alert')).toContainText('Everything is stopped.')
+      await panel2.getByRole('button', { name: 'Resume' }).click()
 
       const history = await pollFor<RunHistoryRecord[]>(
         'the run to succeed after the restart',

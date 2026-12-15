@@ -1,0 +1,17 @@
+{
+  "id": "wf_collect_two_sources",
+  "schema": "1.0",
+  "version": 1,
+  "name": "Collect with two row sources",
+  "kind": "fetch",
+  "permissions": { "domains": ["shop.example"], "writes": false },
+  "inputs": {},
+  "steps": [
+    { "id": "open", "type": "navigate", "url": "https://shop.example/products", "expect": { "textVisible": "Products" } },
+    { "id": "read", "type": "extract", "set": "products",
+      "target": { "locators": ["role=listitem"], "within": { "role": "list", "containsText": "Products" } },
+      "expect": { "textVisible": "Products" } },
+    { "id": "save", "type": "collect", "source": "products", "values": { "Name": "x" },
+      "columns": [ { "name": "Name", "locators": ["role=heading"] } ], "saveAs": "products.csv" }
+  ]
+}

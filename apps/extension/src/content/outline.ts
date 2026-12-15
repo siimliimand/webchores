@@ -487,6 +487,51 @@ export function buildOutline(root: Document | DocumentFragment, deps: OutlineDep
 }
 
 /**
+ * The entry for an element the user POINTED at — any element is pickable and
+ * the model decides what to do with it. An element the outline lists keeps
+ * its entry; so does the control a click landed inside (text or icon in a
+ * button). A plain element (a cell, a paragraph, a price) is registered in the
+ * index under a fresh id (`e<n>`, past the outline's last — the model's id pattern), described like any entry (a11y name + nearby
+ * text, field values masked with the outline's own placeholders). Password
+ * fields are never pickable (null).
+ */
+export function entryForPick(build: OutlineBuild, element: Element): OutlineEntry | null {
+  if (isSensitiveField(element)) return null
+  const own = build.index.entryFor(element)
+  if (own !== null) return own
+  // A click inside a listed control picks the control — but never a landmark,
+  // table, row or heading (a click on a cell or a line of text means that
+  // element, not the whole region around it).
+  let current: Element | null = element
+  while (current !== null) {
+    const entry = build.index.entryFor(current)
+    if (entry !== null) {
+      if (!LANDMARK_ROLES.has(entry.role) && !['table', 'row', 'frame', 'heading', 'columnheader'].includes(entry.role)) return entry
+      break
+    }
+    const parentNode: Node | null = current.parentNode
+    current = current.parentElement ?? (parentNode !== null && 'host' in parentNode ? (parentNode as ShadowRoot).host : null)
+  }
+  const ctx = computeA11yContext(element)
+  const text = (element.textContent ?? '').replace(/\s+/g, ' ').trim().slice(0, NAME_MAX_LENGTH)
+  const entry: OutlineEntry = {
+    id: `e${build.index.pairs().reduce((max, pair) => Math.max(max, Number(pair.entry.id.slice(1)) || 0), 0) + 1}`,
+    role: computedRole(element) ?? 'generic',
+    name: ctx.name ?? text,
+    nearby: (ctx.nearbyText ?? []).join(NEARBY_SEPARATOR),
+  }
+  if (entry.name === '' && text !== '') entry.name = text
+  if (entry.nearby.length > NEARBY_MAX_LENGTH) entry.nearby = entry.nearby.slice(0, NEARBY_MAX_LENGTH)
+  if (entry.name.length > NAME_MAX_LENGTH) entry.name = entry.name.slice(0, NAME_MAX_LENGTH)
+  for (const m of [...build.masking].sort((a, b) => b.value.length - a.value.length)) {
+    entry.name = entry.name.split(m.value).join(`{{${m.placeholderName}}}`)
+    entry.nearby = entry.nearby.split(m.value).join(`{{${m.placeholderName}}}`)
+  }
+  build.index.register(entry, element)
+  return entry
+}
+
+/**
  * The `{"outline":"more","near":"<id>"}` follow-up: a window of entries
  * around `nearId` from the FULL collection — including entries a
  * truncation dropped. Overlap with what the model already saw is fine; a

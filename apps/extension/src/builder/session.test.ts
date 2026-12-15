@@ -1006,6 +1006,28 @@ describe('provider failures and refusals', () => {
   await settled()
   })
 
+  test('after a failed request, retryTurn sends it again and the session goes on', async () => {
+    let calls = 0
+    const h = harness({
+      createProvider: async () => ({
+        send: async () => {
+          calls += 1
+          if (calls === 1) throw new Error('The hosted AI request failed (504)')
+          return ['```json', '{ "say": "Let me ask", "questions": ["Which month?"] }', '```'].join('\n')
+        },
+      }),
+    })
+    await h.service.start(startInput())
+    await h.service.sendRequest()
+    await waitForState((s) => s?.status === 'error', 'error')
+    expect((await h.service.retryTurn()).ok).toBe(true)
+    await waitForState((s) => s?.status === 'questions', 'the retry went through')
+    expect(calls).toBe(2)
+    // Nothing failed any more: a second retry is refused.
+    expect((await h.service.retryTurn()).ok).toBe(false)
+    await settled()
+  })
+
   test('an outline follow-up request rebuilds and sends buildOutlineTurn', async () => {
     const h = harness()
     h.answers = [
@@ -1723,5 +1745,89 @@ describe('guided EDIT sessions (design decision 8)', () => {
     expect(refused).toBeDefined()
     expect(h.imports).toHaveLength(0)
   await settled()
+  })
+})
+
+describe('for each item of a list', () => {
+  const LIST = 'https://portal.example/reports' // what the scripted frame answers as its address
+  const BACK_ANSWER = ['```json', '{ "say": "Back to the list", "back": true }', '```'].join('\n')
+  const SIMILAR = { locator: 'css=ul > li > a', count: 3, names: ['Reports', 'Bills', 'Orders'] }
+
+  function listHarness(similar: typeof SIMILAR | undefined, listThere = true) {
+    const closed: number[] = []
+    const h = harness()
+    const { sendToTab, runStep } = h.deps
+    h.service = h.rebuild({
+      tabs: { ...h.deps.tabs, remove: async (tabId) => void closed.push(tabId) },
+      sendToTab: async (tab, message) => {
+        const reply = await sendToTab(tab, message)
+        if (message.type === 'builder-highlight-proposal' && similar !== undefined) return { ...(reply as object), similar }
+        if (message.type === 'builder-check-expect' && message.expect.elementPresent === SIMILAR.locator) {
+          return { type: 'builder-check-expect-result', checks: [{ check: 'elementPresent', passed: listThere }], url: LIST }
+        }
+        return reply
+      },
+      runStep: async (tab, request) => ({ ...(await runStep(tab, request)), ...(request.kind === 'click' ? { openedTab: { tabId: 99, url: 'https://portal.example/item/1' } } : {}) }),
+    })
+    return { h, closed }
+  }
+
+  test('the item opens in a new tab; going back closes it, returns to the list and the draft repeats the steps', async () => {
+    const { h, closed } = listHarness(SIMILAR)
+    h.answers = [proposalAnswer('e1', 'click', 'Open one', ', "each": true'), proposalAnswer('e2', 'download'), BACK_ANSWER, DONE_ANSWER]
+    await startSession(h)
+    const opened = await waitForState((s) => s?.status === 'confirm', 'the item tab')
+    expect(opened.tabId).toBe(99)
+    expect((await h.service.state())?.proposal?.each).toEqual({ count: 3, names: SIMILAR.names })
+    await h.service.confirmStep()
+    await waitForState((s) => s?.status === 'confirm' && s.log.length === 1, 'the download')
+    await h.service.confirmStep()
+    const state = await waitForState((s) => s?.status === 'standing-questions', 'done')
+    expect(state.tabId).toBe(7)
+    expect(closed).toEqual([99])
+    expect(h.runCalls.at(-1)).toMatchObject({ kind: 'navigate', url: LIST })
+    expect(state.log.map((s) => s.type)).toEqual(['click', 'download', 'navigate'])
+
+    await h.service.setStandingAnswers('stop', 'stop')
+    const doc = h.imports.at(-1)?.doc
+    expect(doc?.steps.find((s) => s.type === 'loop')).toMatchObject({ each: [SIMILAR.locator], steps: ['s1', 's2', 's3'] })
+    expect(validateWorkflow(doc).ok).toBe(true)
+  })
+
+  test('an element that is not one of several is refused, and nothing runs', async () => {
+    const { h } = listHarness(undefined)
+    h.answers = [proposalAnswer('e1', 'click', 'Open one', ', "each": true'), QUESTIONS_ANSWER]
+    await startSession(h)
+    const state = await waitForState((s) => s?.status === 'questions', 'the refusal')
+    expect(h.runCalls).toEqual([])
+    expect(JSON.stringify(state.turns)).toContain('not one of a list')
+  })
+
+  test('one money-moving item blocks the whole list', async () => {
+    const { h } = listHarness({ ...SIMILAR, names: ['Reports', 'Pay now', 'Orders'] })
+    h.answers = [proposalAnswer('e1', 'click', 'Open one', ', "each": true'), QUESTIONS_ANSWER]
+    await startSession(h)
+    await waitForState((s) => s?.status === 'questions', 'the refusal')
+    expect(h.runCalls).toEqual([])
+  })
+
+  test('a list that is gone when its address is opened again does not become a step', async () => {
+    const { h } = listHarness(SIMILAR, false)
+    h.answers = [proposalAnswer('e1', 'click', 'Open one', ', "each": true'), BACK_ANSWER, QUESTIONS_ANSWER]
+    await startSession(h)
+    await waitForState((s) => s?.status === 'confirm', 'the item tab')
+    await h.service.confirmStep()
+    const state = await waitForState((s) => s?.status === 'questions', 'the question')
+    expect(state.log).toHaveLength(1)
+    expect(JSON.stringify(state.turns)).toContain('the list is not on its page')
+  })
+
+  test('back without an earlier page is refused', async () => {
+    const { h } = listHarness(SIMILAR)
+    h.answers = [BACK_ANSWER, QUESTIONS_ANSWER]
+    await startSession(h)
+    const state = await waitForState((s) => s?.status === 'questions', 'the refusal')
+    expect(state.log).toEqual([])
+    expect(JSON.stringify(state.turns)).toContain('no earlier page')
   })
 })

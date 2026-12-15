@@ -25,6 +25,7 @@ import { getStorageDriver } from '../lib/storage'
 import type { RecordingStep } from '@bwa/workflow-schema'
 import type { DraftingTurn, GuidedAction, PageOutline as WireOutline } from '@bwa/drafting'
 import type { OutlineEntry } from '../content/outline'
+import type { SimilarItems } from '../content/similarItems'
 import type { BuilderLastError, BuilderSessionStatus } from '../lib/protocol'
 
 /**
@@ -62,6 +63,8 @@ export interface BuilderPendingProposal {
   entry: OutlineEntry | null
   locators: Array<{ locator: string; matches: number; within?: string }>
   effect: 'auto' | 'needs-approval'
+  /** The steps from this one on are done for each of these items. */
+  each?: SimilarItems
 }
 
 /**
@@ -109,6 +112,8 @@ export interface BuilderSessionState {
   extraOrigins?: string[]
   /** A tab the last step made the page open, awaiting site access before the session moves into it. */
   pendingNewTab?: { tabId: number; url: string }
+  /** Tabs the session left for one a step opened, oldest first: going back returns to them and closes the later ones. */
+  leftTabs?: Array<{ tabId: number; url: string }>
   /** "Let me show you" was used in ANOTHER tab that needs site access first (`url` empty: address unreadable). */
   tabMove?: { tabId: number; url: string }
   /** The session moved to another tab and the model has not seen that page yet. */

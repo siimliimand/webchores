@@ -47,7 +47,7 @@ export function ReplayReport({ workflowId, runId, onDone }: ReplayReportProps) {
   return (
     <section className="replay-report" aria-label={`Replay report ${runId}`}>
       <button type="button" className="btn btn--link" onClick={onDone}>
-        ← Back to workflows
+        ← Back
       </button>
       <h1 className="approval-title">
         Replay report <span className="chip chip--running">replay</span>

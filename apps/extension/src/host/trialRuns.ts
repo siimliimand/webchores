@@ -49,6 +49,21 @@ declare module '../lib/stores' {
 /** How many extracted values the prompt (and the stored record) carries. */
 export const TRIAL_EXTRACTED_LIMIT = 3
 
+/** How many collected rows a stored trial keeps per `collect` step (add-workflow-memory task 5.3). */
+export const TRIAL_ROWS_LIMIT = 50
+
+/** The rows a trial's `collect` steps would have added, capped; undefined when it collected none. */
+export function trialCollected(state: Pick<RunState, 'collectPending'>): TrialRunRecord['collected'] {
+  const entries = (state.collectPending ?? []).filter((entry) => entry.rows.length > 0)
+  if (entries.length === 0) return undefined
+  return entries.map((entry) => ({
+    file: entry.mode === 'per_run' ? `${entry.file} (a new file each run)` : entry.file,
+    columns: entry.columns,
+    rows: entry.rows.slice(0, TRIAL_ROWS_LIMIT),
+    total: entry.rows.length,
+  }))
+}
+
 /**
  * The first extracted values of a run (task 3.3): the extract steps' `set`
  * variables in document order, capped at `limit`. Pure over the document
@@ -95,6 +110,7 @@ export async function recordTrialOutcome(state: RunState, doc: WorkflowDocument,
       ...(state.status === 'succeeded' && Object.keys(firstExtractedValues(doc, state.vars)).length > 0
         ? { extractedFirst: firstExtractedValues(doc, state.vars) }
         : {}),
+      ...(state.status === 'succeeded' && trialCollected(state) !== undefined ? { collected: trialCollected(state) } : {}),
     }
     await recordTrialRun(state.workflowId, marker.version, record)
   } catch (error) {

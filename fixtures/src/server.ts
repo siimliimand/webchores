@@ -19,7 +19,9 @@ import {
   parseNoticesCount,
   parseStatementsDrifts,
   saveTextFramePage,
+  parseShopPage,
   saveTextPage,
+  shopPage,
   signinPage,
   statementFileName,
   statementPdfTitle,
@@ -292,6 +294,19 @@ export function createApp(options: CreateAppOptions = {}): Express {
           broken: req.query.broken === '1',
         }),
       )
+    })
+
+    /**
+     * The shop (add-workflow-memory task 7.1): numbered product pages and an
+     * empty page after the last (see src/pages/shop.ts). No session needed.
+     */
+    router.get('/shop', (req, res) => {
+      const page = parseShopPage(req.query.page)
+      if (page === null) {
+        res.status(400).send('Invalid page parameter')
+        return
+      }
+      sendPage(res, shopPage({ base: req.baseUrl, page, broken: req.query.broken === '1' }))
     })
 
     router.get('/captcha', (req, res) => {

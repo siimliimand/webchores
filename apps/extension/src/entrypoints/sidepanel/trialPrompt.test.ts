@@ -89,6 +89,32 @@ describe('trialPromptLines', () => {
   })
 })
 
+describe('the rows a collecting trial would have added (add-workflow-memory task 5.3)', () => {
+  const collected = [
+    {
+      file: 'WebChores/products.csv',
+      columns: ['Name', 'Link'],
+      rows: [
+        { Name: 'Anvil', Link: 'https://shop.example/anvil' },
+        { Name: 'Bolt', Link: 'https://shop.example/bolt' },
+      ],
+      total: 52,
+    },
+  ]
+
+  test('shows the count, the file, every kept row and how many more there were', () => {
+    const lines = trialPromptLines(trial({ collected }))
+    expect(lines).toContain('A real run would add 52 rows to "WebChores/products.csv". This trial saved nothing.')
+    expect(lines).toContain('Name: Anvil · Link: https://shop.example/anvil')
+    expect(lines).toContain('Name: Bolt · Link: https://shop.example/bolt')
+    expect(lines).toContain('…and 50 more.')
+  })
+
+  test('says nothing about rows when the trial collected none', () => {
+    expect(trialPromptLines(trial()).join('\n')).not.toContain('would add')
+  })
+})
+
 describe('the pinned wordings', () => {
   test('the question and the alternative answer (spec wording)', () => {
     expect(TRIAL_QUESTION).toBe('Is this the right result?')

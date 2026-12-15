@@ -1,0 +1,22 @@
+{
+  "id": "wf_collect_products",
+  "schema": "1.0",
+  "version": 1,
+  "name": "Collect products page by page",
+  "kind": "fetch",
+  "permissions": { "domains": ["shop.example"], "writes": false },
+  "inputs": { "page": { "type": "number", "default": 1, "remember": { "add": 1 } } },
+  "steps": [
+    { "id": "open", "type": "navigate", "url": "https://shop.example/products?page={{page}}",
+      "expect": { "textVisible": "Products" } },
+    { "id": "read", "type": "extract", "set": "products",
+      "target": { "locators": ["role=listitem"], "within": { "role": "list", "containsText": "Products" } },
+      "expect": { "textVisible": "Products" } },
+    { "id": "save", "type": "collect", "source": "products",
+      "columns": [
+        { "name": "Name", "locators": ["role=heading"] },
+        { "name": "Link", "locators": ["role=link"], "read": "link" } ],
+      "key": ["Link"], "mode": "append", "onEmpty": "stop",
+      "saveAs": "WebChores/products.csv", "separator": "comma" }
+  ]
+}

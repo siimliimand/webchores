@@ -10,7 +10,7 @@
  * seam, lib/e2eGrant.ts) synchronously, which under the flag resolves `true`
  * immediately and otherwise invokes `browser.permissions.request` inline.
  * Origins are the per-scheme pair from `onboardingSitePair` — NEVER the
- * `*://` scheme (agents.md finding 1); the wrapper may import
+ * `*://` scheme (docs/soak-findings.md finding 1); the wrapper may import
  * `onboarding/` freely because it is NOT rendered by tests.
  */
 

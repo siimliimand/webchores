@@ -438,3 +438,50 @@ Days 29 to 31 are not offered: cron skips the months that lack them.
 Autonomy level 0 is shown in the panel as "On trial" instead of "Draft", because the owner read "Draft" as "not yet automatic". The web app still says "Draft" until its next change.
 
 Revisit trigger: a user who needs several times a day, weekdays only or the last day of the month.
+
+## 035 — 2026-12-15 — decided (owner asked for pages; the layout is assumed) — The side panel has three tabs and a page per workflow
+
+Everything was on one long page: up to eleven sections, and nine buttons on every workflow. The owner asked for pages that hide what is less important but keep it one click away, for people who are not technical.
+
+1. **Three tabs at the bottom.** Workflows: what waits for the user first, then a card per workflow. Activity: the runs, and "Stop everything". Settings: account, workflow files, recordings, the guide.
+2. **A card says one thing and offers one action:** how the workflow is doing, and "Run now", or "Review" until a version is approved. A click on it opens the workflow's own page with everything else; deletion is last there.
+3. **What needs the user is never hidden.** Sign-in requests, questions, notices and the stopped state are on the first page, and the Workflows tab shows their number on every page. A failed sync marks the way to Account.
+4. **Tasks (building, approving, checks) take the whole panel, without tabs,** and return to the page they began on.
+
+Plain words replace internal ones on these pages: "Stop everything" and "Resume" (was "Engage hold", "Release"), "Checks" (was "Readiness"), "Versions" (was "History"). The "active / scheduled / approved" chips on cards are gone; the state is said in words. "Review" is offered only for a version newer than the one in use; older unapproved ones are under Versions.
+
+Revisit trigger: users who do not find a setting; a user with so many workflows that the cards need search or grouping.
+
+## 036 — 2026-12-15 — decided (owner asked for it; the details are assumed) — A workflow remembers values and collects rows on the device; the whole file is written again, in Downloads only
+
+The owner asked for two things: reading page 7 today and page 8 tomorrow, and building up one list of data over several days. Change `add-workflow-memory`.
+
+1. **Memory is declared on the input**, not done by steps. `remember: { add: 1 }` or `remember: { from: "lastId" }` sits next to the input's default, so every `{{page}}` surface works unchanged and "only after a successful run" is visible in the document. A `remember` step and a `recall` step were rejected: a draft could put them in the wrong order.
+2. **Memory changes only together with the `succeeded` record**, in one storage write, like the Watch seen-items. A failed run, a trial, a replay and a self-test change nothing, so a failed page is read again.
+3. **The whole file is written again after each successful run.** Chrome lets the extension replace a downloaded file but not add to it, and the extension never reads files back. The device's copy of the rows is the truth, so the file can always be rebuilt; the price is that changes the user makes in the growing file are lost. The approval screen and the panel say so. The file is written before the run is recorded as `succeeded`, so a file that cannot be saved is a failed run and memory stays as it was.
+4. **Downloads only.** The file goes in the Downloads folder or a subfolder of it. A folder outside Downloads needs a folder picker and a different permission; it is a later change.
+5. **One unfinished run per workflow with memory.** Without it, a run waiting for a sign-in and the next day's run would read the same page.
+6. **A workflow with a remembered input catches up once** (`latest`) and has no idempotency key: every missed run would read the same page, and the value tells one run from the next.
+7. **Limits:** 10,000 rows and 2 MB per collection, never cutting a row. Rows stay on the device: not in the backup, the export, the run history, the logs or any email.
+8. **The variable a `collect` step reads from is left out of the history record and the outbox too** (found by the end-to-end run: an `extract` variable holds the text of its first row, so it was a row in the history). Every other variable stays as before. A workflow that needs such a value in a later step keeps it for that run; only the saved record drops it.
+
+Revisit trigger: a user who needs a file outside Downloads or XLSX; a user who edits the growing file on purpose; a collection that reaches its limit in normal use (then consider `unlimitedStorage` or IndexedDB); a site where the page number grows for ever without rows (an automatic stop).
+
+## 037 — 2026-12-15 — decided (owner asked for it; the details are assumed) — "For each item" of a list, and going back to it
+
+**Context:** The guided builder could open one item of a list and follow it into a new tab, but not return to the list or repeat the work for the other items. Built directly on the owner's request, without an OpenSpec change.
+
+**Decision:**
+
+1. **The user shows one item, the workflow does all.** The AI marks the click that opens an item (or a download in a row) with `"each": true`. The extension, not the AI, finds the other items, from what they share in the page's structure, name or test attribute. The card shows how many there are and the first names.
+2. **The saved form is a loop over the list:** `loop.each` holds the list's locator and the step that opens an item aims at `nth={{<loop id>_item}}|<list locator>`. Items are addressed by position and counted again every time the run is back on the list.
+3. **Going back loads the list's address again**, in the session and in a run. In the session the item's tab is closed first; a run uses one tab for everything (decision 028). It is not asked about, because the page was already part of the session. A list that is not there after loading its address (a lost search or filter) is found out in the session and does not become a step.
+4. **At most 100 items in a run**, and 3 in a test run or trial. A longer list is cut with a warning in the run log.
+5. **Nothing gets lost between items:** a file with a name that exists is saved next to it instead of replacing it, and values read for each item become the rows of one CSV file.
+6. **One money-moving item blocks the repeat for the whole list.**
+7. **A finished loop goes on behind its body.** Before, a body standing right after its loop ran once more.
+8. **After a click, the run waits for the next page to answer** when it asks for the tab's address. A fast page change used to fail the run with "Receiving end does not exist".
+
+**Limits:** one page of a list, no paging; no repeat inside a repeat; a list that changes during a run can shift the positions.
+
+Revisit trigger: a user whose list has several pages; a list whose filter is not in its address; a list that reorders while a run works through it.

@@ -1,0 +1,57 @@
+{
+  "id": "wf_each",
+  "schema": "1.0",
+  "version": 1,
+  "name": "Each order",
+  "kind": "fetch",
+  "permissions": {
+    "domains": [
+      "shop.example"
+    ],
+    "writes": false
+  },
+  "inputs": {},
+  "steps": [
+    {
+      "id": "go",
+      "type": "navigate",
+      "url": "https://shop.example/orders",
+      "expect": {
+        "elementPresent": "css=li a"
+      }
+    },
+    {
+      "id": "each",
+      "type": "loop",
+      "each": [
+        "css=li a"
+      ],
+      "maxIterations": 20,
+      "steps": [
+        "open",
+        "back"
+      ]
+    },
+    {
+      "id": "open",
+      "type": "click",
+      "effect": "read",
+      "target": {
+        "locators": [
+          "nth={{each_item}}|css=li a"
+        ]
+      },
+      "expect": {
+        "elementPresent": "css=h1"
+      }
+    },
+    {
+      "id": "back",
+      "type": "navigate",
+      "url": "https://shop.example/orders",
+      "expect": {
+        "elementPresent": "css=li a"
+      }
+    }
+  ]
+}

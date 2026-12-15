@@ -168,7 +168,7 @@ export function EditView({ workflowId, onDone, onDraftValid, plan = null }: Edit
     return (
       <section className="edit" aria-label="Edit a workflow">
         <button type="button" className="btn btn--link" onClick={onDone}>
-          ← Back to workflows
+          ← Back
         </button>
         <p className="notice notice--error" role="alert">
           {loadError}
@@ -186,7 +186,7 @@ export function EditView({ workflowId, onDone, onDraftValid, plan = null }: Edit
     return (
       <section className="edit" aria-label="Edit a workflow">
         <button type="button" className="btn btn--link" onClick={onDone}>
-          ← Back to workflows
+          ← Back
         </button>
         <p className="muted">Loading the workflow…</p>
       </section>
@@ -212,7 +212,7 @@ export function EditView({ workflowId, onDone, onDraftValid, plan = null }: Edit
   return (
     <section className="edit" aria-label={`Edit ${record?.name ?? workflowId}`}>
       <button type="button" className="btn btn--link" onClick={onDone}>
-        ← Back to workflows
+        ← Back
       </button>
       <h1 className="approval-title">
         Edit “{record?.name ?? workflowId}” <span className="muted">{record?.activeVersion !== undefined ? `· version ${record.activeVersion} approved` : ''}</span>
@@ -234,7 +234,7 @@ export function EditView({ workflowId, onDone, onDraftValid, plan = null }: Edit
       </div>
       {topNotice}
 
-      <h2 className="section-title">Choose the AI route</h2>
+      <h2 className="section-title">Which AI should help?</h2>
       <BuilderRoutePicker route={route} setRoute={setRoute} keys={keys} plan={plan} busy={busy} />
 
       <BuilderKeySettings

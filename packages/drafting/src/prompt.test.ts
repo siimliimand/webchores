@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'vitest'
 import { ANSWER_FORMAT_CONTRACT } from './answerFormat'
-import { buildDraftingRequest } from './prompt'
+import { validateWorkflow } from '@bwa/workflow-schema'
+import { buildDraftingRequest, MEMORY_EXAMPLE } from './prompt'
 import { SCHEMA_GUIDE } from './schema-guide.generated'
 
 /**
@@ -127,5 +128,34 @@ describe('buildDraftingRequest', () => {
     })
     expect(request).toContain('(none — the recording marked no changing inputs)')
     expect(request).toContain('(none)')
+  })
+})
+
+describe('the memory rule (add-workflow-memory task 6.1)', () => {
+  const request = buildDraftingRequest({
+    maskedRecording: '{}',
+    notes: '',
+    markedInputs: [],
+    standingAnswers: { nothingFound: 'stop', several: 'stop' },
+  })
+
+  test('teaches remember and collect, with the file and the limits of the claim', () => {
+    expect(request).toContain('6. REMEMBERING BETWEEN RUNS')
+    expect(request).toContain('"remember": { "add": 1 }')
+    expect(request).toContain('"collect" step')
+    expect(request).toContain('Downloads')
+    expect(request).toContain('Nothing leaves the computer')
+  })
+
+  test('the worked example is the one in the request and passes the real validator', () => {
+    expect(request).toContain(JSON.stringify(MEMORY_EXAMPLE))
+    const result = validateWorkflow(MEMORY_EXAMPLE)
+    expect(result.ok, result.ok ? '' : result.errors.map((issue) => `${issue.code} ${issue.path}: ${issue.message}`).join('; ')).toBe(true)
+  })
+
+  test('the generated schema guide knows the collect step and both new codes', () => {
+    expect(SCHEMA_GUIDE).toContain('- collect:')
+    expect(SCHEMA_GUIDE).toContain('COLLECT_INVALID: ')
+    expect(SCHEMA_GUIDE).toContain('REMEMBER_INVALID: ')
   })
 })

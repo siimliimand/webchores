@@ -234,10 +234,10 @@ describe('OnboardingView', () => {
     expect(Object.keys(driver.dump())).toContain('onboardingSeenAt')
   })
 
-  test('leaving via "← Back to workflows" also marks the guide seen (Back counts as skip)', async () => {
+  test('leaving via "← Back" also marks the guide seen (Back counts as skip)', async () => {
     const onDone = vi.fn()
     render(<OnboardingView onDone={onDone} />)
-    await clickButton('← Back to workflows')
+    await clickButton('← Back')
     expect(onDone).toHaveBeenCalledTimes(1)
     expect(await loadOnboardingSeen()).toBeDefined()
   })

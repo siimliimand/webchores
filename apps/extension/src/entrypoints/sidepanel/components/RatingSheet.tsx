@@ -95,10 +95,14 @@ export function RatingSheet({ workflowName, runId, reason, now, onRate, onFlag, 
       </div>
       <p className="muted rating-sheet-intro">{intro}</p>
       <p className="muted rating-sheet-run">
-        {workflowName} · run <code>{runId}</code>
+        {workflowName}
       </p>
 
-      <div className="rating-sheet-log">
+      <details className="rating-sheet-log">
+        <summary>What it did, step by step</summary>
+        <p className="muted">
+          Run <code>{runId}</code>
+        </p>
         {log === undefined ? (
           <p className="muted">Loading the run log…</p>
         ) : log === null || log.length === 0 ? (
@@ -117,19 +121,22 @@ export function RatingSheet({ workflowName, runId, reason, now, onRate, onFlag, 
             ))}
           </ol>
         )}
-      </div>
+      </details>
 
-      <label className="rating-sheet-note">
-        What happened? (optional)
-        <textarea
-          className="field-input"
-          value={note}
-          rows={2}
-          placeholder="Empty for none — a note on “wrong” also says the run should have stopped."
-          onChange={(event) => setNote(event.target.value)}
-          disabled={busy}
-        />
-      </label>
+      <details className="rating-sheet-log">
+        <summary>Add a note (optional)</summary>
+        <label className="rating-sheet-note">
+          What happened?
+          <textarea
+            className="field-input"
+            value={note}
+            rows={2}
+            placeholder="Empty for none — a note on “wrong” also says the run should have stopped."
+            onChange={(event) => setNote(event.target.value)}
+            disabled={busy}
+          />
+        </label>
+      </details>
 
       {error !== null && (
         <p className="notice notice--error" role="alert">

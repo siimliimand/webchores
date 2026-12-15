@@ -36,6 +36,8 @@ export function makeQueueEntry(params: {
   now: Date
   /** Task 3.4: true on a CONFIRMED on-demand re-run (the key already succeeded). */
   rerun?: boolean
+  /** Remembered inputs the user set by hand (add-workflow-memory): they never move the stored value. */
+  userInputs?: string[]
 }): QueueEntry {
   return {
     runId: params.runId,
@@ -46,6 +48,7 @@ export function makeQueueEntry(params: {
     resolvedInputs: params.resolvedInputs,
     enqueuedAt: params.now.toISOString(),
     ...(params.rerun === true ? { rerun: true } : {}),
+    ...(params.userInputs !== undefined && params.userInputs.length > 0 ? { userInputs: params.userInputs } : {}),
   }
 }
 
@@ -58,6 +61,7 @@ export function queuedRunState(entry: QueueEntry): RunState {
     startedAtDueRef: dueRef(entry.workflowId, entry.occurrence, new Date(entry.enqueuedAt)),
     occurrence: entry.occurrence,
     resolvedInputs: entry.resolvedInputs,
+    ...(entry.userInputs !== undefined ? { userSetInputs: entry.userInputs } : {}),
   })
 }
 

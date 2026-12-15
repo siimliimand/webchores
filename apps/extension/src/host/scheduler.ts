@@ -741,7 +741,7 @@ export async function pauseWorkflowScheduleNow(workflowId: string, alarms: Alarm
       kind: 'schedule-paused',
       workflowId,
       workflowName: name,
-      text: `“${name}” failed and its schedule is paused — no more runs until you resume it below.`,
+      text: `“${name}” failed and its schedule is paused — no more runs until you resume it on the workflow’s page.`,
     },
     now,
   )

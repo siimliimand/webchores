@@ -40,6 +40,27 @@ beforeEach(() => {
   clock = new FakeClock('2026-11-25T08:00:00.000Z')
 })
 
+describe('prefillValues with remembered inputs (add-workflow-memory task 5.4)', () => {
+  const rememberedDoc = makeDoc({
+    id: 'wf_pages',
+    schema: '1.0',
+    version: 1,
+    name: 'Pages',
+    kind: 'fetch',
+    permissions: { domains: ['shop.example'], writes: false },
+    inputs: { page: { type: 'number', default: 1, remember: { add: 1 } } },
+    steps: [{ id: 's1', type: 'navigate', url: 'https://shop.example/products?page={{page}}', expect: { textVisible: 'Products' }, onFail: 'stop' }],
+  })
+
+  test('starts from the stored value, so the form shows what the next scheduled run would read', () => {
+    expect(prefillValues(rememberedDoc, clock.now(), { page: '8' })).toEqual({ page: '8' })
+  })
+
+  test('without a stored value it starts from the default', () => {
+    expect(prefillValues(rememberedDoc, clock.now())).toEqual({ page: '1' })
+  })
+})
+
 describe('prefillValues', () => {
   test('a scheduled workflow prefills with the NEXT occurrence\u2019s resolved inputs (due time as the reference)', () => {
     const doc = monthlyDoc('wf_prefill')

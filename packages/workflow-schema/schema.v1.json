@@ -115,6 +115,21 @@
           },
           "required": {
             "type": "boolean"
+          },
+          "remember": {
+            "type": "object",
+            "properties": {
+              "add": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "from": {
+                "type": "string",
+                "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+              }
+            },
+            "additionalProperties": false
           }
         },
         "required": [
@@ -589,6 +604,13 @@
               ],
               "additionalProperties": false
             },
+            "each": {
+              "minItems": 1,
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/__schema8"
+              }
+            },
             "maxIterations": {
               "type": "integer",
               "minimum": 1,
@@ -629,7 +651,7 @@
               "$ref": "#/$defs/__schema6"
             },
             "saveAs": {
-              "$ref": "#/$defs/__schema8"
+              "$ref": "#/$defs/__schema9"
             },
             "expect": {
               "$ref": "#/$defs/__schema3"
@@ -666,7 +688,7 @@
               "$ref": "#/$defs/__schema6"
             },
             "saveAs": {
-              "$ref": "#/$defs/__schema8"
+              "$ref": "#/$defs/__schema9"
             },
             "expect": {
               "$ref": "#/$defs/__schema3"
@@ -699,7 +721,7 @@
               "minItems": 1,
               "type": "array",
               "items": {
-                "$ref": "#/$defs/__schema9"
+                "$ref": "#/$defs/__schema10"
               }
             },
             "report": {
@@ -720,6 +742,79 @@
             "id",
             "type",
             "source"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/__schema2"
+            },
+            "type": {
+              "type": "string",
+              "const": "collect"
+            },
+            "source": {
+              "type": "string",
+              "minLength": 1
+            },
+            "values": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "type": "string"
+              }
+            },
+            "columns": {
+              "minItems": 1,
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/__schema11"
+              }
+            },
+            "key": {
+              "minItems": 1,
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/__schema13"
+              }
+            },
+            "mode": {
+              "type": "string",
+              "enum": [
+                "append",
+                "per_run"
+              ]
+            },
+            "onEmpty": {
+              "type": "string",
+              "enum": [
+                "stop",
+                "accept"
+              ]
+            },
+            "saveAs": {
+              "type": "string",
+              "minLength": 1
+            },
+            "separator": {
+              "type": "string",
+              "enum": [
+                "comma",
+                "semicolon"
+              ]
+            },
+            "onFail": {
+              "$ref": "#/$defs/__schema4"
+            }
+          },
+          "required": [
+            "id",
+            "type",
+            "saveAs"
           ],
           "additionalProperties": false
         },
@@ -884,9 +979,51 @@
       "type": "string"
     },
     "__schema8": {
-      "type": "string"
+      "type": "string",
+      "minLength": 1
     },
     "__schema9": {
+      "type": "string"
+    },
+    "__schema10": {
+      "type": "string",
+      "minLength": 1
+    },
+    "__schema11": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "field": {
+          "type": "string",
+          "minLength": 1
+        },
+        "locators": {
+          "minItems": 1,
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/__schema12"
+          }
+        },
+        "read": {
+          "type": "string",
+          "enum": [
+            "text",
+            "link"
+          ]
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "additionalProperties": false
+    },
+    "__schema12": {
+      "type": "string"
+    },
+    "__schema13": {
       "type": "string",
       "minLength": 1
     }

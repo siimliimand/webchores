@@ -104,7 +104,7 @@ export function RecordingReview({ workflowId, onDone, onChanged, onDraftCreated,
     return (
       <section className="review" aria-label="Recording review">
         <button type="button" className="btn btn--link" onClick={onDone}>
-          ← Back to workflows
+          ← Back
         </button>
         <p className="notice notice--error" role="alert">
           {loadError}
@@ -172,7 +172,7 @@ export function RecordingReview({ workflowId, onDone, onChanged, onDraftCreated,
         })
         return
       }
-      setDraftFeedback({ kind: 'info', text: 'Draft version created — approve it in the workflow list.' })
+      setDraftFeedback({ kind: 'info', text: 'Draft version created — review it on the Workflows tab.' })
       onChanged?.()
       // Task 3.2: straight to the approval screen for the new draft, with
       // the recording's effect map so its step list annotates the answers.
@@ -187,7 +187,7 @@ export function RecordingReview({ workflowId, onDone, onChanged, onDraftCreated,
   return (
     <section className="review" aria-label={`Review recording ${recording.name}`}>
       <button type="button" className="btn btn--link" onClick={onDone}>
-        ← Back to workflows
+        ← Back
       </button>
 
       <h1 className="approval-title">
@@ -199,7 +199,7 @@ export function RecordingReview({ workflowId, onDone, onChanged, onDraftCreated,
       </p>
       {recording.signInSuspended === true && (
         <p>
-          <span className="chip chip--signin">sign-in suspended</span>{' '}
+          <span className="chip chip--signin" title="Recording paused while you signed in; nothing typed on login pages is stored">sign-in suspended</span>{' '}
           <span className="muted">The sign-in pages left no step and no value; the draft will start with the signed-in check.</span>
         </p>
       )}

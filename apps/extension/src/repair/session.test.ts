@@ -286,6 +286,27 @@ describe('route B — send, questions, invalid loop, limits', () => {
     expect(second.status?.attemptsUsed).toBe(2)
   })
 
+  test('the hosted relay gets a UUID session id (never the run id), the same one on every turn', async () => {
+    const { doc, runId } = await seedWaitingRun({ runId: 'run-mjx3k2-1' })
+    scripted = new ScriptedDraftingProvider([
+      questionsAnswer(['What does the button say now?']),
+      answer(repairedDoc(doc, ['css=.export-btn-v2'])),
+    ])
+    const seen: string[] = []
+    const service = makeService({
+      createProvider: async (_provider, context) => {
+        seen.push(context.sessionId)
+        return scripted
+      },
+    })
+    await service.startRepair({ runId, provider: 'hosted' })
+    await service.submitAnswer(runId, 'It says Download now.')
+    expect(seen).toHaveLength(2)
+    expect(seen[0]).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
+    expect(seen[0]).not.toBe(runId)
+    expect(seen[1]).toBe(seen[0])
+  })
+
   test('an invalid answer auto-sends its feedback turn (each send an attempt)', async () => {
     const { doc, runId } = await seedWaitingRun()
     scripted = new ScriptedDraftingProvider([answer({ ...doc, version: 7 }), answer(repairedDoc(doc, ['css=.export-btn-v2']))])

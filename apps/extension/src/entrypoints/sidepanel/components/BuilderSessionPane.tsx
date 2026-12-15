@@ -50,6 +50,7 @@ import {
   outlineEntryLine,
   pendingRequestText,
   pickedLine,
+  proposalEachLine,
   proposalEffectLine,
   proposalExpectLine,
   proposalHeadline,
@@ -319,7 +320,7 @@ export function BuilderSessionPane({ controller, onDone, onDraftReady, plan = nu
   return (
     <section className="builder" aria-label={`${editMode ? 'Editing' : 'Guided session'}: ${session.name}`}>
       <button type="button" className="btn btn--link" onClick={onDone}>
-        ← Back to workflows
+        ← Back
       </button>
       <h1 className="approval-title">
         {editMode ? 'Edit' : session.name}{' '}
@@ -391,6 +392,7 @@ export function BuilderSessionPane({ controller, onDone, onDraftReady, plan = nu
         <div className="card builder-proposal" data-proposal-card>
           <h2 className="section-title">{proposalHeadline(proposal)}</h2>
           <p>{proposalEffectLine(proposal)}</p>
+          {proposalEachLine(proposal) !== null && <p className="notice">{proposalEachLine(proposal)}</p>}
           {outlineEntryLine(proposal.entry) !== null && (
             <p className="muted">
               Target: {outlineEntryLine(proposal.entry)} ({proposal.entry?.id})
@@ -680,7 +682,7 @@ export function BuilderSessionPane({ controller, onDone, onDraftReady, plan = nu
           plan-required — the upgrade link; anything else stays the plain
           honest failure. */}
       {pane === 'error' && (
-        <ErrorPane session={session} plan={plan} />
+        <ErrorPane session={session} plan={plan} busy={busy} onRetry={() => void run(api.builderRetryTurn)} />
       )}
 
       {/* "Show what is sent": the REAL next request's text when the
@@ -753,13 +755,20 @@ export function BuilderSessionPane({ controller, onDone, onDraftReady, plan = nu
 /* ------------------------------------------------------------------ */
 
 /** The honest error pane with the cap/trial/plan view (contract item 3). */
-function ErrorPane({ session, plan }: { session: BuilderSessionStatus; plan: PlanPanelState | null }) {
+function ErrorPane({ session, plan, busy, onRetry }: { session: BuilderSessionStatus; plan: PlanPanelState | null; busy: boolean; onRetry: () => void }) {
   const cap = capNoticeView({ session })
   if (cap === null) {
     return (
-      <p className="notice notice--error" role="alert">
-        {session.error ?? 'Something went wrong.'} The session is kept — the next action retries.
-      </p>
+      <>
+        <p className="notice notice--error" role="alert">
+          {session.error ?? 'Something went wrong.'} The session is kept — “Try again” sends the request again.
+        </p>
+        <div className="actions">
+          <button type="button" className="btn btn--primary" onClick={onRetry} disabled={busy}>
+            Try again
+          </button>
+        </div>
+      </>
     )
   }
   return (
@@ -898,6 +907,7 @@ function ConfirmPane({
     <div className="card builder-confirm" data-confirm-card data-confirmable={confirmable ? 'true' : 'false'}>
       <h2 className="section-title">Step {session.stepResult.step} ran</h2>
       <p className="builder-check-line">{check.resultLine}</p>
+      {proposalEachLine(session.proposal) !== null && <p className="notice">{proposalEachLine(session.proposal)}</p>}
       <ul className="builder-checks">
         {check.chips.map((chip) => (
           <li key={chip.label} className={chip.passed ? 'builder-check builder-check--pass' : 'builder-check builder-check--fail'}>

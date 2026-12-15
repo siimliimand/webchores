@@ -149,6 +149,13 @@ export interface HostDeps {
    * tests that register tabs explicitly.
    */
   settleRunTab?(runId: string): Promise<void>
+  /**
+   * Saves collected rows as a CSV file in Downloads (add-workflow-memory
+   * task 4.3): the offscreen blob bridge + `chrome.downloads`, with the
+   * `downloads` permission checked at save time. Absent in fakes that never
+   * collect; a run that must save a file without it fails naming the file.
+   */
+  saveFile?: import('./memoryRun').SaveFile
 }
 
 /** Why `maybeStartNext` was invoked (the reason rides along for logs). */

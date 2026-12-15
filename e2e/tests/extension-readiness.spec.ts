@@ -6,7 +6,10 @@ import {
   approveViaBackground,
   fillPortalSignIn,
   importViaBackground,
+  openPanelPage,
+  openRecordForm,
   openSidePanel,
+  openWorkflowPage,
   panelRequest,
   pollFor,
   readBadgeTitle,
@@ -192,6 +195,7 @@ async function signInForRunTabs(context: BrowserContext, origin: string): Promis
  */
 async function startRecording(panel: Page, portalPage: Page, name: string): Promise<void> {
   await portalPage.bringToFront()
+  await openRecordForm(panel)
   await panel.getByLabel('Site to record on').fill('portal.e2e.test')
   await panel.getByLabel('Workflow name').fill(name)
   await panel.getByRole('button', { name: 'Record' }).click()
@@ -341,15 +345,16 @@ test.describe('extension readiness', () => {
     /* workflow not ready"): the report shows, the schedule-carrying  */
     /* approve button does not.                                       */
     /* ------------------------------------------------------------ */
+    await openPanelPage(panel, 'Workflows')
     const workflowRow = panel.locator('section[aria-label="Workflows"] .workflow-row', {
       hasText: 'Monthly statement',
     })
     await expect(workflowRow).toBeVisible({ timeout: 20_000 })
-    await workflowRow.getByRole('button', { name: 'Approve v1' }).click()
+    await workflowRow.getByRole('button', { name: 'Review', exact: true }).click()
     const approvalScreen = panel.locator('section.approval')
     await expect(approvalScreen).toBeVisible({ timeout: 20_000 })
     await expect(
-      approvalScreen.getByText('the schedule option stays hidden until', { exact: false }),
+      approvalScreen.getByText('You can approve this workflow once it has passed these checks.'),
     ).toBeVisible()
     // The report renders inline; the two standing questions are among the
     // items still missing.
@@ -365,11 +370,11 @@ test.describe('extension readiness', () => {
     /* THE READINESS VIEW: answer the standing questions there (the   */
     /* gate's fix path).                                              */
     /* ------------------------------------------------------------ */
-    await approvalScreen.getByRole('button', { name: 'Open the readiness view' }).click()
+    await approvalScreen.getByRole('button', { name: 'Go through the checks' }).click()
     const readiness = panel.locator('section.readiness')
     await expect(readiness).toBeVisible({ timeout: 20_000 })
     await expect(readiness.locator('.approval-title')).toContainText('version 1')
-    await expect(readiness.getByText('the schedule option stays hidden until', { exact: false })).toBeVisible()
+    await expect(readiness.getByText('every item below must pass', { exact: false })).toBeVisible()
 
     // The item picker: a recorded draft has no download step, so the view
     // asks which step picks the item — it renders under BOTH item-dependent
@@ -523,10 +528,11 @@ test.describe('extension readiness', () => {
       (store) =>
         store[workflowId]?.approvals?.['2'] !== undefined && store[workflowId]?.activeVersion === 2,
     )
-    // The row's chips show what the approval did (the golden-path proof).
-    await expect(workflowRow.locator('.chip--approved')).toBeVisible({ timeout: 20_000 })
-    await expect(workflowRow.getByRole('button', { name: 'Schedule' })).toBeEnabled()
-    await expect(workflowRow.locator('.chip--active')).toBeVisible()
+    // The workflow can run and be scheduled now, with version 2 in use.
+    await expect(workflowRow.getByRole('button', { name: 'Run now' })).toBeEnabled({ timeout: 20_000 })
+    const details = await openWorkflowPage(panel, 'Monthly statement')
+    await expect(details.getByText('Version 2 is in use', { exact: false })).toBeVisible()
+    await expect(details.locator('.menu-row', { hasText: 'Schedule' })).toBeEnabled()
   })
 
   test('a started trial shows as under way, then its question comes into view', async ({ runnerExtension: extension, portal }) => {
@@ -538,7 +544,8 @@ test.describe('extension readiness', () => {
     await importViaBackground(panel, doc)
     await approveViaBackground(panel, doc.id, doc.version)
 
-    await panel.getByRole('button', { name: 'Readiness' }).first().click()
+    const details = await openWorkflowPage(panel, doc.name)
+    await details.locator('.menu-row', { hasText: 'Checks' }).click()
     const trials = panel.locator('li[data-readiness-id="trials-confirmed"]')
     const fields = trials.locator('.on-demand-field input')
     await fields.nth(0).fill('2026-05')

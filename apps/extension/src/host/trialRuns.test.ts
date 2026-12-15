@@ -102,6 +102,22 @@ describe('recordTrialOutcome', () => {
     expect(record.ranAt).toBe('2026-12-10T08:00:00.000Z')
   })
 
+  test('keeps the rows a collect step would have added, capped, and nothing else about them', async () => {
+    setStorageDriver(new MemoryDriver())
+    await importWorkflow(trialDoc(), { source: 'recording' })
+    const rows = Array.from({ length: 60 }, (_, index) => ({ Name: `item ${index}`, Link: `https://shop.example/${index}` }))
+    await recordTrialOutcome(
+      trialState({ collectPending: [{ stepId: 'save', file: 'WebChores/products.csv', mode: 'append', separator: 'comma', columns: ['Name', 'Link'], rows }] }),
+      trialDoc(),
+      clock.now(),
+    )
+    const record = (await loadTrialRuns('wf_trial', 1))[0]
+    expect(record?.collected).toHaveLength(1)
+    expect(record?.collected?.[0]?.total).toBe(60)
+    expect(record?.collected?.[0]?.rows).toHaveLength(50)
+    expect(record?.collected?.[0]?.file).toBe('WebChores/products.csv')
+  })
+
   test('a failed trial is recorded as evidence too (never a prompt)', async () => {
     setStorageDriver(new MemoryDriver())
     await importWorkflow(trialDoc(), { source: 'recording' })

@@ -196,13 +196,33 @@ function fieldsFor(row: Element, headers: string[] | null): Record<string, strin
   return fields
 }
 
+/**
+ * A collect column as it crosses the messaging boundary (add-workflow-memory
+ * task 3.4): the schema's structural subset, JSON-serialisable.
+ */
+export interface ColumnWire {
+  name: string
+  field?: string
+  locators?: string[]
+  read?: 'text' | 'link'
+}
+
+export interface RowReadWire {
+  text: string
+  fields?: Record<string, string>
+  /** Cells of the requested locator columns, by column name; a column not found in this row has no key. */
+  cells?: Record<string, string>
+  /** Columns that matched several elements inside this row. */
+  ambiguous?: string[]
+}
+
 export interface RowsReadOk {
   ok: true
   /** 0-based index into the target's declared locator list. */
   locatorIndex: number
   matchedLocator: string
   /** The rows, in page order; zero rows = an empty list (a valid answer). */
-  rows: Array<{ text: string; fields?: Record<string, string> }>
+  rows: RowReadWire[]
   frameUrl: string
 }
 
@@ -226,7 +246,47 @@ export type RowsReply = RowsReadOk | RowsReadMiss
  * Table rows inside a real `<table>` carry their cells by column-header
  * name (`fields`), so a compare's `key` can select stable columns.
  */
-export function readRowsInDocument(doc: Document, locators: readonly string[], within?: WithinScopeWire): RowsReply {
+/** The address of the element's link: its own `href`, the link around it, or the first link inside it. */
+function linkAddress(element: Element): string | undefined {
+  const anchor = element.closest('a[href]') ?? element.querySelector('a[href]')
+  if (anchor instanceof HTMLAnchorElement) return anchor.href
+  return undefined
+}
+
+/**
+ * The cells of the requested locator columns INSIDE one row (add-workflow-
+ * memory task 3.4): each column's locators are tried in declared order with
+ * the row as their root; the first locator with any visible match wins, and
+ * several visible matches (outermost kept) are an ambiguity — the same rule
+ * as other targets. The element's text, or with `read: 'link'` its link
+ * address. A column whose element is not in this row has no cell.
+ */
+function cellsFor(row: Element, columns: readonly ColumnWire[]): { cells: Record<string, string>; ambiguous: string[] } {
+  const cells: Record<string, string> = {}
+  const ambiguous: string[] = []
+  for (const column of columns) {
+    if (column.locators === undefined) continue
+    for (const locator of column.locators) {
+      const visible = resolveLocatorCandidates(locator, row).filter((candidate) => isElementVisible(candidate))
+      const outermost = visible.filter((element) => !visible.some((other) => other !== element && other.contains(element)))
+      if (outermost.length === 0) continue
+      if (outermost.length > 1) ambiguous.push(column.name)
+      const first = outermost[0]
+      if (first === undefined) break
+      const value = column.read === 'link' ? linkAddress(first) : visibleText(first)
+      if (value !== undefined) cells[column.name] = value
+      break
+    }
+  }
+  return { cells, ambiguous }
+}
+
+export function readRowsInDocument(
+  doc: Document,
+  locators: readonly string[],
+  within?: WithinScopeWire,
+  columns?: readonly ColumnWire[],
+): RowsReply {
   const frameUrl = doc.defaultView?.location.href ?? ''
   let root: ParentNode = doc
   if (within !== undefined) {
@@ -237,7 +297,7 @@ export function readRowsInDocument(doc: Document, locators: readonly string[], w
     const locator = locators[index] ?? ''
     const candidates = resolveLocatorCandidates(locator, root)
     if (candidates.length === 0) continue
-    const rows: Array<{ text: string; fields?: Record<string, string> }> = []
+    const rows: RowReadWire[] = []
     const taken: Element[] = []
     for (const element of candidates) {
       if (!isElementVisible(element)) continue
@@ -251,7 +311,13 @@ export function readRowsInDocument(doc: Document, locators: readonly string[], w
       // A table row's text is its CELLS joined with spaces (textContent would
       // run the cells together); a list item keeps its whole text.
       const text = fields !== undefined ? Object.values(fields).join(' ') : visibleText(element)
-      rows.push({ text, ...(fields !== undefined ? { fields } : {}) })
+      const read = columns !== undefined ? cellsFor(element, columns) : undefined
+      rows.push({
+        text,
+        ...(fields !== undefined ? { fields } : {}),
+        ...(read !== undefined ? { cells: read.cells } : {}),
+        ...(read !== undefined && read.ambiguous.length > 0 ? { ambiguous: read.ambiguous } : {}),
+      })
     }
     return { ok: true, locatorIndex: index, matchedLocator: locator, rows, frameUrl }
   }

@@ -38,6 +38,11 @@ export function isTimeRelativeDefault(input: Pick<WorkflowInput, 'default'>): bo
   )
 }
 
+/** True when any declared input is remembered between runs. */
+export function hasRememberedInput(doc: Pick<WorkflowDocument, 'inputs'>): boolean {
+  return Object.values(doc.inputs).some((input) => input.remember !== undefined)
+}
+
 /**
  * The workflow's effective catch-up policy: the explicit `trigger.catchUp`
  * when declared, otherwise `each` iff ANY declared input has a time-relative
@@ -47,6 +52,10 @@ export function isTimeRelativeDefault(input: Pick<WorkflowInput, 'default'>): bo
  * approval screen states the policy before a schedule exists.
  */
 export function effectiveCatchUp(doc: Pick<WorkflowDocument, 'trigger' | 'inputs'>): CatchUpPolicy {
+  // A remembered input (add-workflow-memory) moves forward once per run, so
+  // every missed occurrence would read the same page: catch up once, whatever
+  // another input's default says. Validation refuses an explicit `each` here.
+  if (hasRememberedInput(doc)) return 'latest'
   const declared = doc.trigger?.catchUp
   if (declared !== undefined) return declared
   return Object.values(doc.inputs).some(isTimeRelativeDefault) ? 'each' : 'latest'

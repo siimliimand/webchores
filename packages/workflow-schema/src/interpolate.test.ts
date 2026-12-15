@@ -108,3 +108,34 @@ describe('resolveInputs', () => {
     expect(result).toEqual({ ok: true, values: { month: '2025-12' } })
   })
 })
+
+describe('resolveInputs with remembered values (add-workflow-memory task 1.3)', () => {
+  const doc = {
+    id: 'wf_memory',
+    inputs: {
+      page: { type: 'number', default: 1, remember: { add: 1 } },
+      tag: { type: 'text', default: 'x' },
+    },
+  } as unknown as ParsedDocument
+  const when = new Date('2026-01-25T00:00:00Z')
+
+  test('the default applies before anything is stored', () => {
+    const result = resolveInputs(doc, {}, when, {})
+    expect(result).toEqual({ ok: true, values: { page: '1', tag: 'x' } })
+  })
+
+  test('a stored value beats the default', () => {
+    const result = resolveInputs(doc, {}, when, { page: '8' })
+    expect(result).toEqual({ ok: true, values: { page: '8', tag: 'x' } })
+  })
+
+  test('an override beats the stored value', () => {
+    const result = resolveInputs(doc, { page: '3' }, when, { page: '8' })
+    expect(result).toEqual({ ok: true, values: { page: '3', tag: 'x' } })
+  })
+
+  test('a stored value for an input that is not remembered is ignored', () => {
+    const result = resolveInputs(doc, {}, when, { tag: 'stale' })
+    expect(result).toEqual({ ok: true, values: { page: '1', tag: 'x' } })
+  })
+})

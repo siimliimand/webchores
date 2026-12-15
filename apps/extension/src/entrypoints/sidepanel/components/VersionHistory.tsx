@@ -96,7 +96,7 @@ export function VersionHistory({ record, now, onRestore, onDone, autonomyHistory
   return (
     <section className="history" aria-label="Version history">
       <button type="button" className="btn btn--link" onClick={onDone}>
-        ← Back to workflows
+        ← Back
       </button>
 
       <h1 className="approval-title">
@@ -111,8 +111,8 @@ export function VersionHistory({ record, now, onRestore, onDone, autonomyHistory
               <div className="history-head">
                 <span className="history-version">
                   <span className="version-number">v{row.version}</span>
-                  {row.active && <span className="chip chip--active">active</span>}
-                  {row.approved && <span className="chip chip--approved">approved</span>}
+                  {row.active && <span className="chip chip--active" title="Active — the version that runs now and on schedule">active</span>}
+                  {row.approved && <span className="chip chip--approved" title="Approved — you reviewed this version and allowed it to run">approved</span>}
                 </span>
                 <button
                   type="button"

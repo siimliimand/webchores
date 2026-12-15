@@ -80,7 +80,7 @@ journalctl -u bwa-api -n 20        # boots clean; env validation in src/env.ts
 Before the three natural emails, verify transport alone:
 
 ```sh
-cd /var/www/ai-browser-automation   # the live server checkout (agents.md)
+cd /var/www/ai-browser-automation   # the live server checkout (docs/production-server.md)
 export POSTMARK_TOKEN="$(sudo sed -n 's/^POSTMARK_TOKEN=//p' /etc/bwa/bwa.env)"   # do not `source` bwa.env:
 export POSTMARK_FROM="$(sudo sed -n 's/^POSTMARK_FROM=//p' /etc/bwa/bwa.env)"     # its <…> From value breaks bash
 pnpm --filter @bwa/backend exec tsx scripts/postmark-smoke.ts \

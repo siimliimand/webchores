@@ -142,7 +142,7 @@ export function scheduleGate(origin: WorkflowOrigin, report: ReadinessReport | u
     blocked: !ready,
     notice: ready
       ? 'Ready — every check passed, so you can approve this version.'
-      : 'This workflow taught itself to the panel — the schedule option stays hidden until every item below passes.',
+      : 'Before you can approve this workflow, every item below must pass.',
   }
 }
 

@@ -99,7 +99,7 @@ pnpm install --frozen-lockfile
 pnpm --filter @bwa/extension build && pnpm --filter @bwa/extension test:manifest   # same guards, same commit
 ```
 
-Record the printed SHA next to the tag SHA in the decision log (one line: "soak runs store/v1 @ `<sha>`"). The soak device then loads the freshly built `.output/chrome-mv3` (Chrome → Load unpacked → reload). Soak config and findings live in `agents.md` ("Soak findings log").
+Record the printed SHA next to the tag SHA in the decision log (one line: "soak runs store/v1 @ `<sha>`"). The soak device then loads the freshly built `.output/chrome-mv3` (Chrome → Load unpacked → reload). Soak config and findings live in `docs/soak-findings.md`.
 
 ## 5. Submission-day checklist
 

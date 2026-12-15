@@ -1,6 +1,6 @@
 ## Context
 
-Production serves ONE origin from the Contabo EU VPS (`agents.md` "Production server"): Cloudflare proxy (orange) → nginx 443 (Let's Encrypt origin cert, `snippets/cloudflare-realip.conf`) → backend on `127.0.0.1:3100`; Postgres in Docker; secrets in `/etc/bwa/bwa.env`. The name has been `bwa.pagepocket.app` since 2026-12-09 (decision-log 010). The repo now names `webchores.com` everywhere (defaults, runbook, docs — renamed alongside this change), and the webchores.com DNS zone is already on Cloudflare.
+Production serves ONE origin from the Contabo EU VPS (`docs/production-server.md` "Production server"): Cloudflare proxy (orange) → nginx 443 (Let's Encrypt origin cert, `snippets/cloudflare-realip.conf`) → backend on `127.0.0.1:3100`; Postgres in Docker; secrets in `/etc/bwa/bwa.env`. The name has been `bwa.pagepocket.app` since 2026-12-09 (decision-log 010). The repo now names `webchores.com` everywhere (defaults, runbook, docs — renamed alongside this change), and the webchores.com DNS zone is already on Cloudflare.
 
 ## Goals / Non-Goals
 

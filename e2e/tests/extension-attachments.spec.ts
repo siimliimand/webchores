@@ -18,6 +18,7 @@ import {
   approveViaBackground,
   fillPortalSignIn,
   importViaBackground,
+  openPanelPage,
   openSidePanel,
   panelRequest,
   pollFor,
@@ -188,6 +189,7 @@ test.describe('extension attachments (full stack)', () => {
     await writeStorage(panel, 'settings', { backendUrl: `http://${E2E_DOMAIN}:${server.port}` })
     await panel.reload()
 
+    await openPanelPage(panel, 'Account')
     await panel.getByLabel('Pairing code').fill(pairing.code!)
     await panel.getByRole('button', { name: 'Pair', exact: true }).click()
 

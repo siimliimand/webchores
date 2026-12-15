@@ -50,6 +50,10 @@ export interface ConfirmedStepInput {
   saveAs?: string
   /** A navigate step's resolved URL (from the target link's href). */
   navigateUrl?: string
+  /** The step opens one item of this list; the steps from here on are done for each. */
+  each?: { locator: string; count: number }
+  /** The navigate step goes back to the list and ends the repeated steps. */
+  endsEach?: true
 }
 
 /**
@@ -94,6 +98,8 @@ export function stepFromRanStep(input: ConfirmedStepInput): RecordingStep | null
     })),
     ...(a11yFromEntry(input.entry) !== undefined ? { a11y: a11yFromEntry(input.entry) } : {}),
     dataSent: input.dataSent,
+    ...(input.each !== undefined ? { each: input.each } : {}),
+    ...(input.endsEach === true ? { endsEach: true as const } : {}),
     // The money lock never reaches a confirmed step (blocked outright at
     // proposal time), so no moneyLocked field is ever written here.
     ...(input.effectAnswer !== undefined

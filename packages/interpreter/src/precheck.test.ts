@@ -9,12 +9,12 @@ const OK_OPTS = {
 }
 
 describe('SUPPORTED_STEP_TYPES_V1', () => {
-  test('is the full v1 vocabulary — compare included (add-watch-workflows)', () => {
+  test('is the full v1 vocabulary — compare and collect included (add-watch-workflows, add-workflow-memory)', () => {
     expect(SUPPORTED_STEP_TYPES_V1).toEqual([...STEP_TYPES])
     expect(SUPPORTED_STEP_TYPES_V1).toContain('compare')
     expect(SUPPORTED_STEP_TYPES_V1).toContain('navigate')
     expect(SUPPORTED_STEP_TYPES_V1).toContain('extract')
-    expect(SUPPORTED_STEP_TYPES_V1).toHaveLength(16)
+    expect(SUPPORTED_STEP_TYPES_V1).toHaveLength(17)
   })
 })
 

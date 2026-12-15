@@ -62,6 +62,8 @@ import type {
   PageSession,
   PlainEvent,
   ReadResult,
+  RowColumn,
+  RowRead,
   RowsReadResult,
   SeenItemCopy,
   SeenItemsPort,
@@ -186,6 +188,14 @@ export interface FakeElement {
    * `fields`; its item is its whole text.
    */
   fields?: Record<string, string>
+  /**
+   * add-workflow-memory (task 2.1): elements INSIDE this row, as a collect
+   * column's locators see them: each answers one exact `locator` string with
+   * its `text` and, for a link, its `link` address. Two entries answering the
+   * same locator are an ambiguity in that row (the fake's model of several
+   * matching elements inside one card).
+   */
+  rowCells?: Array<{ locator: string; text?: string; link?: string }>
 }
 
 export type StallPoint = 'openPage' | 'waitFor' | 'dispatch' | 'read' | 'captchaProbe'
@@ -426,7 +436,7 @@ class FakePageSession implements PageSession {
    * zero rows a valid answer (an empty list). Table rows carry their
    * scripted `fields`.
    */
-  async readRows(target: { locators: string[]; within?: Within }): Promise<RowsReadResult> {
+  async readRows(target: { locators: string[]; within?: Within }, columns?: RowColumn[]): Promise<RowsReadResult> {
     await this.adapter.gate('read', this.state.script)
     const present = this.presentElements()
     const miss: RowsReadResult = { matched: false, locatorIndex: null, matchedLocator: null, rows: [] }
@@ -446,12 +456,42 @@ class FakePageSession implements PageSession {
         matched: true,
         locatorIndex: index,
         matchedLocator: locator,
-        rows: answering.map((el) =>
-          el.fields !== undefined ? { text: el.text ?? '', fields: el.fields } : { text: el.text ?? '' },
-        ),
+        rows: answering.map((el) => {
+          const row: RowRead = { text: el.text ?? '' }
+          if (el.fields !== undefined) row.fields = el.fields
+          if (columns !== undefined) {
+            const { cells, ambiguous } = FakePageSession.readCells(el, columns)
+            row.cells = cells
+            if (ambiguous.length > 0) row.ambiguous = ambiguous
+          }
+          return row
+        }),
       }
     }
     return miss
+  }
+
+  /**
+   * The cells of the requested locator columns inside one row (add-workflow-
+   * memory task 2.1): the first locator of a column with any answer wins, as
+   * for other targets; several answers to it mark the column ambiguous.
+   */
+  private static readCells(el: FakeElement, columns: RowColumn[]): { cells: Record<string, string>; ambiguous: string[] } {
+    const cells: Record<string, string> = {}
+    const ambiguous: string[] = []
+    for (const column of columns) {
+      if (column.locators === undefined) continue
+      for (const locator of column.locators) {
+        const answering = (el.rowCells ?? []).filter((cell) => cell.locator === locator)
+        if (answering.length === 0) continue
+        if (answering.length > 1) ambiguous.push(column.name)
+        const first = answering[0]
+        const value = column.read === 'link' ? first?.link : first?.text
+        if (value !== undefined) cells[column.name] = value
+        break
+      }
+    }
+    return { cells, ambiguous }
   }
 
   async waitFor(check: WaitCheck, deadline: Date): Promise<WaitOutcome> {
@@ -726,7 +766,7 @@ export class FakePageAdapter implements PageAdapter {
 
   async openPage(url: string, opts?: OpenPageOptions): Promise<PageSession> {
     this.openedUrls.push(url)
-    if (opts?.reuseExisting === true) {
+    if (opts?.reuseExisting === true && opts.load !== true) {
       const existing = this.sessions.find((s) => !s.closed && s.requestedUrl === url)
       if (existing !== undefined) return new FakePageSession(this, existing)
     }

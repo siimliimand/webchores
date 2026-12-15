@@ -61,7 +61,7 @@ export function InspectView({ workflowId, onDone }: InspectViewProps) {
   return (
     <section className="inspect" aria-label={`Inspect ${workflowId}`}>
       <button type="button" className="btn btn--link" onClick={onDone}>
-        ← Back to workflows
+        ← Back
       </button>
       <h1 className="approval-title">
         Inspect <span className="muted">{workflowId}</span>

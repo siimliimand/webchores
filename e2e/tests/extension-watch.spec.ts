@@ -10,6 +10,7 @@ import {
   approveViaBackground,
   importViaBackground,
   openSidePanel,
+  openWorkflowPage,
   panelRequest,
   pollFor,
   readAlarms,
@@ -302,7 +303,7 @@ test.describe('extension watch', () => {
 
     // The side panel's Watch row (task 3.4): baseline date + last check,
     // and no "latest new items" block on a baseline.
-    const row = panel.locator('.workflow-row', { hasText: doc.name })
+    const row = await openWorkflowPage(panel, doc.name)
     const watchStatus = row.locator('.watch-status')
     await expect(watchStatus).toBeVisible({ timeout: 15_000 })
     await expect(watchStatus.getByText(/^Baseline saved/)).toBeVisible()
@@ -348,7 +349,7 @@ test.describe('extension watch', () => {
     expect(entry.noticeWanted).toBe(true)
 
     // The panel's Watch row shows the latest check's new item (task 3.4).
-    const row = panel.locator('.workflow-row', { hasText: doc.name })
+    const row = await openWorkflowPage(panel, doc.name)
     await expect(
       row.locator('.watch-new-items li', { hasText: 'Notice #4' }),
     ).toBeVisible({ timeout: 15_000 })
@@ -405,7 +406,7 @@ test.describe('extension watch', () => {
 
     // The panel's Watch row survived the worker death too (device storage,
     // not worker memory): still shows the baseline and the reported item.
-    const row = panel.locator('.workflow-row', { hasText: doc.name })
+    const row = await openWorkflowPage(panel, doc.name)
     const watchStatus = row.locator('.watch-status')
     await expect(watchStatus.getByText(/^Baseline saved/)).toBeVisible({ timeout: 15_000 })
     await expect(row.locator('.watch-new-items li', { hasText: 'Notice #4' })).toBeVisible()
@@ -502,10 +503,10 @@ test.describe('extension watch', () => {
     await expect(questionCard.locator('.chip')).toHaveText('page changed')
     await expect(questionCard).toContainText('The page changed: the list this watch reads is gone.')
     await expect(questionCard.getByRole('button', { name: 'Repair' })).toBeVisible()
-    const row = panel.locator('.workflow-row', { hasText: doc.name })
+    const row = await openWorkflowPage(panel, doc.name)
     const paused = row.locator('.paused-schedule')
     await expect(paused).toBeVisible({ timeout: 15_000 })
-    await expect(paused).toContainText('schedule is paused')
+    await expect(paused).toContainText('no longer runs by itself until you resume it')
     await expect(row.getByRole('button', { name: 'Resume schedule' })).toBeEnabled()
   })
 
@@ -543,7 +544,7 @@ test.describe('extension watch', () => {
     expect(entry.baselineSavedCount).toBeUndefined()
 
     // The panel row: still a healthy watch (last check fresh, no pause).
-    const row = panel.locator('.workflow-row', { hasText: doc.name })
+    const row = await openWorkflowPage(panel, doc.name)
     const watchStatus = row.locator('.watch-status')
     await expect(watchStatus.getByText(/^Last checked/)).toBeVisible({ timeout: 15_000 })
     await expect(row.locator('.paused-schedule')).toHaveCount(0)

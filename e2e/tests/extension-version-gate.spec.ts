@@ -9,7 +9,9 @@ import {
   E2E_DOMAIN,
   STORAGE_KEYS,
   fillPortalSignIn,
+  openPanelPage,
   openSidePanel,
+  openWorkflowPage,
   panelRequest,
   pollFor,
   readStorage,
@@ -148,6 +150,7 @@ test.describe('extension version gate', () => {
     const v1 = validateWorkflowAgainstSchema(gateWorkflowDoc(origin, 1))
     const v1File = test.info().outputPath('gate-v1.workflow.json')
     writeFileSync(v1File, JSON.stringify(v1, null, 2))
+    await openPanelPage(panel, 'Workflow files')
     await panel.getByLabel('Import workflow JSON').setInputFiles(v1File)
 
     const approvalScreen = panel.locator('section.approval')
@@ -203,6 +206,7 @@ test.describe('extension version gate', () => {
     const v2 = validateWorkflowAgainstSchema(gateWorkflowDoc(origin, 2))
     const v2File = test.info().outputPath('gate-v2.workflow.json')
     writeFileSync(v2File, JSON.stringify(v2, null, 2))
+    await openPanelPage(panel, 'Workflow files')
     await panel.getByLabel('Import workflow JSON').setInputFiles(v2File)
 
     await expect(panel.getByRole('heading', { name: /Approve “October statement check” version 2/ })).toBeVisible()
@@ -236,10 +240,11 @@ test.describe('extension version gate', () => {
     expect(refusal.error ?? '').toContain(GATE_BLOCKING_ERROR)
 
     // The panel's visible state still says version 1 is the active one.
-    await panel.getByRole('button', { name: '← Back to workflows' }).click()
+    await panel.getByRole('button', { name: '← Back' }).click()
     const rowAgain = panel.locator('.workflow-row', { hasText: 'October statement check' })
-    await expect(rowAgain.locator('.version-item', { hasText: 'v1' }).locator('.chip--active')).toBeVisible()
-    await expect(rowAgain.locator('.version-item', { hasText: 'v2' }).locator('.chip--active')).toHaveCount(0)
+    const details = await openWorkflowPage(panel, 'October statement check')
+    await expect(details.getByText('Version 1 is in use', { exact: false })).toBeVisible()
+    await openPanelPage(panel, 'Workflows')
     const storeAfterRefusal = await pollFor<WorkflowStoreMirror>(
       'the active version staying 1 after the refused approval',
       async () => (await readStorage<WorkflowStoreMirror>(panel, STORAGE_KEYS.workflows)) ?? {},
@@ -248,7 +253,7 @@ test.describe('extension version gate', () => {
     expect(storeAfterRefusal[workflowId]?.activeVersion).toBe(1)
 
     // --- Re-open the approval screen: the CACHED verdict, no new replay ---
-    await rowAgain.getByRole('button', { name: 'Approve v2' }).click()
+    await rowAgain.getByRole('button', { name: 'Review', exact: true }).click()
     await expect(panel.getByRole('heading', { name: /Approve “October statement check” version 2/ })).toBeVisible()
     // The (version, case) result cache answers: nothing was replayed again.
     await expect(gate.getByText(/already answered/)).toBeVisible()
@@ -285,10 +290,11 @@ test.describe('extension version gate', () => {
       (store) => store[workflowId]?.approvals?.['2'] !== undefined && store[workflowId]?.activeVersion === 2,
     )
     expect(approvedV2[workflowId]?.activeVersion).toBe(2)
-    await expect(rowAgain.locator('.version-item', { hasText: 'v2' }).locator('.chip--active')).toBeVisible()
+    await openWorkflowPage(panel, 'October statement check')
+    await expect(details.getByText('Version 2 is in use', { exact: false })).toBeVisible()
 
     // --- The history reflects the retirement AND the failed replay ---
-    await rowAgain.getByRole('button', { name: 'History' }).click()
+    await details.locator('.menu-row', { hasText: 'Versions' }).click()
     const historyScreen = panel.locator('section.history')
     await expect(historyScreen).toBeVisible()
     await expect(historyScreen.getByRole('heading', { name: 'Autonomy & ratings' })).toBeVisible()

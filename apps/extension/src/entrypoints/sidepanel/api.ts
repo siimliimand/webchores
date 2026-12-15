@@ -906,6 +906,11 @@ export async function builderGrantScreenshot(granted: boolean): Promise<BuilderR
   return replyOf<BuilderResultReply>(await send({ type: 'builder-grant-screenshot', granted }), 'builder-result')
 }
 
+/** After a failed AI request: send it again. */
+export async function builderRetryTurn(): Promise<BuilderResultReply | null> {
+  return replyOf<BuilderResultReply>(await send({ type: 'builder-retry-turn' }), 'builder-result')
+}
+
 /** After a failed test run: the same draft once more. */
 export async function builderRetryReplay(): Promise<BuilderResultReply | null> {
   return replyOf<BuilderResultReply>(await send({ type: 'builder-retry-replay' }), 'builder-result')

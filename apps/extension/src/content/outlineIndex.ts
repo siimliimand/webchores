@@ -40,6 +40,8 @@ export interface OutlineIndex {
   entryFor(element: Element): OutlineEntry | null
   /** All pairs in outline order, truncation included (the "more"/"region" source). */
   pairs(): readonly OutlinePair[]
+  /** Adds an element the outline did not list (a picked one) under `entry.id`. */
+  register(entry: OutlineEntry, element: Element): void
 }
 
 /**
@@ -51,6 +53,7 @@ export interface OutlineIndex {
 export function createOutlineIndex(pairs: readonly OutlinePair[]): OutlineIndex {
   const byId = new Map<string, OutlinePair>()
   const byElement = new WeakMap<Element, OutlinePair>()
+  const all: OutlinePair[] = [...pairs]
   for (const pair of pairs) {
     byId.set(pair.entry.id, pair)
     byElement.set(pair.element, pair)
@@ -65,7 +68,13 @@ export function createOutlineIndex(pairs: readonly OutlinePair[]): OutlineIndex 
     entryFor(element: Element): OutlineEntry | null {
       return byElement.get(element)?.entry ?? null
     },
-    pairs: () => pairs,
+    pairs: () => all,
+    register(entry: OutlineEntry, element: Element): void {
+      const pair = { entry, element }
+      all.push(pair)
+      byId.set(entry.id, pair)
+      byElement.set(element, pair)
+    },
   }
 }
 

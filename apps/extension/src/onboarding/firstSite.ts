@@ -10,7 +10,7 @@
  * schema package) and the SAME error voice, so the guide's first-site card
  * and the recorder's record form behave and speak identically. The
  * per-scheme pair (`http://…` + `https://…`, NEVER `*://`) is the Chrome 158
- * convention recorded in agents.md finding 1 and lib/approval.ts.
+ * convention recorded in docs/soak-findings.md finding 1 and lib/approval.ts.
  *
  * No react, no `#imports`, no messaging — plain Node-testable.
  */
@@ -56,7 +56,7 @@ export function onboardingSiteError(rawHost: string): string | null {
 /**
  * The per-scheme origin pair the first-site grant needs:
  * `http://*.host/*` + `https://*.host/*` — NEVER the `*://` scheme
- * (agents.md finding 1: Chrome 158 rejects star-scheme permission requests;
+ * (docs/soak-findings.md finding 1: Chrome 158 rejects star-scheme permission requests;
  * lib/approval.ts records the same convention for approvals). Normalizes
  * its input, so the wrapper can pass exactly what the card holds.
  */

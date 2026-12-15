@@ -1,6 +1,13 @@
-## MODIFIED Requirements
+## REMOVED Requirements
 
 ### Requirement: Plan limits are enforced where the user works
+
+**Reason**: The free plan's two-workflow cap is dropped; plans limit only features that run on the product's servers.
+**Migration**: Replaced by "Plans limit only server features" below.
+
+## ADDED Requirements
+
+### Requirement: Plans limit only server features
 
 Plans MUST limit only features that run on the product's servers, such as email notices, backup and restore, file attachments and Watch emails, and MUST NOT limit the number of local workflows unless a later decision adds such a limit. When a limited feature is chosen, the product MUST offer the upgrade path at that moment. Limits MUST hold while the backend is unreachable.
 
@@ -18,8 +25,6 @@ Plans MUST limit only features that run on the product's servers, such as email 
 
 - **WHEN** a free-plan user approves a tenth workflow
 - **THEN** it is approved and scheduled without any plan prompt
-
-## ADDED Requirements
 
 ### Requirement: Payment events are trusted only when signed
 

@@ -16,7 +16,7 @@
 - [x] 1.3 One cache rule: bypass for `/api/*`; confirm `cf-cache-status` on `/api/v1/health` (no HIT) and on an SPA asset <!-- 2026-12-11: /api → DYNAMIC (never HIT); SPA root carries the app's own no-store headers -->
 - [x] 1.4 Confirm nginx's `snippets/cloudflare-realip.conf` still covers Cloudflare's current edge IP list (the snippet is zone-agnostic — no change expected)
 
-## 2. nginx on the VPS (sudo steps as a user script, per agents.md)
+## 2. nginx on the VPS (sudo steps as a user script, per docs/production-server.md)
 
 - [x] 2.1 Script: issue the Let's Encrypt origin cert for `webchores.com` (+ `www.webchores.com`) with the certbot nginx plugin
 - [x] 2.2 Script: add the webchores.com server block — same listen/realip/proxy contract as the live `bwa.pagepocket.app` block, both → `127.0.0.1:3100`; `nginx -t`; reload; old block untouched
@@ -45,7 +45,7 @@
 
 - [ ] 6.1 Criteria verified: a shipped extension build carries `https://webchores.com` (store update published), all pilot devices re-paired or confirmed inactive, connectors re-linked
 - [ ] 6.2 User script: remove the `bwa.pagepocket.app` nginx server block; delete its DNS record in the pagepocket.app zone; drop the old cert if nothing else uses it
-- [ ] 6.3 Update `agents.md` (LIVE line) and confirm `docs/legal/subprocessors.md` names only the serving chain that remains; verify the old origin no longer reaches the backend
+- [ ] 6.3 Update `docs/production-server.md` (LIVE line) and confirm `docs/legal/subprocessors.md` names only the serving chain that remains; verify the old origin no longer reaches the backend
 
 ## 7. Close the decision
 

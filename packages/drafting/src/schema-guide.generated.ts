@@ -15,7 +15,7 @@ Required fields:
 - name — string, at least 1 character
 - kind — "fetch" | "watch"
 - permissions — object (domains: array of string, matching a fixed pattern, at least 1 item; writes: exactly false; no extra fields)
-- inputs — object mapping names to object (default (optional): string or number; required (optional): boolean; no extra fields)
+- inputs — object mapping names to object (default (optional): string or number; required (optional): boolean; remember (optional): object; no extra fields)
 - steps — array of step objects, at least 1; every allowed step type is listed under STEP TYPES
 Optional fields (omit unless needed):
 - trigger — object (cron: string, matching a fixed pattern; timezone: string; lateRunDays (optional): integer (at least 0, at most 60); lateRunHours (optional): integer (at least 1, at most 168); catchUp (optional): "each" | "latest"; earlyCheck (optional): boolean; no extra fields)
@@ -36,10 +36,11 @@ STEP TYPES — each step is an object with id (string, unique) and type set to e
 - transform: required set (string, matching a fixed pattern), fn ("format_date" | "parse_number" | "regex" | "table_lookup"), args (object mapping names to string or number or boolean); optional onFail ("request_sign_in" | "ask_human" | "stop")
 - assert: optional target (object), expect (object), onFail ("request_sign_in" | "ask_human" | "stop")
 - branch: required left (string), op ("==" | "!=" | ">" | "<" | ">=" | "<=" | "contains"), right (string), thenStep (string, at least 1 character); optional elseStep (string, at least 1 character), onFail ("request_sign_in" | "ask_human" | "stop")
-- loop: required steps (array of string, at least 1 character, at least 1 item); optional over (string), while (object), maxIterations (integer (at least 1, at most 1000)), onFail ("request_sign_in" | "ask_human" | "stop")
+- loop: required steps (array of string, at least 1 character, at least 1 item); optional over (string), while (object), each (array of string, at least 1 character, at least 1 item), maxIterations (integer (at least 1, at most 1000)), onFail ("request_sign_in" | "ask_human" | "stop")
 - download: required target (object); optional effect ("read" | "write"), saveAs (string), expect (object), onFail ("request_sign_in" | "ask_human" | "stop")
 - save_page: optional kind ("html" | "text"), target (object), saveAs (string), expect (object), onFail ("request_sign_in" | "ask_human" | "stop")
 - compare: required source (string, at least 1 character); optional key (array of string, at least 1 character, at least 1 item), report ("new" | "new_and_removed"), allowEmpty (boolean), onFail ("request_sign_in" | "ask_human" | "stop")
+- collect: required saveAs (string, at least 1 character); optional source (string, at least 1 character), values (object mapping names to string), columns (array of object, at least 1 item), key (array of string, at least 1 character, at least 1 item), mode ("append" | "per_run"), onEmpty ("stop" | "accept"), separator ("comma" | "semicolon"), onFail ("request_sign_in" | "ask_human" | "stop")
 - output: required kind ("local_file" | "email_notice"); optional to (exactly "owner"), attach (string, at least 1 character), includeChanges (boolean), subject (string), path (string), onFail ("request_sign_in" | "ask_human" | "stop")
 - ask_human: required question (string, at least 1 character); optional onFail ("request_sign_in" | "ask_human" | "stop")
 
@@ -59,6 +60,10 @@ ENUMS — exact allowed values:
 - steps[].while.op: "==" | "!=" | ">" | "<" | ">=" | "<=" | "contains"
 - steps[].kind: "html" | "text"
 - steps[].report: "new" | "new_and_removed"
+- steps[].columns[].read: "text" | "link"
+- steps[].mode: "append" | "per_run"
+- steps[].onEmpty: "stop" | "accept"
+- steps[].separator: "comma" | "semicolon"
 - steps[].kind: "local_file" | "email_notice"
 - onFailure.then: "pause_and_notify" | "stop"
 - cases.nothingFound: "succeed_empty" | "stop" | "ask"
@@ -72,6 +77,8 @@ RULES — the validator rejects the document when any of these fail:
 - WRITES_FORBIDDEN: permissions.writes must be false; write access does not exist in version 1
 - STEP_TYPE_UNKNOWN: only the fixed step vocabulary listed above is allowed — no other step types
 - COMPARE_INVALID: a fetch workflow must not contain compare steps (a watch workflow must contain exactly one, reading a list or table an earlier extract step fills)
+- COLLECT_INVALID: a collect step gives exactly one of source (a list or table an earlier extract step fills) or values; a list needs named columns, key names must be columns, saveAs is a .csv path inside Downloads, and collect belongs only in a fetch workflow
+- REMEMBER_INVALID: an input's remember declares exactly one of add (a whole number other than 0, number inputs only) or from (a variable an earlier extract or transform step sets), and the input needs a fixed default
 - INCLUDE_CHANGES_INVALID: only an email_notice output may declare includeChanges
 - IDEMPOTENCY_KEY_FORBIDDEN: a watch workflow must not declare an idempotencyKey
 - CATCH_UP_FORBIDDEN: a watch workflow always catches up latest — never catchUp "each" or a time-relative input default on a watch
@@ -85,6 +92,7 @@ RULES — the validator rejects the document when any of these fail:
 - LOCATOR_UNKNOWN: locators must use the supported syntax: role=, label=, attr:<name>=, text=, css=, pos=
 - LOCATOR_ORDER: target.locators are an ordered fallback list: role first, then label, then attr, then text, then css, pos last — never out of order
 - LOOP_CAP_MISSING: every loop step must declare maxIterations (1..1000)
+- LOOP_EACH_INVALID: a loop over the items of a page list names them in "each" (locators that match every item), without "over" or "while", and a step it repeats targets the current item with "nth={{<loop id>_item}}|<list locator>"
 - STEP_REF_UNKNOWN: branch thenStep/elseStep and loop steps entries must name step ids that exist
 - CASES_ITEM_INVALID: cases.item must name an existing download, extract or click step
 - DOMAIN_MISMATCH: every navigate URL's host must be covered by permissions.domains (lowercase hostnames, no scheme, path or port)

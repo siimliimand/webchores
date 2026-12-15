@@ -55,7 +55,7 @@ The missed-run catch-up card — the honest where-and-when statement made visibl
 
 ### S4 — Import control
 
-The authoring path: the "Import workflow file" section with the file picked and, ideally,
+The authoring path: the Settings → Workflow files page with the file picked and, ideally,
 the named-error inline display for a deliberately broken file (shows validation is real).
 
 - Capture: panel open, import section in frame; take one shot with a valid file picked and

@@ -30,7 +30,7 @@ conflict with the nginx already serving PagePocket), the backend bound to
 **127.0.0.1:3100** (port 3000 is PagePocket's), Postgres 16 as a **local
 Docker container** (`bwa-postgres`, named volume `bwa-pgdata`) instead of
 Ubicloud managed, everything behind **Cloudflare** (orange cloud). The
-deviations are documented in `agents.md` ("Production server") and
+deviations are documented in `docs/production-server.md` and
 decision-log 010. **§1–§2 below describe the blank-VM provisioning path** —
 kept for reproducibility, not what exists today. The sections that apply to
 the live host: **§3** (env contract), **§4** (backups), **§5** (alerts),
@@ -340,7 +340,7 @@ the config parses):
 **Note for the live host (2026-12-09)**: `MAILER` is currently `console`
 (emails only appear in logs), so the **webhook channel is the one to
 configure NOW** — the email channel only arms once Postmark goes live (per
-`agents.md` ordering).
+`docs/production-server.md` ordering).
 
 ## 6. The extension side (Web Store upload time)
 

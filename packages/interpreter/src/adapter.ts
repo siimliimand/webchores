@@ -78,6 +78,28 @@ export interface SignInSignal {
 export interface RowRead {
   text: string
   fields?: Record<string, string>
+  /**
+   * add-workflow-memory (task 2.1): the cells of the requested `columns` read
+   * with locators INSIDE this row, by column name. A column whose element was
+   * not found in this row has NO key here (a missing cell is empty; missing
+   * in every row means the page changed). Only set when columns were asked.
+   */
+  cells?: Record<string, string>
+  /** Names of requested columns that matched SEVERAL elements in this row (the ambiguity rule of other targets). */
+  ambiguous?: string[]
+}
+
+/**
+ * A column a `collect` step asks `readRows` to read inside each row
+ * (add-workflow-memory task 2.1). `locators` resolve inside one row and take
+ * the element's text or, with `read: 'link'`, its link address; `field`
+ * names a table header and is answered from `RowRead.fields`.
+ */
+export interface RowColumn {
+  name: string
+  field?: string
+  locators?: string[]
+  read?: 'text' | 'link'
 }
 
 /**
@@ -188,22 +210,10 @@ export interface PageSession {
    * carry their cells by column-header name (`RowRead.fields`). The compare
    * executor calls this at its own point in the run with the source
    * extract's target — the real in-page side re-resolves the scope the same
-   * way `read` does.
+   * way `read` does. With `columns` (add-workflow-memory), each row also
+   * carries those columns' cells, read with locators inside the row.
    */
-  readRows(target: Target): Promise<RowsReadResult>
-  /**
-   * Read EVERY row of a scoped list/table target (add-watch-workflows task
-   * 2.2): the same `within` scope resolution as `read` (exactly one visible
-   * container, or `scope` names the failure), then all visible elements
-   * inside it that answer the FIRST locator with any visible match — the
-   * rows keep page order and ZERO rows is a valid answer (an empty list,
-   * which the compare executor judges against `allowEmpty`). Table rows
-   * carry their cells by column-header name (`RowRead.fields`). The compare
-   * executor calls this at its own point in the run with the source
-   * extract's target — the real in-page side re-resolves the scope the same
-   * way `read` does.
-   */
-  readRows(target: Target): Promise<RowsReadResult>
+  readRows(target: Target, columns?: RowColumn[]): Promise<RowsReadResult>
   /** Captcha probe (task 3.10): true means the run must pause for the user. */
   isCaptchaPresent(): Promise<boolean>
   /**
@@ -290,6 +300,8 @@ export interface DownloadArmOptions {
    * sees the doc. Absent → byte-identical behaviour to before the field.
    */
   attach?: { stepId: string }
+  /** A repeated step: each turn's file is kept (a same-named one gets a number) instead of replacing the one before. */
+  keepBoth?: true
 }
 
 /** Download metadata, for the watch method where bytes are unavailable. */
@@ -347,6 +359,8 @@ export interface PageCaptureRequest {
   kind: PageCaptureKind
   filename: string
   deadline?: Date
+  /** See `DownloadArmOptions.keepBoth`. */
+  keepBoth?: true
 }
 
 /**
@@ -405,6 +419,12 @@ export interface OpenPageOptions {
    * Adapters decide what "reuse" means for their window management.
    */
   reuseExisting?: boolean
+  /**
+   * The run did something else since it last opened this address (it clicked
+   * through to another page, for one): a reused tab must LOAD the address
+   * again, not be taken up wherever it stands now.
+   */
+  load?: boolean
 }
 
 /* ------------------------------------------------------------------ */

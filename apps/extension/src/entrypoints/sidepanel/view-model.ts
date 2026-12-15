@@ -222,7 +222,7 @@ export function toRunNowView(snapshot: StatusSnapshot, workflowId: string): RunN
     }
   }
   if (snapshot.queuedRuns.some((run) => run.workflowId === workflowId)) {
-    return { kind: 'queued', text: snapshot.held ? 'Waiting: all runs are on hold.' : 'Waiting to start…' }
+    return { kind: 'queued', text: snapshot.held ? 'Waiting: everything is stopped.' : 'Waiting to start…' }
   }
   return undefined
 }

@@ -848,3 +848,177 @@ describe('standing answers: cases (task 1.1 of add-readiness-check)', () => {
     expect(errors.map((issue) => issue.code)).toContain('ZOD_INVALID_VALUE')
   })
 })
+
+describe('workflow memory (add-workflow-memory task 1.2)', () => {
+  const listExtract = {
+    id: 'read',
+    type: 'extract',
+    set: 'products',
+    target: { locators: ['role=listitem'], within: { role: 'list', containsText: 'Shop' } },
+    expect: { textVisible: 'Shop' },
+  }
+  const collectStep = (overrides: Record<string, unknown> = {}): Record<string, unknown> => ({
+    id: 'save',
+    type: 'collect',
+    source: 'products',
+    columns: [
+      { name: 'Name', locators: ['role=heading'] },
+      { name: 'Link', locators: ['role=link'], read: 'link' },
+    ],
+    key: ['Link'],
+    saveAs: 'WebChores/products.csv',
+    ...overrides,
+  })
+  const collectDoc = (step: Record<string, unknown> = collectStep(), docOverrides: Record<string, unknown> = {}) => {
+    const doc = baseDoc({
+      steps: [
+        { id: 's1', type: 'navigate', url: 'https://portal.supplier.example/', expect: { textVisible: 'Portal' } },
+        listExtract,
+        step,
+      ],
+      ...docOverrides,
+    })
+    return doc
+  }
+  const rememberDoc = (input: Record<string, unknown>, docOverrides: Record<string, unknown> = {}) =>
+    baseDoc({
+      inputs: { page: input },
+      steps: [
+        {
+          id: 's1',
+          type: 'navigate',
+          url: 'https://portal.supplier.example/?p={{page}}',
+          expect: { textVisible: 'Portal' },
+        },
+        { id: 'last', type: 'extract', set: 'lastId', target: { locators: ['role=heading'] }, expect: { textVisible: 'Portal' } },
+      ],
+      ...docOverrides,
+    })
+
+  test('a remembered page and a collecting step validate', () => {
+    for (const doc of [
+      rememberDoc({ type: 'number', default: 1, remember: { add: 1 } }),
+      rememberDoc({ type: 'text', default: 'A-1', remember: { from: 'lastId' } }),
+      collectDoc(),
+      collectDoc(collectStep({ saveAs: 'products-{{day}}.csv', mode: 'per_run' }), {
+        inputs: { day: { type: 'text', default: 'x' } },
+      }),
+    ]) {
+      const result = validateWorkflow(doc)
+      if (!result.ok) throw new Error(JSON.stringify(result.errors))
+    }
+  })
+
+  test('a remembered input without a default is refused and named', () => {
+    const errors = expectReject(rememberDoc({ type: 'number', remember: { add: 1 } }))
+    expect(errors.some((e) => e.code === 'REMEMBER_INVALID' && e.path.startsWith('inputs.page'))).toBe(true)
+  })
+
+  test('remember.from must name a variable a step sets', () => {
+    const errors = expectReject(rememberDoc({ type: 'text', default: 'A', remember: { from: 'nothing' } }))
+    expect(errors.find((e) => e.code === 'REMEMBER_INVALID')?.message).toContain('page')
+  })
+
+  test('add on a text input is refused', () => {
+    expect(codesOf(rememberDoc({ type: 'text', default: '1', remember: { add: 1 } }))).toContain('REMEMBER_INVALID')
+  })
+
+  test('add and from together, or neither, are refused; add 0 too', () => {
+    expect(codesOf(rememberDoc({ type: 'number', default: 1, remember: { add: 1, from: 'lastId' } }))).toContain('REMEMBER_INVALID')
+    expect(codesOf(rememberDoc({ type: 'number', default: 1, remember: {} }))).toContain('REMEMBER_INVALID')
+    expect(codesOf(rememberDoc({ type: 'number', default: 1, remember: { add: 0 } }))).toContain('REMEMBER_INVALID')
+  })
+
+  test('a remembered input refuses an idempotency key and catchUp each', () => {
+    const input = { type: 'number', default: 1, remember: { add: 1 } }
+    expect(codesOf(rememberDoc(input, { idempotencyKey: 'k-{{page}}' }))).toContain('IDEMPOTENCY_KEY_FORBIDDEN')
+    const errors = expectReject(
+      rememberDoc(input, {
+        trigger: { type: 'schedule', cron: '0 8 * * *', timezone: 'Europe/Tallinn', catchUp: 'each' },
+      }),
+    )
+    expect(errors.find((e) => e.code === 'CATCH_UP_FORBIDDEN')?.path).toBe('trigger.catchUp')
+  })
+
+  test('a watch workflow cannot remember or collect', () => {
+    expect(codesOf({ ...rememberDoc({ type: 'number', default: 1, remember: { add: 1 } }), kind: 'watch' })).toContain('REMEMBER_INVALID')
+    expect(codesOf({ ...collectDoc(), kind: 'watch' })).toContain('COLLECT_INVALID')
+  })
+
+  test('two row sources, or none, are refused', () => {
+    expect(codesOf(collectDoc(collectStep({ values: { A: '1' } })))).toContain('COLLECT_INVALID')
+    expect(codesOf(collectDoc(collectStep({ source: undefined })))).toContain('COLLECT_INVALID')
+  })
+
+  test('an unknown key column is refused and names the step', () => {
+    const errors = expectReject(collectDoc(collectStep({ key: ['Missing'] })))
+    expect(errors.find((e) => e.code === 'COLLECT_INVALID')?.stepId).toBe('save')
+  })
+
+  test('a source no earlier extract fills, or a single-value extract, is refused', () => {
+    expect(codesOf(collectDoc(collectStep({ source: 'nothing' })))).toContain('COLLECT_INVALID')
+    const doc = collectDoc()
+    ;(doc.steps as Record<string, unknown>[])[1] = {
+      ...listExtract,
+      target: { locators: ['role=heading'] },
+    }
+    expect(codesOf(doc)).toContain('COLLECT_INVALID')
+  })
+
+  test('a list source needs columns, and a column needs exactly one way to be read', () => {
+    expect(codesOf(collectDoc(collectStep({ columns: undefined, key: undefined })))).toContain('COLLECT_INVALID')
+    expect(codesOf(collectDoc(collectStep({ columns: [{ name: 'Name' }], key: undefined })))).toContain('COLLECT_INVALID')
+    expect(
+      codesOf(collectDoc(collectStep({ columns: [{ name: 'Name', field: 'Name', locators: ['role=heading'] }], key: undefined }))),
+    ).toContain('COLLECT_INVALID')
+    expect(
+      codesOf(collectDoc(collectStep({ columns: [{ name: 'Name', field: 'Name' }], key: undefined }))),
+    ).toContain('COLLECT_INVALID')
+  })
+
+  test('a table source without columns keeps its headers and may name a key', () => {
+    const doc = collectDoc(collectStep({ columns: undefined, key: ['Order'] }))
+    ;(doc.steps as Record<string, unknown>[])[1] = {
+      ...listExtract,
+      target: { locators: ['role=row'], within: { role: 'table', containsText: 'Orders' } },
+    }
+    const result = validateWorkflow(doc)
+    if (!result.ok) throw new Error(JSON.stringify(result.errors))
+  })
+
+  test('column locators follow the locator order', () => {
+    const errors = expectReject(
+      collectDoc(collectStep({ columns: [{ name: 'Name', locators: ['css=h2', 'role=heading'] }], key: undefined })),
+    )
+    expect(errors.some((e) => e.code === 'COLLECT_INVALID' && e.message.includes('reorder'))).toBe(true)
+  })
+
+  test('values give one row per run and check placeholders', () => {
+    const ok = collectDoc(collectStep({ source: undefined, columns: undefined, values: { Price: '{{price}}' }, key: undefined }), {
+      inputs: { price: { type: 'text', default: '1' } },
+    })
+    ;(ok.steps as Record<string, unknown>[]).splice(1, 1)
+    const result = validateWorkflow(ok)
+    if (!result.ok) throw new Error(JSON.stringify(result.errors))
+    const bad = collectDoc(collectStep({ source: undefined, columns: undefined, values: { Price: '{{nope}}' }, key: undefined }))
+    ;(bad.steps as Record<string, unknown>[]).splice(1, 1)
+    expect(codesOf(bad)).toContain('PLACEHOLDER_UNKNOWN')
+  })
+
+  test('saveAs stays inside Downloads', () => {
+    for (const saveAs of ['../products.csv', '/home/me/products.csv', 'C:\\p.csv', 'a/../../p.csv', 'products.txt']) {
+      expect(codesOf(collectDoc(collectStep({ saveAs }))), saveAs).toContain('COLLECT_INVALID')
+    }
+    const ok = validateWorkflow(collectDoc(collectStep({ saveAs: 'WebChores/products.csv' })))
+    expect(ok.ok).toBe(true)
+  })
+
+  test('append mode refuses a placeholder in saveAs, and two steps may not share a file', () => {
+    expect(codesOf(collectDoc(collectStep({ saveAs: 'p-{{day}}.csv' }), { inputs: { day: { type: 'text', default: 'x' } } }))).toContain(
+      'COLLECT_INVALID',
+    )
+    const doc = collectDoc()
+    ;(doc.steps as Record<string, unknown>[]).push(collectStep({ id: 'save2' }))
+    expect(codesOf(doc)).toContain('COLLECT_INVALID')
+  })
+})

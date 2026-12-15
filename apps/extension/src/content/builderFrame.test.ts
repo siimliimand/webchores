@@ -168,18 +168,34 @@ describe('pick mode', () => {
     expect((reports[0] as { entry: { name: string } | null }).entry?.name).toBe('Go')
   })
 
-  test('a click OUTSIDE the outline reports nothing and keeps pointing', async () => {
-    stage('<div id="off">decoration</div><button id="go">Go</button>')
+  test('a click on a plain element outside the outline still picks it (any element is pickable)', async () => {
+    stage('<div id="off">Total 42 EUR</div><button id="go">Go</button>')
     const controller = frame()
     await buildOutlineInFrame(controller)
     await controller.handleCommand({ type: 'builder-pick-start', sessionId: 's1' })
     ;(document.getElementById('off') as Element).dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
     await new Promise((resolve) => setTimeout(resolve, 0))
-    expect(reports).toHaveLength(0)
-    // Still armed: the next click on a real target is the pick.
-    ;(document.getElementById('go') as Element).dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
-    await new Promise((resolve) => setTimeout(resolve, 0))
-    expect((reports.at(-1) as { entry: { name: string } | null }).entry?.name).toBe('Go')
+    expect(reports).toHaveLength(1)
+    const entry = (reports[0] as { entry: { id: string; name: string } | null }).entry
+    expect(entry?.id).toMatch(/^e\d+$/)
+    expect(entry?.id).not.toBe('e1') // past the outline's own ids
+    expect(entry?.name).toContain('Total 42 EUR')
+  })
+
+  test('a click on plain nested divs (an info card) picks the clicked div', async () => {
+    stage(
+      '<main><div id="card" class="flex"><div><svg viewBox="0 0 24 24"><path d="M1 1"></path></svg></div><div><div id="t">Töö tüüp</div><div id="v">täistööaeg või osaline tööaeg</div></div></div></main>',
+    )
+    const controller = frame()
+    await buildOutlineInFrame(controller)
+    await controller.handleCommand({ type: 'builder-pick-start', sessionId: 's1' })
+    for (const id of ['card', 'v']) {
+      ;(document.getElementById(id) as Element).dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      await controller.handleCommand({ type: 'builder-pick-start', sessionId: 's1' })
+    }
+    expect(reports).toHaveLength(2)
+    expect((reports[1] as { entry: { name: string } | null }).entry?.name).toContain('täistööaeg')
   })
 
   test('pick-start without an outline builds one and returns it with its masking', async () => {

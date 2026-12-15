@@ -114,6 +114,12 @@ export interface RepairSessionState {
   provider: RepairRoute
   /** The conversation so far (route B re-sends the whole list). */
   turns: DraftingTurn[]
+  /**
+   * The hosted relay's attribution id: a UUID minted on the first send and
+   * kept, so every turn of one repair carries the SAME one. NOT the run id
+   * (`run-…` is not a UUID, and the server refuses it with a 400).
+   */
+  sessionId?: string
   /** ISO moment the session started. */
   startedAt: string
   /** Attempts consumed within THIS session (1-based; recorded before every send/process). */
@@ -426,10 +432,15 @@ export function createRepairService(deps: RepairServiceDeps = {}) {
   /** One provider send + repair screening, with the attempt recorded first. */
   async function sendAndProcess(session: RepairSessionState, activeDoc: WorkflowDocument): Promise<RepairFlowResult> {
     await consumeAttempt(session)
+    if (session.sessionId === undefined) {
+      session.sessionId = globalThis.crypto.randomUUID()
+      await sessions.update(session.runId, async () => ({ next: session, result: null }))
+    }
+    const sessionId = session.sessionId
     let answer: string
     try {
       answer = await (
-        await createProvider(session.provider, { workflowId: session.workflowId, sessionId: session.runId, purpose: 'repair' })
+        await createProvider(session.provider, { workflowId: session.workflowId, sessionId, purpose: 'repair' })
       ).send(session.turns)
     } catch (error) {
       // Honest failure, session kept: the pending turn stays pending so a

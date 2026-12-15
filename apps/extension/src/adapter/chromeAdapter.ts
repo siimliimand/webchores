@@ -45,6 +45,7 @@ import type {
   PageSession,
   PlainEvent,
   ReadResult,
+  RowColumn,
   RowsReadResult,
   SeenItemsPort,
   SignInSignal,
@@ -266,7 +267,15 @@ export type ChromePageAdapter = PageAdapter & {
  * the subfolder — the adapter adds the constant one (same discipline as the
  * download hooks' `fullName`).
  */
-export type PageCaptureSaver = (name: string, bytes: Uint8Array, mime: string) => Promise<SavedFile>
+export type PageCaptureSaver = (name: string, bytes: Uint8Array, mime: string, options?: { conflictAction?: 'overwrite' | 'uniquify' }) => Promise<SavedFile>
+
+/** True when Chrome reports that no page in the tab listens, or that the page went away before it answered. */
+function betweenPages(error: unknown): boolean {
+  return error instanceof Error && /Receiving end does not exist|message (port|channel) closed|back\/forward cache/i.test(error.message)
+}
+
+/** How long a page that only moves to another "#" address gets to announce a reload instead (ms). */
+const IN_PAGE_MOVE_MS = 1_500
 
 export function createChromePageAdapter(deps: ChromePageAdapterDeps): ChromePageAdapter {
   const capabilities: PageAdapterCapabilities = {
@@ -463,13 +472,23 @@ export function createChromePageAdapter(deps: ChromePageAdapterDeps): ChromePage
       // Lightweight probe: the content script answers with its own URL (no
       // `tabs` permission anywhere — windowManager.ts does the same dance).
       const corr = await correlation()
-      const reply = await sendCommand(
-        this.tabId,
-        { type: 'page-ready', runId: corr.runId, stepId: corr.stepId },
-        { frameId: 0, timeoutMs: commandTimeout() },
-      )
-      if (reply?.type === 'page-ready-result') return reply.url
-      throw new AdapterTimeoutError('currentUrl probe', commandTimeout())
+      const deadline = deps.now().getTime() + commandTimeout()
+      for (;;) {
+        try {
+          const reply = await sendCommand(
+            this.tabId,
+            { type: 'page-ready', runId: corr.runId, stepId: corr.stepId },
+            { frameId: 0, timeoutMs: commandTimeout() },
+          )
+          if (reply?.type === 'page-ready-result') return reply.url
+          throw new AdapterTimeoutError('currentUrl probe', commandTimeout())
+        } catch (error) {
+          // Between two pages (a click that just changed the page) nobody
+          // listens in the tab: the next page answers in a moment.
+          if (!betweenPages(error) || deps.now().getTime() >= deadline) throw error
+          await delay(100)
+        }
+      }
     }
 
     async dispatch(locator: string, event: PlainEvent): Promise<void> {
@@ -562,7 +581,10 @@ export function createChromePageAdapter(deps: ChromePageAdapterDeps): ChromePage
      * outcome (`ambiguous`/`not-found`) rides the reply verbatim; the
      * engine turns a not-found scope into the broken-page failure.
      */
-    async readRows(target: { locators: string[]; within?: { role: string; containsText: string } }): Promise<RowsReadResult> {
+    async readRows(
+      target: { locators: string[]; within?: { role: string; containsText: string } },
+      columns?: RowColumn[],
+    ): Promise<RowsReadResult> {
       const corr = await correlation()
       const replies = await fanOut(
         this.tabId,
@@ -574,6 +596,7 @@ export function createChromePageAdapter(deps: ChromePageAdapterDeps): ChromePage
             locators: target.locators,
             ...(target.within !== undefined ? { within: target.within } : {}),
           },
+          ...(columns !== undefined ? { columns } : {}),
         },
         commandTimeout(),
       )
@@ -751,7 +774,7 @@ export function createChromePageAdapter(deps: ChromePageAdapterDeps): ChromePage
       const text = reply.kind === 'html' ? reply.html : reply.text
       const bytes = new TextEncoder().encode(text)
       try {
-        const saved = await save(`${DOWNLOAD_SUBFOLDER}/${opts.filename}`, bytes, mime)
+        const saved = await save(`${DOWNLOAD_SUBFOLDER}/${opts.filename}`, bytes, mime, ...(opts.keepBoth === true ? [{ conflictAction: 'uniquify' as const }] : []))
         return {
           ok: true,
           metadata: {
@@ -917,6 +940,15 @@ export function createChromePageAdapter(deps: ChromePageAdapterDeps): ChromePage
         for (const entry of [...sessions].reverse()) {
           if (entry.requestedUrl !== url || entry.runId !== runId) continue
           if (!(await tabAlive(entry.tabId))) continue
+          if (opts.load === true) {
+            // Without a way to load an address in an open tab, open another.
+            if (deps.tabs.update === undefined) break
+            await loadInTab(entry, url)
+            // The page the run is on now: later steps act in this tab.
+            sessions.splice(sessions.indexOf(entry), 1)
+            sessions.push(entry)
+            return entry.session
+          }
           await leaveSignInPage(entry, url)
           return entry.session
         }
@@ -1057,12 +1089,26 @@ export function createChromePageAdapter(deps: ChromePageAdapterDeps): ChromePage
     if (deps.tabs.update === undefined) return
     const signal = await entry.session.hasSignInSignal().catch(() => null)
     if (signal?.present !== true) return
+    await loadInTab(entry, url)
+  }
+
+  /** Loads the address in the entry's tab and waits for the page there. */
+  async function loadInTab(entry: OpenSession, url: string): Promise<void> {
+    if (deps.tabs.update === undefined) return
+    const movesInPage = url.includes('#') && (await entry.session.currentUrl().catch(() => '')).split('#')[0] === url.split('#')[0]
     notifiedTabs.delete(entry.tabId)
     await deps.tabs.update(entry.tabId, { url })
     // Only the NEW page's own announcement counts: the old one still answers.
     const timeoutMs = deps.pageReadyTimeoutMs ?? DEFAULT_PAGE_READY_TIMEOUT_MS
     const deadline = deps.now().getTime() + timeoutMs
+    const movedBy = deps.now().getTime() + IN_PAGE_MOVE_MS
     while (!notifiedTabs.has(entry.tabId)) {
+      // An address that differs only after "#" may load nothing: the page
+      // itself moves there, and never announces itself again.
+      if (movesInPage && deps.now().getTime() >= movedBy) {
+        notifiedTabs.add(entry.tabId)
+        return
+      }
       if (deps.now().getTime() >= deadline) throw new AdapterTimeoutError(`page-ready for tab ${entry.tabId}`, timeoutMs)
       await delay(100)
     }

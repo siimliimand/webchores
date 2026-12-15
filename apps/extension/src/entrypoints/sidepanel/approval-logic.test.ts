@@ -77,6 +77,30 @@ function flow(overrides: Partial<ApprovalFlowState> = {}): ApprovalFlowState {
 /* Approval screen content (from renderWorkflow)                       */
 /* ------------------------------------------------------------------ */
 
+describe('buildApprovalView memory lines (add-workflow-memory task 5.1)', () => {
+  test('a workflow without memory has none', () => {
+    expect(buildApprovalView(readDoc).memoryLines).toEqual([])
+  })
+
+  test('a collecting workflow explains what is remembered and where version 2 continues', () => {
+    const doc = docWithSteps([
+      { id: 'open', type: 'navigate', url: 'https://shop.example/p?page={{page}}', expect: { textVisible: 'Products' } },
+      { id: 'read', type: 'extract', set: 'products', target: { locators: ['role=listitem'], within: { role: 'list', containsText: 'Products' } }, expect: { textVisible: 'Products' } },
+      { id: 'save', type: 'collect', source: 'products', columns: [{ name: 'Name', locators: ['role=heading'] }], saveAs: 'WebChores/p.csv' },
+    ], ['shop.example'])
+    const withMemory = { ...doc, inputs: { page: { type: 'number' as const, default: 1, remember: { add: 1 } } } }
+    const lines = buildApprovalView(withMemory, {
+      memory: {
+        values: { page: { value: '8', type: 'number', setBy: 'run', at: '2026-12-10T08:00:00.000Z' } },
+        collections: [{ stepId: 'save', rows: 340, bytes: 1000, updatedAt: '2026-12-10T08:00:00.000Z', file: 'WebChores/p.csv' }],
+      },
+    }).memoryLines
+    expect(lines).toContain('It continues from "page" = 8, where the earlier runs stopped.')
+    expect(lines).toContain('It keeps the 340 rows already collected in "WebChores/p.csv".')
+    expect(lines.join(' ')).toContain('changes you make in that file are lost')
+  })
+})
+
 describe('buildApprovalView', () => {
   test('carries the summary and EVERY step sentence of renderWorkflow, in order', () => {
     const view = buildApprovalView(readDoc)

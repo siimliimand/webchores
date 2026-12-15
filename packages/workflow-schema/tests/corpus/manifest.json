@@ -6,6 +6,7 @@
     { "file": "valid-catch-up.json", "expect": "accept" },
     { "file": "valid-minimal-on-demand.json", "expect": "accept" },
     { "file": "valid-loop-branch.json", "expect": "accept" },
+    { "file": "valid-loop-each.json", "expect": "accept" },
     { "file": "valid-many-step-types.json", "expect": "accept" },
     { "file": "valid-save-page-kinds.json", "expect": "accept" },
     { "file": "valid-within-early-check.json", "expect": "accept" },
@@ -24,6 +25,7 @@
     { "file": "invalid-effect-write.json", "expect": "reject", "code": "EFFECT_WRITE", "semanticOnly": true },
     { "file": "invalid-locator-order.json", "expect": "reject", "code": "LOCATOR_ORDER", "semanticOnly": true },
     { "file": "invalid-locator-unknown.json", "expect": "reject", "code": "LOCATOR_UNKNOWN", "semanticOnly": true },
+    { "file": "invalid-loop-each.json", "expect": "reject", "code": "LOOP_EACH_INVALID", "semanticOnly": true },
     { "file": "invalid-loop-cap-missing.json", "expect": "reject", "code": "LOOP_CAP_MISSING", "semanticOnly": true },
     { "file": "invalid-step-ref-unknown.json", "expect": "reject", "code": "STEP_REF_UNKNOWN", "semanticOnly": true },
     { "file": "invalid-domain-mismatch.json", "expect": "reject", "code": "DOMAIN_MISMATCH", "semanticOnly": true },
@@ -47,6 +49,11 @@
     { "file": "invalid-cases-item-navigate.json", "expect": "reject", "code": "CASES_ITEM_INVALID", "semanticOnly": true },
     { "file": "invalid-cases-several-value.json", "expect": "reject", "code": "ZOD_INVALID_VALUE" },
     { "file": "invalid-missing-name.json", "expect": "reject", "code": "ZOD_INVALID_TYPE" },
-    { "file": "invalid-change-note-too-long.json", "expect": "reject", "code": "ZOD_TOO_BIG" }
+    { "file": "invalid-change-note-too-long.json", "expect": "reject", "code": "ZOD_TOO_BIG" },
+    { "file": "valid-collect.json", "expect": "accept" },
+    { "file": "invalid-collect-two-sources.json", "expect": "reject", "code": "COLLECT_INVALID", "semanticOnly": true },
+    { "file": "invalid-collect-path-outside-downloads.json", "expect": "reject", "code": "COLLECT_INVALID", "semanticOnly": true },
+    { "file": "invalid-collect-missing-save-as.json", "expect": "reject", "code": "ZOD_INVALID_TYPE" },
+    { "file": "invalid-remember-no-default.json", "expect": "reject", "code": "REMEMBER_INVALID", "semanticOnly": true }
   ]
 }

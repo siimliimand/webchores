@@ -1,10 +1,14 @@
 /**
- * Side panel app (tasks 4.3, 4.4, 4.12). Owns the two screens — the status
- * view (poll `get-status` every 2 s; waking the service worker is fine) and
- * the approval screen (opened from a version's Approve button or straight
- * after a successful file import) — plus the file import/export controls
- * (unflagged since add-store-thin-build task 1.3; import is the
- * user-authoring path in a build without the recorder).
+ * Side panel app (tasks 4.3, 4.4, 4.12). Owns the poll (`get-status` every
+ * 2 s; waking the service worker is fine) and what is on screen:
+ *
+ * - PAGES (decision 035, page-logic.ts): three tabs — Workflows (what waits
+ *   for the user, then a card per workflow), Activity (the runs) and
+ *   Settings (account, files, recordings, guide) — and one page per
+ *   workflow. The tabs stay visible on all of them.
+ * - SCREENS: one task at a time, without the tabs — the approval screen,
+ *   the builder, the readiness check and so on. Leaving a screen returns to
+ *   the page it was opened from.
  *
  * ADD-RECORDER: the status view gains the recorder section (task 2.1) above
  * the recordings list (task 4.5), and three further screens opened from
@@ -40,7 +44,7 @@
  * callbacks. Everything the user must read renders inline; no alert().
  */
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import type { WorkflowDocument } from '@bwa/workflow-schema'
 import {
   deleteWorkflowRecord,
@@ -53,10 +57,12 @@ import {
 import type { DeliveryStatus, OperationResult, StatusSnapshot } from '../../lib/protocol'
 import type { EffectByStep } from '../../recorder/review'
 import * as api from './api'
-import { approvalBaselineFor, isRecorderInspectEnabled, pickRatingRequestRow, toDeviceNoticeRows, toExportWorkflowRows, toWorkflowRows, type AutonomyHistoryData } from './view-model'
+import { approvalBaselineFor, isRecorderInspectEnabled, pickRatingRequestRow, toDeviceNoticeRows, toExportWorkflowRows, toPendingQuestions, toWorkflowRows, type AutonomyHistoryData } from './view-model'
+import { accountNeedsLook, homeQuestions, needsYouCount, tabOf, toRecentResults, type Page } from './page-logic'
 import { settingsMessageFor } from './settings-logic'
 import type { PlanPanelState } from './plan-logic'
 import { approvalGateFor, type ApprovalGate } from './readiness-logic'
+import { storedInputValues } from '../../host/memoryStore'
 import { prefillValues, rerunPromptFor } from './onDemand'
 import { loadOnboardingSeen } from '../../onboarding/state'
 import { ApprovalScreen } from './components/ApprovalScreen'
@@ -69,11 +75,14 @@ import { DraftingView } from './components/DraftingView'
 import { EditView } from './components/EditView'
 import { ExportControl } from './components/ExportControl'
 import { HelpMenu } from './components/HelpMenu'
+import { Icon } from './components/Icon'
 import { ImportControl } from './components/ImportControl'
 import { InspectView } from './components/InspectView'
 import { KillSwitchBanner } from './components/KillSwitchBanner'
 import { OnDemandRunForm } from './components/OnDemandRunForm'
 import { OnboardingGuide } from './components/OnboardingGuide'
+import { PageHead } from './components/PageHead'
+import { PanelNav } from './components/PanelNav'
 import { RatingSheet, type RatingVerdict } from './components/RatingSheet'
 import { ReadinessView } from './components/ReadinessView'
 import { RecordSection } from './components/RecordSection'
@@ -81,10 +90,13 @@ import { RecordingsSection } from './components/RecordingsSection'
 import { RecordingReview } from './components/RecordingReview'
 import { RepairView } from './components/RepairView'
 import { ReplayReport } from './components/ReplayReport'
+import { SettingsPage } from './components/SettingsPage'
 import { SignInRequestsSection } from './components/SignInRequestsSection'
-import { StatusSections } from './components/StatusSections'
+import { QuestionList, StatusSections } from './components/StatusSections'
 import { VersionHistory } from './components/VersionHistory'
+import { WorkflowDetails } from './components/WorkflowDetails'
 import { WorkflowList } from './components/WorkflowList'
+import type { RunControls } from './components/WorkflowRunArea'
 
 /**
  * Store-thin build flag (add-store-thin-build task 1.5; see wxt.config.ts).
@@ -100,7 +112,8 @@ import { WorkflowList } from './components/WorkflowList'
 declare const STORE_THIN: boolean
 
 type Screen =
-  | { kind: 'status' }
+  // The current page (the `page` state), with the tabs.
+  | { kind: 'page' }
   | {
       kind: 'approval'
       workflowId: string
@@ -171,7 +184,8 @@ export function App() {
   const [connected, setConnected] = useState(false)
   const [devFlags, setDevFlags] = useState<DevFlags | null>(null)
   const [deliveryStatus, setDeliveryStatus] = useState<DeliveryStatus | null>(null)
-  const [screen, setScreen] = useState<Screen>({ kind: 'status' })
+  const [screen, setScreen] = useState<Screen>({ kind: 'page' })
+  const [page, setPage] = useState<Page>({ kind: 'home' })
   const [notice, setNotice] = useState<Notice | null>(null)
   // Bumped on every refresh so the recordings list refetches after recorder
   // mutations (a fresh stop, a created draft, a delete).
@@ -238,7 +252,7 @@ export function App() {
   useEffect(() => {
     let cancelled = false
     void loadOnboardingSeen().then((seen) => {
-      if (!cancelled && seen === undefined) setScreen((current) => (current.kind === 'status' ? { kind: 'onboarding' } : current))
+      if (!cancelled && seen === undefined) setScreen((current) => (current.kind === 'page' ? { kind: 'onboarding' } : current))
     })
     return () => {
       cancelled = true
@@ -250,8 +264,8 @@ export function App() {
   /* ---------------------------------------------------------------- */
 
   // Task 3.4 (design decision 5): "Run now" opens the on-demand input form
-  // (prefilled with the next occurrence's values) instead of running
-  // directly. The form lives above the workflow list until run/cancelled.
+  // (prefilled with the next occurrence's values) when there is something to
+  // fill in or confirm. The form opens where the button is.
   // A refused start is said on the workflow's own row; an accepted one shows
   // there through the status snapshot (queued → running → last run).
   const startRun = useCallback(
@@ -275,7 +289,7 @@ export function App() {
         return
       }
       const [keys, history] = await Promise.all([loadSucceededKeys(), loadRunHistory()])
-      const prefill = prefillValues(doc, new Date())
+      const prefill = prefillValues(doc, new Date(), await storedInputValues(workflowId, doc.inputs))
       const succeededKeys = new Set(keys)
       setNotice(null)
       setRunNotice(null)
@@ -354,15 +368,15 @@ export function App() {
 
   const handleEngageHold = useCallback(async (): Promise<void> => {
     const reply = await api.engageKillSwitch()
-    if (reply === null || !reply.ok) setNotice({ kind: 'error', text: reply?.error ?? 'Could not engage the hold.' })
-    else setNotice({ kind: 'info', text: 'Runs are on hold.' })
+    if (reply === null || !reply.ok) setNotice({ kind: 'error', text: reply?.error ?? 'The runs could not be stopped.' })
+    else setNotice(null)
     void refresh()
   }, [refresh])
 
   const handleRelease = useCallback(async (): Promise<void> => {
     const reply = await api.releaseKillSwitch()
-    if (reply === null || !reply.ok) setNotice({ kind: 'error', text: reply?.error ?? 'Could not release the hold.' })
-    else setNotice({ kind: 'info', text: 'Hold released — runs may start again.' })
+    if (reply === null || !reply.ok) setNotice({ kind: 'error', text: reply?.error ?? 'The runs could not be resumed.' })
+    else setNotice({ kind: 'info', text: 'Workflows can run again.' })
     void refresh()
   }, [refresh])
 
@@ -468,7 +482,7 @@ export function App() {
     } catch {
       baseline = undefined // no baseline beats blocking the approval screen
     }
-    setNotice({ kind: 'info', text: `Imported “${doc.name}” version ${version} — review and approve it below.` })
+    setNotice(null)
     setScreen({ kind: 'approval', workflowId, version, doc, ...(baseline !== undefined ? { baseline } : {}), ...(gate !== undefined ? { gate } : {}) })
   }, [])
 
@@ -566,7 +580,7 @@ export function App() {
         if (reply === null) setNotice({ kind: 'error', text: 'The background did not answer the restore — try again in a moment.' })
         else if (!reply.ok) setNotice({ kind: 'error', text: reply.error ?? `Version ${version} could not be restored.` })
         else setNotice({ kind: 'info', text: `Version ${version} is current again.` })
-        setScreen({ kind: 'status' })
+        setScreen({ kind: 'page' })
         void refresh()
         return
       }
@@ -609,31 +623,54 @@ export function App() {
     [refresh],
   )
 
-  const backToStatus = useCallback((): void => {
-    setScreen({ kind: 'status' })
+  /** Leaves a screen: back to the page it was opened from. */
+  const backToPage = useCallback((): void => {
+    setScreen({ kind: 'page' })
     void refresh()
   }, [refresh])
+
+  const openPage = useCallback((next: Page): void => {
+    setNotice(null)
+    setPage(next)
+    setScreen({ kind: 'page' })
+  }, [])
+
+  // The review is over: show the workflow among the others, wherever the
+  // draft came from — except when the review began on the workflow's page.
+  const leaveApproval = useCallback((): void => {
+    setPage((current) => (current.kind === 'workflow' ? current : { kind: 'home' }))
+    backToPage()
+  }, [backToPage])
+
+  // Every page and screen starts at its top.
+  useEffect(() => {
+    window.scrollTo(0, 0)
+  }, [screen, page])
 
   /* ---------------------------------------------------------------- */
   /* Recorder actions (add-recorder tasks 2.1 / 4.x)                   */
   /* ---------------------------------------------------------------- */
 
-  // Dev-flag-gated pilot tooling (task 4.5): the workflow AND its recording
+  // Delete action (recorder task 4.5, now always shown): the workflow AND its recording
   // (with its stored values) are deleted on the device. Runs in the panel
   // directly — the one deliberate panel-side store mutation, documented in
   // deleteWorkflowRecord.
   const handleDeleteWorkflow = useCallback(
     async (workflowId: string): Promise<void> => {
       try {
+        // Stop any schedule first: deleting the record does not touch the
+        // scheduling host's alarms.
+        await api.setSchedule(workflowId, null).catch(() => null)
         await deleteWorkflowRecord(workflowId)
         // add-chat-connector (contract 4): the workflow had a shared
         // recording — the background forgets the ref and DELETEs it
         // server-side. Fire-and-forget: the device-side deletion above is
         // the user-visible fact; the server call is best-effort there.
         void api.connectorDeleteRecording(workflowId)
-        setNotice({ kind: 'info', text: `Workflow ${workflowId} deleted — its recording and stored values were removed with it.` })
+        setPage({ kind: 'home' })
+        setNotice({ kind: 'info', text: 'The workflow is deleted, with its recording and stored values.' })
       } catch {
-        setNotice({ kind: 'error', text: `Workflow ${workflowId} could not be deleted — no record found in storage.` })
+        setNotice({ kind: 'error', text: 'The workflow could not be deleted. Try again.' })
       }
       void refresh()
     },
@@ -646,7 +683,7 @@ export function App() {
 
   // add-onboarding (tasks 2.1/2.4): the guide screen — first run, Help
   // reopen, or a write-refusal link (the focused card travels in
-  // focusCard). Finishing or skipping returns through backToStatus, which
+  // focusCard). Finishing or skipping returns through backToPage, which
   // also refreshes the poll.
   // add-guided-builder (task 4.2): the edit view on an approved workflow.
   // The draft hand-off is the drafting routing verbatim — App loads the
@@ -654,7 +691,7 @@ export function App() {
   if (screen.kind === 'edit') {
     return (
       <main className="panel">
-        <EditView workflowId={screen.workflowId} onDone={backToStatus} onDraftValid={(workflowId, version) => void handleDraftingDraftValid(workflowId, version)} />
+        <EditView workflowId={screen.workflowId} onDone={backToPage} onDraftValid={(workflowId, version) => void handleDraftingDraftValid(workflowId, version)} />
       </main>
     )
   }
@@ -670,7 +707,7 @@ export function App() {
       <main className="panel">
         {STORE_THIN ? null : (
           <BuilderView
-            onDone={backToStatus}
+            onDone={backToPage}
             onDraftReady={(workflowId, version) => void handleDraftingDraftValid(workflowId, version)}
             plan={planState}
           />
@@ -682,7 +719,7 @@ export function App() {
   if (screen.kind === 'onboarding') {
     return (
       <main className="panel">
-        <OnboardingGuide startCard={screen.focusCard} onDone={backToStatus} />
+        <OnboardingGuide startCard={screen.focusCard} onDone={backToPage} />
       </main>
     )
   }
@@ -699,7 +736,7 @@ export function App() {
           gate={screen.gate}
           planState={planState}
           onOpenReadiness={() => setScreen({ kind: 'readiness', workflowId: screen.workflowId })}
-          onDone={backToStatus}
+          onDone={leaveApproval}
         />
       </main>
     )
@@ -713,7 +750,7 @@ export function App() {
         <ReadinessView
           workflowId={screen.workflowId}
           now={now}
-          onDone={backToStatus}
+          onDone={backToPage}
           onApprove={(workflowId, version) => void handleApproveFromList(workflowId, version)}
           onChanged={() => void refresh()}
         />
@@ -731,7 +768,7 @@ export function App() {
           now={now}
           autonomyHistory={screen.autonomyHistory}
           onRestore={(version, plan) => void handleRestore(screen.workflowId, version, plan)}
-          onDone={backToStatus}
+          onDone={backToPage}
         />
       </main>
     )
@@ -746,7 +783,7 @@ export function App() {
         {STORE_THIN ? null : (
           <RecordingReview
             workflowId={screen.workflowId}
-            onDone={backToStatus}
+            onDone={backToPage}
             onChanged={() => void refresh()}
             onDraftCreated={(workflowId, version, effectByStep) => void handleDraftCreated(workflowId, version, effectByStep)}
             onDraftWithAi={(workflowId) => setScreen({ kind: 'drafting', workflowId })}
@@ -765,7 +802,7 @@ export function App() {
         {STORE_THIN ? null : (
           <DraftingView
             workflowId={screen.workflowId}
-            onDone={backToStatus}
+            onDone={backToPage}
             onDraftValid={(workflowId, version) => void handleDraftingDraftValid(workflowId, version)}
             onOpenWhatVersion1CanDo={() => setScreen({ kind: 'onboarding', focusCard: 'whatVersion1CanDo' })}
             plan={planState}
@@ -782,7 +819,7 @@ export function App() {
   if (screen.kind === 'inspect') {
     return (
       <main className="panel">
-        {STORE_THIN ? null : <InspectView workflowId={screen.workflowId} onDone={backToStatus} />}
+        {STORE_THIN ? null : <InspectView workflowId={screen.workflowId} onDone={backToPage} />}
       </main>
     )
   }
@@ -801,7 +838,7 @@ export function App() {
           <RepairView
             workflowId={screen.workflowId}
             runId={screen.runId}
-            onDone={backToStatus}
+            onDone={backToPage}
             onDraftValid={(workflowId, version) => void handleDraftingDraftValid(workflowId, version)}
             plan={planState}
           />
@@ -812,240 +849,339 @@ export function App() {
   if (screen.kind === 'replay-report') {
     return (
       <main className="panel">
-        {STORE_THIN ? null : <ReplayReport workflowId={screen.workflowId} runId={screen.runId} onDone={backToStatus} />}
+        {STORE_THIN ? null : <ReplayReport workflowId={screen.workflowId} runId={screen.runId} onDone={backToPage} />}
       </main>
     )
   }
 
-  return (
-    <main className="panel">
-      <header className="app-header">
-        <div className="app-header-main">
-          <h1>WebChores: Browser Workflow Automation</h1>
-          {/* add-onboarding (task 2.1): Help reopens the guide — ALWAYS from
-              its first card (focusCard absent), per spec "Skipped and
-              reopened". */}
-          <HelpMenu onOpenHelp={() => setScreen({ kind: 'onboarding' })} />
-        </div>
-        {snapshot !== null && <BadgeStrip snapshot={snapshot} />}
-      </header>
+  /* ---------------------------------------------------------------- */
+  /* The pages                                                         */
+  /* ---------------------------------------------------------------- */
 
-      <p className={`connection ${connected ? 'connection--ok' : 'connection--down'}`}>
-        {connected
-          ? snapshot === null
-            ? 'Connected — status arrives once the background implements it.'
-            : 'Connected to background.'
-          : 'Background connecting…'}
-      </p>
+  const rows = snapshot === null ? [] : toWorkflowRows(snapshot, now)
+  const openWorkflow = (workflowId: string): void => openPage({ kind: 'workflow', workflowId })
+  const openWhatVersion1CanDo = (): void => setScreen({ kind: 'onboarding', focusCard: 'whatVersion1CanDo' })
+  const toSettings = (): void => openPage({ kind: 'settings' })
+  // add-repair-flow (task 3.5): the page-changed wait's Repair action.
+  // STORE_THIN: unwired — the repair routes fold with drafting, so the
+  // button hides and the row keeps only its Stop action.
+  const openRepair = STORE_THIN ? undefined : (workflowId: string, runId: string): void => setScreen({ kind: 'repair', workflowId, runId })
 
-      {notice !== null && (
-        <p className={`notice notice--${notice.kind === 'error' ? 'error' : 'ok'}`} role="status">
-          {notice.text}
-        </p>
-      )}
+  const runControls: RunControls = {
+    onRunNow: (workflowId) => void handleRunNow(workflowId),
+    runNotice,
+    runStarting,
+    runForm:
+      runForm === null
+        ? null
+        : {
+            workflowId: runForm.workflowId,
+            form: (
+              <OnDemandRunForm
+                key={runForm.workflowId}
+                doc={runForm.doc}
+                prefill={runForm.prefill}
+                succeededKeys={runForm.succeededKeys}
+                history={runForm.history}
+                busy={runStarting !== null}
+                onRun={(values, rerun) => void handleRunFormSubmit(values, rerun)}
+                onCancel={() => setRunForm(null)}
+              />
+            ),
+          },
+  }
 
-      {snapshot !== null && (
-        <>
-          {snapshot.held && <KillSwitchBanner onRelease={() => void handleRelease()} />}
+  /** Home: what waits for the user first, then the workflows. */
+  const renderHome = (status: StatusSnapshot): ReactNode => {
+    const questions = homeQuestions(toPendingQuestions(status))
+    // add-ratings-and-autonomy (task 3.1): the ONE most recent run asking
+    // for a verdict. "Not now" hides it for this panel session.
+    const ratingRow = pickRatingRequestRow(
+      rows.filter((row) => row.ratingRequest !== undefined && !dismissedRatingRuns.has(row.ratingRequest.runId)),
+      status.lastRunPerWorkflow,
+    )
+    const rating = ratingRow?.ratingRequest
+    return (
+      <>
+        <SignInRequestsSection snapshot={status} now={now} onBringForward={handleBringForward} onStopRun={handleStopRun} />
 
-          {/* Open sign-in requests first — they are the one thing the user
-              must act on (spec: sign-in requests are unmistakable). */}
-          <SignInRequestsSection
-            snapshot={snapshot}
-            now={now}
-            onBringForward={(site) => handleBringForward(site)}
-            onStopRun={(runId) => handleStopRun(runId)}
-          />
+        {questions.length > 0 && (
+          <section className="section" aria-label="Waiting for you">
+            <h2 className="section-title">Waiting for you</h2>
+            <QuestionList questions={questions} onStopRun={(runId) => void handleStopRun(runId)} onRepair={openRepair} />
+          </section>
+        )}
 
-          {/* Device notices (tasks 3.3/5.2): schedule pauses and ownership
-              withdrawals — right after the must-act section. */}
-          <DeviceNoticesSection rows={toDeviceNoticeRows(snapshot.deviceNotices, now)} onDismiss={() => void handleDismissNotices()} />
+        {/* Device notices (tasks 3.3/5.2): schedule pauses and ownership
+            withdrawals. */}
+        <DeviceNoticesSection rows={toDeviceNoticeRows(status.deviceNotices, now)} onDismiss={() => void handleDismissNotices()} />
 
-          {/* The away summary (task 2.3): what the catch-up did while the
-              computer was off — above the workflows, below the must-act
-              section, present unpaired too. */}
-          <AwaySummarySection snapshot={snapshot} now={now} onSeen={() => void refresh()} />
+        {/* The away summary (task 2.3): what the catch-up did while the
+            computer was off. */}
+        <AwaySummarySection snapshot={status} now={now} onSeen={() => void refresh()} />
 
-          {/* add-ratings-and-autonomy (task 3.1): the rating sheet — the
-              ONE most recent run asking for a verdict (a trial run or a
-              flagged run), above the workflow list like every must-act
-              card. Dismissed runs stay hidden for this panel session. */}
-          {(() => {
-            const rows = toWorkflowRows(snapshot, now).filter(
-              (row) => row.ratingRequest !== undefined && !dismissedRatingRuns.has(row.ratingRequest.runId),
-            )
-            const ratingRow = pickRatingRequestRow(rows, snapshot.lastRunPerWorkflow)
-            return ratingRow !== undefined && ratingRow.ratingRequest !== undefined ? (
-              <section className="section" aria-label="Rate this run">
-                <RatingSheet
-                  workflowId={ratingRow.workflowId}
-                  workflowName={ratingRow.name}
-                  runId={ratingRow.ratingRequest.runId}
-                  reason={ratingRow.ratingRequest.reason}
-                  now={now}
-                  onRate={(verdict: RatingVerdict, note?: string) => handleRateRun(ratingRow.workflowId, ratingRow.ratingRequest?.runId ?? '', verdict, note)}
-                  onFlag={(reason?: string) => handleFlagRun(ratingRow.workflowId, ratingRow.ratingRequest?.runId ?? '', reason)}
-                  onDismiss={() =>
-                    setDismissedRatingRuns((prev) => {
-                      const next = new Set(prev)
-                      if (ratingRow.ratingRequest !== undefined) next.add(ratingRow.ratingRequest.runId)
-                      return next
-                    })
-                  }
-                />
-              </section>
-            ) : null
-          })()}
-
-          {/* add-guided-builder (tasks 4.1/4.3, teaching-loop spec): the
-              guided session IS the new-workflow path — "New workflow from
-              the panel → a guided session starts, and no stand-alone
-              recording is offered". The recorder's stand-alone form hides
-              behind the recorderInspect dev flag (RecordSection below)
-              until group 7 removes it. STORE_THIN: the builder is not part
-              of that build — the CTA folds away (import/export remains the
-              authoring path there). */}
-          {!STORE_THIN && (
-            <section className="section" aria-label="New workflow">
-              <h2 className="section-title">New workflow</h2>
-              <div className="new-workflow-card">
-                <p className="muted">
-                  Open the page the job begins on, describe the job in your own words, and the guided builder walks through each step with you — you approve
-                  every step, then review the finished workflow.
-                </p>
-                <div className="actions">
-                  <button type="button" className="btn btn--primary" onClick={() => setScreen({ kind: 'builder' })}>
-                    Build a workflow with AI
-                  </button>
-                </div>
-              </div>
-            </section>
-          )}
-
-          {/* The recorder (task 2.1): its live-session card stays reachable
-              (Stop/Cancel for a recording already in flight), but the
-              STAND-ALONE record form (the record-first CTA) hides behind
-              the recorderInspect dev flag (add-guided-builder task 4.3 —
-              its retirement is group 7's; the code stays). STORE_THIN
-              (add-store-thin-build): compiled out — the fold to `null` also
-              drops the component import from the bundle. */}
-          {STORE_THIN ? null : (
-            <RecordSection
-              snapshot={snapshot}
-              recordFormEnabled={isRecorderInspectEnabled(devFlags)}
-              onOpenRecording={(workflowId) => setScreen({ kind: 'recording-review', workflowId })}
-              onChanged={() => void refresh()}
-            />
-          )}
-
-          {/* The recordings list (task 4.5): review / inspect / draft /
-              replay / delete per recording. Inspect is the dev-flag-gated
-              pilot tooling (task 4.4), same gating as the import control.
-              STORE_THIN: compiled out, same as the recorder above. */}
-          {STORE_THIN ? null : (
-            <RecordingsSection
-              snapshot={snapshot}
+        {ratingRow !== undefined && rating !== undefined && (
+          <section className="section" aria-label="Rate this run">
+            <RatingSheet
+              workflowId={ratingRow.workflowId}
+              workflowName={ratingRow.name}
+              runId={rating.runId}
+              reason={rating.reason}
               now={now}
-              reloadKey={recordingsReloadKey}
-              inspectEnabled={isRecorderInspectEnabled(devFlags)}
-              onOpenReview={(workflowId) => setScreen({ kind: 'recording-review', workflowId })}
-              onOpenInspect={(workflowId) => setScreen({ kind: 'inspect', workflowId })}
-              onOpenReplayReport={(workflowId, runId) => setScreen({ kind: 'replay-report', workflowId, runId })}
-              onChanged={() => void refresh()}
-              onOpenWhatVersion1CanDo={() => setScreen({ kind: 'onboarding', focusCard: 'whatVersion1CanDo' })}
-            />
-          )}
-
-          <section className="section" aria-label="Workflows">
-            <h2 className="section-title">Workflows</h2>
-            <WorkflowList
-              rows={toWorkflowRows(snapshot, now)}
-              onRunNow={(workflowId) => void handleRunNow(workflowId)}
-              runNotice={runNotice}
-              runStarting={runStarting}
-              onSetSchedule={handleSetSchedule}
-              // Task 3.4: the on-demand input form, on the workflow's own
-              // row — above the list it opened out of sight.
-              runForm={
-                runForm === null
-                  ? null
-                  : {
-                      workflowId: runForm.workflowId,
-                      form: (
-                        <OnDemandRunForm
-                          key={runForm.workflowId}
-                          doc={runForm.doc}
-                          prefill={runForm.prefill}
-                          succeededKeys={runForm.succeededKeys}
-                          history={runForm.history}
-                          busy={runStarting !== null}
-                          onRun={(values, rerun) => void handleRunFormSubmit(values, rerun)}
-                          onCancel={() => setRunForm(null)}
-                        />
-                      ),
-                    }
-              }
-              onApprove={(workflowId, version) => void handleApproveFromList(workflowId, version)}
-              onHistory={(workflowId) => void handleHistory(workflowId)}
-              onReadiness={(workflowId) => setScreen({ kind: 'readiness', workflowId })}
-              onResumeSchedule={(workflowId) => void handleResumeSchedule(workflowId)}
-              onToggleSuccessNotices={(workflowId, enabled) => void handleToggleSuccessNotices(workflowId, enabled)}
-              // add-guided-builder (task 4.2): the per-row Edit action opens
-              // the edit view (the request box; a stored draft reviews
-              // through the approval screen).
-              onEdit={(workflowId) => setScreen({ kind: 'edit', workflowId })}
-              // The rename control (the `workflow-rename` settings message).
-              onRename={(workflowId, name) => void handleRename(workflowId, name)}
-              onDeleteWorkflow={isRecorderInspectEnabled(devFlags) ? (workflowId) => void handleDeleteWorkflow(workflowId) : undefined}
-              onFlagLastRun={handleFlagRun}
-              planState={planState}
+              onRate={(verdict: RatingVerdict, note?: string) => handleRateRun(ratingRow.workflowId, rating.runId, verdict, note)}
+              onFlag={(reason?: string) => handleFlagRun(ratingRow.workflowId, rating.runId, reason)}
+              onDismiss={() => setDismissedRatingRuns((prev) => new Set(prev).add(rating.runId))}
             />
           </section>
+        )}
 
-          <StatusSections
-            snapshot={snapshot}
-            now={now}
-            onEngageHold={() => void handleEngageHold()}
-            onStopRun={(runId) => void handleStopRun(runId)}
-            onFlagRun={handleFlagRun}
-            // add-repair-flow (task 3.5): the page-changed wait's Repair
-            // action opens the repair screen. STORE_THIN: unwired — the
-            // repair routes fold with drafting, so the button hides and the
-            // row keeps only its Stop action.
-            onRepair={STORE_THIN ? undefined : (workflowId, runId) => setScreen({ kind: 'repair', workflowId, runId })}
+        {/* A recording under way keeps its Stop/Cancel here. The stand-alone
+            record form is on the Recordings page, behind its dev flag. */}
+        {STORE_THIN ? null : (
+          <RecordSection
+            snapshot={status}
+            recordFormEnabled={false}
+            onOpenRecording={(workflowId) => setScreen({ kind: 'recording-review', workflowId })}
+            onChanged={() => void refresh()}
           />
+        )}
+
+        <section className="section" aria-label="Workflows">
+          {rows.length === 0 ? (
+            <div className="welcome">
+              <h2>Hand over your first chore</h2>
+              {STORE_THIN ? (
+                <>
+                  <p>Add a workflow from a file. You review it before it runs.</p>
+                  <button type="button" className="btn btn--primary btn--wide" onClick={() => openPage({ kind: 'files' })}>
+                    Add from a file
+                  </button>
+                </>
+              ) : (
+                <>
+                  <p>Open the page where the job starts, then say what you want done. You approve each step.</p>
+                  <button type="button" className="btn btn--primary btn--wide" onClick={() => setScreen({ kind: 'builder' })}>
+                    <Icon name="plus" />
+                    New workflow
+                  </button>
+                  <button type="button" className="btn btn--link" onClick={() => openPage({ kind: 'files' })}>
+                    Add one from a file
+                  </button>
+                </>
+              )}
+            </div>
+          ) : (
+            <>
+              <div className="section-head">
+                <h2 className="section-title">Your workflows</h2>
+                {/* add-guided-builder: the guided session IS the
+                    new-workflow path. STORE_THIN has no builder; a file is
+                    the way in there. */}
+                <button type="button" className="btn btn--small btn--new" onClick={() => (STORE_THIN ? openPage({ kind: 'files' }) : setScreen({ kind: 'builder' }))}>
+                  <Icon name="plus" />
+                  New workflow
+                </button>
+              </div>
+              <WorkflowList
+                rows={rows}
+                {...runControls}
+                onOpen={openWorkflow}
+                onApprove={(workflowId, version) => void handleApproveFromList(workflowId, version)}
+              />
+            </>
+          )}
+        </section>
+      </>
+    )
+  }
+
+  const renderWorkflow = (workflowId: string): ReactNode => {
+    const row = rows.find((candidate) => candidate.workflowId === workflowId)
+    if (row === undefined) {
+      return (
+        <>
+          <PageHead title="Workflow" backLabel="Workflows" onBack={() => openPage({ kind: 'home' })} />
+          <p className="muted">This workflow is no longer on this computer.</p>
         </>
-      )}
-
-      {/* Account / pairing (task 8.3): reads its own polled delivery status,
-          independent of the workflow snapshot. add-billing: the cached plan
-          rides along for the paired plan line + backup prompt. */}
-      <AccountSection
-        status={deliveryStatus}
-        now={now}
+      )
+    }
+    return (
+      <WorkflowDetails
+        key={workflowId}
+        row={row}
+        {...runControls}
+        onBack={() => openPage({ kind: 'home' })}
+        onApprove={(id, version) => void handleApproveFromList(id, version)}
+        onSetSchedule={handleSetSchedule}
+        onResumeSchedule={(id) => void handleResumeSchedule(id)}
+        onToggleSuccessNotices={(id, enabled) => void handleToggleSuccessNotices(id, enabled)}
+        onHistory={(id) => void handleHistory(id)}
+        onReadiness={(id) => setScreen({ kind: 'readiness', workflowId: id })}
+        onEdit={(id) => setScreen({ kind: 'edit', workflowId: id })}
+        onRename={(id, name) => void handleRename(id, name)}
+        onDelete={(id) => void handleDeleteWorkflow(id)}
+        onFlagLastRun={handleFlagRun}
         planState={planState}
-        onPair={(code) => api.pairDevice(code)}
-        onSync={() => api.syncNow()}
-        onRestore={() => api.restoreFromBackup()}
       />
+    )
+  }
 
-      {/* Import control (task 4.4, unflagged by add-store-thin-build task
-          1.3): always offered — import is the user-authoring path in a
-          build without the recorder. The sample-save affordance inside it
-          (task 1.2) hands the bundled sample to Downloads for an explicit
-          re-import; nothing auto-loads it. */}
-      <ImportControl
-        onImported={handleImported}
-        onOpenWhatVersion1CanDo={() => setScreen({ kind: 'onboarding', focusCard: 'whatVersion1CanDo' })}
+  const renderActivity = (status: StatusSnapshot): ReactNode => {
+    const results = toRecentResults(status, now)
+    return (
+      <>
+        <StatusSections
+          snapshot={status}
+          now={now}
+          onEngageHold={() => void handleEngageHold()}
+          onStopRun={(runId) => void handleStopRun(runId)}
+          onFlagRun={handleFlagRun}
+          onRepair={openRepair}
+        />
+        {results.length > 0 && (
+          <section className="section" aria-label="Latest results">
+            <h2 className="section-title">Latest results</h2>
+            <ul className="menu">
+              {results.map((result) => (
+                <li key={result.workflowId}>
+                  <button type="button" className="menu-row" onClick={() => openWorkflow(result.workflowId)}>
+                    <span className="menu-row-text">
+                      <span className="menu-row-label">{result.workflowName}</span>
+                      <span className="menu-row-hint">
+                        {result.lastRun.statusLabel} · {result.lastRun.whenLabel}
+                      </span>
+                    </span>
+                    <span className="menu-row-next">
+                      <Icon name="next" />
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+      </>
+    )
+  }
+
+  const renderPage = (): ReactNode => {
+    switch (page.kind) {
+      case 'home':
+        return snapshot === null ? null : renderHome(snapshot)
+      case 'workflow':
+        return snapshot === null ? null : renderWorkflow(page.workflowId)
+      case 'activity':
+        return snapshot === null ? null : renderActivity(snapshot)
+      case 'settings':
+        return (
+          <SettingsPage
+            deliveryStatus={deliveryStatus}
+            onOpenAccount={() => openPage({ kind: 'account' })}
+            onOpenFiles={() => openPage({ kind: 'files' })}
+            onOpenRecordings={STORE_THIN ? undefined : () => openPage({ kind: 'recordings' })}
+            onOpenGuide={() => setScreen({ kind: 'onboarding' })}
+          />
+        )
+      // Account / pairing (task 8.3): reads its own polled delivery status,
+      // independent of the workflow snapshot.
+      case 'account':
+        return (
+          <>
+            <PageHead title="Account" backLabel="Settings" onBack={toSettings} />
+            <AccountSection
+              status={deliveryStatus}
+              now={now}
+              planState={planState}
+              onPair={(code) => api.pairDevice(code)}
+              onSync={() => api.syncNow()}
+              onRestore={() => api.restoreFromBackup()}
+            />
+          </>
+        )
+      // Import (task 4.4) and export (task 1.3), always offered: import is
+      // the user-authoring path in a build without the recorder.
+      case 'files':
+        return (
+          <>
+            <PageHead title="Workflow files" backLabel="Settings" onBack={toSettings} />
+            <ImportControl onImported={handleImported} onOpenWhatVersion1CanDo={openWhatVersion1CanDo} />
+            {snapshot !== null && <ExportControl workflows={toExportWorkflowRows(rows)} onExport={api.exportWorkflow} />}
+          </>
+        )
+      // The recorder and its list (tasks 2.1/4.5). Inspect and the
+      // stand-alone record form are behind the recorderInspect dev flag.
+      case 'recordings':
+        return (
+          <>
+            <PageHead title="Recordings" backLabel="Settings" onBack={toSettings} />
+            {STORE_THIN || snapshot === null ? null : (
+              <>
+                <RecordSection
+                  snapshot={snapshot}
+                  recordFormEnabled={isRecorderInspectEnabled(devFlags)}
+                  onOpenRecording={(workflowId) => setScreen({ kind: 'recording-review', workflowId })}
+                  onChanged={() => void refresh()}
+                />
+                <RecordingsSection
+                  snapshot={snapshot}
+                  now={now}
+                  reloadKey={recordingsReloadKey}
+                  inspectEnabled={isRecorderInspectEnabled(devFlags)}
+                  onOpenReview={(workflowId) => setScreen({ kind: 'recording-review', workflowId })}
+                  onOpenInspect={(workflowId) => setScreen({ kind: 'inspect', workflowId })}
+                  onOpenReplayReport={(workflowId, runId) => setScreen({ kind: 'replay-report', workflowId, runId })}
+                  onChanged={() => void refresh()}
+                  onOpenWhatVersion1CanDo={openWhatVersion1CanDo}
+                />
+              </>
+            )}
+          </>
+        )
+    }
+  }
+
+  const atTab = page.kind === 'home' || page.kind === 'activity' || page.kind === 'settings'
+
+  return (
+    <>
+      <main className="panel panel--page" data-page={page.kind}>
+        {atTab && (
+          <header className="app-header">
+            <h1>{page.kind === 'home' ? 'WebChores' : page.kind === 'activity' ? 'Activity' : 'Settings'}</h1>
+            <span className="app-header-side">
+              {snapshot !== null && <BadgeStrip snapshot={snapshot} />}
+              {/* add-onboarding (task 2.1): Help reopens the guide from its
+                  first card. */}
+              <HelpMenu onOpenHelp={() => setScreen({ kind: 'onboarding' })} />
+            </span>
+          </header>
+        )}
+
+        {/* Said only while something is wrong: a working connection is not news. */}
+        {(!connected || snapshot === null) && (
+          <p className="connection" role="status">
+            Starting…
+          </p>
+        )}
+
+        {notice !== null && (
+          <p className={`notice notice--${notice.kind === 'error' ? 'error' : 'ok'}`} role="status">
+            {notice.text}
+          </p>
+        )}
+
+        {snapshot?.held === true && <KillSwitchBanner onRelease={() => void handleRelease()} />}
+
+        {renderPage()}
+      </main>
+
+      <PanelNav
+        current={tabOf(page)}
+        onOpen={(tab) => openPage({ kind: tab })}
+        needsYou={needsYouCount(snapshot)}
+        running={snapshot !== null && snapshot.activeRun !== null}
+        settingsMark={accountNeedsLook(deliveryStatus)}
       />
-
-      {/* Export control (task 1.3): the portable-file counterpart, next to
-          the import above. It reads the snapshot's version list (active or
-          newest version per workflow), so it renders once the first status
-          snapshot arrived. */}
-      {snapshot !== null && (
-        <ExportControl workflows={toExportWorkflowRows(toWorkflowRows(snapshot, now))} onExport={api.exportWorkflow} />
-      )}
-    </main>
+    </>
   )
 }

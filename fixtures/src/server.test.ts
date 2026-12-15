@@ -292,6 +292,56 @@ describe('trusted-event and captcha controls', () => {
   })
 })
 
+describe('shop pages (collect fixture)', () => {
+  it('serves page 1 and page 2 as numbered product cards with their own links', async () => {
+    await withServer(createApp(), async (base) => {
+      const first = await (await fetch(`${base}/shop?page=1`)).text()
+      expect(first).toContain('<h2>Products</h2>')
+      expect(first).toContain('<h3>Product #1</h3>')
+      expect(first).toContain('<h3>Product #4</h3>')
+      expect(first).not.toContain('Product #5')
+      expect(first).toContain('href="/shop/product/1"')
+      const second = await (await fetch(`${base}/shop?page=2`)).text()
+      expect(second).toContain('<h3>Product #5</h3>')
+      expect(second).toContain('<h3>Product #8</h3>')
+      expect(second).not.toContain('Product #4')
+    })
+  })
+
+  it('serves page 1 without a parameter', async () => {
+    await withServer(createApp(), async (base) => {
+      expect(await (await fetch(`${base}/shop`)).text()).toContain('<h3>Product #1</h3>')
+    })
+  })
+
+  it('keeps the list container but no cards after the last page', async () => {
+    await withServer(createApp(), async (base) => {
+      const last = await (await fetch(`${base}/shop?page=3`)).text()
+      expect(last).toContain('<h3>Product #12</h3>')
+      const past = await (await fetch(`${base}/shop?page=4`)).text()
+      expect(past).toContain('<h2>Products</h2>')
+      expect(past).toContain('No more products')
+      expect(past).not.toContain('role="listitem"')
+    })
+  })
+
+  it('drops the container on ?broken=1 and refuses a bad page with 400', async () => {
+    await withServer(createApp(), async (base) => {
+      const broken = await (await fetch(`${base}/shop?page=1&broken=1`)).text()
+      expect(broken).not.toContain('role="list"')
+      for (const bad of ['0', 'x', '-1', '1.5']) {
+        expect((await fetch(`${base}/shop?page=${bad}`)).status, bad).toBe(400)
+      }
+    })
+  })
+
+  it('is mounted under /drift too, with links under the mount', async () => {
+    await withServer(createApp(), async (base) => {
+      expect(await (await fetch(`${base}/drift/shop?page=1`)).text()).toContain('href="/drift/shop/product/1"')
+    })
+  })
+})
+
 describe('notices page (watch fixture)', () => {
   it('serves the default three-item board as a named table', async () => {
     await withServer(createApp(), async (base) => {

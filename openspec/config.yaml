@@ -48,3 +48,4 @@ rules:
     - "Keep each requirement under 500 characters; split rather than let it ramble."
   tasks:
     - "Order tasks to match the phase structure in the implementation plan."
+skillsScope: project

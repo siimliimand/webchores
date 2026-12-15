@@ -12,6 +12,7 @@
  * `chrome.*`.
  */
 
+import { EMPTY_MEMORY, memoryContinuationLines, type MemorySnapshot } from './memory-logic'
 import { effectiveCatchUp, renderWorkflow, type WorkflowDocument } from '@bwa/workflow-schema'
 import { computeApprovalRequest } from '../../lib/approval'
 import type { ApprovalResultReply, OperationResult, ScheduleOwnerReply } from '../../lib/protocol'
@@ -128,6 +129,14 @@ export interface ApprovalView {
    * is omitted when there is no schedule to describe.
    */
   scheduleLines: string[]
+  /**
+   * add-workflow-memory (task 5.1): what the workflow remembers and
+   * collects, in plain words (the schema renderer's sentences), then where
+   * THIS version continues: the stored value and rows, or the default and
+   * an empty collection. Empty for a workflow without memory — the section
+   * is omitted.
+   */
+  memoryLines: string[]
 }
 
 /**
@@ -147,7 +156,10 @@ function stripMatchPattern(pattern: string): string {
  * (onboarding/state.ts) — `false` (the default, every pre-existing
  * caller) keeps the FIRST approval view showing the single-session note.
  */
-export function buildApprovalView(doc: WorkflowDocument, opts: { singleSessionNoteShown?: boolean } = {}): ApprovalView {
+export function buildApprovalView(
+  doc: WorkflowDocument,
+  opts: { singleSessionNoteShown?: boolean; memory?: MemorySnapshot } = {},
+): ApprovalView {
   const rendered = renderWorkflow(doc)
   const request = computeApprovalRequest(doc)
   // One pattern per scheme per domain → dedupe back to one list entry per
@@ -177,6 +189,7 @@ export function buildApprovalView(doc: WorkflowDocument, opts: { singleSessionNo
     changeLinesLine: doc.steps.some((step) => step.type === 'output' && step.kind === 'email_notice' && step.includeChanges === true)
       ? 'The changed items this workflow finds pass through our server on their way to your email address.'
       : null,
+    memoryLines: rendered.memory.length === 0 ? [] : [...rendered.memory, ...memoryContinuationLines(doc, opts.memory ?? EMPTY_MEMORY)],
     scheduleLines:
       doc.trigger === undefined
         ? []

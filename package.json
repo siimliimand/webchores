@@ -21,6 +21,7 @@
     "format": "prettier --write ."
   },
   "devDependencies": {
+    "@fission-ai/openspec": "2.4.1",
     "@types/node": "^22.18.0",
     "eslint": "^9.39.5",
     "prettier": "^3.10.1",

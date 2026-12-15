@@ -116,7 +116,7 @@ export function ImportControl({ onImported, onOpenWhatVersion1CanDo }: ImportCon
 
   return (
     <section className="import">
-      <h2 className="section-title">Import workflow file</h2>
+      <h2 className="section-title">Add a workflow from a file</h2>
       <input
         ref={inputRef}
         type="file"
@@ -130,7 +130,7 @@ export function ImportControl({ onImported, onOpenWhatVersion1CanDo }: ImportCon
         <button type="button" className="btn btn--link" disabled={sampleBusy} onClick={() => void handleSaveSample()}>
           Save the sample workflow file
         </button>{' '}
-        and pick it above.
+        and choose it here.
       </p>
       {sampleError !== null && (
         <p className="notice notice--error" role="alert">

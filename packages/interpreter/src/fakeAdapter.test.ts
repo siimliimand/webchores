@@ -367,3 +367,59 @@ describe('FakeSeenItems (add-watch-workflows task 2.1)', () => {
     for (const method of port) expect(typeof store[method]).toBe('function')
   })
 })
+
+describe('readRows with columns (add-workflow-memory task 2.1)', () => {
+  const cardsPage = {
+    urlPrefix: 'https://portal.example.com/list',
+    elements: [
+      { id: 'grid', role: 'list', text: 'Products' },
+      {
+        inside: 'grid',
+        locators: ['role=listitem'],
+        text: 'Kettle 25 EUR',
+        rowCells: [
+          { locator: 'role=heading', text: 'Kettle' },
+          { locator: 'role=link', text: 'More', link: 'https://shop.example/kettle' },
+        ],
+      },
+      {
+        inside: 'grid',
+        locators: ['role=listitem'],
+        text: 'Toaster',
+        // No link in this card; two headings (ambiguous).
+        rowCells: [
+          { locator: 'role=heading', text: 'Toaster' },
+          { locator: 'role=heading', text: 'Toaster XL' },
+        ],
+      },
+    ],
+  }
+  const columns = [
+    { name: 'Name', locators: ['role=heading'] },
+    { name: 'Link', locators: ['role=link'], read: 'link' as const },
+  ]
+  const target = { locators: ['role=listitem'], within: { role: 'list', containsText: 'Products' } }
+
+  test('reads text and link cells inside each row; a missing cell has no key', async () => {
+    const adapter = new FakePageAdapter({ clock: new FakeClock(), pages: [cardsPage] })
+    const session = await adapter.openPage('https://portal.example.com/list')
+    const result = await session.readRows(target, columns)
+    expect(result.rows[0]).toEqual({ text: 'Kettle 25 EUR', cells: { Name: 'Kettle', Link: 'https://shop.example/kettle' } })
+    expect(result.rows[1]?.cells).toEqual({ Name: 'Toaster' })
+  })
+
+  test('several matches inside one row are reported as ambiguous', async () => {
+    const adapter = new FakePageAdapter({ clock: new FakeClock(), pages: [cardsPage] })
+    const session = await adapter.openPage('https://portal.example.com/list')
+    const result = await session.readRows(target, columns)
+    expect(result.rows[0]?.ambiguous).toBeUndefined()
+    expect(result.rows[1]?.ambiguous).toEqual(['Name'])
+  })
+
+  test('without columns the rows carry no cells', async () => {
+    const adapter = new FakePageAdapter({ clock: new FakeClock(), pages: [cardsPage] })
+    const session = await adapter.openPage('https://portal.example.com/list')
+    const result = await session.readRows(target)
+    expect(result.rows[0]).toEqual({ text: 'Kettle 25 EUR' })
+  })
+})

@@ -29,10 +29,13 @@ import type { RunRecord } from '../../lib/stores'
  * time as the reference), else the current moment's. Unresolvable → {} (the
  * user fills them in).
  */
-export function prefillValues(doc: WorkflowDocument, now: Date): Record<string, string> {
+export function prefillValues(doc: WorkflowDocument, now: Date, stored: Record<string, string> = {}): Record<string, string> {
   const next = doc.trigger !== undefined ? nextOccurrence(doc.trigger, doc.id, now) : null
   const reference = next !== null ? next.dueTime : now
-  const resolved = resolveInputs(doc, {}, reference)
+  // add-workflow-memory (task 5.4): a remembered input starts from its stored
+  // value, the one the next scheduled run would read. Submitting it untouched
+  // is not an override (userSetRememberedInputs), so it still moves memory.
+  const resolved = resolveInputs(doc, {}, reference, stored)
   return resolved.ok ? { ...resolved.values } : {}
 }
 

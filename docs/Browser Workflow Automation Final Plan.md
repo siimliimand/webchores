@@ -326,6 +326,11 @@ The spike measures real session lifetimes on the target sites, and that table go
 
 **Notices.** A run notice after every success is noise for a daily job. Until autonomy levels exist (phase 4), success notices go out for the first two runs of a workflow and then stop, unless the user turns them on. Failure, sign-in and missed-run notices are always sent.
 
+**Notice channels.** Email is the default, because every user has it and it needs no setup; the toolbar badge covers users who are at the computer. Each notice that needs the user asks for one thing and has one button. Other channels are later options with their own conditions (section 2.18). Two rules hold for every channel:
+
+- A notice carries no page content by default.
+- A notice tells the user what is needed; it does not approve anything. Approving a workflow version, a site or a permission happens only in the extension on the device.
+
 **Missed runs.** A switched-off computer pauses the work; it is not a failure. The backend knows when each scheduled result is due and when the device last made contact (a heartbeat every 15 minutes while Chrome runs). If no result arrives by the end of the late-run window and the device made contact after the due time, it emails the user. If the device was off the whole time, there is no email: the run waits for the device, which reports what ran late and what expired when it returns, and the side panel shows a "while you were away" summary. If a device stays off longer than the account's threshold (default 3 days) while runs wait, one email per offline period says so. A run is never skipped silently.
 
 The heartbeat proves that Chrome is running, not that the scheduler is healthy. So it carries the device's next scheduled due time per workflow, and the backend flags any device whose heartbeats keep arriving while a registered schedule is missing from them: a lost alarm shows up at the next contact, not after the late window. One gap remains: an extension disabled while Chrome stays open sends nothing, looks exactly like a switched-off computer, and is caught only by the offline email, days later. That is accepted. The offline email fires only once a waiting run has passed its window, so for a weekly or monthly job it can come later than the threshold suggests. The web app's device list says when each device was last seen.
@@ -677,6 +682,9 @@ Public launch is roughly five to seven months of one developer's work after a su
 | Companion extension for trusted input | Spike or support data show a meaningful share of wanted sites need it | Separate store listing; installed only by people who need it |
 | Templates for popular sites | Many customers use the same site | The user copies a template in and approves it; we do not push it |
 | Password-manager hand-off | A password manager offers a flow where we never hold the secret | Would remove most sign-in requests |
+| Chrome desktop notifications | Pilot users miss the badge and the email while at the computer | Not in version 1 (section 2.6). Needs the `notifications` permission, requested as optional when the user turns it on, and changes to the privacy spec, the privacy policy and the store listing first. |
+| One chat channel for notices: WhatsApp, Slack or Microsoft Teams | Pilot answers show that email is seen too late and most of those users name the same app | Build only the one they name. Expected, not tested: WhatsApp for small businesses (business account, approved templates, message fees), Slack or Teams for office teams (Teams often needs the customer's IT). Telegram stays for our own production alerts (decision-log 021). SMS only for urgent notices, if at all: it costs per message and links in it look like phishing. |
+| Answering from the phone | A notice channel is in use and waiting for the user to return to the computer is a measured cause of late runs | Low-risk questions only, such as "continue or skip?". Never a new version, site or permission. Needs its own safety design. |
 | Edge and other Chromium browsers | Customers ask | Test, do not assume |
 | Zapier, Make, n8n | Webhooks exist and customers ask | Also a distribution channel |
 | Limited AI step for read-only navigation | Not before write workflows are stable | Conflicts with "no AI at run time"; needs its own safety design |

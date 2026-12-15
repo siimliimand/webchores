@@ -48,6 +48,8 @@ export interface GuidedAction {
   target: string
   value?: string
   expect?: GuidedExpect
+  /** Repeat from here: this step and those after it, up to going back, are done for every item of the list the target is in. */
+  each?: true
 }
 
 /** A request for more outline (design decision 4): around an id, or a landmark's region. */
@@ -64,6 +66,8 @@ export type GuidedAnswer =
   | { type: 'proposal'; say: string; action: GuidedAction }
   | { type: 'questions'; say: string; questions: string[] }
   | { type: 'done'; say: string }
+  /** Go back to the page (and tab) the last page was opened from; ends the repeated steps. */
+  | { type: 'back'; say: string }
   | { type: 'outline-request'; say: string; request: GuidedOutlineRequest }
   | { type: 'screenshot-request'; say: string; reason: string }
   | { type: 'refused'; say?: string; reason: string; feedbackTurn: DraftingTurn }
@@ -100,6 +104,8 @@ export const GUIDED_ANSWER_CONTRACT = [
   '- ONE step per turn — never two actions and never an "actions" array.',
   '- "value" ONLY on type, select and check steps (an input name or a {{placeholder}} naming it — never a literal value); never on click, navigate or any other step.',
   '- To follow a link, propose a click on it — do not ask the user first. The extension follows the page the click opens (a new tab too), sends you that page\'s outline, and asks the user before it opens another site. Never ask the user to paste an address or to switch tabs: the outline you get is always the page the session is on.',
+  '- FOR EACH ITEM of a list: when the same work must be done for every item, propose the click that opens ONE item (or the download in one row) with "each": true in "action". The extension finds the other items. Then do the work for that one item only, step by step; the finished workflow repeats those steps for every item. Never propose the second item yourself.',
+  '- TO GO BACK to the page you came from (the list): { "say": "...", "back": true }. The extension closes the tab the item opened in, returns to the list and opens it again. Use it when the work on an item page is done; never look for a "back" link. With "each" it also ends the repeated steps: steps after it are done once.',
   '- "expect" always carries "text": the expected result in plain words.',
   '- To ask instead: { "say": "...", "questions": [ "..." ] } — at most THREE questions, never more.',
   '- To claim done: { "say": "...", "done": true } — ONLY when the extension\'s goal checks pass; the extension refuses "done" when they fail.',
@@ -221,12 +227,17 @@ function describeAction(raw: unknown): { action: GuidedAction } | { error: strin
       ...(urlIncludes !== undefined ? { urlIncludes } : {}),
     }
   }
+  if (raw.each !== undefined && typeof raw.each !== 'boolean') return { error: '"each" must be true, or left out' }
+  if (raw.each === true && kind !== 'click' && kind !== 'download') {
+    return { error: '"each": true belongs to the click that opens one item of a list, or to the download in one of its rows — not to other steps' }
+  }
   return {
     action: {
       kind: kind as StepType,
       target,
       ...(rawValue !== undefined ? { value: rawValue } : {}),
       ...(expect !== undefined ? { expect } : {}),
+      ...(raw.each === true ? { each: true as const } : {}),
     },
   }
 }
@@ -268,7 +279,7 @@ function describeOutlineRequest(
 }
 
 /** The answer's top-level claims; more than one means the turn does several things at once. */
-const CLAIM_KEYS = ['action', 'questions', 'done', 'outline', 'screenshot'] as const
+const CLAIM_KEYS = ['action', 'questions', 'done', 'back', 'outline', 'screenshot'] as const
 
 function describeGuidedAnswer(value: Record<string, unknown>): GuidedAnswer {
   const say = readSay(value)
@@ -305,6 +316,8 @@ function describeGuidedAnswer(value: Record<string, unknown>): GuidedAnswer {
         return refused('"done" must be exactly true — claim it only when the extension\'s goal checks pass', say.say)
       }
       return { type: 'done', say: say.say }
+    case 'back':
+      return value.back === true ? { type: 'back', say: say.say } : refused('"back" must be exactly true', say.say)
     case 'outline': {
       const described = describeOutlineRequest(value.outline, value.near, value.landmark)
       return 'error' in described

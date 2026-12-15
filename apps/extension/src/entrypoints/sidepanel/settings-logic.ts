@@ -132,6 +132,7 @@ export const AI_REQUEST_TYPES: readonly PanelToBackground['type'][] = [
   'builder-set-value',
   'builder-grant-screenshot',
   'builder-standing-answers',
+  'builder-retry-turn',
   'builder-retry-replay',
   'builder-fix-replay',
   'repair-start',

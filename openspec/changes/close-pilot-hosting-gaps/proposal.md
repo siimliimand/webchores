@@ -28,6 +28,6 @@ Out of scope: self-service account deletion (`add-account-data-rights`), moving 
 
 - Backend: `server.ts`, `env.ts`, `jobs/alerts.ts` (email channel), `rate-limit.ts` tests.
 - Web app: two public routes (`/legal/privacy`, `/legal/subprocessors`) in `lib/router.ts` and two static pages.
-- Deploy: `deploy/README.md` runbook, nginx snippet check, the encryption-at-rest step (needs sudo: handed to the user as a script, per `agents.md`).
+- Deploy: `deploy/README.md` runbook, nginx snippet check, the encryption-at-rest step (needs sudo: handed to the user as a script, per `docs/production-server.md`).
 - Docs: `docs/legal/subprocessors.md`, `docs/store/privacy-policy.md`, decision log.
 - Milestone: closes the decision-log 010 items listed in the implementation plan's phase 2 setup ("before the first pilot user's data lands"). Runs in parallel with `add-account-data-rights`, `add-version-history-and-diff`, `add-email-file-attachments`, `add-pilot-instrumentation` and `add-waiting-run-stop`. Shares `docs/store/privacy-policy.md` with `add-account-data-rights` (that change adds one deletion paragraph; merge this one first) and the `ALERTS_*` env block with nothing else.

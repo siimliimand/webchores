@@ -4,7 +4,7 @@
 #
 # Run this with sudo AFTER BOTH of:
 #   1. the shared-file half of the change has landed and been deployed to
-#      /var/www/ai-browser-automation (the normal rsync flow per agents.md) —
+#      /var/www/ai-browser-automation (the normal rsync flow per docs/production-server.md) —
 #      the script refuses to run against code without trustProxy;
 #   2. the Postmark sender domain shows Verified in the dashboard
 #      (DKIM TXT + pm_bounces CNAME — deploy/postmark-live-check.md §1).
@@ -26,7 +26,7 @@ cd /var/www/ai-browser-automation
 
 echo "== preconditions =="
 grep -q 'trustProxy' apps/backend/src/server.ts \
-  || { echo 'FATAL: apps/backend/src/server.ts has no trustProxy — the shared-file half of close-pilot-hosting-gaps is not deployed yet. Deploy the repo first (rsync per agents.md).'; exit 1; }
+  || { echo 'FATAL: apps/backend/src/server.ts has no trustProxy — the shared-file half of close-pilot-hosting-gaps is not deployed yet. Deploy the repo first (rsync per docs/production-server.md).'; exit 1; }
 grep -q '^NODE_ENV=production' /etc/bwa/bwa.env \
   || { echo 'FATAL: /etc/bwa/bwa.env has no NODE_ENV=production — add it (with the alert channel; the boot refuses without one). sudoedit /etc/bwa/bwa.env:'; echo '  NODE_ENV=production'; exit 1; }
 grep -q '^ALERTS_EMAIL=' /etc/bwa/bwa.env \

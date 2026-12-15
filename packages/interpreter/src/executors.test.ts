@@ -626,10 +626,7 @@ describe('loop (task 3.6)', () => {
   })
 
   test('iterates over an array variable once per item', async () => {
-    // The loop sits at index 0 with its body right after it; when the loop
-    // finishes, flat flow continues from the step after the loop, so an
-    // idempotent body step may run once more — the authoring convention is
-    // documented on the loop executor.
+    // The body stands right after the loop; a finished loop goes on behind it.
     const doc = makeDoc(
       [
         {
@@ -650,7 +647,7 @@ describe('loop (task 3.6)', () => {
     expect(done.status).toBe('succeeded')
     expect(done.vars['spin_item']).toBe('c') // the last item stays exposed
     expect(done.log.filter((e) => e.stepId === 'spin')).toHaveLength(4) // 3 iterations + the finish
-    expect(done.log.filter((e) => e.stepId === 'tick')).toHaveLength(4) // 3 body runs + the flat pass after the loop
+    expect(done.log.filter((e) => e.stepId === 'tick')).toHaveLength(3)
   })
 
   test('the current item interpolates into the loop body', async () => {
@@ -684,6 +681,52 @@ describe('loop (task 3.6)', () => {
     const done = await runAll(state, doc, adapter)
     expect(done.status).toBe('succeeded')
     expect(done.vars['last']).toBe('c')
+  })
+
+  const EACH_STEPS = [
+    { id: 'go', type: 'navigate', url: LIST_URL, expect: { elementPresent: 'css=li a' } },
+    { id: 'each', type: 'loop', each: ['css=li a'], maxIterations: 10, steps: ['open', 'read', 'back'] },
+    { id: 'open', type: 'click', effect: 'read', target: { locators: ['nth={{each_item}}|css=li a'] }, expect: { elementPresent: 'css=h1' } },
+    { id: 'read', type: 'extract', set: 'title', target: { locators: ['css=h1'] }, expect: {} },
+    { id: 'back', type: 'navigate', url: LIST_URL, expect: { elementPresent: 'css=li a' } },
+    { id: 'after', type: 'transform', set: 'done', fn: 'parse_number', args: { value: '1' } },
+  ] as WorkflowStep[]
+  const listPage = (count: number) => ({
+    urlPrefix: LIST_URL,
+    elements: [
+      { locators: ['css=h1'], text: 'Title' },
+      ...Array.from({ length: count }, (_, index) => ({ locators: ['css=li a', `nth=${index + 1}|css=li a`], text: `item ${index + 1}` })),
+    ],
+  })
+
+  test('each: opens every item of the list once, going back in between, then goes on behind the body', async () => {
+    const { adapter } = makeAdapter([listPage(3)])
+    const done = await runAll(makeState(), makeDoc(EACH_STEPS), adapter)
+    expect(done.failure).toBeUndefined()
+    expect(done.status).toBe('succeeded')
+    expect(done.log.filter((e) => e.stepId === 'open').map((e) => e.locatorMatched)).toEqual(['nth=1|css=li a', 'nth=2|css=li a', 'nth=3|css=li a'])
+    expect(done.log.filter((e) => e.stepId === 'back')).toHaveLength(3)
+    expect(done.log.filter((e) => e.stepId === 'after')).toHaveLength(1)
+    // Going back LOADS the list again instead of taking the tab up where it stands.
+    expect(adapter.openedUrls).toHaveLength(4)
+    expect(adapter.liveSessionUrls()).toHaveLength(4)
+  })
+
+  test('each: the limit leaves the rest out with a warning, and the host can lower it for a test run', async () => {
+    const { adapter } = makeAdapter([listPage(5)])
+    const done = await runAll(makeState({ eachLimit: 2 }), makeDoc(EACH_STEPS), adapter)
+    expect(done.status).toBe('succeeded')
+    expect(done.log.filter((e) => e.stepId === 'open')).toHaveLength(2)
+    expect(done.log.filter((e) => e.stepId === 'each').at(-1)?.status).toBe('warned')
+  })
+
+  test('each: an empty list is a changed page, or nothing to fetch when the workflow says so', async () => {
+    const steps = EACH_STEPS.map((step) => (step.id === 'go' ? { ...step, expect: { elementPresent: 'css=h1' } } : step)) as WorkflowStep[]
+    const failed = await runAll(makeState(), makeDoc(steps), makeAdapter([listPage(0)]).adapter)
+    expect(JSON.stringify(failed)).toContain('not-found')
+    const empty = await runAll(makeState(), makeDoc(steps, { cases: { nothingFound: 'succeed_empty', item: 'open' } }), makeAdapter([listPage(0)]).adapter)
+    expect(empty.status).toBe('succeeded')
+    expect(empty.nothingFound).toBe(true)
   })
 
   test('an over-variable that is missing or not an array fails the step', async () => {

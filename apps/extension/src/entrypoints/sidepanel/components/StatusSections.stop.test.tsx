@@ -190,7 +190,7 @@ describe('StatusSections stop actions', () => {
     click(buttonsWith('Confirm stop')[0] as HTMLButtonElement)
 
     expect(textOf(container)).not.toContain('Portal statements')
-    expect(textOf(container)).toContain('No questions — nothing is waiting on you.')
+    expect(textOf(container)).toContain('Nothing is running, and nothing is waiting.')
     expect(buttonsWith('Stop')).toHaveLength(0)
   })
 
@@ -203,7 +203,7 @@ describe('StatusSections stop actions', () => {
     render(<StatusSections snapshot={snapshot} now={NOW} onEngageHold={() => undefined} onStopRun={() => undefined} />)
     // The hold banner owns release; the held queued row still offers Stop.
     expect(buttonsWith('Stop')).toHaveLength(1)
-    expect(buttonsWith('Engage hold')).toHaveLength(0) // already held
+    expect(buttonsWith('Stop everything')).toHaveLength(0) // already held
   })
 })
 

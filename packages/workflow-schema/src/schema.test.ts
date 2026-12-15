@@ -25,8 +25,8 @@ describe('config', () => {
 })
 
 describe('step vocabulary', () => {
-  test('exactly the 16 fixed v1 step types', () => {
-    expect(STEP_TYPES).toHaveLength(16)
+  test('exactly the 17 fixed v1 step types', () => {
+    expect(STEP_TYPES).toHaveLength(17)
     expect([...STEP_TYPES]).toEqual([
       'navigate',
       'click',
@@ -42,6 +42,7 @@ describe('step vocabulary', () => {
       'download',
       'save_page',
       'compare',
+      'collect',
       'output',
       'ask_human',
     ])
@@ -181,6 +182,55 @@ describe('semantic-only rules are absent from the structural schema', () => {
       workflowDocumentSchema.safeParse(makeDocWithStep({ id: 'k', type: 'compare', source: 'rows', against: 'old' }))
         .success,
     ).toBe(false)
+  })
+
+  test('a collect step passes structurally (add-workflow-memory task 1.1)', () => {
+    const result = workflowDocumentSchema.safeParse(
+      makeDocWithStep({
+        id: 'save',
+        type: 'collect',
+        source: 'products',
+        columns: [
+          { name: 'Name', locators: ['role=heading'] },
+          { name: 'Link', locators: ['role=link'], read: 'link' },
+        ],
+        key: ['Link'],
+        mode: 'append',
+        onEmpty: 'stop',
+        saveAs: 'WebChores/products.csv',
+        separator: 'comma',
+      }),
+    )
+    expect(result.success).toBe(true)
+  })
+
+  test('a collect step needs saveAs and stays strict', () => {
+    expect(workflowDocumentSchema.safeParse(makeDocWithStep({ id: 's', type: 'collect', source: 'p' })).success).toBe(false)
+    expect(
+      workflowDocumentSchema.safeParse(makeDocWithStep({ id: 's', type: 'collect', source: 'p', saveAs: 'a.csv', mode: 'x' }))
+        .success,
+    ).toBe(false)
+    expect(
+      workflowDocumentSchema.safeParse(makeDocWithStep({ id: 's', type: 'collect', source: 'p', saveAs: 'a.csv', extra: 1 }))
+        .success,
+    ).toBe(false)
+  })
+
+  test('a remembered input passes structurally and stays strict', () => {
+    const withInput = (input: unknown): Record<string, unknown> => {
+      const doc = structuredClone(finalPlanDoc) as Record<string, unknown>
+      doc.inputs = { page: input }
+      return doc
+    }
+    expect(
+      workflowDocumentSchema.safeParse(withInput({ type: 'number', default: 1, remember: { add: 1 } })).success,
+    ).toBe(true)
+    expect(
+      workflowDocumentSchema.safeParse(withInput({ type: 'text', default: 'A', remember: { from: 'lastId' } })).success,
+    ).toBe(true)
+    expect(workflowDocumentSchema.safeParse(withInput({ type: 'number', remember: { add: 1.5 } })).success).toBe(false)
+    expect(workflowDocumentSchema.safeParse(withInput({ type: 'number', remember: { step: 1 } })).success).toBe(false)
+    expect(workflowDocumentSchema.safeParse(withInput({ type: 'text', remember: { from: 'not valid' } })).success).toBe(false)
   })
 
   test('kind accepts fetch and watch and nothing else (add-watch-workflows task 1.1)', () => {

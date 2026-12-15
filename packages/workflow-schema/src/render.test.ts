@@ -36,7 +36,7 @@ const allTypesDoc: WorkflowDocument = {
 }
 
 describe('renderWorkflow', () => {
-  test('renders one sentence for each of the 16 step types', () => {
+  test('renders one sentence for each of the 17 step types', () => {
     const rendered = renderWorkflow(allTypesDoc)
     expect(rendered.steps).toHaveLength(16)
     const text = rendered.steps.join('\n')

@@ -103,9 +103,9 @@ export function ExportControl({ workflows, onExport }: ExportControlProps) {
 
   return (
     <section className="export" aria-label="Export workflow file">
-      <h2 className="section-title">Export workflow file</h2>
+      <h2 className="section-title">Save a workflow to a file</h2>
       {workflows.length === 0 ? (
-        <p className="muted">Import a workflow first — exported files are how you move one to another computer.</p>
+        <p className="muted">You have no workflows yet. A saved file is how you move one to another computer.</p>
       ) : (
         <ul className="export-list">
           {workflows.map((row) => (

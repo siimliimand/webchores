@@ -540,7 +540,7 @@ describe('transform failures', () => {
 
 describe('executor registry (extension point)', () => {
   test('the bundled executors of tasks 3.5–3.7 + 7 + watch are registered', () => {
-    // All 16 step types of the vocabulary execute (compare since
+    // All 17 step types of the vocabulary execute (compare since
     // add-watch-workflows task 2.2).
     const registered = implementedStepTypes()
     for (const type of [

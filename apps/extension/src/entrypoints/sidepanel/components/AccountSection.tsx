@@ -277,7 +277,6 @@ export function AccountSection({ status, now, planState = null, onPair, onSync, 
 
   return (
     <section className="section" aria-label="Account">
-      <h2 className="section-title">Account</h2>
       <div className="card account-card">
         {view.phase === 'paired' ? (
           <>

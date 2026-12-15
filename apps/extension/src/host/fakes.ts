@@ -396,6 +396,8 @@ export async function makeHarness(
      * the masking seam is unwired and snapshots are stored as captured.
      */
     mappingEntries?: import('./replay').MappingEntries
+    /** add-workflow-memory (task 4.3): the CSV saver the host writes collections with. */
+    saveFile?: import('./memoryRun').SaveFile
   } = {},
 ): Promise<HostHarness> {
   const driver = opts.storage ?? new MemoryDriver()
@@ -418,6 +420,7 @@ export async function makeHarness(
     tabs: browser.tabsDep,
     ...(opts.withBadge === false ? {} : { badge }),
     ...(opts.power ? { power: power.dep } : {}),
+    ...(opts.saveFile !== undefined ? { saveFile: opts.saveFile } : {}),
     // add-repair-flow (task 1.3): the repair snapshot's masking seam.
     ...(opts.mappingEntries !== undefined ? { mappingEntries: async () => opts.mappingEntries ?? {} } : {}),
     // Fix regression: the real adapter adopts the pending first-navigate tab

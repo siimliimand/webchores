@@ -201,6 +201,28 @@ export interface WatchCompareResult {
   savedCopy: CompareItem[]
 }
 
+/**
+ * The rows one `collect` step read, waiting on the run state (add-workflow-
+ * memory design decision 5): the step only ADDS here; the host merges them
+ * with the stored collection and commits only when the run ends `succeeded`.
+ * Several turns of a loop, or several runs of the step, add up under the same
+ * `stepId`. Plain JSON, like everything on the state. Never logged, never
+ * sent: `recordRunOutcome` removes the rows before the state is saved.
+ */
+export interface CollectedRows {
+  stepId: string
+  /** The file, with its placeholders resolved (per_run files may name a value). */
+  file: string
+  mode: 'append' | 'per_run'
+  separator: 'comma' | 'semicolon'
+  /** Key columns; absent means every row is added. */
+  key?: string[]
+  /** Column names, in order. */
+  columns: string[]
+  /** One record per row, keyed by column name; a missing cell is ''. */
+  rows: Record<string, string>[]
+}
+
 /** One check of a step's expected result, as recorded in the run log (task 8.1). */
 export interface CheckResult {
   /** Which declared check: `textVisible`, `fieldEquals` or `elementPresent`. */
@@ -322,6 +344,8 @@ export interface RunState {
    * (single slot — v1 has no nested loops). Undefined outside a loop.
    */
   loop?: LoopFrame
+  /** Does at most this many items of an `each` loop (the host sets it for a test run). */
+  eachLimit?: number
   /** Output records produced by `output` steps so far (task 3.6). */
   outputs?: RunOutput[]
   /**
@@ -365,6 +389,18 @@ export interface RunState {
    * next check reports the same items again. `startRun` clears it.
    */
   watchCommit?: WatchCompareResult
+  /**
+   * Rows the run's `collect` steps read so far (add-workflow-memory), cleared
+   * by `startRun` and by a restart like `watchCommit`. The host merges and
+   * commits them only together with the `succeeded` record.
+   */
+  collectPending?: CollectedRows[]
+  /**
+   * Names of remembered inputs the USER set for this run (add-workflow-memory
+   * design decision 2): such a value is used for the run but never moves the
+   * stored value. Set by the host from the queue entry.
+   */
+  userSetInputs?: string[]
 }
 
 export interface CreateRunStateParams {
@@ -376,6 +412,7 @@ export interface CreateRunStateParams {
   occurrence?: OccurrenceRef | null
   resolvedInputs?: Record<string, string>
   vars?: Record<string, string>
+  userSetInputs?: string[]
 }
 
 /** A fresh run in the queue, ready for `startRun`. */
@@ -392,5 +429,6 @@ export function createRunState(params: CreateRunStateParams): RunState {
     restartCount: 0,
     startedAtDueRef: params.startedAtDueRef,
     log: [],
+    ...(params.userSetInputs !== undefined && params.userSetInputs.length > 0 ? { userSetInputs: params.userSetInputs } : {}),
   }
 }

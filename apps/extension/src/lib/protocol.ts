@@ -423,6 +423,8 @@ export type PanelToBackground =
    * still sees each one as it is composed, via `pendingRequest`).
    */
   | { type: 'builder-send-request' }
+  /** status 'error': send the failed AI request again (the session was kept). */
+  | { type: 'builder-retry-turn' }
   /** status 'replay-failed': run the same draft again (no AI turn). */
   | { type: 'builder-retry-replay' }
   /** status 'replay-failed': go back to the failing step and let the AI redo it (an attempt). */
@@ -1114,6 +1116,8 @@ export interface BuilderProposalView {
   /** The new tab's address cannot be read: the user names its site (`siteHint` pre-fills the field). */
   siteUnknown?: boolean
   siteHint?: string
+  /** The steps from this one on are done for each item of a list: how many it has now, and the first names. */
+  each?: { count: number; names: string[] }
 }
 
 /** The three automatic per-step checks + the one-line result (decision 3). */
@@ -1518,6 +1522,7 @@ export interface BackgroundToPanelMap {
   'builder-grant-screenshot': BuilderResultReply
   'builder-standing-answers': BuilderResultReply
   'builder-send-request': BuilderResultReply
+  'builder-retry-turn': BuilderResultReply
   'builder-retry-replay': BuilderResultReply
   'builder-fix-replay': BuilderResultReply
   'builder-event': BuilderEvent
@@ -1561,7 +1566,14 @@ export type BackgroundToContent =
    * locator with any match — page order, zero rows a valid answer (an empty
    * list). Table rows carry their cells by column-header name.
    */
-  | { type: 'read-rows'; runId: string; stepId: string; target: Target }
+  | {
+      type: 'read-rows'
+      runId: string
+      stepId: string
+      target: Target
+      /** Collect columns to read inside each row (add-workflow-memory task 3.4); absent for a Watch compare. */
+      columns?: Array<{ name: string; field?: string; locators?: string[]; read?: 'text' | 'link' }>
+    }
   /** Captcha probe (task 3.10): true pauses the run for the user. */
   | { type: 'is-captcha-present'; runId: string; stepId: string }
   /** Page readiness probe used before/at run start and after restarts. */
@@ -1793,6 +1805,8 @@ export interface BuilderContentReplyMap {
     locators?: Array<{ locator: string; matches: number; within?: string }>
     /** A link target's resolved absolute href (navigate steps run from it). */
     href?: string
+    /** The list this element is one item of (for "for each item" steps). */
+    similar?: import('../content/similarItems').SimilarItems
   }
   'builder-highlight-locator': { type: 'builder-highlight-locator-result'; matched: boolean; matches: number }
   'builder-clear-highlight': { type: 'builder-clear-highlight-result' }
@@ -1944,6 +1958,7 @@ const PANEL_MESSAGE_TYPES = [
   'builder-grant-screenshot',
   'builder-standing-answers',
   'builder-send-request',
+  'builder-retry-turn',
   'builder-retry-replay',
   'builder-fix-replay',
   'builder-get-usage',

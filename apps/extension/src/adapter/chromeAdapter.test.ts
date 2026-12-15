@@ -336,6 +336,32 @@ describe('openPage', () => {
     expect(loads).toEqual(['https://portal.example/statements']) // only while it showed the sign-in page
   })
 
+  test('load: going back to an address loads it again in the same tab, also while the tab is between two pages', async () => {
+    const h = makeHarness()
+    const pending = h.adapter.openPage('https://portal.example/statements')
+    h.runtime.notify(100, 0, 'https://portal.example/statements')
+    const first = await pending
+    const loads: string[] = []
+    Object.assign(h.bus, {
+      update: async (tabId: number, update: { url: string }) => {
+        loads.push(update.url)
+        h.runtime.notify(tabId, 0, update.url)
+      },
+    })
+    expect(await h.adapter.openPage('https://portal.example/statements', { reuseExisting: true, load: true })).toBe(first)
+    expect(loads).toEqual(['https://portal.example/statements'])
+    expect(h.automation.opened).toHaveLength(1) // no second tab
+
+    const sendMessage = h.bus.sendMessage.bind(h.bus)
+    let silent = 2
+    h.bus.addFrame(100, new FakeFrame(0, 'https://portal.example/item', (message) => (message.type === 'page-ready' ? { type: 'page-ready-result', ready: true, url: 'https://portal.example/item' } : undefined)))
+    h.bus.sendMessage = async (...args: Parameters<typeof sendMessage>) => {
+      if (silent-- > 0) throw new Error('Could not establish connection. Receiving end does not exist.')
+      return sendMessage(...args)
+    }
+    expect(await first.currentUrl()).toBe('https://portal.example/item')
+  })
+
   test('a NEW run never takes up the tab an earlier run of the same workflow left behind', async () => {
     let correlation: { runId: string; stepId: string } | null = null
     const h = makeHarness()

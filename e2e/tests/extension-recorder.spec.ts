@@ -13,6 +13,8 @@ import { portalUrl } from '../support/harness.js'
 import {
   STORAGE_KEYS,
   fillPortalSignIn,
+  openPanelPage,
+  openRecordForm,
   openSidePanel,
   panelRequest,
   pollFor,
@@ -279,6 +281,7 @@ async function startRecording(
   // The recorder's start() captures the ACTIVE tab of the focused window, so
   // the portal tab must be it while the Record click is handled.
   await portalPage.bringToFront()
+  await openRecordForm(panel)
   await panel.getByLabel('Site to record on').fill('portal.e2e.test')
   await panel.getByLabel('Workflow name').fill(name)
   await panel.getByRole('button', { name: 'Record' }).click()
@@ -433,10 +436,11 @@ test.describe('extension recorder', () => {
       // Scope to the Workflows SECTION: a recording row also carries the
       // `.workflow-row` class (RecordingsSection renders `workflow-row card
       // recording-row`).
+      await openPanelPage(panel, 'Workflows')
       const workflowRow = panel
         .locator('section[aria-label="Workflows"] .workflow-row', { hasText: 'Monthly statement' })
       await expect(workflowRow).toBeVisible({ timeout: 20_000 })
-      await workflowRow.getByRole('button', { name: 'Approve v1' }).click()
+      await workflowRow.getByRole('button', { name: 'Review', exact: true }).click()
       const approvalScreen = panel.locator('section.approval')
       await expect(approvalScreen).toBeVisible({ timeout: 20_000 })
       await expect(approvalScreen.locator('.readiness-gate')).toBeVisible()
@@ -444,8 +448,9 @@ test.describe('extension recorder', () => {
       // Declining records the decline (change-log only — the version stays)
       // and leaves the screen in its terminal state.
       await approvalScreen.getByRole('button', { name: 'Decline' }).click()
-      await approvalScreen.getByRole('button', { name: 'Back to workflows' }).click()
+      await approvalScreen.getByRole('button', { name: 'Done' }).click()
       await expect(approvalScreen).not.toBeVisible({ timeout: 20_000 })
+      await openPanelPage(panel, 'Recordings')
 
       // ('Replay' must be exact: after run #1 the row also gains a
       // "View replay report" link, whose name contains the substring.)

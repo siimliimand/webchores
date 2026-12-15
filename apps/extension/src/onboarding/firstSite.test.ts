@@ -3,7 +3,7 @@
  * rule and error voice mirror recorder/review.ts's validateRecordForm tests
  * (the deliberate duplicate, see firstSite.ts's header), and the origin
  * pair pins the per-scheme convention — never the `*://` scheme
- * (agents.md finding 1).
+ * (docs/soak-findings.md finding 1).
  */
 
 import { describe, expect, test } from 'vitest'
@@ -47,7 +47,7 @@ describe('onboardingSitePair', () => {
     ])
   })
 
-  test('NEVER the star scheme (agents.md finding 1), and pasted URLs normalize first', () => {
+  test('NEVER the star scheme (docs/soak-findings.md finding 1), and pasted URLs normalize first', () => {
     const pair = onboardingSitePair('https://Portal.Supplier.Example/home')
     expect(pair).toEqual(onboardingSitePair('portal.supplier.example'))
     for (const pattern of pair) {

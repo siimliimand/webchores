@@ -230,14 +230,14 @@ differ slightly — the flow (file pick → validation → approval screen → r
      the manifest. Capture: file manager window, package root, `sample-workflow.json`
      visible.
 3. **Open the side panel** from the extension's toolbar icon (the panel is titled
-   "WebChores: Browser Workflow Automation"). The status view shows the badge strip and the workflow
-   list — empty on first run.
-4. **Import.** Use the panel's **Import workflow file** control and pick the saved
-   `sample-workflow.json`. The panel sends the parsed document to the background, which
+   "WebChores"). Three tabs at the bottom lead everywhere: **Workflows** (empty on first
+   run), **Activity** and **Settings**.
+4. **Import.** Open **Settings → Workflow files** and, under **Add a workflow from a
+   file**, pick the saved `sample-workflow.json`. The panel sends the parsed document to the background, which
    validates it against the shared schema **before storing anything**. An invalid file
    would show named errors (`code at path: message`) inline; this one passes.
    - `TODO(submission):` **Screenshot A3** — the import control with the file picked.
-     Capture: side panel open, the "Import workflow file" section visible; on Windows,
+     Capture: side panel open, the "Add a workflow from a file" section visible; on Windows,
      place the OS file picker beside the window if you want the pick visible.
 5. **The approval screen opens automatically** for the imported version. It shows, built
    from the document: **What it will do** (one plain-language sentence per step: navigate
@@ -252,8 +252,8 @@ differ slightly — the flow (file pick → validation → approval screen → r
 6. **Approve.** Click **Approve and grant access**. Chrome prompts — inside this click —
    for site access to `www.rfc-editor.org` (http and https origins) and for "Manage your
    downloads". Grant both. The approval is recorded, the version becomes the active
-   version, and the panel returns to the workflow list, where the sample now appears
-   approved. Declining instead records a decline and the version stays unscheduled and
+   version, and the panel returns to the Workflows tab, where the sample now offers
+   **Run now**. Declining instead records a decline and the version stays unscheduled and
    unable to run.
    - `TODO(submission):` **Screenshot A5** — Chrome's permission prompts (site origin +
      downloads). Capture both dialogs: 1280×800, prompt centred.
@@ -266,13 +266,13 @@ differ slightly — the flow (file pick → validation → approval screen → r
    - `TODO(submission):` **Screenshot A6** — the approval screen for version 2, showing
      "version 2" in the title. Capture: side panel, title line legible.
 8. **Re-approve** exactly as in step 6.
-9. **Run it.** Click **Run now** on the sample's row, confirm the on-demand form (this
-   workflow has no inputs), and the run is queued. The engine opens its own unfocused
+9. **Run it.** Click **Run now** on the sample's card: this workflow has no inputs, so the run
+   is queued at once. The engine opens its own unfocused
    Chrome window, navigates, checks the expected title text, and saves the page.
-   - `TODO(submission):` **Screenshot A7** — the Run now form and, separately, the
-     workflow row afterwards showing the run result ("Last run: succeeded …").
-10. **Expected outcomes:** the toolbar badge reflects the run state; the workflow row and
-    the status view report the run (succeeded, with a step log); and the file lands in
+   - `TODO(submission):` **Screenshot A7** — the
+     workflow's card after the run, showing the result ("Last run: Succeeded …").
+10. **Expected outcomes:** the toolbar badge reflects the run state; the workflow's card and
+    the Activity tab report the run (succeeded); and the file lands in
     **Downloads → Samples/rfc2324.txt** — about 14 KB of plain text. Nothing was sent
     anywhere: the run is finished, the file is on the reviewer's machine.
     - `TODO(submission):` **Screenshot A8** — the downloaded file in Downloads/Samples
@@ -290,13 +290,13 @@ A reviewer test account with one backed-up workflow is provided.
    web-app URL, the test account's email/password, and the current pairing code procedure
    (one-time `XXXX-XXXX` code generated in the web app). The backend for this build is
    `webchores.com`.
-2. **Pair.** In the side panel's **Account** section, enter the test account's one-time
+2. **Pair.** In the side panel, open **Settings → Account** and enter the test account's one-time
    pairing code and click **Pair**. Chrome asks — inside this click — to confirm access to
    the backend origin (`webchores.com`); the device fetches nothing from it before
    this grant and nothing but pairing is possible without it. Pairing is **optional**:
    skipping it leaves every core loop (schedule, run, file in Downloads, badge, away
    summary) working with zero backend calls.
-   - `TODO(submission):` **Screenshot B1** — the Account section with the code entered;
+   - `TODO(submission):` **Screenshot B1** — the Account page with the code entered;
      **Screenshot B2** — the backend-origin permission prompt.
 3. **Restore.** With the account holding one backed-up workflow, click **Restore from
    backup**. The device fetches the backup, validates every version with the same
@@ -307,7 +307,7 @@ A reviewer test account with one backed-up workflow is provided.
    - `TODO(submission):` **Screenshot B3** — the restore summary line naming unapproved
      drafts.
 4. **Approve on the device.** The restored workflow sits as a draft: it cannot run and
-   cannot be scheduled. Open it: the same approval screen (steps, sites, access) appears,
+   cannot be scheduled. Click **Review** on its card: the same approval screen (steps, sites, access) appears,
    built from the document. Only after approving there — inside Chrome's permission
    prompts — can it run, and only on this machine.
    - `TODO(submission):` **Screenshot B4** — the approval screen for the restored

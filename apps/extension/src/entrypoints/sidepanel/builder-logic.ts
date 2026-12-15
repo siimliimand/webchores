@@ -168,6 +168,15 @@ export function proposalExpectLine(proposal: BuilderProposalView): string | null
   return proposal.expectText === undefined ? null : `Expected after: ${proposal.expectText}`
 }
 
+/** What "for each item" covers, or null when the step is done once. */
+export function proposalEachLine(proposal: BuilderProposalView | null): string | null {
+  if (proposal?.each === undefined) return null
+  const { count, names } = proposal.each
+  const examples = names.filter((name) => name !== '').map((name) => `“${name}”`)
+  const listed = examples.length > 0 ? `: ${examples.join(', ')}${count > names.length ? ', …' : ''}` : ''
+  return `The workflow will repeat the steps from here for each of the ${count} items like this one${listed}. You build them once, for this item.`
+}
+
 /** The target's masked outline entry as the card shows it (never a selector). */
 export function outlineEntryLine(entry: OutlineEntry | null): string | null {
   if (entry === null) return null

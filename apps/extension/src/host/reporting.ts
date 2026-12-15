@@ -38,6 +38,7 @@ import {
 } from '../lib/stores'
 import { applyRunOutcomeToAutonomy } from './autonomy'
 import { newOutboxId } from './ids'
+import type { MemoryCommit } from './memoryStore'
 
 export interface RecordOutcomeOptions {
   /** Injected clock's current instant. */
@@ -50,6 +51,12 @@ export interface RecordOutcomeOptions {
    * superseded original with `false`: the restart reports the outcome.
    */
   noticeWanted?: boolean
+  /**
+   * The memory commit of a `succeeded` run (add-workflow-memory): the next
+   * remembered values and merged collections, written in the SAME storage
+   * write as this record. Ignored for any other state and for diagnostics.
+   */
+  memory?: MemoryCommit
 }
 
 /**
@@ -301,15 +308,20 @@ export async function recordRunOutcome(state: RunState, opts: RecordOutcomeOptio
       ? (record?.activeVersion !== undefined ? record.versions[record.activeVersion]?.doc : undefined)
       : undefined
   const watchFields = watchEntryFields(state, doc)
+  // add-workflow-memory (design decision 5): collected rows are device-only
+  // memory, never history. The record, the log and the outbox see the state
+  // without them; the counts live in the step log.
+  const reported = withoutCollectedRows(state, record)
   await appendRunRecord(
     {
       runId: state.runId,
       workflowId: state.workflowId,
       occurrenceId: state.occurrence?.id,
-      state,
+      state: reported,
       recordedAt,
     },
     watchCommit,
+    opts.memory !== undefined && state.status === 'succeeded' && !isDiagnostic(state) ? opts.memory : undefined,
   )
   if (isDiagnostic(state)) {
     // Replays and trials never count, never demote, never capture
@@ -331,7 +343,7 @@ export async function recordRunOutcome(state: RunState, opts: RecordOutcomeOptio
     }
   }
   const noticeWanted = opts.noticeWanted ?? (await successNoticeDecision(state, recordedAt))
-  const entry = buildRunResultEntry(state, {
+  const entry = buildRunResultEntry(reported, {
     workflowName,
     recordedAt,
     ...(noticeWanted !== undefined ? { noticeWanted } : {}),
@@ -357,6 +369,27 @@ export async function recordRunOutcome(state: RunState, opts: RecordOutcomeOptio
     if (refs.length > 0) await removeStoredAttachments(state.runId) // consumed: the outbox entry is the once-token now
   }
   return entry
+}
+
+/**
+ * The state minus the rows its `collect` steps read (they stay on the device,
+ * in memory only): the pending rows themselves, and the variable a collect
+ * step reads its rows from, whose value is the text of those same rows. A
+ * variable used only for a `collect` source is not kept in history or the
+ * outbox; every other variable is untouched.
+ */
+function withoutCollectedRows(state: RunState, record: { versions: Record<number, { doc: WorkflowDocument }> } | undefined): RunState {
+  // Every stored version is read: the run's own version is not on the state.
+  const sources = Object.values(record?.versions ?? {}).flatMap((entry) =>
+    entry.doc.steps.flatMap((step) => (step.type === 'collect' && step.source !== undefined ? [step.source] : [])),
+  )
+  if (state.collectPending === undefined && sources.length === 0) return state
+  const rest: RunState = { ...state }
+  delete rest.collectPending
+  if (sources.length > 0) {
+    rest.vars = Object.fromEntries(Object.entries(state.vars).filter(([name]) => !sources.includes(name)))
+  }
+  return rest
 }
 
 /** A REPLAY or readiness-TRIAL run — diagnostic, invisible to the level engine and the case store. */

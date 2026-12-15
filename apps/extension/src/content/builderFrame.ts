@@ -33,12 +33,13 @@
 
 import { resolveLocatorCandidates, type WaitCheck } from '@bwa/interpreter'
 import type { BuilderContentReply, BuilderPickedReport, BuilderToContent } from '../lib/protocol'
-import { buildOutline, buildOutlineMore, buildOutlineRegion, type OutlineBuild, type PageOutline } from './outline'
+import { buildOutline, entryForPick, buildOutlineMore, buildOutlineRegion, type OutlineBuild, type PageOutline } from './outline'
 import { createOverlay, type Overlay } from './overlay'
 import { startPickMode, type PickModeHandle } from './pickMode'
 import { applyEvent, waitForInDocument } from './inpageCore'
 import { isDataSendWithin, openedUrlsSince, parseDataSentMessage, parseOpenedUrlMessage, type DataSentFeedEvent, type OpenedUrlEvent } from '../recorder/dataSent'
 import { computeLocatorCandidates } from '../recorder/locators'
+import { findSimilarItems } from './similarItems'
 
 /** The step-execution request the `builder-run-step` command carries. */
 interface RunStepPayload {
@@ -143,11 +144,9 @@ export function createBuilderFrame(deps: BuilderFrameDeps = {}): BuilderFrameCon
       doc,
       onPick: (element) => {
         pick = null
-        const entry = nearestEntry(element)
+        const entry = outlineBuild === null ? null : entryForPick(outlineBuild, element)
         if (entry === null) {
-          // Nothing a step can target here (a blank area, a wrapper the
-          // outline skips): keep pointing instead of reporting a pick the
-          // panel cannot show.
+          // Only a password field (or no outline at all): keep pointing.
           startPick(sessionId)
           return
         }
@@ -158,23 +157,6 @@ export function createBuilderFrame(deps: BuilderFrameDeps = {}): BuilderFrameCon
         pick = null
       },
     })
-  }
-
-  /**
-   * The outline entry for a picked element: the element itself or its
-   * nearest outlined ancestor (a click usually lands on the text or icon
-   * INSIDE the button the outline lists). Crosses open shadow roots.
-   */
-  function nearestEntry(element: Element): ReturnType<OutlineBuild['index']['entryFor']> {
-    if (outlineBuild === null) return null
-    let current: Element | null = element
-    while (current !== null) {
-      const entry = outlineBuild.index.entryFor(current)
-      if (entry !== null) return entry
-      const parentNode: Node | null = current.parentNode
-      current = current.parentElement ?? (parentNode !== null && 'host' in parentNode ? (parentNode as ShadowRoot).host : null)
-    }
-    return null
   }
 
   function stopPick(): void {
@@ -353,6 +335,7 @@ export function createBuilderFrame(deps: BuilderFrameDeps = {}): BuilderFrameCon
         // anchor's absolute href; other targets carry none).
         const anchor = element.closest('a[href]')
         const href = anchor instanceof HTMLAnchorElement && anchor.href !== '' ? anchor.href : undefined
+        const similar = command.kind === 'click' || command.kind === 'download' ? findSimilarItems(doc, element) : null
         return {
           type: 'builder-highlight-proposal-result',
           ok: true,
@@ -363,6 +346,7 @@ export function createBuilderFrame(deps: BuilderFrameDeps = {}): BuilderFrameCon
             ...(candidate.within !== undefined ? { within: candidate.within } : {}),
           })),
           ...(href !== undefined ? { href } : {}),
+          ...(similar !== null ? { similar } : {}),
         }
       }
       case 'builder-highlight-locator': {

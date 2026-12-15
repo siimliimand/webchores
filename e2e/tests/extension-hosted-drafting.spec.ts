@@ -13,6 +13,8 @@ import { portalUrl, type Portal } from '../support/harness.js'
 import {
   E2E_DOMAIN,
   fillPortalSignIn,
+  openPanelPage,
+  openRecordForm,
   openSidePanel,
   panelRequest,
   pollFor,
@@ -129,6 +131,7 @@ test.describe('extension drafting (route A, hosted — full stack)', () => {
 
     // RECORD (the recorder spec's flow): the active tab is captured.
     await portalPage.bringToFront()
+    await openRecordForm(panel)
     await panel.getByLabel('Site to record on').fill('portal.e2e.test')
     await panel.getByLabel('Workflow name').fill('Monthly statement hosted')
     await panel.getByRole('button', { name: 'Record' }).click()
@@ -281,6 +284,7 @@ test.describe('extension drafting (route A, hosted — full stack)', () => {
     // 127.0.0.1 — the attachments spec's documented seam.
     await writeStorage(panel, 'settings', { backendUrl: `http://${E2E_DOMAIN}:${server.port}` })
     await panel.reload()
+    await openPanelPage(panel, 'Account')
     await panel.getByLabel('Pairing code').fill(code)
     await panel.getByRole('button', { name: 'Pair', exact: true }).click()
     await pollFor(

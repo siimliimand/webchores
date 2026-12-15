@@ -274,7 +274,7 @@ export function startInpage(runtime: InpageRuntime, doc: Document = document): (
         // The scoped multiplicity read (add-watch-workflows): the same scope
         // resolution as read-page, then EVERY row inside the container —
         // zero rows a valid answer (an empty list).
-        const reply = readRowsInDocument(doc, command.target.locators, command.target.within)
+        const reply = readRowsInDocument(doc, command.target.locators, command.target.within, command.columns)
         sendResponse({
           type: 'read-rows-result',
           result: {

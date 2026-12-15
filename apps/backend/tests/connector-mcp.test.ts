@@ -49,6 +49,37 @@ function validWorkflow(id = 'wf_1', name = 'Portal check'): Record<string, unkno
   }
 }
 
+/** A fetch workflow with a remembered input and a `collect` step (add-workflow-memory). */
+function collectWorkflow(id = 'wf_1'): Record<string, unknown> {
+  return {
+    id,
+    schema: '1.0',
+    version: 1,
+    name: 'Collect products',
+    kind: 'fetch',
+    permissions: { domains: ['shop.example'], writes: false },
+    inputs: { page: { type: 'number', default: 1, remember: { add: 1 } } },
+    steps: [
+      { id: 'open', type: 'navigate', url: 'https://shop.example/products?page={{page}}', expect: { textVisible: 'Products' } },
+      {
+        id: 'read',
+        type: 'extract',
+        set: 'products',
+        target: { locators: ['role=listitem'], within: { role: 'list', containsText: 'Products' } },
+        expect: { textVisible: 'Products' },
+      },
+      {
+        id: 'save',
+        type: 'collect',
+        source: 'products',
+        columns: [{ name: 'Name', locators: ['role=heading'] }, { name: 'Link', locators: ['role=link'], read: 'link' }],
+        key: ['Link'],
+        saveAs: 'WebChores/products.csv',
+      },
+    ],
+  }
+}
+
 /** An INVALID document: a click step without the expected result (the spec's scenario). */
 function invalidWorkflow(): Record<string, unknown> {
   const doc = validWorkflow('wf_bad', 'Broken click') as Record<string, unknown>
@@ -250,6 +281,28 @@ describe.skipIf(!hasTestDatabase)('chat connector MCP server (SDK client, task 2
       expect(draft!.workflowClientId).toBe('wf_1')
       // The document is stored verbatim (a JSON document in, the same JSON out).
       expect(draft!.document).toEqual(validWorkflow())
+    } finally {
+      await client.close()
+    }
+  })
+
+  it('teaches memory in the guide, accepts a draft with remember and collect, and names a bad collect step', async () => {
+    const client = await connectClient(grantA.accessToken)
+    try {
+      const guide = textOf(await client.callTool({ name: 'get_drafting_guide', arguments: {} }))
+      expect(guide).toContain('REMEMBERING BETWEEN RUNS')
+      expect(guide).toContain('- collect:')
+
+      const accepted = await client.callTool({ name: 'submit_draft', arguments: { recordingId, document: collectWorkflow() } })
+      expect(accepted.isError).not.toBe(true)
+      expect(textOf(accepted)).toContain('sent to your extension; approve it there')
+
+      const broken = collectWorkflow() as { steps: Array<Record<string, unknown>> }
+      broken.steps[2] = { ...broken.steps[2], saveAs: '../escape.csv' }
+      const refused = await client.callTool({ name: 'submit_draft', arguments: { recordingId, document: broken } })
+      // A refused draft is an ordinary answer naming each error (like the invalid-click test).
+      expect(textOf(refused)).toContain('nothing was stored')
+      expect(textOf(refused)).toContain('COLLECT_INVALID')
     } finally {
       await client.close()
     }

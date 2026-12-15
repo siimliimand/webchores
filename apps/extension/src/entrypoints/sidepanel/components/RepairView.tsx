@@ -507,7 +507,7 @@ export function RepairView({ workflowId, runId, onDone, onDraftValid, plan }: Re
     return (
       <section className="drafting" aria-label="Repair a broken step">
         <button type="button" className="btn btn--link" onClick={onDone}>
-          ← Back to workflows
+          ← Back
         </button>
         <p className="notice notice--error" role="alert">
           {loadError}
@@ -527,7 +527,7 @@ export function RepairView({ workflowId, runId, onDone, onDraftValid, plan }: Re
   const counter = session !== null ? attemptCounterText(session.attemptsRemaining) : null
   const backLink = (
     <button type="button" className="btn btn--link" onClick={onDone}>
-      ← Back to workflows
+      ← Back
     </button>
   )
   const heading = (

@@ -40,6 +40,7 @@ import {
   type RunVerdict,
 } from '../host/autonomy'
 import { applyWatchCommitToStore, loadWatchStore, type WatchCommitInput } from '../host/watchStore'
+import { MEMORY_STORAGE_KEY, clearWorkflowMemory, loadMemoryMap, memoryWriteSet, type MemoryCommit } from '../host/memoryStore'
 
 /*
  * The autonomy engine's vocabulary re-exported for the rest of the app
@@ -108,6 +109,14 @@ export const STORAGE_KEYS = {
    * (`appendRunRecord`), in the same storage write.
    */
   watchItems: 'watchItems',
+  /**
+   * workflowId → remembered input values and the ids of its collecting steps
+   * (add-workflow-memory task 3.1); every collection's rows sit under their
+   * own `collection:<workflowId>:<stepId>` key. Device-only: never in a
+   * backup, an export, a run record or the outbox. Written ONLY by the
+   * terminal record's commit path and by the panel's set/reset/clear.
+   */
+  workflowMemory: MEMORY_STORAGE_KEY,
   /**
    * workflowClientId → the shared-recording ref (add-chat-connector task
    * 4.1, contract 4): what a workflow DELETION must tell the server to
@@ -269,6 +278,13 @@ export interface TrialRunRecord {
   file?: { filename: string; sizeBytes: number }
   /** The first extracted values (doc order, capped) the prompt showed. */
   extractedFirst?: Record<string, string>
+  /**
+   * add-workflow-memory (task 5.3): the rows a `collect` step WOULD have added,
+   * shown so the user can judge the result. A trial never writes them to a
+   * collection or a file. Device-only like all evidence (the backup sends
+   * documents and provenance only); capped at TRIAL_ROWS_LIMIT per step.
+   */
+  collected?: Array<{ file: string; columns: string[]; rows: Record<string, string>[]; total: number }>
 }
 
 /**
@@ -413,6 +429,13 @@ export interface QueueEntry {
    * runs never bypass), and the run is recorded with `rerun: true`.
    */
   rerun?: boolean
+  /**
+   * Names of remembered inputs the user set by hand for this run
+   * (add-workflow-memory design decision 2): the run uses those values and
+   * leaves the stored ones alone. Every other remembered input is filled from
+   * the store when the run STARTS, not when it is queued.
+   */
+  userInputs?: string[]
 }
 
 /**
@@ -1284,6 +1307,13 @@ export async function deleteWorkflowRecord(id: string): Promise<void> {
       delete watchItems[id]
       await driver.set(STORAGE_KEYS.watchItems, watchItems)
     }
+
+    /*
+     * add-workflow-memory: remembered values and collected rows die with the
+     * workflow (files already saved in Downloads stay). A re-created workflow
+     * with the same id starts from its defaults with an empty collection.
+     */
+    await clearWorkflowMemory(id)
   })
 }
 
@@ -1477,22 +1507,30 @@ export async function loadRunHistory(): Promise<RunRecord[]> {
  * one `driver.setMany` call carrying `runHistory` AND `watchItems` — so a
  * crash cannot record the succeeded run without its seen-items commit (the
  * next check would re-report = duplicate) or vice versa (a lost alert).
+ *
+ * add-workflow-memory (design decision 6): a `memory` commit — the next
+ * remembered values and the merged collections — rides the same `setMany`,
+ * so a run is never `succeeded` without its memory or the other way round.
+ * The write throws when storage refuses it (quota); the caller then records
+ * the run as a failure instead.
  */
-export async function appendRunRecord(record: RunRecord, watch?: WatchCommitInput): Promise<void> {
+export async function appendRunRecord(record: RunRecord, watch?: WatchCommitInput, memory?: MemoryCommit): Promise<void> {
   await withStoreLock(STORAGE_KEYS.runHistory, async () => {
     const history = await loadRunHistory()
     history.push(record)
     const capped = history.slice(-RUN_HISTORY_LIMIT)
-    if (watch === undefined) {
+    if (watch === undefined && memory === undefined) {
       await getStorageDriver().set(STORAGE_KEYS.runHistory, capped)
       return
     }
-    const watchStore = await loadWatchStore()
-    applyWatchCommitToStore(watchStore, watch)
-    await getStorageDriver().setMany({
-      [STORAGE_KEYS.runHistory]: capped,
-      [STORAGE_KEYS.watchItems]: watchStore,
-    })
+    const writes: Record<string, unknown> = { [STORAGE_KEYS.runHistory]: capped }
+    if (watch !== undefined) {
+      const watchStore = await loadWatchStore()
+      applyWatchCommitToStore(watchStore, watch)
+      writes[STORAGE_KEYS.watchItems] = watchStore
+    }
+    if (memory !== undefined) Object.assign(writes, memoryWriteSet(await loadMemoryMap(), memory))
+    await getStorageDriver().setMany(writes)
   })
 }
 

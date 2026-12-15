@@ -115,7 +115,9 @@ import {
   compareFingerprint,
   interpolate,
   isTableSource,
+  parseItemLocator,
   PlaceholderResolutionError,
+  resolveCollectSource,
   resolveCompareSource,
   validateWorkflow,
   type BranchOp,
@@ -130,8 +132,8 @@ import { assertWithinSites, checkUrlAllowed } from './boundary'
 import { bytesMatchMime, mimeMatchesDeclared } from './downloadChecks'
 import { prechecks } from './precheck'
 import { runTransform } from './transforms'
-import { type CompareItem, type LoopFrame, type RunOutput, type WatchCompareResult, canTransition, isTerminal, isWaiting, type CheckResult, type RunState, type WaitingReason } from './runState'
-import type { DownloadArmOptions, DownloadMethod, PageAdapter, PageCaptureKind, PageSession, PlainEvent, ReadResult, SignInSignal } from './adapter'
+import { type CollectedRows, type CompareItem, type LoopFrame, type RunOutput, type WatchCompareResult, canTransition, isTerminal, isWaiting, type CheckResult, type RunState, type WaitingReason } from './runState'
+import type { DownloadArmOptions, DownloadMethod, PageAdapter, PageCaptureKind, PageSession, PlainEvent, ReadResult, RowColumn, SignInSignal } from './adapter'
 
 /** Events the host delivers; each one steps the machine forward. */
 export type MachineEvent =
@@ -194,6 +196,13 @@ export const FAILURE_CODES = {
    * (the same named-refusal shape as DOWNLOADS_UNAVAILABLE).
    */
   SEEN_ITEMS_UNAVAILABLE: 'SEEN_ITEMS_UNAVAILABLE',
+  /**
+   * A `collect` step found its list but it has no rows, and `onEmpty` is
+   * `stop` (add-workflow-memory design decision 9): the data has ended. The
+   * run fails and the schedule pauses (`pauseSchedule`), so the user hears
+   * about it through the usual failure notice.
+   */
+  NO_MORE_ROWS: 'NO_MORE_ROWS',
 } as const
 
 /**
@@ -261,6 +270,12 @@ export type StepOutcome =
        * the seen-items store only when the run finalizes `succeeded`.
        */
       watchCommit?: WatchCompareResult
+      /**
+       * The rows a `collect` step read (add-workflow-memory): ADDED to the
+       * run state's `collectPending`; the host merges and commits them only
+       * when the run ends `succeeded`.
+       */
+      collect?: CollectedRows
     }
   | {
       kind: 'pause'
@@ -303,6 +318,13 @@ export type StepOutcome =
        * so the failure pipeline only reads the marker.
        */
       pageChanged?: 'not-found' | 'ambiguous' | 'list-missing'
+      /**
+       * add-workflow-memory: the run ends HERE and the schedule pauses — no
+       * retry, no `onFail` detour, whatever `onFailure.then` says. Used by
+       * `NO_MORE_ROWS`: the data has ended, so another run would only fail
+       * the same way.
+       */
+      pauseSchedule?: true
     }
   | { kind: 'jump'; stepId: string; setVars?: Record<string, string>; loop?: LoopFrame | null }
   | {
@@ -340,6 +362,10 @@ export interface StepContext {
   workflowId: string
   /** The active loop frame, when the machine is mid-body (task 3.6). */
   loopFrame: LoopFrame | undefined
+  /** At most this many items of an `each` loop, when the host limits the run. */
+  eachLimit?: number
+  /** True when another step ran since this one last did (or it never ran): a navigate step must load its page. */
+  freshVisit: boolean
   /**
    * add-readiness-check (task 2.3): true when THIS execution re-enters the
    * step after the user answered its `several: "ask"` pause — the step
@@ -493,7 +519,7 @@ async function navigateExecutor(ctx: StepContext): Promise<StepOutcome> {
     }
   }
 
-  const session = await ctx.adapter.openPage(resolved.value, { reuseExisting: true })
+  const session = await ctx.adapter.openPage(resolved.value, { reuseExisting: true, ...(ctx.freshVisit ? { load: true } : {}) })
 
   // Site boundary, second pass: the tab may have redirected somewhere the
   // workflow never declared (task 3.9). No read, no action there.
@@ -989,6 +1015,21 @@ function watchCompareFor(doc: WorkflowDocument, extract: WorkflowStep): Extract<
 }
 
 /**
+ * The collect step whose SOURCE this extract fills, when one exists
+ * (add-workflow-memory): the extract feeding a collect must find its list
+ * container (a missing one is a changed page, repairable); a list found with
+ * no rows passes with the variable empty and the collect step decides what
+ * the end of the data means (`onEmpty`).
+ */
+function collectFor(doc: WorkflowDocument, extract: WorkflowStep): Extract<WorkflowStep, { type: 'collect' }> | undefined {
+  if (extract.type !== 'extract') return undefined
+  return doc.steps.find((step): step is Extract<WorkflowStep, { type: 'collect' }> => {
+    if (step.type !== 'collect' || step.source === undefined) return false
+    return resolveCollectSource(doc, step)?.id === extract.id
+  })
+}
+
+/**
  * extract: resolve the target and put the matched element's text into `vars`
  * under the step's declared `set` name, falling back to the step id when the
  * document gives no name. v1 extracts text; attribute extraction
@@ -1040,6 +1081,19 @@ async function extractExecutor(ctx: StepContext): Promise<StepOutcome> {
           step.id,
           `Step "${step.id}"'s watched list (the source of compare step "${compare.id}") is empty; an empty list is a broken page unless the workflow declares allowEmpty, so the run reports one instead of "no changes".`,
         )
+      }
+    }
+    const collecting = collectFor(ctx.doc, step)
+    if (collecting !== undefined && read !== undefined) {
+      if (read.scope !== undefined && read.scope.kind === 'not-found') {
+        return brokenPageOutcome(
+          step.id,
+          `Step "${step.id}"'s list (the source of collect step "${collecting.id}") has no container: its within scope matches no visible element; the run reports a changed page instead of an empty list.`,
+        )
+      }
+      if (read.scope === undefined && read.matched === false) {
+        ctx.logger.note(`the list (the source of collect step "${collecting.id}") has no rows; the collect step decides`)
+        return { kind: 'passed', setVars: { [step.set ?? step.id]: '' } }
       }
     }
     return resolution.outcome
@@ -1153,7 +1207,8 @@ function isAttachSource(doc: WorkflowDocument, stepId: string): boolean {
 
 /** Collapses whitespace and trims — the stable digest keying the per-site method table. */
 export function normalizeTargetSignature(locator: string): string {
-  return locator.replace(/\s+/g, ' ').trim()
+  // Every item of a list downloads the same way: leave its position out.
+  return (parseItemLocator(locator)?.list ?? locator).replace(/\s+/g, ' ').trim()
 }
 
 /** The boundary site key of a URL within the declared domains (empty when unknown). */
@@ -1259,6 +1314,7 @@ async function downloadExecutor(ctx: StepContext): Promise<StepOutcome> {
     // bytes for the attachment upload ONLY when an email output names this
     // step — derived here, from the document the engine already holds.
     ...(isAttachSource(ctx.doc, step.id) ? { attach: { stepId: step.id } } : {}),
+    ...(ctx.loopFrame !== undefined ? { keepBoth: true as const } : {}),
   }
   const token = await hooks.armDownload(DOWNLOAD_METHOD_PREFERENCE, armOptions)
 
@@ -1446,7 +1502,7 @@ async function savePageExecutor(ctx: StepContext): Promise<StepOutcome> {
     if (pageFailed !== null) return pageFailed
   }
 
-  const outcome = await session.capturePage({ kind, filename, deadline: ctx.deadline })
+  const outcome = await session.capturePage({ kind, filename, deadline: ctx.deadline, ...(ctx.loopFrame !== undefined ? { keepBoth: true as const } : {}) })
   if (!outcome.ok) {
     // deadline / interrupted / cancelled NEVER report a file (task 7.6's rule).
     if (outcome.reason === 'deadline') {
@@ -1728,6 +1784,202 @@ async function compareExecutor(ctx: StepContext): Promise<StepOutcome> {
 registerExecutor('compare', compareExecutor)
 
 // ---------------------------------------------------------------------------
+// Bundled executor: collect (add-workflow-memory tasks 2.2 and 2.3)
+// ---------------------------------------------------------------------------
+
+/**
+ * `collect` reads rows (a list or table an earlier scoped `extract` names, or
+ * one row of `values`) and ADDS them to the run state's `collectPending`; it
+ * never writes anything itself. The host merges the rows with the stored
+ * collection and writes the file when the run ends `succeeded`, in the same
+ * storage write as the record (design decisions 5 and 6).
+ *
+ * The end of the data (design decision 9): a container that is missing is a
+ * changed page (`list-missing`, repairable, schedule paused); one that is
+ * found with no rows follows `onEmpty` — `stop` (default) fails with
+ * `NO_MORE_ROWS` and pauses the schedule, `accept` passes with nothing added.
+ * A declared column found in none of the rows is a changed page too
+ * (`not-found`): the cells would all be empty, which is never "no data".
+ */
+async function collectExecutor(ctx: StepContext): Promise<StepOutcome> {
+  const step = ctx.step
+  if (step.type !== 'collect') {
+    return { kind: 'failed', code: FAILURE_CODES.STEP_FAILED, message: `collect executor invoked for step "${step.id}" of type "${step.type}"` }
+  }
+  const file = interpolateOr(step.saveAs, ctx.values)
+  if (!file.ok) {
+    return {
+      kind: 'failed',
+      code: file.error.code,
+      message: `Step "${step.id}" has an unresolvable placeholder in its saveAs: ${file.error.message}`,
+    }
+  }
+  const head = {
+    stepId: step.id,
+    file: file.value,
+    mode: step.mode ?? 'append',
+    separator: step.separator ?? 'comma',
+    ...(step.key !== undefined ? { key: step.key } : {}),
+  } as const
+
+  // One row of named values per run.
+  if (step.values !== undefined) {
+    const record: Record<string, string> = {}
+    for (const [column, template] of Object.entries(step.values)) {
+      const value = interpolateOr(template, ctx.values)
+      if (!value.ok) {
+        return {
+          kind: 'failed',
+          code: value.error.code,
+          message: `Step "${step.id}" has an unresolvable placeholder in its "${column}" value: ${value.error.message}`,
+        }
+      }
+      record[column] = value.value
+    }
+    ctx.logger.note('collect made 1 row from values')
+    return { kind: 'passed', collect: { ...head, columns: Object.keys(record), rows: [record] } }
+  }
+
+  const session = ctx.session
+  if (session === null) return noSessionOutcome(step.id, step.type)
+  const offSite = await assertOnSite(ctx, session)
+  if (offSite !== null) return offSite
+
+  const source = resolveCollectSource(ctx.doc, step)
+  if (source === null || source.target.within === undefined) {
+    return {
+      kind: 'failed',
+      code: FAILURE_CODES.STEP_FAILED,
+      message: `Step "${step.id}" reads source "${step.source}", which no earlier scoped extract step fills; the run stops instead of collecting the wrong thing.`,
+    }
+  }
+  const within = source.target.within
+  const scope = interpolateOr(within.containsText, ctx.values)
+  if (!scope.ok) {
+    return {
+      kind: 'failed',
+      code: scope.error.code,
+      message: `Step "${step.id}" has an unresolvable placeholder in its source extract's within scope: ${scope.error.message}`,
+    }
+  }
+  const wanted: RowColumn[] | undefined =
+    step.columns === undefined
+      ? undefined
+      : step.columns.map((column) => ({
+          name: column.name,
+          ...(column.field !== undefined ? { field: column.field } : {}),
+          ...(column.locators !== undefined ? { locators: column.locators } : {}),
+          ...(column.read !== undefined ? { read: column.read } : {}),
+        }))
+  const read = await session.readRows({ ...source.target, within: { ...within, containsText: scope.value } }, wanted)
+  const scopeDesc = `within scope (role "${within.role}" containing ${JSON.stringify(scope.value)})`
+  if (read.scope !== undefined) {
+    if (read.scope.kind === 'ambiguous') {
+      ctx.logger.warn(`${scopeDesc} matched ${read.scope.count} containers; no fall-through to the row locator`)
+      return {
+        kind: 'failed',
+        code: FAILURE_CODES.AMBIGUOUS_MATCH,
+        pageChanged: 'ambiguous',
+        message: `Step "${step.id}" ${scopeDesc} matches ${read.scope.count} visible containers; the step ends instead of guessing which one.`,
+      }
+    }
+    ctx.logger.warn(`${scopeDesc} matched no container; the run reports a changed page`)
+    return brokenPageOutcome(
+      step.id,
+      `Step "${step.id}" ${scopeDesc} matches no visible container; the list to collect is gone, so the run reports a changed page instead of an empty list.`,
+    )
+  }
+
+  if (read.rows.length === 0) {
+    if (step.onEmpty === 'accept') {
+      ctx.logger.note('collect found an empty list; accepted (onEmpty: accept)')
+      return { kind: 'passed', collect: { ...head, columns: step.columns?.map((column) => column.name) ?? [], rows: [] } }
+    }
+    ctx.logger.warn('collect found an empty list; the data has ended')
+    return {
+      kind: 'failed',
+      code: FAILURE_CODES.NO_MORE_ROWS,
+      pauseSchedule: true,
+      message: `Step "${step.id}" found no more rows ${scopeDesc}; the schedule is paused. If the workflow should wait for new rows instead, declare onEmpty "accept".`,
+    }
+  }
+
+  // Columns: the declared ones, or every header of a table.
+  let columns: string[]
+  if (step.columns !== undefined) {
+    columns = step.columns.map((column) => column.name)
+  } else {
+    columns = []
+    for (const row of read.rows) {
+      for (const header of Object.keys(row.fields ?? {})) if (!columns.includes(header)) columns.push(header)
+    }
+    if (columns.length === 0) {
+      return {
+        kind: 'failed',
+        code: FAILURE_CODES.STEP_FAILED,
+        message: `Step "${step.id}" keeps every column of its source, but the rows carry no named fields ${scopeDesc}; a list must declare its columns.`,
+      }
+    }
+    const missingKey = (step.key ?? []).filter((name) => !columns.includes(name))
+    if (missingKey.length > 0) {
+      return {
+        kind: 'failed',
+        code: FAILURE_CODES.STEP_FAILED,
+        message: `Step "${step.id}" keys rows by ${JSON.stringify(missingKey)}, but the table has no such column(s); the page's columns drifted from what the workflow approved.`,
+      }
+    }
+  }
+
+  const cellOf = (row: (typeof read.rows)[number], column: string): string | undefined => {
+    const declared = step.columns?.find((candidate) => candidate.name === column)
+    if (declared?.field !== undefined) return row.fields?.[declared.field]
+    if (declared !== undefined) return row.cells?.[column]
+    return row.fields?.[column]
+  }
+
+  // Several matches inside one row: the ambiguity rule of other targets.
+  const ambiguous = columns.find((column) => read.rows.some((row) => row.ambiguous?.includes(column) === true))
+  if (ambiguous !== undefined) {
+    return {
+      kind: 'failed',
+      code: FAILURE_CODES.AMBIGUOUS_MATCH,
+      pageChanged: 'ambiguous',
+      message: `Step "${step.id}" column "${ambiguous}" matches several elements inside a row; the step ends instead of guessing which one.`,
+    }
+  }
+  // A declared column found in no row at all is a changed page, not an empty one.
+  const absent = step.columns === undefined ? undefined : columns.find((column) => read.rows.every((row) => cellOf(row, column) === undefined))
+  if (absent !== undefined) {
+    ctx.logger.warn(`collect found no "${absent}" cell in any of ${read.rows.length} row(s)`)
+    return {
+      kind: 'failed',
+      code: FAILURE_CODES.LOCATOR_MISS,
+      pageChanged: 'not-found',
+      message: `Step "${step.id}" found the column "${absent}" in none of the ${read.rows.length} rows ${scopeDesc}; the page changed, so no rows are saved.`,
+    }
+  }
+
+  const rows = read.rows.map((row) => {
+    const record: Record<string, string> = {}
+    for (const column of columns) record[column] = cellOf(row, column) ?? ''
+    return record
+  })
+  ctx.logger.note(`collect read ${rows.length} row(s)`)
+  return { kind: 'passed', collect: { ...head, columns, rows } }
+}
+
+registerExecutor('collect', collectExecutor)
+
+/** Adds one `collect` step's rows to the pending list; the same step (a loop) adds up under its id. */
+export function addCollected(pending: CollectedRows[] | undefined, added: CollectedRows): CollectedRows[] {
+  const list = pending ?? []
+  const existing = list.find((entry) => entry.stepId === added.stepId)
+  if (existing === undefined) return [...list, added]
+  const columns = [...existing.columns, ...added.columns.filter((column) => !existing.columns.includes(column))]
+  return list.map((entry) => (entry === existing ? { ...entry, file: added.file, columns, rows: [...entry.rows, ...added.rows] } : entry))
+}
+
+// ---------------------------------------------------------------------------
 // Bundled executors: control flow, output, questions (tasks 3.6, 3.7)
 // ---------------------------------------------------------------------------
 
@@ -1851,7 +2103,88 @@ function parseItems(stepId: string, name: string, raw: string): { ok: true; item
  * - neither declared: the body runs exactly once.
  * A condition still true beyond `maxIterations` fails the step with
  * `ITERATION_CAP` — the cap is a safety boundary, not a truncation.
+ * - `each` names a list on the page; the body reaches the current item
+ *   through `nth={{<loop step id>_item}}|…`. See `eachItemExecutor`.
  */
+/** How long an `each` loop waits for one more item before it takes the list as complete (ms). */
+const MORE_ITEMS_WAIT_MS = 2_000
+
+/**
+ * loop over the items of a page list (`each`). The list page is open every
+ * time control comes back here (the body ends by going back to it), so the
+ * items are counted again each time: a list that fills in slowly, or grows,
+ * is followed to its end. Past `maxIterations` (or the host's limit) the rest
+ * is left out, with a warning in the log.
+ */
+async function eachItemExecutor(ctx: StepContext, step: Extract<WorkflowStep, { type: 'loop' }>, each: string[], maxIterations: number): Promise<StepOutcome> {
+  const session = ctx.session
+  if (session === null) return noSessionOutcome(step.id, step.type)
+  const offSite = await assertOnSite(ctx, session)
+  if (offSite !== null) return offSite
+
+  const frame = ctx.loopFrame
+  const iteration = frame !== undefined && frame.loopStepId === step.id ? frame.iteration : 0
+  const countItems = async (): Promise<{ count: number; locator: string }> => {
+    const read = await session.read({ locators: each })
+    return { count: read.matched ? (read.matchCount ?? 1) : 0, locator: read.matchedLocator ?? each[0] ?? '' }
+  }
+  const present = (locator: string, position: number, deadline: Date) => session.waitFor({ elementPresent: `nth=${position}|${locator}` }, deadline)
+
+  let list = await countItems()
+  // Not there yet: the page may still be filling in. An item known from an
+  // earlier turn is worth the step's whole time limit.
+  if (list.count <= iteration) {
+    const known = frame?.items?.length ?? 0
+    const deadline = iteration === 0 || iteration < known ? ctx.deadline : new Date(Math.min(ctx.deadline.getTime(), ctx.now().getTime() + MORE_ITEMS_WAIT_MS))
+    if ((await present(list.locator, iteration + 1, deadline)).met) list = await countItems()
+    if (list.count <= iteration && iteration > 0 && iteration < known) {
+      return {
+        kind: 'failed',
+        code: FAILURE_CODES.LOCATOR_MISS,
+        pageChanged: 'not-found',
+        message: `Step "${step.id}" was at item ${iteration + 1} of ${known}, but the list shows only ${list.count} now; the run stops instead of leaving items out.`,
+      }
+    }
+  }
+
+  if (list.count === 0) {
+    const what = JSON.stringify(each[0] ?? '')
+    const answer = ctx.doc.cases?.nothingFound
+    if (answer === 'succeed_empty') return nothingFoundOutcome(ctx, `Step "${step.id}" found no items for ${what};`)
+    if (answer === 'ask') return casesPauseOutcome(nothingFoundAskQuestion(what))
+    return {
+      kind: 'failed',
+      code: FAILURE_CODES.LOCATOR_MISS,
+      pageChanged: 'not-found',
+      message: `Step "${step.id}" found no items for ${what}; the run stops for repair instead of guessing.`,
+    }
+  }
+
+  const limit = Math.min(maxIterations, ctx.eachLimit ?? maxIterations)
+  if (iteration >= list.count) {
+    ctx.logger.note(`did ${iteration} item${iteration === 1 ? '' : 's'} of the list`)
+    return { kind: 'passed' }
+  }
+  if (iteration >= limit) {
+    ctx.logger.warn(`stopped after ${iteration} item${iteration === 1 ? '' : 's'}, the most this run does; the list has ${list.count}`)
+    return { kind: 'passed' }
+  }
+  ctx.logger.note(`item ${iteration + 1} of ${list.count}`)
+  return {
+    kind: 'jump',
+    stepId: step.steps[0] ?? '',
+    loop: {
+      loopStepId: step.id,
+      iteration,
+      bodyIds: [...step.steps],
+      bodyPos: 0,
+      items: Array.from({ length: list.count }, (_, index) => String(index + 1)),
+      overVar: null,
+    },
+    setVars: { [`${step.id}_item`]: String(iteration + 1) },
+  }
+}
+
 async function loopExecutor(ctx: StepContext): Promise<StepOutcome> {
   const step = ctx.step
   if (step.type !== 'loop') {
@@ -1873,6 +2206,8 @@ async function loopExecutor(ctx: StepContext): Promise<StepOutcome> {
       message: `Loop step "${step.id}" declares an empty body.`,
     }
   }
+
+  if (step.each !== undefined) return eachItemExecutor(ctx, step, step.each, maxIterations)
 
   const frame = ctx.loopFrame
   const mine = frame !== undefined && frame.loopStepId === step.id
@@ -2302,6 +2637,18 @@ function waitForPageChangedRepair(
 /** Budget of consecutive executor-returned jumps before a pure branch cycle ends the run. */
 const MAX_CONSECUTIVE_JUMPS = 1000
 
+/** The step with `nth={{…}}|…` targets naming the current item's number; every other target as it is. */
+function withCurrentItem(step: WorkflowStep, values: Record<string, string>): WorkflowStep {
+  if (!('target' in step) || step.target === undefined) return step
+  const locators = step.target.locators.map((locator) => {
+    const item = parseItemLocator(locator)
+    if (item === null) return locator
+    const position = interpolateOr(item.position, values)
+    return position.ok ? `nth=${position.value}|${item.list}` : locator
+  })
+  return { ...step, target: { ...step.target, locators } } as WorkflowStep
+}
+
 /**
  * Executes the step at `state.stepIndex` and returns the advanced state:
  * stepIndex+1 with the outcome applied, a jump to another step, a waiting
@@ -2343,7 +2690,7 @@ async function runCurrentStep(
   const logger = new LoggerRecorder()
   const ctx: StepContext = {
     doc,
-    step,
+    step: withCurrentItem(step, { ...state.resolvedInputs, ...state.vars }),
     stepIndex: state.stepIndex,
     session: step.type === 'navigate' ? null : await adapter.currentSession(),
     values: { ...state.resolvedInputs, ...state.vars },
@@ -2354,6 +2701,8 @@ async function runCurrentStep(
     now,
     workflowId: state.workflowId,
     loopFrame: state.loop,
+    ...(state.eachLimit !== undefined ? { eachLimit: state.eachLimit } : {}),
+    freshVisit: state.log.length > 0 && state.log[state.log.length - 1]?.stepId !== step.id,
     ...(opts?.continueAfterAsk === true ? { continueAfterAsk: true } : {}),
   }
 
@@ -2403,6 +2752,12 @@ async function runCurrentStep(
     if (entry.status === 'passed') entry.status = 'warned'
   }
 
+  // Nothing to fetch for ONE item of a list: the others still have theirs.
+  if (outcome.kind === 'nothing-found' && state.loop !== undefined && step.type !== 'loop') {
+    entry.outcome = 'nothing-found'
+    outcome = { kind: 'passed' }
+  }
+
   if (outcome.kind === 'passed') {
     assertTransition(state.status, 'running', `step "${step.id}" passed`)
     // Loop-body routing (task 3.6): while a frame is active, a body step
@@ -2412,6 +2767,10 @@ async function runCurrentStep(
     const frame = state.loop
     let nextLoop: LoopFrame | undefined = undefined
     let nextIndex = state.stepIndex + 1
+    // A finished loop goes on AFTER its body: the steps right behind it have run.
+    if (step.type === 'loop') {
+      while (step.steps.includes(doc.steps[nextIndex]?.id ?? '')) nextIndex += 1
+    }
     if (frame !== undefined && step.id === frame.bodyIds[frame.bodyPos]) {
       const nextPos = frame.bodyPos + 1
       if (nextPos < frame.bodyIds.length) {
@@ -2441,6 +2800,7 @@ async function runCurrentStep(
       // The compare result rides the state until the run ends (design
       // decision 2): the host commits it only on the `succeeded` record.
       watchCommit: outcome.watchCommit ?? state.watchCommit,
+      collectPending: outcome.collect !== undefined ? addCollected(state.collectPending, outcome.collect) : state.collectPending,
       log: [...state.log, entry],
     }
     if (nextIndex >= doc.steps.length) {
@@ -2542,6 +2902,11 @@ async function runCurrentStep(
   // Diagnostic runs (regression-1 fix) take THIS old path even when the
   // outcome arrives classified — a deliberately broken replay must end
   // failed-with-paused-schedule, never wait for a repair nobody will run.
+  if (outcome.kind === 'failed' && outcome.pauseSchedule === true) {
+    // add-workflow-memory: the data has ended — no retry, no detour, and the
+    // schedule pauses whatever `onFailure.then` says.
+    return failRun(failedState, { code: outcome.code, stepId: step.id, message: outcome.message }, { pauseSchedule: true })
+  }
   if (
     outcome.kind === 'failed' &&
     outcome.brokenPage === true &&
@@ -2665,6 +3030,9 @@ export async function startRun(
     // A fresh pass computes its own compare result (add-watch-workflows):
     // anything left over from an abandoned pass must not be committed.
     watchCommit: undefined,
+    // Likewise the collected rows (add-workflow-memory): a restarted run
+    // reads its pages again, so rows from the abandoned pass would double.
+    collectPending: undefined,
   }
   return runCurrentStep(started, doc, opts.adapter, now, { diagnostic: opts.diagnostic })
 }
@@ -2740,6 +3108,7 @@ export async function advance(
         // The fresh pass recomputes the compare result (add-watch-workflows);
         // a stale payload from the abandoned pass must not survive.
         watchCommit: undefined,
+        collectPending: undefined,
       }
     }
     case 'resume': {

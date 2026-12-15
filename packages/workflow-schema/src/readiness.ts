@@ -224,6 +224,17 @@ function inputsNamedItem(doc: WorkflowDocument): ReadinessItem {
  */
 function resultsDefinedItem(doc: WorkflowDocument): ReadinessItem {
   const label = 'Results defined'
+  // A collect step is a defined result (add-workflow-memory design decision
+  // 10): it fails the run when its list is missing, empty or short of a column.
+  const collecting = doc.steps.find((candidate) => candidate.type === 'collect')
+  if (collecting !== undefined) {
+    return {
+      id: 'results-defined',
+      label,
+      status: 'pass',
+      reason: `Step "${collecting.id}" collects rows and fails the run when the list or a column is missing.`,
+    }
+  }
   if (doc.cases?.item === undefined) {
     return {
       id: 'results-defined',
@@ -431,7 +442,11 @@ function trialsItem(doc: WorkflowDocument, evidence: ReadinessEvidence): Readine
       reason: 'You recorded that there are no other items to try.',
     }
   }
-  if (Object.keys(doc.inputs).length === 0) {
+  // Remembered inputs are no "other items" (decision 033, add-workflow-memory
+  // design decision 10): their value moves by itself, so a workflow with only
+  // remembered inputs is treated like one without inputs.
+  const askedInputs = Object.values(doc.inputs).filter((input) => input.remember === undefined)
+  if (askedInputs.length === 0) {
     return {
       id: 'trials-confirmed',
       label,

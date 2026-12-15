@@ -57,6 +57,7 @@ import type { TabsMessagingDep } from '../adapter/chromeAdapter'
 import { addApprovedInpageOrigins, reensureInpageRegistration, type ScriptingRegistrator } from '../adapter/registerInpage'
 import { createChromeDownloadHooks, type DownloadsApiSlice } from '../adapter/downloadsHooks'
 import { saveCapturedFile, type DownloadsSaverDeps } from '../adapter/downloadsSaver'
+import type { SaveFile } from '../host/memoryRun'
 import { readActiveRunSnapshot, readRunCorrelation } from '../adapter/runReaders'
 import { ensureOffscreenDocument } from '../offscreen/ensure'
 import { loadWorkflowRecord, importWorkflow, recordApproval, recordDecline, recordScheduleChange, resolveExportVersion, restoreVersion, setActiveVersion, setWorkflowTrigger, workflowOrigin, newestVersionOf, captureTestCasesFromRun, loadAutonomyStates, loadRatingForRun, loadRatings, loadRunFlags, retireTestCase, saveAutonomyState, saveRating, saveTestCase, setRunFlag, setVersionProvenance, loadLatestApprovedWorkflowDoc, renameWorkflow, STORAGE_KEYS, RATINGS_LIMIT, type RunRecord } from '../lib/stores'
@@ -2184,6 +2185,7 @@ async function routePanelMessage(
     case 'builder-pick-choice':
     case 'builder-set-value':
     case 'builder-grant-screenshot':
+    case 'builder-retry-turn':
     case 'builder-retry-replay':
     case 'builder-fix-replay':
     case 'builder-standing-answers':
@@ -2268,6 +2270,8 @@ function dispatchBuilderDecision(
       return builder.setStandingAnswers(raw.nothingFound, raw.several)
     case 'builder-reject-step':
       return builder.rejectStep(raw.words)
+    case 'builder-retry-turn':
+      return builder.retryTurn()
     case 'builder-retry-replay':
       return builder.retryReplay()
     case 'builder-fix-replay':
@@ -2430,7 +2434,7 @@ export default defineBackground(() => {
     // hooks (decision 11). The executor refuses save_page steps already when
     // the hooks are absent (adapter.downloads null above), so the saver is
     // wired under the same guard.
-    pageAdapter.attachPageCaptureSaver((name, bytes, mime) => {
+    pageAdapter.attachPageCaptureSaver((name, bytes, mime, options) => {
       const saverDeps: DownloadsSaverDeps = {
         permissions,
         downloads: downloadsSlice as unknown as DownloadsSaverDeps['downloads'],
@@ -2438,14 +2442,31 @@ export default defineBackground(() => {
         sendMessage: (message) => browser.runtime.sendMessage(message),
         now: () => new Date(),
       }
-      return saveCapturedFile(saverDeps, name, bytes, mime)
+      return saveCapturedFile(saverDeps, name, bytes, mime, options)
     })
   }
   attachDownloadsWhenAllowed()
   browser.permissions.onAdded.addListener(attachDownloadsWhenAllowed)
 
+  // MEMORY FILES (add-workflow-memory task 4.3): `collect` writes its CSV
+  // through the same offscreen blob bridge + chrome.downloads pipeline as
+  // save_page. The permission is checked at save time, not at startup.
+  const saveMemoryFile: SaveFile = async (name, bytes, mime, options) => {
+    const downloadsSlice = downloadsApi()
+    if (downloadsSlice === null) throw new Error('the downloads permission is not granted')
+    const saverDeps: DownloadsSaverDeps = {
+      permissions,
+      downloads: downloadsSlice as unknown as DownloadsSaverDeps['downloads'],
+      ensureOffscreenDocument: () => ensureOffscreenDocument({ chrome: saverChrome }),
+      sendMessage: (message) => browser.runtime.sendMessage(message),
+      now: () => new Date(),
+    }
+    return saveCapturedFile(saverDeps, name, bytes, mime, options)
+  }
+
   const host = createHost({
     adapter: pageAdapter,
+    saveFile: saveMemoryFile,
     now: () => new Date(),
     alarms: observedAlarms.alarms,
     permissions,
@@ -2621,6 +2642,7 @@ export default defineBackground(() => {
           get: recorderTabs.get,
           update: (tabId, update) => browser.tabs.update(tabId, update),
           create: (properties) => browser.tabs.create(properties),
+          remove: (tabId) => browser.tabs.remove(tabId),
         },
         permissions,
         scripting: {

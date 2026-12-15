@@ -23,7 +23,7 @@ export interface ApprovalRequest {
 }
 
 /** Steps that produce or save a file, so the `downloads` permission is needed. */
-const FILE_STEP_TYPES = new Set(['download', 'save_page'])
+const FILE_STEP_TYPES = new Set(['download', 'save_page', 'collect'])
 
 export function computeApprovalRequest(doc: WorkflowDocument): ApprovalRequest {
   // Per-scheme pairs, not `*://` (soak finding, CfT 158.0.8127.107): Chrome

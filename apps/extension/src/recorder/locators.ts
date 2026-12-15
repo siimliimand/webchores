@@ -287,7 +287,7 @@ function textCandidate(doc: Document, target: Element): LocatorCandidate | null 
  * cross shadow boundaries, so such a path matches within the shadow tree
  * wherever the pattern applies — the count tells the truth).
  */
-function cssPath(target: Element): string {
+export function cssPath(target: Element): string {
   const parts: string[] = []
   let node: Element | null = target
   let hops = 0

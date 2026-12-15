@@ -56,7 +56,7 @@
 /// <reference lib="dom" />
 /// <reference lib="dom.iterable" />
 
-import { parseLocator } from '@bwa/workflow-schema'
+import { parseItemLocator, parseLocator } from '@bwa/workflow-schema'
 
 export interface LocatorOptions {
   /** Match hidden elements too (existence-style checks). Default false. */
@@ -493,6 +493,15 @@ function resolvePos(locator: string, root: ParentNode, opts: LocatorOptions): El
  * array there.
  */
 export function resolveLocatorCandidates(locator: string, root: ParentNode, opts: LocatorOptions = {}): Element[] {
+  // One item of a list: the n-th visible answer of the list's own locator,
+  // in page order (text= answers come most specific first, not in order).
+  const item = parseItemLocator(locator)
+  if (item !== null) {
+    const all = resolveLocatorCandidates(item.list, root, opts)
+    const ordered = [...all].sort((a, b) => (a.compareDocumentPosition(b) & 2 /* b comes before a */ ? 1 : -1))
+    const one = ordered[Number(item.position) - 1]
+    return one === undefined ? [] : [one]
+  }
   const parsed = parseLocator(locator)
   if (parsed === null) return []
   switch (parsed.kind) {

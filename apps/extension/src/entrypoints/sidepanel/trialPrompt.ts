@@ -66,6 +66,22 @@ export function trialPromptLines(trial: TrialRunRecord): string[] {
       .join(', ')}`,
     describeTrialFile(trial.file),
     ...Object.entries(trial.extractedFirst ?? {}).map(([name, value]) => `Read: ${name} = ${value}`),
+    ...collectedLines(trial.collected),
   ]
   return lines.filter((line): line is string => line !== null)
+}
+
+/**
+ * add-workflow-memory (task 5.3): what a trial's `collect` steps WOULD have
+ * added — a header with the count and the file, then one line per row. The
+ * trial wrote nothing: the stored value stays and the collection stays empty.
+ */
+export function collectedLines(collected: TrialRunRecord['collected']): string[] {
+  const lines: string[] = []
+  for (const entry of collected ?? []) {
+    lines.push(`A real run would add ${entry.total} row${entry.total === 1 ? '' : 's'} to "${entry.file}". This trial saved nothing.`)
+    for (const row of entry.rows) lines.push(entry.columns.map((column) => `${column}: ${row[column] ?? ''}`).join(' · '))
+    if (entry.total > entry.rows.length) lines.push(`…and ${entry.total - entry.rows.length} more.`)
+  }
+  return lines
 }

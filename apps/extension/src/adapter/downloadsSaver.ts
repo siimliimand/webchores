@@ -96,7 +96,13 @@ export interface SavedFile {
  * Saves captured bytes under `name` (a Downloads-relative path) via the
  * offscreen blob bridge. Returns the final filename.
  */
-export async function saveCapturedFile(deps: DownloadsSaverDeps, name: string, bytes: Uint8Array, mime: string): Promise<SavedFile> {
+export async function saveCapturedFile(
+  deps: DownloadsSaverDeps,
+  name: string,
+  bytes: Uint8Array,
+  mime: string,
+  options: { conflictAction?: 'overwrite' | 'uniquify' } = {},
+): Promise<SavedFile> {
   // 1. Permission gate — check only, never prompt (decision 8).
   if (!(await deps.permissions.contains({ permissions: ['downloads'] }))) {
     throw new MissingPermissionError('downloads')
@@ -112,10 +118,12 @@ export async function saveCapturedFile(deps: DownloadsSaverDeps, name: string, b
   }
   const blobUrl = createReply.url
 
-  // 3. Download it into place (overwrite keeps re-runs deterministic).
+  // 3. Download it into place. Overwrite keeps re-runs deterministic and lets a
+  // growing collection file be replaced (add-workflow-memory); a per-run file
+  // asks for `uniquify` so a second run on one day never replaces the first.
   let downloadId: number
   try {
-    downloadId = await deps.downloads.download({ url: blobUrl, filename: name, conflictAction: 'overwrite' })
+    downloadId = await deps.downloads.download({ url: blobUrl, filename: name, conflictAction: options.conflictAction ?? 'overwrite' })
   } catch (error) {
     void revoke(deps, blobUrl)
     throw error

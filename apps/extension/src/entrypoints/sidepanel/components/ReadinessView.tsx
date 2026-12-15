@@ -132,7 +132,7 @@ export function ReadinessView({ workflowId, now, onDone, onApprove, onChanged }:
     return (
       <section className="readiness" aria-label="Readiness">
         <button type="button" className="btn btn--link" onClick={onDone}>
-          ← Back to workflows
+          ← Back
         </button>
         <p className="notice notice--error" role="alert">
           Workflow {workflowId} is not in storage anymore.
@@ -155,9 +155,9 @@ export function ReadinessView({ workflowId, now, onDone, onApprove, onChanged }:
     return (
       <section className="readiness" aria-label="Readiness">
         <button type="button" className="btn btn--link" onClick={onDone}>
-          ← Back to workflows
+          ← Back
         </button>
-        <h1 className="approval-title">Readiness — “{record.name}”</h1>
+        <h1 className="approval-title">Checks — “{record.name}”</h1>
         <p className="muted">This workflow has no versions yet — record or import one first.</p>
       </section>
     )
@@ -433,7 +433,7 @@ export function ReadinessView({ workflowId, now, onDone, onApprove, onChanged }:
     <section className="readiness" aria-label={`Readiness ${record.name}`}>
       <div className="section-head">
         <button type="button" className="btn btn--link" onClick={onDone}>
-          ← Back to workflows
+          ← Back
         </button>
         <button
           type="button"
@@ -447,7 +447,7 @@ export function ReadinessView({ workflowId, now, onDone, onApprove, onChanged }:
       </div>
 
       <h1 className="approval-title">
-        Readiness — “{record.name}”{' '}
+        Checks — “{record.name}”{' '}
         <span className="muted">
           version {version}
           {record.activeVersion === version ? ' · active' : ''}

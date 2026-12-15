@@ -12,6 +12,8 @@ import {
 import {
   STORAGE_KEYS,
   fillPortalSignIn,
+  openPanelPage,
+  openRecordForm,
   openSidePanel,
   panelRequest,
   pollFor,
@@ -216,6 +218,7 @@ async function signInForRunTabs(context: BrowserContext, origin: string): Promis
  */
 async function startRecording(panel: Page, portalPage: Page, name: string): Promise<void> {
   await portalPage.bringToFront()
+  await openRecordForm(panel)
   await panel.getByLabel('Site to record on').fill('portal.e2e.test')
   await panel.getByLabel('Workflow name').fill(name)
   await panel.getByRole('button', { name: 'Record' }).click()
@@ -507,6 +510,7 @@ test.describe('extension drafting (route B, own key)', () => {
     expect(observedStatus).toBe('self_testing')
 
     const livePanel = await openSidePanel(context, draftingExtension.extensionId)
+    await openPanelPage(livePanel, 'Recordings')
     const liveRow = livePanel.locator('.recording-row', { hasText: 'Monthly statement AI' })
     await expect(liveRow).toBeVisible({ timeout: 20_000 })
     await liveRow.getByRole('button', { name: 'Open', exact: true }).click()
@@ -583,12 +587,12 @@ test.describe('extension drafting (route B, own key)', () => {
     /* hands off to its own approval screen, which we leave.         */
     /* ------------------------------------------------------------ */
     await expect(panel.locator('section.approval')).toBeVisible({ timeout: 60_000 })
-    await panel.locator('section.approval').getByRole('button', { name: 'Back to workflows' }).click()
+    await panel.locator('section.approval').getByRole('button', { name: '← Back' }).click()
     const workflowRow = panel.locator('section[aria-label="Workflows"] .workflow-row', {
       hasText: 'Monthly statement AI',
     })
     await expect(workflowRow).toBeVisible({ timeout: 20_000 })
-    await expect(workflowRow.getByRole('button', { name: 'Approve v2' })).toBeVisible()
+    await expect(workflowRow.getByRole('button', { name: 'Review', exact: true })).toBeVisible()
 
     /* ------------------------------------------------------------ */
     /* THE WIRE: exactly two provider requests, the masked-recording */

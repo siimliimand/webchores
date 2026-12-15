@@ -65,7 +65,7 @@
  * and carries counts only — never prompt/answer/outline text.
  */
 
-import { OPEN_START_STEP_ID, actingLocators, withNextTargetExpects, withUniqueTarget } from './log'
+import { OPEN_START_STEP_ID, actingLocators, withUniqueTarget } from './log'
 import { siteFromInput } from '../lib/siteInput'
 import {
   buildDoneRefusedTurn,
@@ -76,6 +76,7 @@ import {
   buildQuestionAnswersTurn,
   buildScreenshotOutcomeTurn,
   buildStepResultTurn,
+  buildWentBackTurn,
   buildUnknownIdTurn,
   EDIT_ANSWER_CONTRACT,
   parseEditAnswer,
@@ -112,6 +113,8 @@ import { goalLogStepOf, sessionRecordingFrom, stepFromRanStep } from './log'
 import { formatResultLine } from './resultLine'
 import { ownKeyCostMicroUsd, recordBuilderUsage, type BuilderUsageOutline, type BuilderUsagePurpose } from './usage'
 import type { PageOutline as ContentPageOutline } from '../content/outline'
+import type { SimilarItems } from '../content/similarItems'
+import { logStepIdOf, openRepeat, renameSteps, savesRepeatedRows, withRepeats } from './repeat'
 import {
   clearBuilderSession,
   loadBuilderSession,
@@ -166,6 +169,8 @@ export interface BuilderTabs {
   get(tabId: number): Promise<{ id?: number; url?: string; windowId?: number }>
   update(tabId: number, update: { url?: string; active?: boolean }): Promise<unknown>
   create?(properties: { url: string; active: boolean }): Promise<{ id?: number }>
+  /** Closes a tab an item opened in, once its work is done. Optional: without it the tab stays open. */
+  remove?(tabId: number): Promise<unknown>
 }
 
 /** One executed step's observation (the run seam's reply, plain data). */
@@ -547,6 +552,8 @@ export interface BuilderSession {
   setValue(value: string): Promise<BuilderOutcome>
   grantScreenshot(granted: boolean): Promise<BuilderOutcome>
   /** After a failed test run: runs the same draft again (no AI turn). */
+  /** After a failed AI request (status 'error'): sends the same request again. */
+  retryTurn(): Promise<BuilderOutcome>
   retryReplay(): Promise<BuilderOutcome>
   /** After a failed test run: goes back to the failing step and lets the AI redo it. */
   fixReplay(): Promise<BuilderOutcome>
@@ -596,8 +603,9 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
               ...(session.pendingNewTab !== undefined ? { inNewTab: true } : {}),
               ...(proposal.siteUnknown === true ? { siteUnknown: true } : {}),
               ...(proposal.siteHint !== undefined ? { siteHint: proposal.siteHint } : {}),
+              ...(proposal.each !== undefined ? { each: { count: proposal.each.count, names: proposal.each.names.slice(0, 3) } } : {}),
             },
-      needsDownloads: session.log.some((step) => step.type === 'download' || step.type === 'save_page'),
+      needsDownloads: session.log.some((step) => step.type === 'download' || step.type === 'save_page') || savesRepeatedRows(session.log),
       ...(session.tabMove !== undefined ? { tabMove: { site: hostOf(session.tabMove.url) ?? '' } } : {}),
       stepResult:
         session.ranStep === null
@@ -762,7 +770,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
 
   function asHighlight(
     value: unknown,
-  ): { ok: boolean; entry?: WireOutlineEntry; locators?: Array<{ locator: string; matches: number; within?: string }>; href?: string } | null {
+  ): { ok: boolean; entry?: WireOutlineEntry; locators?: Array<{ locator: string; matches: number; within?: string }>; href?: string; similar?: SimilarItems } | null {
     if (typeof value !== 'object' || value === null) return null
     const record = value as Record<string, unknown>
     if (record.type !== 'builder-highlight-proposal-result') return null
@@ -771,6 +779,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
       ...(typeof record.entry === 'object' && record.entry !== null ? { entry: record.entry as WireOutlineEntry } : {}),
       ...(Array.isArray(record.locators) ? { locators: record.locators as Array<{ locator: string; matches: number; within?: string }> } : {}),
       ...(typeof record.href === 'string' ? { href: record.href } : {}),
+      ...(typeof record.similar === 'object' && record.similar !== null ? { similar: record.similar as SimilarItems } : {}),
     }
   }
 
@@ -1117,6 +1126,8 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
       }
       case 'proposal':
         return handleProposal(session, parsed.say, parsed.action)
+      case 'back':
+        return handleBack(session, parsed.say)
     }
   }
 
@@ -1394,15 +1405,17 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     // (the log numbers restart at s1; the merged document must stay unique).
     const usedIds = new Set(baseline.doc.steps.map((step) => step.id))
     let counter = 0
-    const newSteps = draft.doc.steps.map((step) => {
+    const freshIds = new Map<string, string>()
+    for (const step of draft.doc.steps) {
       let id = step.id
       while (usedIds.has(id)) {
         counter += 1
         id = `u${counter}`
       }
       usedIds.add(id)
-      return id === step.id ? step : { ...step, id }
-    })
+      freshIds.set(step.id, id)
+    }
+    const newSteps = renameSteps(draft.doc.steps, freshIds)
 
     const changeNote = composeChangeNote(session.say, session.edit?.editRequest ?? '')
     const candidate = applyStandingAnswersToDoc(
@@ -1501,6 +1514,24 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
       effect: verdict,
     }
 
+    // "For each item": the target must be one of several, and every one of
+    // them is judged — the user approves the list, not this one element.
+    if (action.each === true) {
+      const refusal =
+        openRepeat(session.log) !== null
+          ? 'this part already repeats for each item — finish the one item, go back with { "back": true }, and only then start another repeat'
+          : highlight.similar === undefined
+            ? 'this element is not one of a list of similar elements on the page, so there is nothing to repeat — choose the link or button that opens an item, or leave out "each"'
+            : highlight.similar.names.some((name) => classifyEffect(action, { ...entry, name, nearby: '' }) === 'blocked-money')
+              ? 'some of the items like this one move money, so the step cannot be done for each of them'
+              : null
+      if (refusal !== null) {
+        session.turns = [...session.turns, buildUnrunnableTurn(refusal)]
+        return false
+      }
+      if (highlight.similar !== undefined) proposal.each = highlight.similar
+    }
+
     // A navigate needs the target link's address; a link (navigate or click)
     // that leads to ANOTHER site needs the user's approval and site access
     // first (design decision 1's risk table) — the panel asks for both.
@@ -1556,6 +1587,74 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     return ran.ok ? ran.stop !== false : true
   }
 
+  /**
+   * `"back": true`: to the page the last page was opened from — the list,
+   * when the steps repeat for each item. Closes the tab that page opened in
+   * and loads the earlier address again, exactly as a run will: a list that
+   * does not survive that is found out here, not in the first run. The user
+   * is not asked: the page was already part of the session.
+   */
+  async function handleBack(session: BuilderSessionState, say: string): Promise<boolean> {
+    session.say = say
+    const refuse = (reason: string): false => {
+      session.turns = [...session.turns, buildUnrunnableTurn(reason)]
+      return false
+    }
+    const repeat = openRepeat(session.log)
+    const here = await pageUrl(session)
+    const url = repeat?.listUrl ?? [...session.log].reverse().find((step) => step.type === 'click' && step.capture.url !== here)?.capture.url
+    if (url === undefined) return refuse('there is no earlier page to go back to')
+
+    const left = session.leftTabs ?? []
+    const index = left.findIndex((tab) => tab.url === url)
+    const earlier = left[index]
+    if (earlier !== undefined && (await deps.tabs.update(earlier.tabId, { active: true }).then(() => true, () => false))) {
+      const done = [...left.slice(index + 1).map((tab) => tab.tabId), session.tabId].filter((tabId) => tabId !== earlier.tabId)
+      session.tabId = earlier.tabId
+      session.leftTabs = left.slice(0, index)
+      for (const tabId of done) await deps.tabs.remove?.(tabId).catch(() => {})
+    }
+
+    const stepNumber = session.log.length + 1
+    const outcome = await deps.runStep(session, { step: stepNumber, kind: 'navigate', locators: [], url })
+    if (!outcome.ok) return refuse(`going back failed: ${outcome.error ?? 'the page did not open'}`)
+    await waitForFrame(session)
+    if (repeat !== null) {
+      const reply = await tabCommand(session, { type: 'builder-check-expect', sessionId: session.sessionId, step: stepNumber, expect: { elementPresent: repeat.each.locator } })
+      const checks = typeof reply === 'object' && reply !== null ? (reply as { checks?: Array<{ passed: boolean }> }).checks : undefined
+      if (checks === undefined || checks.some((check) => !check.passed)) {
+        await attachAfter(session, buildUnrunnableTurn('the list is not on its page when the address is opened again (a search or filter is probably lost), so its items cannot be repeated — tell the user, and ask how to reach the list'))
+        return false
+      }
+    }
+    const step = stepFromRanStep({
+      step: stepNumber,
+      kind: 'navigate',
+      locators: [],
+      entry: null,
+      url,
+      dataSent: false,
+      navigateUrl: url,
+      ...(repeat !== null ? { endsEach: true as const } : {}),
+    })
+    if (step === null) return refuse('going back could not become a step')
+    session.log = [...session.log, step]
+    await attachAfter(session, buildWentBackTurn(repeat !== null ? { repeated: { count: repeat.each.count } } : {}))
+    return false
+  }
+
+  async function attachAfter(session: BuilderSessionState, turn: DraftingTurn): Promise<void> {
+    session.turns = [...session.turns, turn]
+    await attachFreshOutline(session)
+  }
+
+  /** The address of the page the session's tab shows, or undefined when it does not answer. */
+  async function pageUrl(session: BuilderSessionState): Promise<string | undefined> {
+    const status = await tabCommand(session, { type: 'builder-page-status', sessionId: session.sessionId })
+    const url = typeof status === 'object' && status !== null ? (status as { url?: unknown }).url : undefined
+    return typeof url === 'string' ? url : undefined
+  }
+
   function actionValueUnwrap(value: string): string {
     return value
   }
@@ -1568,8 +1667,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     // the mutate returns; no nested persistence here.
     session.status = 'running'
 
-    const pageStatus = await tabCommand(session, { type: 'builder-page-status', sessionId: session.sessionId })
-    const fromUrl = typeof pageStatus === 'object' && pageStatus !== null ? (pageStatus as { url?: unknown }).url : undefined
+    const fromUrl = await pageUrl(session)
     const startedAtIso = now().toISOString()
     const resolved =
       proposal.action.value !== undefined && proposal.action.kind !== 'extract'
@@ -1616,7 +1714,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     const ran: BuilderRanStep = {
       proposal,
       url: outcome.url ?? session.startUrl,
-      ...(typeof fromUrl === 'string' ? { fromUrl } : {}),
+      ...(fromUrl !== undefined ? { fromUrl } : {}),
       startedAtIso,
       dataSent: false,
       checks: { expectedMet: false, locatorUnique: false, noOpenEffectQuestion: false },
@@ -1693,6 +1791,9 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     const ran = session.ranStep
     delete session.pendingNewTab
     if (opened === undefined || ran === null) return { ok: false, error: 'No new tab is waiting.' }
+    if (opened.tabId !== session.tabId) {
+      session.leftTabs = [...(session.leftTabs ?? []), { tabId: session.tabId, url: ran.fromUrl ?? session.startUrl }]
+    }
     session.tabId = opened.tabId
     await deps.tabs.update(opened.tabId, { active: true }).catch(() => {})
     const ready = await waitForFrame(session)
@@ -1819,7 +1920,8 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
    * and reading steps stay confirmed without running: they move no page.
    */
   async function rewindToFailure(session: BuilderSessionState, failedStepId: string | undefined): Promise<{ outline: WireOutline; note: string } | { error: string }> {
-    const failedAt = failedStepId === undefined || failedStepId === OPEN_START_STEP_ID ? 0 : Math.max(0, session.log.findIndex((step) => step.id === failedStepId))
+    const failedAt = failedStepId === undefined || failedStepId === OPEN_START_STEP_ID ? 0 : Math.max(0, session.log.findIndex((step) => step.id === logStepIdOf(failedStepId)))
+    delete session.leftTabs
     if (!(await openStartTab(session))) return { error: 'The start page could not be opened in a new tab — check that you are signed in there and try again.' }
     let kept = 0
     for (const step of session.log.slice(0, failedAt)) {
@@ -2028,7 +2130,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     }
     const result = await createDraftFromRecording(recording, async () => record)
     if (!result.ok) return { ok: false, errors: result.errors }
-    return { ok: true, doc: applyStandingAnswersToDoc(withNextTargetExpects(result.doc), session.standingAnswers) }
+    return { ok: true, doc: applyStandingAnswersToDoc(withRepeats(result.doc, recording.steps), session.standingAnswers) }
   }
 
   /* ---------------- the shared step plumbing ---------------- */
@@ -2436,6 +2538,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
             ? { extractName: bareInputName(ran.proposal.action.value) ?? placeholderName(ran.proposal.action.value) ?? undefined }
             : {}),
           ...(ran.proposal.action.kind === 'navigate' && ran.url !== undefined ? { navigateUrl: ran.url } : {}),
+          ...(ran.proposal.each !== undefined ? { each: { locator: ran.proposal.each.locator, count: ran.proposal.each.count } } : {}),
         })
         if (step === null) {
           return { ok: false, error: 'This step kind cannot become part of the workflow.' }
@@ -2691,6 +2794,20 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
       }
       const replayed = await runReplayPhase(fresh.workflowId, prepared.version)
       return { ok: true, session: replayed as BuilderSessionStatus }
+    },
+
+    async retryTurn() {
+      return thisStep(async (session) => {
+        const last = session.turns.at(-1)
+        if (session.status !== 'error' || last === undefined || last.role !== 'user') {
+          return { ok: false, error: 'There is no failed AI request to send again.' }
+        }
+        // The pending user turn is still the last one: the drive loop sends it.
+        session.status = 'proposing'
+        session.error = null
+        session.lastError = null
+        return { ok: true, stop: false }
+      })
     },
 
     async retryReplay() {

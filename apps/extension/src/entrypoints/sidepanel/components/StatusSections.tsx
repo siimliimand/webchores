@@ -1,26 +1,21 @@
 /**
- * Status sections (task 4.12): the current run, the pending questions
- * (ask-human renders the waiting message; sign-in waits render as
- * "needs sign-in" entries), and the queued runs in arrival order with the
- * "Engage hold" button (`engage-kill-switch`). While the device is held the
- * KillSwitchBanner above carries the Release button instead.
+ * The runs of this device (task 4.12): the one running now, the ones that
+ * wait for the user, and the ones up next, plus the stop-everything control
+ * (`engage-kill-switch`). They are the Activity page; the waiting ones show
+ * on Home too (`QuestionList`), because only the user can move them on.
  *
- * ADD-WAITING-RUN-STOP (task 2.1): every waiting question row and every
- * queued row (held rows included — a held entry lives in the same queue)
- * carries a Stop action with the two-click inline confirm of design
- * decision 4, sent as `stop-run` through App (which owns the api call +
- * refresh). The current-run card is deliberately NOT stoppable here — the
- * kill switch banner owns the running run.
+ * ADD-WAITING-RUN-STOP (task 2.1): every waiting and queued row (held rows
+ * included) carries a Stop action with the two-click inline confirm of
+ * design decision 4, sent as `stop-run` through App. The running run is
+ * stopped with "Stop everything".
  *
- * add-ratings-and-autonomy (task 3.1): the current-run card gains a small
- * Flag action (`flag-run`) when `onFlagRun` is provided — a run you are
- * watching fetch the wrong thing can be marked wrong while it runs. The
- * FlagRunButton carries its own two-step confirm.
+ * add-ratings-and-autonomy (task 3.1): the running run can be flagged while
+ * it runs, when `onFlagRun` is provided.
  */
 
-import { useState, type JSX } from 'react'
+import { useState } from 'react'
 import type { StatusSnapshot } from '../../../lib/protocol'
-import { toActiveRunView, toPendingQuestions, toQueuedRuns, toSiteByWorkflow } from '../view-model'
+import { toActiveRunView, toPendingQuestions, toQueuedRuns, toSiteByWorkflow, type PendingQuestionView } from '../view-model'
 import { failureKindLabel } from '../repair-logic'
 import { FlagRunButton } from './FlagRunButton'
 
@@ -44,6 +39,99 @@ export interface StatusSectionsProps {
   onRepair?: (workflowId: string, runId: string) => void
 }
 
+/** Stop → Confirm stop / Keep (design decision 4). */
+function StopRun({ runId, onStopRun }: { runId: string; onStopRun: (runId: string) => void }) {
+  const [confirming, setConfirming] = useState(false)
+  if (!confirming) {
+    return (
+      <button type="button" className="btn btn--small btn--hold" onClick={() => setConfirming(true)} title="End this run — it will not run again and is reported as stopped by you">
+        Stop
+      </button>
+    )
+  }
+  return (
+    <span className="row-actions">
+      <button
+        type="button"
+        className="btn btn--small btn--hold"
+        onClick={() => {
+          setConfirming(false)
+          onStopRun(runId)
+        }}
+        title="End this run as stopped — it will not run again and will be reported as stopped by you"
+      >
+        Confirm stop
+      </button>
+      <button type="button" className="btn btn--small" onClick={() => setConfirming(false)}>
+        Keep
+      </button>
+    </span>
+  )
+}
+
+/** The waiting runs, one card each. */
+export function QuestionList({ questions, onStopRun, onRepair }: { questions: PendingQuestionView[] } & Pick<StatusSectionsProps, 'onStopRun' | 'onRepair'>) {
+  return (
+    <ul className="questions">
+      {questions.map((question) => (
+        <li key={question.runId} className="card question-card">
+          {question.kind === 'sign-in' ? (
+            <span className="chip chip--signin" title="The site asked for a login. Sign in on the page, then the run continues">needs sign-in</span>
+          ) : question.kind === 'repair' ? (
+            <span className="chip chip--question" title="The page looks different from when it was recorded, so the workflow needs your help to continue">page changed</span>
+          ) : (
+            <span className="chip chip--question" title="The workflow is paused until you answer its question">needs your answer</span>
+          )}
+          <div>
+            <strong>{question.workflowName}</strong>
+            <p className="question-message">{question.message}</p>
+            {question.kind === 'sign-in' && question.site !== null && (
+              <p className="muted question-hint">
+                {question.joinedRequest
+                  ? `This run is joined to the open sign-in request for ${question.site}.`
+                  : `Site: ${question.site}.`}
+              </p>
+            )}
+            {/* add-repair-flow (tasks 3.5/3.6): the row names the
+                classified failure when the snapshot carries it — a
+                `list-missing` watch failure reads exactly like the
+                repair view's header ("the list this watch reads is
+                gone"). */}
+            {question.kind === 'repair' && (
+              <p className="muted question-hint">
+                {question.repairStepId !== undefined ? `Step ${question.repairStepId} — ` : ''}
+                {question.repairKind !== undefined ? `The page changed: ${failureKindLabel(question.repairKind)}.` : 'The run waits until the step is repaired or the run is stopped.'}
+              </p>
+            )}
+            <p className="muted question-hint">
+              {question.kind === 'sign-in'
+                ? 'Sign in on the tab the workflow opened — the run resumes afterwards.'
+                : question.kind === 'repair'
+                  ? 'Repair the step, or stop the run.'
+                  : 'The run keeps its tab open meanwhile. You can look at the page there, or stop the run.'}
+            </p>
+          </div>
+          <span className="row-actions">
+            {/* The repair offer (task 3.5): only for repair rows with
+                the callback wired (App hides it in the store build). */}
+            {question.kind === 'repair' && onRepair !== undefined && question.workflowId !== undefined && (
+              <button
+                type="button"
+                className="btn btn--small btn--primary"
+                onClick={() => onRepair(question.workflowId as string, question.runId)}
+                title="Open the repair view for this run"
+              >
+                Repair
+              </button>
+            )}
+            <StopRun runId={question.runId} onStopRun={onStopRun} />
+          </span>
+        </li>
+      ))}
+    </ul>
+  )
+}
+
 export function StatusSections({ snapshot, now, onEngageHold, onStopRun, onFlagRun, onRepair }: StatusSectionsProps) {
   const activeRun = toActiveRunView(snapshot)
   // The raw active run (workflowId + runId) for the card's Flag action.
@@ -52,45 +140,13 @@ export function StatusSections({ snapshot, now, onEngageHold, onStopRun, onFlagR
   // joined to (task 6.2). Derived from the same snapshot, no extra I/O.
   const questions = toPendingQuestions(snapshot, toSiteByWorkflow(snapshot))
   const queued = toQueuedRuns(snapshot, now)
-  // Two-click inline confirm, keyed by run id (one confirming row at a time).
-  const [confirmingStopRunId, setConfirmingStopRunId] = useState<string | null>(null)
-
-  /** The stop actions of design decision 4: Stop → Confirm stop / Keep. */
-  const stopActions = (runId: string): JSX.Element =>
-    confirmingStopRunId === runId ? (
-      <span className="row-actions">
-        <button
-          type="button"
-          className="btn btn--small btn--hold"
-          onClick={() => {
-            setConfirmingStopRunId(null)
-            onStopRun(runId)
-          }}
-          title="End this run as stopped — it will not run again and will be reported as stopped by you"
-        >
-          Confirm stop
-        </button>
-        <button type="button" className="btn btn--small" onClick={() => setConfirmingStopRunId(null)}>
-          Keep
-        </button>
-      </span>
-    ) : (
-      <button
-        type="button"
-        className="btn btn--small btn--hold"
-        onClick={() => setConfirmingStopRunId(runId)}
-        title="End this run — it will not run again and is reported as stopped by you"
-      >
-        Stop
-      </button>
-    )
 
   return (
     <>
       <section className="section" aria-label="Current run">
-        <h2 className="section-title">Current run</h2>
+        <h2 className="section-title">Running now</h2>
         {activeRun === null ? (
-          <p className="muted">Nothing running right now.</p>
+          <p className="muted">{questions.length + queued.length === 0 ? 'Nothing is running, and nothing is waiting.' : 'Nothing is running right now.'}</p>
         ) : (
           <div className="card run-card" data-run-status={activeRun.status}>
             <strong>{activeRun.workflowName}</strong>
@@ -99,12 +155,12 @@ export function StatusSections({ snapshot, now, onEngageHold, onStopRun, onFlagR
               — step {activeRun.stepNumber}
               {activeRun.stepTotal !== null ? ` of ${activeRun.stepTotal}` : ''}
             </span>
-            <span className="chip chip--running">{activeRun.status}</span>
+            <span className="chip chip--running" title="The state of the run that is under way right now">{activeRun.status}</span>
             {/* add-ratings-and-autonomy (task 3.1): subtle flag action on
                 the running run (a watched run can be marked wrong live). */}
             {onFlagRun !== undefined && activeRunRaw !== null && (
               <FlagRunButton
-                label="Flag"
+                label="Is something wrong?"
                 onFlag={(reason) => onFlagRun(activeRunRaw.workflowId, activeRunRaw.runId, reason)}
               />
             )}
@@ -112,95 +168,41 @@ export function StatusSections({ snapshot, now, onEngageHold, onStopRun, onFlagR
         )}
       </section>
 
-      <section className="section" aria-label="Pending questions">
-        <h2 className="section-title">Pending questions</h2>
-        {questions.length === 0 ? (
-          <p className="muted">No questions — nothing is waiting on you.</p>
-        ) : (
-          <ul className="questions">
-            {questions.map((question) => (
-              <li key={question.runId} className="card question-card">
-                {question.kind === 'sign-in' ? (
-                  <span className="chip chip--signin">needs sign-in</span>
-                ) : question.kind === 'repair' ? (
-                  <span className="chip chip--question">page changed</span>
-                ) : (
-                  <span className="chip chip--question">needs your answer</span>
-                )}
-                <div>
-                  <strong>{question.workflowName}</strong>
-                  <p className="question-message">{question.message}</p>
-                  {question.kind === 'sign-in' && question.site !== null && (
-                    <p className="muted question-hint">
-                      {question.joinedRequest
-                        ? `This run is joined to the open sign-in request for ${question.site}.`
-                        : `Site: ${question.site}.`}
-                    </p>
-                  )}
-                  {/* add-repair-flow (tasks 3.5/3.6): the row names the
-                      classified failure when the snapshot carries it — a
-                      `list-missing` watch failure reads exactly like the
-                      repair view's header ("the list this watch reads is
-                      gone"). */}
-                  {question.kind === 'repair' && (
-                    <p className="muted question-hint">
-                      {question.repairStepId !== undefined ? `Step ${question.repairStepId} — ` : ''}
-                      {question.repairKind !== undefined ? `The page changed: ${failureKindLabel(question.repairKind)}.` : 'The run waits until the step is repaired or the run is stopped.'}
-                    </p>
-                  )}
-                  <p className="muted question-hint">
-                    {question.kind === 'sign-in'
-                      ? 'Sign in on the tab the workflow opened — the run resumes afterwards.'
-                      : question.kind === 'repair'
-                        ? 'Repair the step below, or stop the run.'
-                        : 'Answer below once the panel supports answering; the run keeps its tab meanwhile.'}
-                  </p>
-                </div>
-                <span className="row-actions">
-                  {/* The repair offer (task 3.5): only for repair rows with
-                      the callback wired (App hides it in the store build). */}
-                  {question.kind === 'repair' && onRepair !== undefined && question.workflowId !== undefined && (
-                    <button
-                      type="button"
-                      className="btn btn--small btn--primary"
-                      onClick={() => onRepair(question.workflowId as string, question.runId)}
-                      title="Open the repair view for this run"
-                    >
-                      Repair
-                    </button>
-                  )}
-                  {stopActions(question.runId)}
-                </span>
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
+      {questions.length > 0 && (
+        <section className="section" aria-label="Pending questions">
+          <h2 className="section-title">Waiting for you</h2>
+          <QuestionList questions={questions} onStopRun={onStopRun} onRepair={onRepair} />
+        </section>
+      )}
 
-      <section className="section" aria-label="Queued runs">
-        <div className="section-head">
-          <h2 className="section-title">Queued runs</h2>
-          {!snapshot.held && (
-            <button type="button" className="btn btn--small btn--hold" onClick={onEngageHold} title="Hold all runs on this device (kill switch)">
-              Engage hold
-            </button>
-          )}
-        </div>
-        {queued.length === 0 ? (
-          <p className="muted">No runs queued.</p>
-        ) : (
+      {queued.length > 0 && (
+        <section className="section" aria-label="Queued runs">
+          <h2 className="section-title">Up next</h2>
           <ol className="queue">
             {queued.map((run, index) => (
-              <li key={run.runId} className="queue-item">
+              <li key={run.runId} className="card queue-item">
                 <span className="muted queue-position">#{index + 1}</span>
-                <strong>{run.workflowName}</strong>
-                <span className="muted"> · {run.trigger} · queued {run.enqueuedLabel}</span>
-                {stopActions(run.runId)}
+                <span className="queue-text">
+                  <strong>{run.workflowName}</strong>
+                  <span className="muted">
+                    {run.trigger === 'on-demand' ? 'started by you' : 'on schedule'} · {run.enqueuedLabel}
+                  </span>
+                </span>
+                <StopRun runId={run.runId} onStopRun={onStopRun} />
               </li>
             ))}
           </ol>
-        )}
-      </section>
+        </section>
+      )}
+
+      {!snapshot.held && (
+        <section className="stop-all" aria-label="Stop everything">
+          <button type="button" className="btn btn--hold" onClick={onEngageHold}>
+            Stop everything
+          </button>
+          <p className="muted">Ends the run that is going on. Nothing else starts until you resume.</p>
+        </section>
+      )}
     </>
   )
 }

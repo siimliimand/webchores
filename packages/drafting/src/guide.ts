@@ -187,6 +187,8 @@ export const CODE_MEANINGS: Record<string, string> = {
   LOCATOR_ORDER:
     'target.locators are an ordered fallback list: role first, then label, then attr, then text, then css, pos last — never out of order',
   LOOP_CAP_MISSING: 'every loop step must declare maxIterations (1..1000)',
+  LOOP_EACH_INVALID:
+    'a loop over the items of a page list names them in "each" (locators that match every item), without "over" or "while", and a step it repeats targets the current item with "nth={{<loop id>_item}}|<list locator>"',
   STEP_REF_UNKNOWN: 'branch thenStep/elseStep and loop steps entries must name step ids that exist',
   CASES_ITEM_INVALID: 'cases.item must name an existing download, extract or click step',
   DOMAIN_MISMATCH:
@@ -196,6 +198,10 @@ export const CODE_MEANINGS: Record<string, string> = {
   IDEMPOTENCY_KEY_NOT_TIME_RELATIVE:
     'an idempotencyKey on a fetch must contain a placeholder naming an input with a time-relative default (e.g. a month input defaulting to previous_month) — or be omitted',
   INPUT_DEFAULT_INVALID: 'the default "previous_month" is only valid on a month input',
+  COLLECT_INVALID:
+    'a collect step gives exactly one of source (a list or table an earlier extract step fills) or values; a list needs named columns, key names must be columns, saveAs is a .csv path inside Downloads, and collect belongs only in a fetch workflow',
+  REMEMBER_INVALID:
+    'an input\'s remember declares exactly one of add (a whole number other than 0, number inputs only) or from (a variable an earlier extract or transform step sets), and the input needs a fixed default',
   INPUT_NAME_INVALID: 'input names must be placeholder-safe: letters, digits, underscore, starting with a letter or underscore',
 }
 

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest'
-import { effectiveCatchUp } from './catchUp'
+import { effectiveCatchUp, hasRememberedInput } from './catchUp'
 import { SCHEMA_VERSION, type WorkflowDocument } from './schema'
 
 /**
@@ -88,5 +88,24 @@ describe('effectiveCatchUp', () => {
     expect(
       effectiveCatchUp(doc({ trigger: undefined, inputs: { month: { type: 'month', default: 'previous_month' } } })),
     ).toBe('each')
+  })
+})
+
+describe('effectiveCatchUp with a remembered input (add-workflow-memory task 1.3)', () => {
+  test('a remembered input derives latest even next to a time-relative default', () => {
+    const result = effectiveCatchUp(
+      doc({
+        inputs: {
+          month: { type: 'month', default: 'previous_month' },
+          page: { type: 'number', default: 1, remember: { add: 1 } },
+        },
+      }),
+    )
+    expect(result).toBe('latest')
+  })
+
+  test('hasRememberedInput tells remembered inputs from plain ones', () => {
+    expect(hasRememberedInput(doc({ inputs: { page: { type: 'number', default: 1, remember: { add: 1 } } } }))).toBe(true)
+    expect(hasRememberedInput(doc({ inputs: { page: { type: 'number', default: 1 } } }))).toBe(false)
   })
 })

@@ -71,7 +71,7 @@ export type WorkflowChange =
   | { kind: 'baseline-reset' }
   | { kind: 'input-added'; name: string }
   | { kind: 'input-removed'; name: string }
-  | { kind: 'input-changed'; name: string; fields: FieldChange[] } // type, default, required
+  | { kind: 'input-changed'; name: string; fields: FieldChange[] } // type, default, required, remember
   | { kind: 'failure-added'; after: OnFailure }
   | { kind: 'failure-removed'; before: OnFailure }
   | { kind: 'failure-changed'; fields: FieldChange[] } // retry, then
@@ -295,7 +295,7 @@ export function diffWorkflows(a: WorkflowDocument, b: WorkflowDocument): Workflo
     const older = a.inputs[name]
     const newer = b.inputs[name]
     if (older === undefined || newer === undefined) continue
-    const fields = fieldChanges(asRecord(older), asRecord(newer), ['type', 'default', 'required'])
+    const fields = fieldChanges(asRecord(older), asRecord(newer), ['type', 'default', 'required', 'remember'])
     if (fields.length > 0) changes.push({ kind: 'input-changed', name, fields })
   }
 

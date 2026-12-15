@@ -75,11 +75,11 @@ profile is fine; no pairing/backend needed — the core loop is local-only).
    zero surprises; `downloads` and site access are requested later, at
    approval).
 3. **Open the side panel.** Toolbar icon → "Open side panel".
-4. **Import the sample.** Panel → "Import workflow file" → pick
+4. **Import the sample.** Panel → Settings → Workflow files → pick
    `sample-workflow.json` (it is at the root of the loaded build directory).
-   - Expected: a notice like `Imported "Sample: save a public document"
-     version 1 — review and approve it below.`, and the workflow listed as a
-     draft. No run happens, nothing downloads.
+   - Expected: the approval screen opens for "Sample: save a public document"
+     version 1, and the workflow is on the Workflows tab, waiting for its
+     review. No run happens, nothing downloads.
    - Negative check (once, on any one machine): re-import a hand-edited copy
      with one corrupted field (e.g. step type `call_server`) — the panel must
      refuse with a named validation error, never silently accept.

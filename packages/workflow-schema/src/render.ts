@@ -1,5 +1,7 @@
 import {
+  parseItemLocator,
   parseLocator,
+  type CollectStep,
   type Expectations,
   type NothingFoundAction,
   type SeveralAction,
@@ -8,7 +10,7 @@ import {
   type WorkflowDocument,
   type WorkflowStep,
 } from './schema'
-import { resolveCompareSource } from './watch'
+import { resolveCollectSource, resolveCompareSource } from './watch'
 import type { FieldChange, WorkflowChange } from './diff'
 
 /**
@@ -29,6 +31,13 @@ export interface RenderedWorkflow {
    * The approval screen states these BEFORE the user approves.
    */
   answers: string[]
+  /**
+   * What the workflow remembers between runs and collects into files
+   * (add-workflow-memory task 1.4), one plain-language sentence each; empty
+   * when it has neither. The approval screen states these before the user
+   * approves, including that changes made in a growing file are lost.
+   */
+  memory: string[]
 }
 
 const WHOLE_PLACEHOLDER_PATTERN = /^\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}$/
@@ -94,6 +103,11 @@ function quote(value: string, doc: WorkflowDocument): string {
 }
 
 function describeLocator(locator: string): string {
+  const item = parseItemLocator(locator)
+  if (item !== null) {
+    const which = item.position.startsWith('{{') ? 'the current item' : `item ${item.position}`
+    return `${which} of the list (${describeLocator(item.list)})`
+  }
   const parsed = parseLocator(locator)
   if (parsed === null) return `the element at "${locator}"`
   const value = locator.slice(locator.indexOf('=') + 1)
@@ -169,6 +183,84 @@ function describeWatchedContainer(within: Within, doc: WorkflowDocument): string
   return `the ${noun} that contains ${quote(within.containsText, doc)}`
 }
 
+
+/** The file name of a per-run collection: the run's local date goes before `.csv`. */
+function perRunFileExample(saveAs: string): string {
+  return saveAs.replace(/\.csv$/i, '-YYYY-MM-DD.csv')
+}
+
+function columnNames(step: CollectStep): string[] | null {
+  if (step.columns !== undefined) return step.columns.map((column) => column.name)
+  if (step.values !== undefined) return Object.keys(step.values)
+  return null
+}
+
+/** The `collect` step in plain words: what rows, which columns, the key, the file and the end of the data. */
+function renderCollect(step: CollectStep, doc: WorkflowDocument): string {
+  const file = (step.mode ?? 'append') === 'per_run' ? perRunFileExample(step.saveAs) : step.saveAs
+  const names = columnNames(step)
+  const columns = names === null ? '' : ` with the columns ${names.map((name) => `"${name}"`).join(', ')}`
+  const perRun = step.mode === 'per_run'
+  const them = step.values !== undefined ? 'it' : 'them'
+  const destination = perRun
+    ? `save ${them} as a new file "${renderValue(file, doc)}" in your Downloads folder`
+    : `add ${them} to the collection saved as "${renderValue(file, doc)}" in your Downloads folder`
+  let rows: string
+  if (step.values !== undefined) {
+    const pairs = Object.entries(step.values).map(([name, value]) => `${name}: ${quote(value, doc)}`)
+    rows = `Make one row (${pairs.join(', ')}) and ${destination}`
+  } else {
+    const fill = step.source === undefined ? null : resolveCollectSource(doc, step)
+    const watched =
+      fill !== null && fill.target.within !== undefined
+        ? describeWatchedContainer(fill.target.within, doc)
+        : `the saved list "${renderValue(step.source ?? '', doc)}"`
+    rows = `Read every row of ${watched}${columns} and ${destination}`
+  }
+  const key =
+    step.key === undefined || perRun
+      ? ''
+      : `, not adding a row whose ${step.key.map((name) => quote(name, doc)).join(' and ')} ${step.key.length === 1 ? 'is' : 'are'} already there`
+  const end =
+    step.source === undefined
+      ? ''
+      : step.onEmpty === 'accept'
+        ? ' If the list has no rows, the run still succeeds and the next run tries the same page again.'
+        : ' If the list has no rows, the run stops and its schedule pauses.'
+  return `${rows}${key}.${end}`
+}
+
+/** One sentence per remembered input and per collecting step (add-workflow-memory task 1.4). */
+function renderMemory(doc: WorkflowDocument): string[] {
+  const sentences: string[] = []
+  for (const [name, input] of Object.entries(doc.inputs)) {
+    const remember = input.remember
+    if (remember === undefined) continue
+    const start = input.default === undefined ? 'its starting value' : quote(String(input.default), doc)
+    if (remember.add !== undefined) {
+      const change = remember.add > 0 ? `grows by ${remember.add}` : `shrinks by ${-remember.add}`
+      sentences.push(`Remembers "${name}" on this computer: the first run uses ${start}, and after each successful run it ${change}.`)
+    } else if (remember.from !== undefined) {
+      sentences.push(
+        `Remembers "${name}" on this computer: the first run uses ${start}, and after each successful run it takes the value "${remember.from}" read from the page.`,
+      )
+    }
+  }
+  for (const step of doc.steps) {
+    if (step.type !== 'collect') continue
+    if (step.mode === 'per_run') {
+      sentences.push(
+        `Each successful run saves its rows as a new file named like "${perRunFileExample(step.saveAs)}" in your Downloads folder; earlier files are never replaced and nothing is kept for the next run.`,
+      )
+    } else {
+      sentences.push(
+        `Collects rows on this computer and saves them as "${step.saveAs}" in your Downloads folder. After each successful run the whole file is written again, so changes you make in that file are lost.`,
+      )
+    }
+  }
+  return sentences
+}
+
 function renderStep(step: WorkflowStep, doc: WorkflowDocument): string {
   const expect = 'expect' in step ? step.expect : undefined
   const target = 'target' in step ? step.target : undefined
@@ -199,6 +291,9 @@ function renderStep(step: WorkflowStep, doc: WorkflowDocument): string {
       return `If ${quote(step.left, doc)} ${step.op} ${quote(step.right, doc)}, continue at step "${step.thenStep}"${otherwise}.`
     }
     case 'loop': {
+      if (step.each !== undefined) {
+        return `For each item of the list (${describeLocator(step.each[0] ?? '')}), do the steps ${step.steps.map((id) => `"${id}"`).join(', ')}; at most ${step.maxIterations ?? 'an unspecified number of'} items.`
+      }
       const over = step.over !== undefined ? ` over ${step.over}` : ''
       const condition =
         step.while !== undefined
@@ -238,6 +333,8 @@ function renderStep(step: WorkflowStep, doc: WorkflowDocument): string {
       const empty = step.allowEmpty === true ? ' An empty list is allowed.' : ''
       return `Report ${report} in ${watched}, ${identifiedBy}.${empty}`
     }
+    case 'collect':
+      return renderCollect(step, doc)
     case 'output': {
       if (step.kind !== 'email_notice') {
         return `Save the result as a local file${step.path === undefined ? '' : ` at "${renderValue(step.path, doc)}"`}.`
@@ -322,7 +419,7 @@ export function renderWorkflow(doc: WorkflowDocument): RenderedWorkflow {
       answers.push(`If several match: ${SEVERAL_ANSWERS[cases.several]}`)
     }
   }
-  return { summary, steps: doc.steps.map((step) => renderStep(step, doc)), sites, answers }
+  return { summary, steps: doc.steps.map((step) => renderStep(step, doc)), sites, answers, memory: renderMemory(doc) }
 }
 // ---------------------------------------------------------------------------
 // Change sentences (add-version-history-and-diff, design decisions 2 and 3):
@@ -424,6 +521,31 @@ function describeStepField(
     }
     case 'within':
       return 'where it searches for its target changed'
+    case 'columns': {
+      const names = (value: unknown): string =>
+        Array.isArray(value) ? value.map((column) => `"${String((column as { name?: unknown }).name)}"`).join(', ') : ''
+      if (after === undefined) return 'it now keeps every column of the table'
+      if (before === undefined) return `it now keeps only the columns ${names(after)}`
+      return `its columns change from ${names(before)} to ${names(after)}`
+    }
+    case 'key': {
+      const names = (value: unknown): string => (Array.isArray(value) ? value.map((name) => `"${String(name)}"`).join(' and ') : '')
+      if (after === undefined) return 'it no longer recognises rows by a key'
+      if (before === undefined) return `it now recognises rows by ${names(after)}`
+      return `rows are now recognised by ${names(after)} instead of ${names(before)}`
+    }
+    case 'mode':
+      return after === 'per_run'
+        ? 'each run now saves its rows as a new file'
+        : 'it now adds rows to one growing file'
+    case 'onEmpty':
+      return after === 'accept'
+        ? 'an empty list now counts as a successful run'
+        : 'an empty list now stops the run and pauses its schedule'
+    case 'separator':
+      return after === 'semicolon' ? 'the file now separates cells with semicolons' : 'the file now separates cells with commas'
+    case 'values':
+      return 'the values it saves in each row changed'
     case 'includeChanges': {
       // Design decision 7 of add-watch-workflows: the approval screen must
       // disclose that declared changed lines leave the device.
@@ -494,6 +616,16 @@ function describeInputField(
     }
     case 'required':
       return after === true ? 'it can no longer be left empty' : 'it can now be left empty'
+    case 'remember': {
+      const phrase = (value: unknown): string => {
+        const remember = value as { add?: number; from?: string }
+        if (remember.add !== undefined) return `grows by ${remember.add} after each successful run`
+        return `takes the value "${remember.from ?? ''}" read from the page after each successful run`
+      }
+      if (after === undefined) return 'it no longer remembers its value between runs'
+      if (before === undefined) return `it now remembers its value between runs and ${phrase(after)}`
+      return `what it remembers changes: it now ${phrase(after)} instead of ${phrase(before)}`
+    }
     default:
       return `the input field "${field}" changed`
   }

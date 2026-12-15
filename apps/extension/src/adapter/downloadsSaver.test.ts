@@ -163,6 +163,25 @@ describe('saveCapturedFile', () => {
     expect(h.messages.some((message) => (message as { type?: string }).type === 'revoke-blob-url')).toBe(true)
   })
 
+  test('a per-run file asks for uniquify, and Chrome\'s numbered name is the final one (add-workflow-memory task 3.3)', async () => {
+    const h = makeHarness()
+    const pending = saveCapturedFile(h.deps, 'WebChores/prices-2026-12-15.csv', BYTES, 'text/csv', { conflictAction: 'uniquify' })
+    await until(() => h.downloads.listeners.length === 1)
+    expect(h.downloads.downloadCalls[0]?.conflictAction).toBe('uniquify')
+    h.downloads.fire({ id: 1, filename: { current: 'WebChores/prices-2026-12-15 (1).csv' } })
+    h.downloads.fire({ id: 1, state: { current: 'complete', previous: 'in_progress' } })
+    expect((await pending).filename).toBe('WebChores/prices-2026-12-15 (1).csv')
+  })
+
+  test('without options the file is overwritten, as before', async () => {
+    const h = makeHarness()
+    const pending = saveCapturedFile(h.deps, 'a.csv', BYTES, 'text/csv')
+    await until(() => h.downloads.listeners.length === 1)
+    expect(h.downloads.downloadCalls[0]?.conflictAction).toBe('overwrite')
+    h.downloads.fire({ id: 1, state: { current: 'complete', previous: 'in_progress' } })
+    await pending
+  })
+
   test('a rename delta wins over the requested name', async () => {
     const h = makeHarness()
     const pending = saveCapturedFile(h.deps, 'statements/statement.pdf', BYTES, 'application/pdf')

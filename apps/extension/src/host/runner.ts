@@ -79,6 +79,8 @@ import {
 import { loadReplayDoc } from './replay'
 import { recordSelfTestOutcome } from './selfTest'
 import { recordTrialOutcome } from './trialRuns'
+import { MEMORY_FAILURE, hasMemory, isDiagnosticState, prepareMemoryEnd, resolveStartValues, userSetRememberedInputs } from './memoryRun'
+import { storedInputValues, type MemoryCommit } from './memoryStore'
 import { recordRunOutcome } from './reporting'
 import { recoverRunsFlow } from './resume'
 import { capSnapshot, maskPageText, removeRepairSnapshot, saveRepairSnapshot } from '../repair/snapshots'
@@ -119,6 +121,9 @@ interface DiagnosticMarkers {
 function isDiagnosticRun(source: DiagnosticMarkers): boolean {
   return source.replay === true || source.selfTest !== undefined || source.trial !== undefined
 }
+
+/** How many items of a repeated list a test run does: enough to show that it works for more than the first. */
+const TEST_RUN_ITEMS = 3
 
 /** Pre-start failures that dequeue the entry and let the next one try. */
 const PRE_START_FAILURE = {
@@ -276,11 +281,12 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
    * `noticeWanted: false`; the backend applies results last-write-wins per
    * (device, runId), so the later terminal entry wins.
    */
-  async function recordOutcome(state: RunState, doc?: WorkflowDocument, noticeWanted?: boolean): Promise<void> {
+  async function recordOutcome(state: RunState, doc?: WorkflowDocument, noticeWanted?: boolean, memory?: MemoryCommit): Promise<void> {
     await recordRunOutcome(state, {
       now: deps.now(),
       ...(noticeWanted !== undefined ? { noticeWanted } : {}),
       ...(doc !== undefined ? { workflowName: doc.name } : {}),
+      ...(memory !== undefined ? { memory } : {}),
     })
   }
 
@@ -448,7 +454,33 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
     await recordTrialOutcome(next, doc, deps.now(), files)
   }
 
-  async function finalizeTerminal(next: RunState, doc: WorkflowDocument | undefined): Promise<void> {
+  /**
+   * add-workflow-memory (design decision 6): a run that would end `succeeded`
+   * first merges its rows, writes its file and prepares the single memory
+   * commit. A merge or file failure turns the run into a failure BEFORE any
+   * terminal record exists, so no terminal state ever changes.
+   */
+  async function settleMemory(state: RunState, doc: WorkflowDocument | undefined): Promise<{ state: RunState; commit?: MemoryCommit }> {
+    if (state.status !== 'succeeded' || doc === undefined || !hasMemory(doc) || isDiagnosticState(state)) return { state }
+    try {
+      return await prepareMemoryEnd(state, doc, { now: deps.now, ...(deps.saveFile !== undefined ? { saveFile: deps.saveFile } : {}) })
+    } catch (error) {
+      // Reading memory failed: report it as a failure, never as a success.
+      const reason = error instanceof Error ? error.message : String(error)
+      return {
+        state: {
+          ...state,
+          status: 'failed-and-notified',
+          waiting: undefined,
+          failure: { code: MEMORY_FAILURE.MEMORY_WRITE_FAILED, message: `The workflow's memory could not be read, so nothing was remembered: ${reason}` },
+        },
+      }
+    }
+  }
+
+  async function finalizeTerminal(settledState: RunState, doc: WorkflowDocument | undefined): Promise<void> {
+    const settled = await settleMemory(settledState, doc)
+    let next = settled.state
     await recordReadinessEvidence(next, doc)
     // add-ratings-and-autonomy (task 3.3, design decision 6): a TEST-CASE
     // gate replay's verdict is evaluated and cached BEFORE the outcome
@@ -472,7 +504,24 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
         if (key.kind === 'resolved') await addSucceededKey(key.key)
       }
     }
-    await recordOutcome(clearResumedOnce(next), doc)
+    try {
+      await recordOutcome(clearResumedOnce(next), doc, undefined, settled.commit)
+    } catch (error) {
+      if (settled.commit === undefined) throw error
+      // The storage write that carries the memory commit was refused (quota):
+      // nothing was written, so the run is a failure and memory stays as it was.
+      const reason = error instanceof Error ? error.message : String(error)
+      next = {
+        ...next,
+        status: 'failed-and-notified',
+        failure: {
+          code: MEMORY_FAILURE.MEMORY_WRITE_FAILED,
+          message: `The run's result could not be saved on this device, so nothing was remembered and the next run reads the same page. ${reason}`,
+        },
+        ...(doc?.onFailure?.then === 'pause_and_notify' ? { pauseSchedule: true as const } : {}),
+      }
+      await recordOutcome(clearResumedOnce(next), doc)
+    }
     if (next.pauseSchedule === true) {
       const paused = await pauseWorkflowScheduleNow(next.workflowId, deps.alarms, deps.now())
       if (paused) deps.onSchedulesChanged?.()
@@ -752,7 +801,8 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
    * REJECTED (recorded + dequeued) so the drain loop continues with the
    * next one; true when a run now occupies the slot.
    */
-  async function tryStart(entry: QueueEntry): Promise<boolean> {
+  async function tryStart(queued: QueueEntry): Promise<boolean> {
+    let entry = queued
     // Replay entries (task 4.1 of add-recorder) rebuild the transient document
     // from the recording store (+ the mapping record for synthetic inputs);
     // CASE-replay entries (add-ratings-and-autonomy task 3.3, marked
@@ -783,6 +833,11 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
       })
       return false
     }
+
+    // Remembered inputs take their stored value NOW, at run start (add-workflow-memory
+    // design decision 2): two queued runs read consecutive values, and a value the
+    // user set by hand stays out of it. Diagnostic runs read memory but never move it.
+    entry = await resolveStartValues(entry, doc)
 
     // 0. Case-replay gate (add-ratings-and-autonomy task 3.3): the version
     //    gate is READ-ONLY by design (design decision 6) — a version that
@@ -897,9 +952,9 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
             ...(entry.caseReplay !== undefined ? { caseReplay: entry.caseReplay } : {}),
           }
         : entry.selfTest !== undefined
-          ? { ...state, selfTest: entry.selfTest }
+          ? { ...state, selfTest: entry.selfTest, eachLimit: TEST_RUN_ITEMS }
           : entry.trial !== undefined
-            ? { ...state, trial: entry.trial }
+            ? { ...state, trial: entry.trial, eachLimit: TEST_RUN_ITEMS }
             : isConfirmedRerun
               ? { ...state, rerun: true as const }
               : state
@@ -953,13 +1008,38 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
    * starves the others. Returns undefined when the queue is empty or every
    * remaining entry's site is capped.
    */
+  /** Workflows with memory that have a run active or waiting right now. */
+  async function memoryWorkflowsInProgress(): Promise<Set<string>> {
+    const runs: RunState[] = [...(await loadWaitingRuns())]
+    const active = await loadActiveRun()
+    if (active !== null) runs.push(active)
+    const ids = new Set<string>()
+    for (const run of runs) {
+      if (isDiagnosticState(run)) continue
+      const doc = await loadRunDoc(run)
+      if (doc !== undefined && hasMemory(doc)) ids.add(run.workflowId)
+    }
+    return ids
+  }
+
+  async function heldForMemory(entry: QueueEntry, unfinished: Set<string>): Promise<boolean> {
+    if (!unfinished.has(entry.workflowId)) return false
+    if (entry.replay === true || entry.selfTest !== undefined || entry.trial !== undefined) return false
+    return true
+  }
+
   async function nextStartableEntry(): Promise<QueueEntry | undefined> {
     const queue = await loadRunQueue()
     if (queue.length === 0) return undefined
     const history = await loadRunHistory()
     const sites = await siteMap()
     const cappedSites = new Set<string>()
+    const unfinished = await memoryWorkflowsInProgress()
     for (const entry of queue) {
+      // One unfinished run per workflow with memory (add-workflow-memory
+      // design decision 3): a second run would read the value the first has
+      // not moved yet. Diagnostic runs only read, so they are never held.
+      if (await heldForMemory(entry, unfinished)) continue
       const site = await siteOfEntry(entry)
       if (site !== null && cappedSites.has(site)) continue
       if (
@@ -1471,8 +1551,10 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
               : `Workflow "${workflowId}" has no version ${opts.version} to run.`,
         }
       }
-      const resolved = resolveInputs(doc, opts?.inputs ?? {}, deps.now())
+      const storedValues = await storedInputValues(workflowId, doc.inputs)
+      const resolved = resolveInputs(doc, opts?.inputs ?? {}, deps.now(), storedValues)
       if (!resolved.ok) return { ok: false, error: resolved.error.message }
+      const userInputs = userSetRememberedInputs(doc, opts?.inputs ?? {}, storedValues)
       const runId = newRunId(deps.now())
       const entry = makeQueueEntry({
         runId,
@@ -1483,6 +1565,7 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
         resolvedInputs: resolved.values,
         now: deps.now(),
         ...(opts?.rerun === true ? { rerun: true } : {}),
+        ...(userInputs.length > 0 ? { userInputs } : {}),
       })
       await enqueueRun(opts?.trial === true ? { ...entry, trial: { version } } : entry)
       await maybeStartNext('enqueued')
