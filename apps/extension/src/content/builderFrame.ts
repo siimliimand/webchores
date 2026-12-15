@@ -37,7 +37,7 @@ import { buildOutline, buildOutlineMore, buildOutlineRegion, type OutlineBuild, 
 import { createOverlay, type Overlay } from './overlay'
 import { startPickMode, type PickModeHandle } from './pickMode'
 import { applyEvent, waitForInDocument } from './inpageCore'
-import { isDataSendWithin, parseDataSentMessage, type DataSentFeedEvent } from '../recorder/dataSent'
+import { isDataSendWithin, openedUrlsSince, parseDataSentMessage, parseOpenedUrlMessage, type DataSentFeedEvent, type OpenedUrlEvent } from '../recorder/dataSent'
 import { computeLocatorCandidates } from '../recorder/locators'
 
 /** The step-execution request the `builder-run-step` command carries. */
@@ -97,6 +97,8 @@ export function createBuilderFrame(deps: BuilderFrameDeps = {}): BuilderFrameCon
   let pickSessionId: string | null = null
   /** The MAIN-world observer's feed, oldest first (the data-sent windows). */
   const dataSentFeed: DataSentFeedEvent[] = []
+  /** The addresses the page opened in new tabs (the observer's open feed), oldest first. */
+  const openedFeed: OpenedUrlEvent[] = []
 
   /**
    * The frame's outline index, rebuilt TRANSPARENTLY when every id has gone
@@ -122,6 +124,11 @@ export function createBuilderFrame(deps: BuilderFrameDeps = {}): BuilderFrameCon
     if (observed !== null) {
       dataSentFeed.push(observed)
       if (dataSentFeed.length > 200) dataSentFeed.splice(0, dataSentFeed.length - 200)
+    }
+    const opened = parseOpenedUrlMessage(event.data)
+    if (opened !== null) {
+      openedFeed.push(opened)
+      if (openedFeed.length > 50) openedFeed.splice(0, openedFeed.length - 50)
     }
   }
   doc.defaultView?.addEventListener('message', onWindowMessage)
@@ -399,6 +406,9 @@ export function createBuilderFrame(deps: BuilderFrameDeps = {}): BuilderFrameCon
       }
       case 'builder-data-sent-since': {
         return { type: 'builder-data-sent-since-result', sent: isDataSendWithin(dataSentFeed, command.sinceIso) }
+      }
+      case 'builder-opened-urls-since': {
+        return { type: 'builder-opened-urls-since-result', urls: openedUrlsSince(openedFeed, command.sinceIso) }
       }
       case 'builder-field-rects': {
         return { type: 'builder-field-rects-result', rects: fieldRects() }

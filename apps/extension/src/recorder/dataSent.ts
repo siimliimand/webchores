@@ -46,6 +46,37 @@ export interface DataSentFeedEvent {
   at: string
 }
 
+/**
+ * The `source` marker on "the page opened a new tab" messages (window.open
+ * or a link with a new-tab target). Kept apart from the data-sent feed: an
+ * opened tab is not data sent. The guided builder uses the address to follow
+ * a tab whose own address the extension may not read yet (no site access).
+ */
+export const OPEN_MESSAGE_SOURCE = 'bwa-open-observe'
+
+/** One "the page opened a new tab at this address" event. */
+export interface OpenedUrlEvent {
+  url: string
+  at: string
+}
+
+/** The frame's guard for opened-tab messages: right source, a web address, a parseable moment. */
+export function parseOpenedUrlMessage(data: unknown): OpenedUrlEvent | null {
+  if (typeof data !== 'object' || data === null) return null
+  const record = data as { source?: unknown; url?: unknown; at?: unknown }
+  if (record.source !== OPEN_MESSAGE_SOURCE) return null
+  if (typeof record.url !== 'string' || !/^https?:\/\//i.test(record.url)) return null
+  if (typeof record.at !== 'string' || Number.isNaN(Date.parse(record.at))) return null
+  return { url: record.url, at: record.at }
+}
+
+/** The addresses the page opened in new tabs at or after `sinceIso`, oldest first. */
+export function openedUrlsSince(feed: readonly OpenedUrlEvent[], sinceIso: string): string[] {
+  const since = Date.parse(sinceIso)
+  if (Number.isNaN(since)) return []
+  return feed.filter((event) => Date.parse(event.at) >= since).map((event) => event.url)
+}
+
 /** The window holder key guarding against double installation. */
 export const DATA_SENT_MARKER = '__bwaDataSentObserverInstalled'
 
@@ -114,6 +145,7 @@ export interface DataSentScope {
   win: {
     postMessage(message: unknown, targetOrigin: string): void
     fetch?(input: unknown, init?: unknown): Promise<unknown>
+    open?(url?: string | URL, target?: string, features?: string): unknown
     navigator?: { sendBeacon?(url: string | URL, data?: unknown): boolean }
   }
   xhrPrototype?: XMLHttpRequestSlice
@@ -191,6 +223,36 @@ export function installDataSentObserver(scope: DataSentScope): boolean {
       return originalBeacon.call(navigator_, url, data)
     }
   }
+
+  // New tabs: window.open and new-tab links report the address they open
+  // (resolved against the page), then behave exactly as before.
+  const postOpened = (raw: unknown): void => {
+    try {
+      if (raw === undefined || raw === null || String(raw) === '') return
+      const base = scope.doc?.baseURI ?? scope.doc?.location?.href
+      const url = base !== undefined ? new URL(String(raw), base).href : new URL(String(raw)).href
+      if (!/^https?:\/\//i.test(url)) return
+      scope.win.postMessage({ source: OPEN_MESSAGE_SOURCE, url, at: new Date().toISOString() }, '*')
+    } catch {
+      // An unparseable address: the tab still opens, only unreported.
+    }
+  }
+  const originalOpen = scope.win.open
+  if (typeof originalOpen === 'function') {
+    scope.win.open = (url?: string | URL, target?: string, features?: string): unknown => {
+      postOpened(url)
+      return originalOpen.call(scope.win, url, target, features)
+    }
+  }
+  scope.doc?.addEventListener('click', (event) => {
+    const path = typeof event.composedPath === 'function' ? event.composedPath() : [event.target]
+    for (const node of path) {
+      if (typeof Element === 'undefined' || !(node instanceof Element) || node.tagName.toLowerCase() !== 'a') continue
+      const target = (node.getAttribute('target') ?? '').toLowerCase()
+      if (target !== '' && target !== '_self' && target !== '_top' && target !== '_parent') postOpened(node.getAttribute('href'))
+      return
+    }
+  }, { capture: true, passive: true })
 
   // Form submissions: capture-phase, PASSIVE — never prevents the submission.
   scope.doc?.addEventListener('submit', (event) => {

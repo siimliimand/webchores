@@ -1729,6 +1729,8 @@ export type BuilderToContent =
   | { type: 'builder-check-expect'; sessionId: string; step: number; expect: { textVisible?: string; fieldEquals?: string; elementPresent?: string; timeoutMs?: number } }
   /** True when the page sent data within the window AFTER `sinceIso` (decision 2's observer). */
   | { type: 'builder-data-sent-since'; sessionId: string; sinceIso: string }
+  /** The addresses the page opened in new tabs at or after `sinceIso` (window.open, new-tab links). */
+  | { type: 'builder-opened-urls-since'; sessionId: string; sinceIso: string }
   /** Visible textual-field boxes (viewport coordinates) for the screenshot mask. */
   | { type: 'builder-field-rects'; sessionId: string }
   /** Cheap page probe: current URL + document readiness (the navigate wait). */
@@ -1795,6 +1797,7 @@ export interface BuilderContentReplyMap {
     url: string
   }
   'builder-data-sent-since': { type: 'builder-data-sent-since-result'; sent: boolean }
+  'builder-opened-urls-since': { type: 'builder-opened-urls-since-result'; urls: string[] }
   'builder-field-rects': { type: 'builder-field-rects-result'; rects: Array<{ x: number; y: number; width: number; height: number }> }
   'builder-page-status': { type: 'builder-page-status-result'; url: string; ready: boolean }
 }
@@ -1929,6 +1932,7 @@ const BUILDER_TO_CONTENT_TYPES = [
   'builder-run-step',
   'builder-check-expect',
   'builder-data-sent-since',
+  'builder-opened-urls-since',
   'builder-field-rects',
   'builder-page-status',
 ] as const

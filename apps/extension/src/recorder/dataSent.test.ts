@@ -15,6 +15,9 @@ import {
   DATA_SENT_MARKER,
   DATA_SENT_WINDOW_MS,
   OBSERVE_MESSAGE_SOURCE,
+  OPEN_MESSAGE_SOURCE,
+  openedUrlsSince,
+  parseOpenedUrlMessage,
   type DataSentFeedEvent,
 } from './dataSent'
 
@@ -186,9 +189,61 @@ describe('installDataSentObserver', () => {
     expect(posted).toHaveLength(1)
   })
 
+  test('window.open reports the opened address (not as data sent) and calls through', () => {
+    const { posted, scope } = makeScope(document.implementation.createHTMLDocument('opener'))
+    const opened: unknown[] = []
+    ;(scope.win as { open?: (...args: unknown[]) => unknown }).open = (...args: unknown[]) => {
+      opened.push(args)
+      return null
+    }
+    installDataSentObserver(scope)
+    scope.win.open?.('https://invoice.stripe.example/i/1#abc', '_blank')
+    expect(opened).toEqual([['https://invoice.stripe.example/i/1#abc', '_blank', undefined]])
+    expect(posted).toHaveLength(1)
+    expect(posted[0]).toMatchObject({ source: OPEN_MESSAGE_SOURCE, url: 'https://invoice.stripe.example/i/1#abc' })
+    expect(parseDataSentMessage(posted[0])).toBeNull()
+    expect(parseOpenedUrlMessage(posted[0])).toMatchObject({ url: 'https://invoice.stripe.example/i/1#abc' })
+    scope.win.open?.() // a blank window: nothing to report
+    expect(posted).toHaveLength(1)
+  })
+
+  test('a click on a new-tab link reports its address; a same-tab link does not', () => {
+    const doc = document.implementation.createHTMLDocument('links')
+    const { posted, scope } = makeScope(doc)
+    installDataSentObserver(scope)
+    const newTab = doc.createElement('a')
+    newTab.setAttribute('href', 'https://pay.example/invoice/7')
+    newTab.setAttribute('target', '_blank')
+    const inner = doc.createElement('span')
+    newTab.appendChild(inner)
+    const sameTab = doc.createElement('a')
+    sameTab.setAttribute('href', 'https://portal.example/credits')
+    doc.body.append(newTab, sameTab)
+    sameTab.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+    inner.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+    expect(posted).toEqual([expect.objectContaining({ source: OPEN_MESSAGE_SOURCE, url: 'https://pay.example/invoice/7' })])
+  })
+
   test('the marker lands on the injected holder', () => {
     const { scope } = makeScope()
     installDataSentObserver(scope)
     expect(scope.markerHolder?.[DATA_SENT_MARKER]).toBe(true)
+  })
+})
+
+describe('openedUrlsSince', () => {
+  test('only addresses opened at or after the moment, oldest first', () => {
+    const feed = [
+      { url: 'https://a.example/', at: '2026-12-15T10:00:00.000Z' },
+      { url: 'https://b.example/', at: '2026-12-15T10:00:05.000Z' },
+      { url: 'https://c.example/', at: '2026-12-15T10:00:09.000Z' },
+    ]
+    expect(openedUrlsSince(feed, '2026-12-15T10:00:05.000Z')).toEqual(['https://b.example/', 'https://c.example/'])
+    expect(openedUrlsSince(feed, 'not a time')).toEqual([])
+  })
+
+  test('the guard refuses other sources and non-web addresses', () => {
+    expect(parseOpenedUrlMessage({ source: OPEN_MESSAGE_SOURCE, url: 'javascript:alert(1)', at: '2026-12-15T10:00:00.000Z' })).toBeNull()
+    expect(parseOpenedUrlMessage({ source: OBSERVE_MESSAGE_SOURCE, url: 'https://a.example/', at: '2026-12-15T10:00:00.000Z' })).toBeNull()
   })
 })

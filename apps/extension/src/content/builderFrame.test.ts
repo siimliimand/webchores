@@ -309,6 +309,21 @@ describe('builder-data-sent-since (decision 2)', () => {
   })
 })
 
+describe('builder-opened-urls-since (following a new tab)', () => {
+  test('answers the addresses the page opened in new tabs since the instant', async () => {
+    stage('<button>Go</button>')
+    const controller = frame()
+    const at = new Date(Date.now() - 1000).toISOString()
+    window.dispatchEvent(new MessageEvent('message', { data: { source: 'bwa-open-observe', url: 'https://invoice.stripe.example/i/1#abc', at } }))
+    const after = await controller.handleCommand({ type: 'builder-opened-urls-since', sessionId: 's1', sinceIso: new Date(Date.now() - 2000).toISOString() })
+    if (after === null || after.type !== 'builder-opened-urls-since-result') throw new Error('wrong reply')
+    expect(after.urls).toEqual(['https://invoice.stripe.example/i/1#abc'])
+    const before = await controller.handleCommand({ type: 'builder-opened-urls-since', sessionId: 's1', sinceIso: new Date().toISOString() })
+    if (before === null || before.type !== 'builder-opened-urls-since-result') throw new Error('wrong reply')
+    expect(before.urls).toEqual([])
+  })
+})
+
 describe('the remaining probes', () => {
   test('field-rects answers the textual fields (password fields excluded)', async () => {
     stage('<input id="a" type="text" aria-label="A"><input id="b" type="password" aria-label="B">')
@@ -388,6 +403,7 @@ const COMMAND_TYPES: AllCommands[] = [
   'builder-run-step',
   'builder-check-expect',
   'builder-data-sent-since',
+  'builder-opened-urls-since',
   'builder-field-rects',
   'builder-page-status',
 ]

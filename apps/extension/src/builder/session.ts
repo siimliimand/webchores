@@ -219,10 +219,10 @@ export interface BuilderSessionDeps {
   /** True when the page sent data within the window AFTER `sinceIso` (decision 2's observer). */
   dataSentSince(tab: BuilderTabTarget, sinceIso: string): Promise<boolean>
   /**
-   * A web tab `openerTabId` opened at or after `sinceIso` and still open,
+   * A web tab the session tab opened at or after `sinceIso` and still open,
    * waiting up to `waitMs` for one to appear; null when none did.
    */
-  openedTabSince?(openerTabId: number, sinceIso: string, waitMs: number): Promise<{ tabId: number; url: string } | null>
+  openedTabSince?(tab: BuilderTabTarget, sinceIso: string, waitMs: number): Promise<{ tabId: number; url: string } | null>
   /** Push the fresh status to the panel (fire-and-forget). */
   emit(session: BuilderSessionStatus): void
   /**
@@ -1611,7 +1611,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     let openedTab = outcome.openedTab
     if (openedTab === undefined && proposal.action.kind === 'click' && deps.openedTabSince !== undefined) {
       const missed = (outcome.checks ?? []).some((check) => !check.passed)
-      openedTab = (await deps.openedTabSince(session.tabId, startedAtIso, missed ? LATE_TAB_WAIT_MS : 0).catch(() => null)) ?? undefined
+      openedTab = (await deps.openedTabSince(session, startedAtIso, missed ? LATE_TAB_WAIT_MS : 0).catch(() => null)) ?? undefined
     }
     if (openedTab !== undefined) {
       const followed = followOpenedTab(session, openedTab)
@@ -2209,7 +2209,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
         // fetched the address first): follow it now instead of confirming a
         // step whose result lives in a tab the session cannot see.
         if (ran.proposal.action.kind === 'click' && ran.followedTab !== true && deps.openedTabSince !== undefined) {
-          const late = await deps.openedTabSince(session.tabId, ran.startedAtIso, 0).catch(() => null)
+          const late = await deps.openedTabSince(session, ran.startedAtIso, 0).catch(() => null)
           if (late !== null) {
             const followed = followOpenedTab(session, late)
             if (followed !== null) return followed
