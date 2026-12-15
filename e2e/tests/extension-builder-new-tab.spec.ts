@@ -213,6 +213,7 @@ test.describe('guided builder — the whole session moves to the new tab', () =>
     // "View invoice" asks for a per-click address AFTER opening a blank tab;
     // "Download invoice" sends a request too (the effect question).
     let links = 0
+    const rows: string[] = [] // which invoice each click asked for
     let broken = false // the button never starts to work
     const server = createServer((request, response) => {
       const { port } = server.address() as AddressInfo
@@ -221,16 +222,17 @@ test.describe('guided builder — the whole session moves to the new tab', () =>
         response.end(`<!doctype html><title>Page</title><main>${body}</main>`)
       }
       if (request.url === '/billing') {
-        html(`<h1>Credits</h1><button id="view">View invoice</button><script>
+        html(`<h1>Credits</h1><table>${['December', 'November', 'October'].map((month) => `<tr><td>${month}</td><td><button>View invoice</button></td></tr>`).join('')}</table><script>
           // Like a server-rendered app: the button shows at once, but does
           // nothing until the page's script has attached to it.
           if (!${broken}) setTimeout(() => {
             document.documentElement.dataset.ready = ''
-            document.getElementById('view').onclick = () => { const w = window.open('', '_blank'); fetch('/link', { method: 'POST' }).then((r) => r.text()).then((url) => { w.location.href = url }) }
+            document.querySelectorAll('button').forEach((button, row) => { button.onclick = () => { const w = window.open('', '_blank'); fetch('/link?row=' + row, { method: 'POST' }).then((r) => r.text()).then((url) => { w.location.href = url }) } })
           }, 2500)
         </script>`)
-      } else if (request.url === '/link') {
+      } else if (request.url?.startsWith('/link') === true) {
         links += 1
+        rows.push(request.url)
         response.end(`http://${E2E_OTHER_SITE_HOSTNAME}:${port}/invoice?k=${links}`)
       } else if (request.url?.startsWith('/invoice') === true) {
         html(`<h1>Invoice</h1><button id="dl">Download invoice</button><script>
@@ -261,7 +263,7 @@ test.describe('guided builder — the whole session moves to the new tab', () =>
     }, answers.map((answer) => '```json\n' + JSON.stringify(answer) + '\n```'))
     const idOf = async (name: string): Promise<string> => {
       const text = (await state()).pendingRequest?.text ?? ''
-      const id = [...text.matchAll(new RegExp(`"id": "(e\\d+)",\\s+"role": "button",\\s+"name": "${name}"`, 'g'))].at(-1)?.[1]
+      const id = [...text.matchAll(new RegExp(`"id": "(e\\d+)",\\s+"role": "button",\\s+"name": "${name}"`, 'g'))][0]?.[1] // the first of several
       expect(id, text.slice(-1500)).toBeDefined()
       return id as string
     }
@@ -306,7 +308,10 @@ test.describe('guided builder — the whole session moves to the new tab', () =>
     }
     broken = true
     await panelRequest(panel, { type: 'builder-standing-answers', nothingFound: 'stop', several: 'ask' })
-    expect(await finished()).toMatchObject({ status: 'replay-failed', draft: { replayPassed: false } })
+    const failed = await finished()
+    expect(failed).toMatchObject({ status: 'replay-failed', draft: { replayPassed: false } })
+    // The site was the problem, not finding the button among three alike.
+    expect(failed.draft?.replayError).toContain('elementPresent')
     for (const open of context.pages()) if (open.url().includes('/invoice')) await open.close()
     broken = false
 
@@ -334,6 +339,7 @@ test.describe('guided builder — the whole session moves to the new tab', () =>
     await panelRequest(panel, { type: 'builder-standing-answers', nothingFound: 'stop', several: 'ask' })
     const end = await finished()
     expect(end, JSON.stringify({ status: end.status, error: end.error, draft: end.draft })).toMatchObject({ status: 'draft-ready', draft: { replayPassed: true } })
+    expect(new Set(rows)).toEqual(new Set(['/link?row=0'])) // always the first invoice of the three
     expect(links).toBe(linksBefore + 1) // the click was repeated until it worked, never twice
 
     // The builder made the workflow, so its recording offers no second way to.

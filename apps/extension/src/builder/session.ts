@@ -65,7 +65,7 @@
  * and carries counts only — never prompt/answer/outline text.
  */
 
-import { OPEN_START_STEP_ID, withNextTargetExpects } from './log'
+import { OPEN_START_STEP_ID, actingLocators, withNextTargetExpects, withUniqueTarget } from './log'
 import { siteFromInput } from '../lib/siteInput'
 import {
   buildDoneRefusedTurn,
@@ -1575,11 +1575,13 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
       proposal.action.value !== undefined && proposal.action.kind !== 'extract'
         ? await resolveValue(session, proposal.action.value)
         : undefined
-    const scoped = proposal.locators.find((candidate) => candidate.within !== undefined)?.within
+    const locators = actingLocators(proposal.locators)
+    // A container scope only helps while no candidate means one element.
+    const scoped = proposal.locators.some((candidate) => candidate.matches === 1) ? undefined : proposal.locators.find((candidate) => candidate.within !== undefined)?.within
     const outcome = await deps.runStep(session, {
       step: proposal.step,
       kind: proposal.action.kind,
-      locators: proposal.locators.map((candidate) => candidate.locator),
+      locators,
       ...(proposal.navigateUrl !== undefined ? { url: proposal.navigateUrl } : {}),
       ...(scoped !== undefined ? { within: parseWithinScope(scoped) } : {}),
       ...(resolved ? { value: resolved } : {}),
@@ -1847,7 +1849,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
 
   /** Runs one confirmed step again in the session's tab (the page may still be loading), following a tab it opens. */
   async function rerunStep(session: BuilderSessionState, step: RecordingStep, stepNumber: number): Promise<boolean> {
-    const request = await runRequestFromDocStep(session, step as unknown as WorkflowStep, stepNumber)
+    const request = await runRequestFromDocStep(session, withUniqueTarget(step) as unknown as WorkflowStep, stepNumber)
     if (request === null) return false
     for (let attempt = 0; attempt < 10; attempt += 1) {
       const since = now().toISOString()
@@ -2679,12 +2681,14 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     async retryReplay() {
       const claimed = await mutateBuilderSession(async (session): Promise<{ next: BuilderSessionState | null; result: { workflowId: string; version: number } | null }> => {
         if (session === null || session.status !== 'replay-failed' || session.draft === null) return { next: session, result: null }
-        session.draft = { version: session.draft.version, replayPassed: null }
-        session.status = 'replay'
-        return { next: session, result: { workflowId: session.workflowId, version: session.draft.version } }
+        // Built again from the confirmed steps: an updated extension may
+        // build a better workflow from the same steps.
+        const prepared = await prepareDraft(session)
+        if (!prepared.ok) return { next: session, result: null }
+        return { next: session, result: { workflowId: session.workflowId, version: prepared.version } }
       })
       const status = await emitFresh()
-      if (claimed === null) return { ok: false, error: 'No failed test run is waiting.', session: status }
+      if (claimed === null) return { ok: false, error: status?.error ?? 'No failed test run is waiting.', session: status }
       const replayed = await runReplayPhase(claimed.workflowId, claimed.version)
       return { ok: true, session: replayed as BuilderSessionStatus }
     },

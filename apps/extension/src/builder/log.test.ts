@@ -8,7 +8,7 @@
 
 import { describe, expect, test } from 'vitest'
 import { validateRecording } from '@bwa/workflow-schema'
-import { declaresInput, goalLogStepOf, logValueFor, sessionRecordingFrom, stepFromRanStep, needsLocators, withNextTargetExpects, isGuidedRecording } from './log'
+import { declaresInput, goalLogStepOf, logValueFor, sessionRecordingFrom, stepFromRanStep, needsLocators, withNextTargetExpects, isGuidedRecording, actingLocators } from './log'
 import type { OutlineEntry } from '../content/outline'
 
 const ENTRY: OutlineEntry = { id: 'e3', role: 'button', name: 'Search', nearby: 'Invoices | {{v1}}' }
@@ -247,5 +247,26 @@ describe('a session log becomes a workflow that can run from nothing', () => {
     const recorded = { ...unmarked.steps[0], id: 's1' } as (typeof unmarked.steps)[number]
     expect(isGuidedRecording({ ...unmarked, steps: [recorded] })).toBe(false)
     expect(isGuidedRecording({ ...unmarked, steps: [] })).toBe(false)
+  })
+
+  test('among look-alikes a step acts only through what meant exactly one element', async () => {
+    const alike = [
+      { locator: 'role=button[name=View Invoice]', matches: 3 },
+      { locator: 'text=View Invoice', matches: 3 },
+      { locator: 'css=tr:nth-of-type(1) > td > button', matches: 1 },
+      { locator: 'pos=53,90', matches: 1 },
+    ]
+    expect(actingLocators(alike)).toEqual(['css=tr:nth-of-type(1) > td > button'])
+    expect(actingLocators(alike.slice(0, 2))).toEqual(['role=button[name=View Invoice]', 'text=View Invoice'])
+    expect(actingLocators([{ locator: 'text=Pay', matches: 1 }, { locator: 'pos=1,2', matches: 1 }])).toEqual(['text=Pay', 'pos=1,2'])
+
+    const click = stepFromRanStep({ step: 1, kind: 'click', locators: alike, entry: null, url: 'https://portal.example/credits', dataSent: false })
+    if (click === null) throw new Error('fixture step must build')
+    const { createDraftFromRecording } = await import('../recorder/draft')
+    const draft = await createDraftFromRecording(recordingOf([click]), async () => ({}))
+    if (!draft.ok) throw new Error(draft.errors.join(' '))
+    const result = withNextTargetExpects(draft.doc)
+    expect(result.steps[0]).toMatchObject({ type: 'navigate', expect: { elementPresent: 'css=tr:nth-of-type(1) > td > button' } })
+    expect(result.steps[1]).toMatchObject({ type: 'click', target: { locators: ['css=tr:nth-of-type(1) > td > button'] } })
   })
 })

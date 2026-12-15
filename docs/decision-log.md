@@ -400,3 +400,11 @@ Fixed alongside (a bug, not a decision): a new run took up the tab an earlier ru
 Revisit trigger: a site where a repeated click did something twice; users who always press the same one of the two buttons.
 
 Follows from that bug fix: two runs waiting for one sign-in now each keep their own tab. One sign-in still resumes both: a resumed run whose tab shows the sign-in page loads its own page again.
+
+## 031 — 2026-12-15 — assumed — A guided step keeps only the locators that meant exactly one element when it was confirmed
+
+The engine refuses a step whose first answering locator matches several elements (harden-run-correctness decision 2, unchanged), while the builder accepted a step when ANY candidate was unique. A page with a "View Invoice" button in every row therefore built a workflow that could never run, and the AI's fix rebuilt the same one. Now building and running both act only through the candidates that matched exactly one element; among look-alikes the screen position is left out too.
+
+Consequence: in a list, the remaining locator is often the element's place in the page ("the button in the first row"), so the step follows the POSITION, not the item. That is right for "the first invoice" and wrong for "the invoice of March"; the latter needs a `within` scope, which guided steps do not write yet.
+
+Revisit trigger: a guided workflow that must find one particular row by its text.

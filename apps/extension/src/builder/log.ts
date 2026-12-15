@@ -192,7 +192,7 @@ export function sessionRecordingFrom(state: {
     capturedAt: state.capturedAt,
     domains: [state.origin, ...(state.extraOrigins ?? []).filter((origin) => origin !== state.origin)],
     inputs: { ...state.declaredInputs },
-    steps: [...openStartPage(state.startUrl, state.log), ...state.log.map(withAnswer)],
+    steps: [...openStartPage(state.startUrl, state.log), ...state.log.map(withAnswer).map(withUniqueTarget)],
   }
 }
 
@@ -237,6 +237,28 @@ function openStartPage(startUrl: string | undefined, log: ReadonlyArray<Recordin
 function withAnswer(step: RecordingStep): RecordingStep {
   if (step.capture.dataSent !== true || step.capture.effectAnswer !== undefined) return step
   return { ...step, capture: { ...step.capture, effectAnswer: 'show-only', effect: 'read' } }
+}
+
+/**
+ * The candidates a step may act through. A page with several look-alikes
+ * ("View invoice" in every row) answers the name of one with all of them: a
+ * run refuses that, and the first answer may be another row. So only the
+ * candidates that meant exactly ONE element count — and, among look-alikes,
+ * not the screen position, which can fall on another row. Without any
+ * unique candidate the list stays whole (the step's checks say so).
+ */
+export function actingLocators(candidates: ReadonlyArray<{ locator: string; matches: number }>): string[] {
+  const unique = candidates.filter((candidate) => candidate.matches === 1)
+  const alike = candidates.some((candidate) => candidate.matches > 1)
+  const exact = alike ? unique.filter((candidate) => !candidate.locator.startsWith('pos=')) : unique
+  const chosen = exact.length > 0 ? exact : unique.length > 0 ? unique : candidates
+  return chosen.map((candidate) => candidate.locator)
+}
+
+/** The recorded step acting through `actingLocators` (`capture` keeps every candidate). */
+export function withUniqueTarget(step: RecordingStep): RecordingStep {
+  if (!('target' in step) || step.target === undefined) return step
+  return { ...step, target: { ...step.target, locators: actingLocators(step.capture.locators) } } as RecordingStep
 }
 
 /**

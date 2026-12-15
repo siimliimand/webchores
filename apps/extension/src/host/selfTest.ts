@@ -247,11 +247,13 @@ export interface SelfTestEvaluation {
   version: number
 }
 
-function describeCheckFailure(check: CheckResult | undefined, entry: StepLogEntry): string {
+function describeCheckFailure(check: CheckResult | undefined, entry: StepLogEntry, runFailure: string | undefined): string {
   if (check !== undefined) {
     const expected = check.expected !== undefined ? ` (expected ${JSON.stringify(check.expected)})` : ''
     return `the declared check "${check.check}" failed${expected}`
   }
+  // The step itself could not be done: the run's own message says why.
+  if (entry.status === 'failed' && runFailure !== undefined) return runFailure
   return entry.status === 'failed' ? 'the step failed' : `the step ended ${entry.status}`
 }
 
@@ -309,7 +311,7 @@ export function evaluateSelfTest(params: SelfTestEvaluation): SelfTestReport {
     } else {
       const failed = observation.log.checkResults?.find((result) => !result.passed)
       if (observation.log.status === 'failed' || failed !== undefined) {
-        checks.push({ check: 'expects', status: 'fail', detail: describeCheckFailure(failed, observation.log) })
+        checks.push({ check: 'expects', status: 'fail', detail: describeCheckFailure(failed, observation.log, params.runFailure) })
       } else {
         const declared = observation.log.checkResults?.length ?? 0
         checks.push({
