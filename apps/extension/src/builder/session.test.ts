@@ -586,6 +586,71 @@ describe('questions and values', () => {
   await settled()
   })
 
+  test('a click that opens a NEW TAB on another site asks for access, then the session moves into that tab', async () => {
+    let granted = false
+    let clicks = 0
+    const updates: Array<{ tabId: number; update: unknown }> = []
+    const h = harness({
+      permissions: { contains: async (request) => (request.origins.some((origin) => origin.includes('stripe.example')) ? granted : true) },
+      runStep: async () => {
+        clicks += 1
+        return { ok: true, url: 'https://invoice.stripe.example/i/1', checks: [], matchCount: 1, openedTab: { tabId: 99, url: 'https://invoice.stripe.example/i/1#abc' } }
+      },
+      tabs: {
+        query: async () => [{ id: 7, url: 'https://portal.example/start', windowId: 3 }],
+        get: async (tabId) => ({ id: tabId, url: 'https://portal.example/start', windowId: 3 }),
+        update: async (tabId, update) => {
+          updates.push({ tabId, update })
+          return {}
+        },
+      },
+    })
+    h.answers = [proposalAnswer('e1', 'click', 'View invoice'), QUESTIONS_ANSWER]
+    await startSession(h)
+    const held = await waitForState((s) => s?.status === 'approval', 'approval for the new tab')
+    expect(held.pendingNewTab?.tabId).toBe(99)
+    const view = await h.service.state()
+    expect(view?.proposal?.leavesTo).toBe('invoice.stripe.example')
+    expect(view?.proposal?.inNewTab).toBe(true)
+    expect((await h.service.approveStep()).ok).toBe(false) // no access yet
+    granted = true
+    expect((await h.service.approveStep()).ok).toBe(true)
+    const moved = await waitForState((s) => s?.status === 'confirm', 'confirm in the new tab')
+    expect(moved.tabId).toBe(99)
+    expect(moved.extraOrigins).toEqual(['invoice.stripe.example'])
+    expect(updates).toContainEqual({ tabId: 99, update: { active: true } })
+    expect(clicks).toBe(1) // the click ran ONCE — allowing does not repeat it
+  await settled()
+  })
+
+  test('a new tab on the SAME site is followed at once', async () => {
+    const h = harness({
+      runStep: async () => ({ ok: true, url: 'https://portal.example/x', checks: [], matchCount: 1, openedTab: { tabId: 55, url: 'https://billing.portal.example/x' } }),
+    })
+    h.answers = [proposalAnswer('e1', 'click', 'Open billing'), QUESTIONS_ANSWER]
+    await startSession(h)
+    const state = await waitForState((s) => s?.status === 'confirm', 'confirm')
+    expect(state.tabId).toBe(55)
+    expect(state.pendingNewTab).toBeUndefined()
+  await settled()
+  })
+
+  test('declining the new tab\'s site is a post-run rejection; the session stays in its tab', async () => {
+    const h = harness({
+      permissions: { contains: async (request) => !request.origins.some((origin) => origin.includes('stripe.example')) },
+      runStep: async () => ({ ok: true, url: 'https://x', checks: [], matchCount: 1, openedTab: { tabId: 99, url: 'https://invoice.stripe.example/i/1' } }),
+    })
+    h.answers = [proposalAnswer('e1', 'click', 'View invoice'), QUESTIONS_ANSWER]
+    await startSession(h)
+    await waitForState((s) => s?.status === 'approval', 'approval')
+    expect((await h.service.rejectStep('no')).ok).toBe(true)
+    const state = await waitForState((s) => s?.status === 'questions', 'questions')
+    expect(state.tabId).toBe(7)
+    expect(state.pendingNewTab).toBeUndefined()
+    expect(state.turns.some((turn) => turn.content.includes('The user REJECTED the step'))).toBe(true)
+  await settled()
+  })
+
   test('after a confirmed step the next turn carries the CURRENT page outline', async () => {
     const h = harness()
     h.answers = [proposalAnswer('e1', 'click', 'Click Reports'), QUESTIONS_ANSWER]

@@ -90,7 +90,7 @@ export const GUIDED_ANSWER_CONTRACT = [
   '- "target" is an outline id from the page outline, like "e12" — NEVER a CSS selector or locator string.',
   '- ONE step per turn — never two actions and never an "actions" array.',
   '- "value" ONLY on type, select and check steps (an input name or a {{placeholder}} naming it — never a literal value); never on click, navigate or any other step.',
-  '- To follow a link, propose a click on it — do not ask the user first. The extension opens links (new-tab ones too) in the same tab, sends you the new page\'s outline, and asks the user before it opens another site.',
+  '- To follow a link, propose a click on it — do not ask the user first. The extension follows the page the click opens (a new tab too), sends you that page\'s outline, and asks the user before it opens another site. Never ask the user to paste an address.',
   '- "expect" always carries "text": the expected result in plain words.',
   '- To ask instead: { "say": "...", "questions": [ "..." ] } — at most THREE questions, never more.',
   '- To claim done: { "say": "...", "done": true } — ONLY when the extension\'s goal checks pass; the extension refuses "done" when they fail.',

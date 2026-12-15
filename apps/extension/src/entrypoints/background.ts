@@ -890,6 +890,50 @@ async function sendBuilderCommand(tab: BuilderTabTarget, message: unknown): Prom
 
 type BuilderCheck = { check: string; passed: boolean; expected?: string }
 
+/**
+ * Watches for tabs the given tab opens (`openerTabId`). `collect(waitMs)`
+ * waits up to `waitMs` for one to appear, then up to 15s for it to carry a
+ * web address (window.open often starts at about:blank and is pointed at
+ * the real page a moment later), and always stops watching.
+ */
+function watchOpenedTabs(openerTabId: number): { collect(waitMs: number): Promise<{ tabId: number; url: string } | null> } {
+  const opened: number[] = []
+  const listener = (created: { id?: number; openerTabId?: number }): void => {
+    if (created.openerTabId === openerTabId && typeof created.id === 'number') opened.push(created.id)
+  }
+  browser.tabs.onCreated.addListener(listener)
+  let stopped = false
+  const stop = (): void => {
+    if (stopped) return
+    stopped = true
+    browser.tabs.onCreated.removeListener(listener)
+  }
+  return {
+    async collect(waitMs) {
+      try {
+        const appearBy = Date.now() + waitMs
+        while (opened.length === 0 && Date.now() < appearBy) await new Promise((resolve) => setTimeout(resolve, 100))
+        const tabId = opened[0]
+        if (tabId === undefined) return null
+        const addressBy = Date.now() + 15_000
+        while (Date.now() < addressBy) {
+          try {
+            const current = await browser.tabs.get(tabId)
+            const url = current.url !== undefined && /^https?:/i.test(current.url) ? current.url : current.pendingUrl
+            if (url !== undefined && /^https?:/i.test(url)) return { tabId, url }
+          } catch {
+            return null // the tab closed again
+          }
+          await new Promise((resolve) => setTimeout(resolve, 250))
+        }
+        return null
+      } finally {
+        stop()
+      }
+    },
+  }
+}
+
 /** Polls the session tab until a builder frame answers with a ready page; its URL, or null at the deadline. */
 async function waitForBuilderPage(tab: BuilderTabTarget): Promise<string | null> {
   const deadline = Date.now() + BUILDER_NAVIGATE_SETTLE_MS
@@ -981,6 +1025,10 @@ async function runBuilderStepInTab(tab: BuilderTabTarget, request: BuilderRunReq
     const settled = await checkExpectInTab(tab, request, landedUrl)
     return { ok: true, url: settled.url, checks: settled.checks }
   }
+  // A click may make the PAGE open a new tab (window.open, a scripted
+  // target=_blank): watch for tabs this tab opens while the step runs, so
+  // the session can follow it instead of losing the page.
+  const watcher = watchOpenedTabs(tab.tabId)
   const reply = await sendBuilderCommand(tab, {
     type: 'builder-run-step',
     sessionId: tab.sessionId,
@@ -1000,6 +1048,8 @@ async function runBuilderStepInTab(tab: BuilderTabTarget, request: BuilderRunReq
     // The usual reason: the click LOADED A NEW PAGE, which tore down the
     // frame before it answered. Wait for the new page, then check the
     // expected result there — a navigating click is a normal step.
+    const openedEarly = await watcher.collect(500)
+    if (openedEarly !== null) return { ok: true, url: openedEarly.url, checks: [], openedTab: openedEarly }
     const landed = await waitForBuilderPage(tab)
     if (landed === null) return { ok: false, error: 'the page did not answer and no new page finished loading within 20 seconds' }
     const settled = await checkExpectInTab(tab, request, landed)
@@ -1019,6 +1069,19 @@ async function runBuilderStepInTab(tab: BuilderTabTarget, request: BuilderRunReq
     url?: string
     checks?: Array<{ check: string; passed: boolean; expected?: string }>
     extracted?: Array<{ name: string; value: string }>
+  }
+  // A new tab opened by the step: the session follows it (and checks the
+  // expected result there), so this tab's checks do not decide.
+  const opened = await watcher.collect(request.kind === 'click' ? 2_000 : 0)
+  if (opened !== null) {
+    return {
+      ok: true,
+      url: opened.url,
+      checks: [],
+      openedTab: opened,
+      ...(result.matchCount !== undefined ? { matchCount: result.matchCount } : {}),
+      ...(result.matchedLocator !== undefined ? { matchedLocator: result.matchedLocator } : {}),
+    }
   }
   // The address check is the background's (the frame cannot see a
   // navigation it started): wait briefly for the URL to settle.

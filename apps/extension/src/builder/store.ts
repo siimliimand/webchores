@@ -98,6 +98,8 @@ export interface BuilderSessionState {
   origin: string
   /** Further sites the user allowed during the session (a link led there). Absent on older sessions. */
   extraOrigins?: string[]
+  /** A tab the last step made the page open, awaiting site access before the session moves into it. */
+  pendingNewTab?: { tabId: number; url: string }
   startUrl: string
   goal: string
   provider: 'hosted' | 'anthropic' | 'google'

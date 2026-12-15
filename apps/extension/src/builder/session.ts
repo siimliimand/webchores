@@ -162,7 +162,7 @@ export interface BuilderScripting {
 export interface BuilderTabs {
   query(queryInfo: { active: true; lastFocusedWindow: true }): Promise<Array<{ id?: number; url?: string; windowId?: number }>>
   get(tabId: number): Promise<{ id?: number; url?: string; windowId?: number }>
-  update(tabId: number, update: { url: string }): Promise<unknown>
+  update(tabId: number, update: { url?: string; active?: boolean }): Promise<unknown>
 }
 
 /** One executed step's observation (the run seam's reply, plain data). */
@@ -174,6 +174,8 @@ export interface BuilderRunOutcome {
   url?: string
   checks?: Array<{ check: string; passed: boolean; expected?: string }>
   extracted?: Array<{ name: string; value: string }>
+  /** The step made the page open a NEW TAB (window.open / target=_blank): the session follows it. */
+  openedTab?: { tabId: number; url: string }
 }
 
 /** What the service asks the runner to execute (decision 1: ONE step). */
@@ -571,6 +573,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
               entry: proposal.entry,
               effect: proposal.effect,
               ...(proposal.leavesTo !== undefined ? { leavesTo: proposal.leavesTo } : {}),
+              ...(session.pendingNewTab !== undefined ? { inNewTab: true } : {}),
             },
       stepResult:
         session.ranStep === null
@@ -1591,6 +1594,23 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     }
     session.ranStep = ran
 
+    // The step made the page open a NEW TAB: the session follows it — at
+    // once when the site is already covered, else after the user allows it
+    // (the approval card names the site; rejecting drops the step).
+    if (outcome.openedTab !== undefined) {
+      session.pendingNewTab = outcome.openedTab
+      if (sessionCovers(session, outcome.openedTab.url)) return adoptOpenedTab(session)
+      const host = hostOf(outcome.openedTab.url)
+      if (host !== null) {
+        proposal.leavesTo = host
+        proposal.effect = 'needs-approval'
+        session.pendingProposal = proposal
+        session.status = 'approval'
+        return { ok: true, stop: true }
+      }
+      delete session.pendingNewTab
+    }
+
     // The data-sent hold (decision 2): an unexpected send asks the existing
     // effect question BEFORE anything else — the checks' third leg depends
     // on the answer.
@@ -1602,6 +1622,55 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
       return { ok: true, stop: true }
     }
     return finishRanStep(session)
+  }
+
+  /**
+   * Moves the session into the tab the last step opened: it becomes the
+   * session tab, the builder frame is made to answer there, and the step's
+   * expected result is checked on THAT page before the usual confirm.
+   */
+  async function adoptOpenedTab(session: BuilderSessionState): Promise<StepMutation> {
+    const opened = session.pendingNewTab
+    const ran = session.ranStep
+    delete session.pendingNewTab
+    if (opened === undefined || ran === null) return { ok: false, error: 'No new tab is waiting.' }
+    session.tabId = opened.tabId
+    await deps.tabs.update(opened.tabId, { active: true }).catch(() => {})
+    const ready = await waitForFrame(session)
+    if (!ready) {
+      session.ranStep = null
+      session.pendingProposal = null
+      session.status = 'proposing'
+      session.turns = [...session.turns, buildUnrunnableTurn('the step opened a new tab, but its page could not be read within 20 seconds')]
+      return { ok: true, stop: false }
+    }
+    const status = await tabCommand(session, { type: 'builder-page-status', sessionId: session.sessionId })
+    const url = typeof status === 'object' && status !== null && typeof (status as { url?: unknown }).url === 'string' ? (status as { url: string }).url : opened.url
+    const expect = ran.proposal.action.expect
+    const checks: Array<{ check: string; passed: boolean; expected?: string }> = []
+    if (expect?.textVisible !== undefined) {
+      const reply = await tabCommand(session, { type: 'builder-check-expect', sessionId: session.sessionId, step: ran.proposal.step, expect: { textVisible: expect.textVisible } })
+      if (typeof reply === 'object' && reply !== null && Array.isArray((reply as { checks?: unknown }).checks)) {
+        checks.push(...(reply as { checks: Array<{ check: string; passed: boolean; expected?: string }> }).checks)
+      }
+    }
+    if (expect?.urlIncludes !== undefined && expect.urlIncludes !== '') {
+      checks.push({ check: 'urlIncludes', passed: url.includes(expect.urlIncludes), expected: expect.urlIncludes })
+    }
+    ran.checkResults = checks
+    ran.url = url
+    return finishRanStep(session)
+  }
+
+  /** Waits (≤20s) until the session tab's builder frame answers with a ready page, injecting it when silent. */
+  async function waitForFrame(session: BuilderSessionState): Promise<boolean> {
+    for (let attempt = 0; attempt < 40; attempt += 1) {
+      const probe = await tabCommand(session, { type: 'builder-page-status', sessionId: session.sessionId })
+      if (typeof probe === 'object' && probe !== null && (probe as { ready?: unknown }).ready === true) return true
+      if (attempt % 4 === 0 && deps.injectFrame !== undefined) await deps.injectFrame(session.tabId).catch(() => {})
+      await new Promise((resolve) => setTimeout(resolve, 500))
+    }
+    return false
   }
 
   /** Evaluates the three checks over the ran step and holds for confirm/reject. */
@@ -2042,12 +2111,20 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
           if (!(session.extraOrigins ?? []).includes(leavesTo)) session.extraOrigins = [...(session.extraOrigins ?? []), leavesTo]
           await registerBuilderScripts(deps.scripting, sessionPatterns(session))
         }
+        // The step already ran and opened that site in a new tab: move in.
+        if (session.pendingNewTab !== undefined) return adoptOpenedTab(session)
         return runPendingProposal(session)
       })
     },
 
     async rejectStep(words) {
       return thisStep(async (session) => {
+        // Declining the new tab's site: the step DID run (it opened the tab),
+        // so this is a post-run rejection — the session stays where it was.
+        if (session.status === 'approval' && session.pendingNewTab !== undefined && session.ranStep !== null) {
+          delete session.pendingNewTab
+          session.status = 'confirm'
+        }
         if (session.status === 'approval' && session.pendingProposal !== null) {
           // Rejected BEFORE it ran: nothing entered the log (decision 6).
           session.pendingProposal = null
