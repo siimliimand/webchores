@@ -1008,6 +1008,60 @@ describe('pick mode (the user can point)', () => {
 })
 
 describe('pick mode — re-pointing and a frame-built outline', () => {
+  test('a new tab with an unreadable address asks for its site; a wrong site is refused, the right one moves the session', async () => {
+    let tabUrl: string | undefined = undefined
+    const h = harness({
+      tabs: {
+        query: async () => [{ id: 7, url: 'https://portal.example/start', windowId: 3 }],
+        get: async (tabId) => ({ id: tabId, ...(tabUrl !== undefined ? { url: tabUrl } : {}), windowId: 3 }),
+        update: async () => ({}),
+      },
+      runStep: async () => ({ ok: true, checks: [], matchCount: 1, openedTab: { tabId: 99, url: '' } }),
+    })
+    h.answers = [proposalAnswer('e1', 'click', 'View invoice'), QUESTIONS_ANSWER]
+    await startSession(h)
+    await waitForState((s) => s?.status === 'approval', 'approval')
+    expect((await h.service.state())?.proposal?.siteUnknown).toBe(true)
+    expect((await h.service.approveStep()).ok).toBe(false)
+    tabUrl = 'https://invoice.stripe.example/i/1'
+    expect((await h.service.approveStep('other.example')).ok).toBe(false)
+    expect((await loadBuilderSession())?.tabId).toBe(7)
+    expect((await h.service.approveStep('stripe.example')).ok).toBe(true)
+    const moved = await waitForState((s) => s?.status === 'confirm', 'confirm')
+    expect(moved.tabId).toBe(99)
+    expect(moved.extraOrigins).toEqual(['stripe.example'])
+  await settled()
+  })
+
+  test('"Let me show you" from another tab offers it; going back points in the session tab', async () => {
+    let front = 7
+    const h = harness({
+      tabs: {
+        query: async () => [{ id: front, ...(front === 7 ? { url: 'https://portal.example/start' } : {}), windowId: 3 }],
+        get: async (tabId) => ({ id: tabId, url: tabId === 99 ? 'https://invoice.stripe.example/i/1' : 'https://portal.example/start', windowId: 3 }),
+        update: async () => ({}),
+      },
+    })
+    h.answers = [QUESTIONS_ANSWER, QUESTIONS_ANSWER]
+    await startSession(h)
+    await waitForState((s) => s?.status === 'questions', 'questions')
+    front = 99
+    expect((await h.service.pickStart()).ok).toBe(true)
+    expect((await h.service.state())?.tabMove).toEqual({ site: '' })
+    expect((await h.service.pickStart(true)).ok).toBe(true)
+    expect(await loadBuilderSession()).toMatchObject({ status: 'pick', tabId: 7 })
+    await h.service.handlePickedReport({ id: 'e2', role: 'button', name: 'Search', nearby: '' }, ((await loadBuilderSession()) as BuilderSessionState).sessionId)
+    await h.service.pickStart() // point again, from the other tab
+    expect((await h.service.useTab('stripe.example')).ok).toBe(true)
+    const moved = await waitForState((s) => s?.status === 'pick' && s.tabId === 99, 'pick in the other tab')
+    expect(moved.tabMove).toBeUndefined()
+    await h.service.handlePickedReport({ id: 'e2', role: 'button', name: 'Search', nearby: '' }, moved.sessionId)
+    await h.service.pickChoice('context', 'download this')
+    const after = await waitForState((s) => s?.turns.some((turn) => turn.content.includes('download this')) === true, 'picked turn')
+    expect(after.turns.find((turn) => turn.content.includes('download this'))?.content).toContain('ANOTHER TAB')
+  await settled()
+  })
+
   test('pointing brings the session tab to the front (never a tab the user cannot see)', async () => {
     const updates: Array<{ tabId: number; update: unknown }> = []
     const h = harness({

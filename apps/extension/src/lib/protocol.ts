@@ -372,7 +372,8 @@ export type PanelToBackground =
   /** Throw the session away (scripts unregistered; the day budget stays). */
   | { type: 'builder-cancel' }
   /** The panel APPROVED the pending proposal — the step may run now. */
-  | { type: 'builder-approve-step' }
+  /** `site`: the site the user named for a new tab whose address could not be read. */
+  | { type: 'builder-approve-step'; site?: string }
   /**
    * The panel REJECTED the pending proposal (before it ran) or rejected the
    * confirmed step (after it ran); `words` is the user's optional reason
@@ -390,7 +391,10 @@ export type PanelToBackground =
   /** The user's answers to the model's ≤3 questions (`id`s from the status). */
   | { type: 'builder-answer-questions'; answers: BuilderQuestionAnswer[] }
   /** Arm pick mode in the session tab ("let me show you"). */
-  | { type: 'builder-pick-start' }
+  /** Points in the tab in front; `inSessionTab` goes back to the session's own tab. */
+  | { type: 'builder-pick-start'; inSessionTab?: boolean }
+  /** Continue in the tab in front (status `tabMove`), on the site the user allowed. */
+  | { type: 'builder-use-tab'; site: string }
   /** Disarm pick mode without a pick (the panel's "Stop pointing"). */
   | { type: 'builder-pick-stop' }
   /**
@@ -1097,6 +1101,9 @@ export interface BuilderProposalView {
   leavesTo?: string
   /** True when the step ALREADY ran and opened that site in a new tab (allowing moves the session there). */
   inNewTab?: boolean
+  /** The new tab's address cannot be read: the user names its site (`siteHint` pre-fills the field). */
+  siteUnknown?: boolean
+  siteHint?: string
 }
 
 /** The three automatic per-step checks + the one-line result (decision 3). */
@@ -1207,6 +1214,8 @@ export interface BuilderSessionStatus {
   lastError: BuilderLastError | null
   /** status 'approval': the proposal awaiting approve/reject. */
   proposal: BuilderProposalView | null
+  /** "Let me show you" was used in another tab: offer to continue there (`site` empty when unreadable). */
+  tabMove?: { site: string }
   /** status 'confirm': the ran step's checks + one-line result. */
   stepResult: BuilderStepResultView | null
   /** status 'questions': the model's questions with panel-side ids. */
@@ -1487,6 +1496,7 @@ export interface BackgroundToPanelMap {
   'builder-answer-effect': BuilderResultReply
   'builder-answer-questions': BuilderResultReply
   'builder-pick-start': BuilderResultReply
+  'builder-use-tab': BuilderResultReply
   'builder-pick-stop': BuilderResultReply
   'builder-pick-choice': BuilderResultReply
   'builder-set-value': BuilderResultReply
@@ -1908,6 +1918,7 @@ const PANEL_MESSAGE_TYPES = [
   'builder-confirm-step',
   'builder-answer-effect',
   'builder-answer-questions',
+  'builder-use-tab',
   'builder-pick-start',
   'builder-pick-stop',
   'builder-pick-choice',

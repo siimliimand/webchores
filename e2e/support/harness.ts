@@ -58,6 +58,9 @@ export function resolveRunnerExtensionPath(): string {
  */
 export const E2E_PORTAL_HOSTNAME = 'portal.e2e.test'
 
+/** A second site on the same server the extension has NO access to (new-tab specs). */
+export const E2E_OTHER_SITE_HOSTNAME = 'invoice.pay-e2e.test'
+
 /** The fixture portal's routes under the mapped hostname (same port). */
 export function portalUrl(portal: { baseUrl: string }): string {
   return portal.baseUrl.replace('127.0.0.1', E2E_PORTAL_HOSTNAME)
@@ -98,7 +101,7 @@ export async function launchWithExtension(
     args: [
       `--disable-extensions-except=${extensionPath}`,
       `--load-extension=${extensionPath}`,
-      `--host-resolver-rules=MAP ${E2E_PORTAL_HOSTNAME} 127.0.0.1`,
+      `--host-resolver-rules=MAP ${E2E_PORTAL_HOSTNAME} 127.0.0.1,MAP ${E2E_OTHER_SITE_HOSTNAME} 127.0.0.1`,
     ],
   })
   // E2E_SW_LOGS=1: forward the extension background service worker's console

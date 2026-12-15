@@ -56,6 +56,9 @@ export interface BuilderPendingProposal {
   navigateUrl?: string
   /** The OTHER site (hostname) this link opens — the user allows it before the step runs. */
   leavesTo?: string
+  /** The step opened a tab whose address the extension cannot read: the user names the site (`siteHint` pre-fills it). */
+  siteUnknown?: boolean
+  siteHint?: string
   entry: OutlineEntry | null
   locators: Array<{ locator: string; matches: number; within?: string }>
   effect: 'auto' | 'needs-approval'
@@ -102,6 +105,10 @@ export interface BuilderSessionState {
   extraOrigins?: string[]
   /** A tab the last step made the page open, awaiting site access before the session moves into it. */
   pendingNewTab?: { tabId: number; url: string }
+  /** "Let me show you" was used in ANOTHER tab that needs site access first (`url` empty: address unreadable). */
+  tabMove?: { tabId: number; url: string }
+  /** The session moved to another tab and the model has not seen that page yet. */
+  movedTab?: boolean
   startUrl: string
   goal: string
   provider: 'hosted' | 'anthropic' | 'google'

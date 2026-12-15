@@ -832,8 +832,8 @@ export async function builderCancel(): Promise<BuilderResultReply | null> {
 }
 
 /** Approve the pending proposal — the step may run now. */
-export async function builderApproveStep(): Promise<BuilderResultReply | null> {
-  return replyOf<BuilderResultReply>(await send({ type: 'builder-approve-step' }), 'builder-result')
+export async function builderApproveStep(site?: string): Promise<BuilderResultReply | null> {
+  return replyOf<BuilderResultReply>(await send({ type: 'builder-approve-step', ...(site !== undefined ? { site } : {}) }), 'builder-result')
 }
 
 /** Reject the pending proposal (pre-run) or the confirmed step (post-run); `words` is optional. */
@@ -857,9 +857,14 @@ export async function builderAnswerQuestions(answers: BuilderQuestionAnswer[]): 
   return replyOf<BuilderResultReply>(await send({ type: 'builder-answer-questions', answers }), 'builder-result')
 }
 
-/** Arm pick mode in the session tab ("let me show you"). */
-export async function builderPickStart(): Promise<BuilderResultReply | null> {
-  return replyOf<BuilderResultReply>(await send({ type: 'builder-pick-start' }), 'builder-result')
+/** Arm pick mode in the tab in front ("let me show you"), or back in the session's own tab. */
+export async function builderPickStart(inSessionTab = false): Promise<BuilderResultReply | null> {
+  return replyOf<BuilderResultReply>(await send({ type: 'builder-pick-start', ...(inSessionTab ? { inSessionTab: true } : {}) }), 'builder-result')
+}
+
+/** Continue the session in the tab in front, on the site the user just allowed. */
+export async function builderUseTab(site: string): Promise<BuilderResultReply | null> {
+  return replyOf<BuilderResultReply>(await send({ type: 'builder-use-tab', site }), 'builder-result')
 }
 
 /** Disarm pick mode without a pick. */

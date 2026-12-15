@@ -149,6 +149,8 @@ export interface DataSentScope {
     navigator?: { sendBeacon?(url: string | URL, data?: unknown): boolean }
   }
   xhrPrototype?: XMLHttpRequestSlice
+  /** HTMLAnchorElement.prototype (links clicked by script). */
+  anchorPrototype?: { click(this: HTMLAnchorElement): void }
   doc?: Document
   /** Holds the installed marker (the real window in production). */
   markerHolder?: Record<string, unknown>
@@ -242,6 +244,17 @@ export function installDataSentObserver(scope: DataSentScope): boolean {
     scope.win.open = (url?: string | URL, target?: string, features?: string): unknown => {
       postOpened(url)
       return originalOpen.call(scope.win, url, target, features)
+    }
+  }
+  // A link made by script and clicked without ever joining the page: its
+  // click event never reaches the document, so the method itself reports.
+  const anchorPrototype = scope.anchorPrototype
+  if (anchorPrototype !== undefined) {
+    const originalClick = anchorPrototype.click
+    anchorPrototype.click = function (this: HTMLAnchorElement): void {
+      const target = (this.getAttribute('target') ?? '').toLowerCase()
+      if (!this.isConnected && !['', '_self', '_top', '_parent'].includes(target)) postOpened(this.getAttribute('href'))
+      originalClick.call(this)
     }
   }
   scope.doc?.addEventListener('click', (event) => {

@@ -895,9 +895,11 @@ type BuilderCheck = { check: string; passed: boolean; expected?: string }
 const createdTabs = createTabRegistry()
 
 /**
- * A web tab the opener tab opened at or after `sinceIso` that is still open,
- * waiting up to `waitMs` for it to appear and then up to 15 s for its
- * address; null when none did.
+ * A tab the opener tab opened at or after `sinceIso` that is still open,
+ * waiting up to `waitMs` for it to appear and then up to 4 s for its
+ * address; null when none did. `url` is EMPTY when the tab is there but its
+ * address cannot be learned (a blank tab the page fills in later): the panel
+ * then asks the user which site it is on.
  */
 async function openedTabSince(opener: BuilderTabTarget, sinceIso: string, waitMs: number): Promise<{ tabId: number; url: string } | null> {
   const sinceMs = Date.parse(sinceIso)
@@ -921,12 +923,15 @@ async function openedTabSince(opener: BuilderTabTarget, sinceIso: string, waitMs
   // invoice on the payment provider's site) the page that opened it tells
   // the address it opened.
   const startedAt = Date.now()
-  const addressBy = startedAt + 15_000
+  const addressBy = startedAt + 4_000
+  let pending = ''
   while (Date.now() < addressBy) {
     try {
       const current = await browser.tabs.get(tabId)
-      const url = current.url !== undefined && /^https?:/i.test(current.url) ? current.url : current.pendingUrl
-      if (url !== undefined && /^https?:/i.test(url)) return { tabId, url }
+      if (current.url !== undefined && /^https?:/i.test(current.url)) return { tabId, url: current.url }
+      // Still loading: this address may yet redirect to another site, so it
+      // counts only when nothing better arrives in time.
+      pending = current.pendingUrl !== undefined && /^https?:/i.test(current.pendingUrl) ? current.pendingUrl : ''
     } catch {
       return null // the tab closed again
     }
@@ -934,12 +939,21 @@ async function openedTabSince(opener: BuilderTabTarget, sinceIso: string, waitMs
       const reply = await sendBuilderCommand(opener, { type: 'builder-opened-urls-since', sessionId: opener.sessionId, sinceIso })
       const urls = typeof reply === 'object' && reply !== null && Array.isArray((reply as { urls?: unknown }).urls) ? (reply as { urls: unknown[] }).urls : []
       const last = urls.filter((url): url is string => typeof url === 'string' && /^https?:/i.test(url)).at(-1)
-      if (last !== undefined) return { tabId, url: last }
+      // An address on a site the extension CAN read, while the tab itself is
+      // unreadable, means the tab was redirected elsewhere: not its address.
+      if (last !== undefined && !(await canReadSite(last))) return { tabId, url: last }
     }
     await new Promise((resolve) => setTimeout(resolve, 250))
   }
-  console.warn('[builder] a new tab opened but its address could not be learned', { tabId })
-  return null
+  return { tabId, url: pending }
+}
+
+async function canReadSite(url: string): Promise<boolean> {
+  try {
+    return await browser.permissions.contains({ origins: [`${new URL(url).protocol}//${new URL(url).hostname}/*`] })
+  } catch {
+    return false
+  }
 }
 
 /** Polls the session tab until a builder frame answers with a ready page; its URL, or null at the deadline. */
@@ -1057,7 +1071,7 @@ async function runBuilderStepInTab(tab: BuilderTabTarget, request: BuilderRunReq
     // frame before it answered. Wait for the new page, then check the
     // expected result there — a navigating click is a normal step.
     const openedEarly = await openedTabSince(tab, clickedAtIso, 500)
-    if (openedEarly !== null) return { ok: true, url: openedEarly.url, checks: [], openedTab: openedEarly }
+    if (openedEarly !== null) return { ok: true, ...(openedEarly.url !== '' ? { url: openedEarly.url } : {}), checks: [], openedTab: openedEarly }
     const landed = await waitForBuilderPage(tab)
     if (landed === null) return { ok: false, error: 'the page did not answer and no new page finished loading within 20 seconds' }
     const settled = await checkExpectInTab(tab, request, landed)
@@ -1084,7 +1098,7 @@ async function runBuilderStepInTab(tab: BuilderTabTarget, request: BuilderRunReq
   if (opened !== null) {
     return {
       ok: true,
-      url: opened.url,
+      ...(opened.url !== '' ? { url: opened.url } : {}),
       checks: [],
       openedTab: opened,
       ...(result.matchCount !== undefined ? { matchCount: result.matchCount } : {}),
@@ -2122,6 +2136,7 @@ async function routePanelMessage(
     case 'builder-answer-effect':
     case 'builder-answer-questions':
     case 'builder-pick-start':
+    case 'builder-use-tab':
     case 'builder-pick-stop':
     case 'builder-pick-choice':
     case 'builder-set-value':
@@ -2185,7 +2200,7 @@ function dispatchBuilderDecision(
     case 'builder-send-request':
       return builder.sendRequest()
     case 'builder-approve-step':
-      return builder.approveStep()
+      return builder.approveStep(raw.site)
     case 'builder-confirm-step':
       return builder.confirmStep(raw.keepAnyway === true)
     case 'builder-answer-effect':
@@ -2193,7 +2208,9 @@ function dispatchBuilderDecision(
     case 'builder-answer-questions':
       return builder.answerQuestions(raw.answers)
     case 'builder-pick-start':
-      return builder.pickStart()
+      return builder.pickStart(raw.inSessionTab === true)
+    case 'builder-use-tab':
+      return builder.useTab(raw.site)
     case 'builder-pick-stop':
       return builder.pickStop()
     case 'builder-pick-choice':
@@ -2572,6 +2589,11 @@ export default defineBackground(() => {
           void browser.runtime.sendMessage({ type: 'builder-event', session } as never).catch(() => {})
         },
         createProvider: async (provider, context) => {
+          // E2E build only (dead code in production): scripted model answers.
+          if (typeof E2E_AUTO_GRANT !== 'undefined' && E2E_AUTO_GRANT) {
+            const scripted = (globalThis as { __bwa_test_builderAnswers?: string[] }).__bwa_test_builderAnswers
+            if (scripted !== undefined) return { send: async () => scripted.shift() ?? '```json\n{ "say": "", "questions": ["What next?"] }\n```' }
+          }
           // Decision 9: route B (own key, purpose build-step) or route A (the
           // hosted relay — the device token is the credential). The context's
           // outline SIZE (counts only, task 6.1) rides the hosted body's

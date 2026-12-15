@@ -65,6 +65,7 @@
  * and carries counts only — never prompt/answer/outline text.
  */
 
+import { siteFromInput } from '../lib/siteInput'
 import {
   buildDoneRefusedTurn,
   buildEditSessionStart,
@@ -219,8 +220,9 @@ export interface BuilderSessionDeps {
   /** True when the page sent data within the window AFTER `sinceIso` (decision 2's observer). */
   dataSentSince(tab: BuilderTabTarget, sinceIso: string): Promise<boolean>
   /**
-   * A web tab the session tab opened at or after `sinceIso` and still open,
-   * waiting up to `waitMs` for one to appear; null when none did.
+   * A tab the session tab opened at or after `sinceIso` and still open,
+   * waiting up to `waitMs` for one to appear; null when none did. `url` is
+   * empty when the tab exists but its address cannot be learned.
    */
   openedTabSince?(tab: BuilderTabTarget, sinceIso: string, waitMs: number): Promise<{ tabId: number; url: string } | null>
   /** Push the fresh status to the panel (fire-and-forget). */
@@ -527,13 +529,17 @@ export interface BuilderSession {
   /** The frame's spontaneous pick report (Enter in pick mode). */
   handlePickedReport(entry: WireOutlineEntry | null, sessionId: string): Promise<void>
 
-  approveStep(): Promise<BuilderOutcome>
+  /** `site`: the site the user named for a new tab whose address could not be read. */
+  approveStep(site?: string): Promise<BuilderOutcome>
   rejectStep(words?: string): Promise<BuilderOutcome>
   /** `keepAnyway`: keep a step whose only failed check is the expected result (the user saw it work). */
   confirmStep(keepAnyway?: boolean): Promise<BuilderOutcome>
   answerEffect(answer: 'changes' | 'show-only'): Promise<BuilderOutcome>
   answerQuestions(answers: BuilderQuestionAnswer[]): Promise<BuilderOutcome>
-  pickStart(): Promise<BuilderOutcome>
+  /** Points in the tab the user is looking at; `inSessionTab` goes back to the session's own tab. */
+  pickStart(inSessionTab?: boolean): Promise<BuilderOutcome>
+  /** Continues in the tab `pickStart` found in front, on the site the user allowed. */
+  useTab(site: string): Promise<BuilderOutcome>
   pickStop(): Promise<BuilderOutcome>
   pickChoice(choice: 'do-this' | 'context', instruction: string): Promise<BuilderOutcome>
   setValue(value: string): Promise<BuilderOutcome>
@@ -582,7 +588,10 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
               effect: proposal.effect,
               ...(proposal.leavesTo !== undefined ? { leavesTo: proposal.leavesTo } : {}),
               ...(session.pendingNewTab !== undefined ? { inNewTab: true } : {}),
+              ...(proposal.siteUnknown === true ? { siteUnknown: true } : {}),
+              ...(proposal.siteHint !== undefined ? { siteHint: proposal.siteHint } : {}),
             },
+      ...(session.tabMove !== undefined ? { tabMove: { site: hostOf(session.tabMove.url) ?? '' } } : {}),
       stepResult:
         session.ranStep === null
           ? null
@@ -1634,7 +1643,8 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
   /**
    * Follows a tab the ran step opened: at once when its site is covered,
    * else through the approval card naming the site (rejecting keeps the
-   * session where it was). Null when the tab has no usable address.
+   * session where it was). A tab whose address cannot be read asks the user
+   * which site it is on — never silently dropped.
    */
   function followOpenedTab(session: BuilderSessionState, opened: { tabId: number; url: string }): Promise<StepMutation> | null {
     const ran = session.ranStep
@@ -1643,11 +1653,13 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     session.pendingNewTab = opened
     if (sessionCovers(session, opened.url)) return adoptOpenedTab(session)
     const host = hostOf(opened.url)
-    if (host === null) {
-      delete session.pendingNewTab
-      return null
+    if (host !== null) {
+      ran.proposal.leavesTo = host
+    } else {
+      ran.proposal.siteUnknown = true
+      const hint = siteFromInput(ran.proposal.action.expect?.urlIncludes ?? '')
+      if (hint !== null) ran.proposal.siteHint = hint
     }
-    ran.proposal.leavesTo = host
     ran.proposal.effect = 'needs-approval'
     session.pendingProposal = ran.proposal
     session.status = 'approval'
@@ -1690,6 +1702,73 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     ran.checkResults = checks
     ran.url = url
     return finishRanStep(session)
+  }
+
+  /** Adds a site the user allowed (the panel asked Chrome in the click); the refusal text, or null when it is covered. */
+  async function coverSite(session: BuilderSessionState, host: string): Promise<string | null> {
+    const granted = await deps.permissions.contains({ origins: builderOriginPatterns(host) })
+    if (!granted) return `Access to ${host} was not allowed. Allow it, or stay on the current page.`
+    if (!(session.extraOrigins ?? []).includes(host)) session.extraOrigins = [...(session.extraOrigins ?? []), host]
+    await registerBuilderScripts(deps.scripting, sessionPatterns(session))
+    return null
+  }
+
+  /**
+   * Checks the site the user NAMED for a tab against the tab itself: with
+   * access granted its address becomes readable. The address, or the error.
+   */
+  async function readNamedTab(tabId: number, site: string): Promise<{ url: string } | { error: string }> {
+    const host = siteFromInput(site)
+    if (host === null) return { error: 'Type the site from the tab’s address bar, like stripe.com.' }
+    const granted = await deps.permissions.contains({ origins: builderOriginPatterns(host) })
+    if (!granted) return { error: `Access to ${host} was not allowed. Allow it, or stay on the current page.` }
+    const url = (await deps.tabs.get(tabId).catch(() => null))?.url
+    if (url === undefined || !withinOrigin(url, host)) {
+      return { error: `That tab is not on ${host}. Type the site from the tab’s address bar.` }
+    }
+    return { url }
+  }
+
+  /** Arms pick mode in the session's tab, in front of the user. */
+  async function armPick(session: BuilderSessionState): Promise<StepMutation> {
+    delete session.tabMove
+    await deps.tabs.update(session.tabId, { active: true }).catch(() => {})
+    await ensureFrame(session)
+    const reply = await tabCommand(session, { type: 'builder-pick-start', sessionId: session.sessionId })
+    const ok = typeof reply === 'object' && reply !== null && (reply as { ok?: unknown }).ok === true
+    if (!ok) return { ok: false, error: 'Pick mode could not start in the page — reload the page and try again.' }
+    // The frame (re)built its outline to arm pick mode: adopt it so the
+    // masking mappings stay device-side and the session's outline
+    // matches the ids the pick will report.
+    if (isOutlineReply(reply)) session.outline = await adoptOutline(session, reply.outline, reply.masking ?? [])
+    session.picked = null
+    session.status = 'pick'
+    return { ok: true, stop: true }
+  }
+
+  /**
+   * Continues the session in the (covered) tab the user is looking at. When
+   * the last click still awaits its confirm, that tab is taken as the
+   * click's result and its expected result is re-checked there; otherwise
+   * pick mode starts in it.
+   */
+  async function moveToTab(session: BuilderSessionState, tab: { tabId: number; url: string }): Promise<StepMutation> {
+    delete session.tabMove
+    const ran = session.ranStep
+    if (session.status === 'confirm' && ran !== null && ran.proposal.action.kind === 'click' && ran.followedTab !== true) {
+      ran.followedTab = true
+      session.pendingNewTab = tab
+      return adoptOpenedTab(session)
+    }
+    const previous = session.tabId
+    await tabCommand(session, { type: 'builder-pick-stop', sessionId: session.sessionId })
+    session.tabId = tab.tabId
+    if (!(await waitForFrame(session))) {
+      session.tabId = previous
+      return { ok: false, error: 'That tab could not be read — reload it and try again.' }
+    }
+    session.movedTab = true
+    return armPick(session)
   }
 
   /** Waits (≤20s) until the session tab's builder frame answers with a ready page, injecting it when silent. */
@@ -2125,10 +2204,21 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
       await emitFresh()
     },
 
-    async approveStep() {
+    async approveStep(site) {
       return thisStep(async (session) => {
         if (session.status !== 'approval' || session.pendingProposal === null) {
           return { ok: false, error: 'No proposal is waiting for approval.' }
+        }
+        // The step opened a tab whose address was unreadable: the user
+        // named the site and allowed it, so the tab can be checked now.
+        if (session.pendingProposal.siteUnknown === true && session.pendingNewTab !== undefined) {
+          const named = await readNamedTab(session.pendingNewTab.tabId, site ?? '')
+          if ('error' in named) return { ok: false, error: named.error }
+          const refused = await coverSite(session, siteFromInput(site ?? '') as string)
+          if (refused !== null) return { ok: false, error: refused }
+          session.pendingNewTab = { tabId: session.pendingNewTab.tabId, url: named.url }
+          delete session.pendingProposal.siteUnknown
+          return adoptOpenedTab(session)
         }
         // A link to another site: the panel asked for access with the
         // approval click; without it the page there could not be read.
@@ -2210,7 +2300,9 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
         // step whose result lives in a tab the session cannot see.
         if (ran.proposal.action.kind === 'click' && ran.followedTab !== true && deps.openedTabSince !== undefined) {
           const late = await deps.openedTabSince(session, ran.startedAtIso, 0).catch(() => null)
-          if (late !== null) {
+          // Only with a known address: by now a nameless tab may as well be
+          // one the user opened for something else.
+          if (late !== null && late.url !== '') {
             const followed = followOpenedTab(session, late)
             if (followed !== null) return followed
           }
@@ -2315,25 +2407,35 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
       })
     },
 
-    async pickStart() {
+    async pickStart(inSessionTab = false) {
       return thisStep(async (session) => {
         // Already pointing with nothing picked: nothing to do. With a pick
         // shown, this is "point again" — re-arm in the page.
         if (session.status === 'pick' && session.picked === null) return { ok: true, stop: true }
-        // Pointing happens in the session's tab: bring it to the front, so
-        // the user never points into a tab they cannot see.
-        await deps.tabs.update(session.tabId, { active: true }).catch(() => {})
-        await ensureFrame(session)
-        const reply = await tabCommand(session, { type: 'builder-pick-start', sessionId: session.sessionId })
-        const ok = typeof reply === 'object' && reply !== null && (reply as { ok?: unknown }).ok === true
-        if (!ok) return { ok: false, error: 'Pick mode could not start in the page — reload the page and try again.' }
-        // The frame (re)built its outline to arm pick mode: adopt it so the
-        // masking mappings stay device-side and the session's outline
-        // matches the ids the pick will report.
-        if (isOutlineReply(reply)) session.outline = await adoptOutline(session, reply.outline, reply.masking ?? [])
-        session.picked = null
-        session.status = 'pick'
-        return { ok: true, stop: true }
+        // The user points at what they SEE: another tab in front becomes the
+        // session's tab (after site access), never the other way round.
+        if (!inSessionTab) {
+          const front = (await deps.tabs.query({ active: true, lastFocusedWindow: true }).catch(() => []))[0]
+          if (front?.id !== undefined && front.id !== session.tabId) {
+            const url = front.url !== undefined && /^https?:/i.test(front.url) ? front.url : ''
+            if (url !== '' && sessionCovers(session, url)) return moveToTab(session, { tabId: front.id, url })
+            session.tabMove = { tabId: front.id, url }
+            return { ok: true, stop: true }
+          }
+        }
+        return armPick(session)
+      })
+    },
+
+    async useTab(site) {
+      return thisStep(async (session) => {
+        const move = session.tabMove
+        if (move === undefined) return { ok: false, error: 'No other tab is waiting — use “Let me show you” in the tab first.' }
+        const named = await readNamedTab(move.tabId, site)
+        if ('error' in named) return { ok: false, error: named.error }
+        const refused = await coverSite(session, siteFromInput(site) as string)
+        if (refused !== null) return { ok: false, error: refused }
+        return moveToTab(session, { tabId: move.tabId, url: named.url })
       })
     },
 
@@ -2342,6 +2444,10 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
         await tabCommand(session, { type: 'builder-pick-stop', sessionId: session.sessionId })
         if (session.status === 'pick') {
           session.status = 'proposing'
+          if (session.movedTab === true) {
+            delete session.movedTab
+            await attachFreshOutline(session)
+          }
           return { ok: true, stop: false }
         }
         return { ok: true, stop: true }
@@ -2359,7 +2465,11 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
             : choice === 'do-this'
               ? 'Do the proposed step on this element.'
               : 'This is what I meant — use this element as the context for the next step.'
-        session.turns = [...session.turns, buildPickedElementTurn(session.picked, text)]
+        const pickedTurn = buildPickedElementTurn(session.picked, text)
+        // After a move to another tab the model has never seen this page.
+        const outlineText = session.movedTab === true && session.outline !== null ? `\n\nThe user moved the session to ANOTHER TAB; its page is below.\n\n${buildOutlineTurn(session.outline).content}` : ''
+        delete session.movedTab
+        session.turns = [...session.turns, { role: 'user', content: `${pickedTurn.content}${outlineText}` }]
         session.picked = null
         session.status = 'proposing'
         return { ok: true, stop: false }

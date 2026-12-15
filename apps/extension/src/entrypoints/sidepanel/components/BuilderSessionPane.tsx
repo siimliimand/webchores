@@ -62,6 +62,7 @@ import {
   usageTotalsLine,
   USAGE_SCOPE_NOTE,
 } from '../builder-logic'
+import { siteFromInput } from '../../../lib/siteInput'
 import { sessionChangeNoteLine } from '../edit-logic'
 import { StandingChoice } from './BuilderStartControls'
 
@@ -223,6 +224,34 @@ export function useBuilderSession(onDraftReady: (workflowId: string, version: nu
 /* The session renderer                                                */
 /* ------------------------------------------------------------------ */
 
+/** Names a tab's site and asks Chrome for access to it, inside the click (user gesture). */
+function SiteAccessForm({ initial, busy, onAllowed }: { initial: string; busy: boolean; onAllowed: (site: string) => Promise<void> }) {
+  const [text, setText] = useState(initial)
+  const site = siteFromInput(text)
+  return (
+    <div data-site-access>
+      <label>
+        The tab’s site (see its address bar)
+        <input type="text" className="field-input" placeholder="stripe.com" value={text} onChange={(event) => setText(event.target.value)} />
+      </label>
+      <button
+        type="button"
+        className="btn btn--primary"
+        data-allow-site
+        disabled={busy || site === null}
+        onClick={() => {
+          if (site === null) return
+          // The permission prompt FIRST, before any await.
+          const access = api.requestBuilderSiteAccess(site)
+          void access.then(() => onAllowed(site))
+        }}
+      >
+        {site !== null ? `Allow ${site} and continue there` : 'Allow and continue there'}
+      </button>
+    </div>
+  )
+}
+
 export interface BuilderSessionPaneProps {
   controller: BuilderSessionController
   /** Back to the status view (App refreshes). */
@@ -312,6 +341,19 @@ export function BuilderSessionPane({ controller, onDone, onDraftReady, plan = nu
       )}
       {topNotice}
 
+      {session.tabMove !== undefined && (
+        <div className="card builder-proposal" data-tab-move>
+          <h2 className="section-title">Continue in the tab you are looking at?</h2>
+          <p>The session is on another tab. Allow this tab’s site and the session moves here.</p>
+          <SiteAccessForm initial={session.tabMove.site} busy={busy} onAllowed={(site) => run(() => api.builderUseTab(site))} />
+          <div className="actions">
+            <button type="button" className="btn" disabled={busy} onClick={() => void run(() => api.builderPickStart(true))}>
+              No — go back to the session’s tab
+            </button>
+          </div>
+        </div>
+      )}
+
       {pane === 'working' && <WorkingCard running={session.status === 'running'} />}
 
       {/* THE FIRST-REQUEST GATE (privacy spec: the first request's full
@@ -353,7 +395,9 @@ export function BuilderSessionPane({ controller, onDone, onDraftReady, plan = nu
           {proposalExpectLine(proposal) !== null && <p className="muted">{proposalExpectLine(proposal)}</p>}
           {canApprove(proposal) && (
             <div className="actions" data-approve-actions>
-              {proposal.leavesTo !== undefined ? (
+              {proposal.siteUnknown === true ? (
+                <SiteAccessForm initial={proposal.siteHint ?? ''} busy={busy} onAllowed={(site) => run(() => api.builderApproveStep(site))} />
+              ) : proposal.leavesTo !== undefined ? (
                 <button
                   type="button"
                   className="btn btn--primary"
@@ -372,7 +416,7 @@ export function BuilderSessionPane({ controller, onDone, onDraftReady, plan = nu
                   Allow {proposal.leavesTo} and open it
                 </button>
               ) : (
-                <button type="button" className="btn btn--primary" onClick={() => void run(api.builderApproveStep)} disabled={busy}>
+                <button type="button" className="btn btn--primary" onClick={() => void run(() => api.builderApproveStep())} disabled={busy}>
                   Approve — run this step
                 </button>
               )}
@@ -483,7 +527,7 @@ export function BuilderSessionPane({ controller, onDone, onDraftReady, plan = nu
               This is what I meant
             </button>
             {session.picked !== null && (
-              <button type="button" className="btn" onClick={() => void run(api.builderPickStart)} disabled={busy}>
+              <button type="button" className="btn" onClick={() => void run(() => api.builderPickStart())} disabled={busy}>
                 Point again
               </button>
             )}
@@ -496,7 +540,7 @@ export function BuilderSessionPane({ controller, onDone, onDraftReady, plan = nu
         pane !== 'first-request' &&
         !editMode && (
           <div className="actions builder-pick-entry">
-            <button type="button" className="btn btn--small" onClick={() => void run(api.builderPickStart)} disabled={busy}>
+            <button type="button" className="btn btn--small" onClick={() => void run(() => api.builderPickStart())} disabled={busy}>
               Let me show you (point at the page)
             </button>
           </div>

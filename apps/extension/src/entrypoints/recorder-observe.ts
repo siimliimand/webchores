@@ -34,6 +34,7 @@ export default defineUnlistedScript(() => {
   installDataSentObserver({
     win: window,
     xhrPrototype: XMLHttpRequest.prototype,
+    anchorPrototype: HTMLAnchorElement.prototype,
     doc: document,
     markerHolder: window as unknown as Record<string, unknown>,
   })
