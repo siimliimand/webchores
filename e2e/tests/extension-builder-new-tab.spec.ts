@@ -236,8 +236,13 @@ test.describe('guided builder — the whole session moves to the new tab', () =>
         response.end(`http://${E2E_OTHER_SITE_HOSTNAME}:${port}/invoice?k=${links}`)
       } else if (request.url?.startsWith('/invoice') === true) {
         html(`<h1>Invoice</h1><button id="dl">Download invoice</button><script>
-          document.getElementById('dl').onclick = async () => { await fetch('/log', { method: 'POST' }); const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['%PDF-1.4 invoice'], { type: 'application/pdf' })); a.download = 'invoice.pdf'; document.body.append(a); a.click() }
+          document.getElementById('dl').onclick = async () => { await fetch('/log', { method: 'POST' }); location.href = 'http://127.0.0.1:${port}/file' }
         </script>`)
+      } else if (request.url === '/file') {
+        // The file comes from another address than the page, as on many sites.
+        response.setHeader('content-type', 'application/pdf')
+        response.setHeader('content-disposition', 'attachment; filename="invoice-42.pdf"')
+        response.end('%PDF-1.4 invoice')
       } else {
         response.statusCode = request.url === '/log' ? 200 : 404
         response.end('ok')

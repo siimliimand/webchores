@@ -11,7 +11,7 @@ import { beforeEach, describe, expect, test } from 'vitest'
 import type { DownloadMethod } from '@bwa/interpreter'
 import { MemoryDriver, setStorageDriver } from '../lib/storage'
 import { loadDownloadMethods, recordDownloadMethod, loadStoredAttachments, type DownloadMethodTable } from '../lib/stores'
-import { createChromeDownloadHooks, DOWNLOAD_SUBFOLDER, DownloadClaimError, type DownloadHooksDeps, type DownloadsApiSlice } from './downloadsHooks'
+import { createChromeDownloadHooks, DOWNLOAD_SUBFOLDER, DownloadClaimError, type CreatedDownload, type DownloadHooksDeps, type DownloadsApiSlice } from './downloadsHooks'
 import type { DownloadCommand, DownloadReply } from '../content/inpageCore'
 import type { PermissionsDep } from '../host/types'
 
@@ -27,7 +27,7 @@ class FakeDownloads implements DownloadsApiSlice {
   nextId = 1
   readonly changedListeners: DeltaListener[] = []
   readonly createdListeners: Array<(item: { id: number; url?: string; filename?: string; mime?: string; totalBytes?: number }) => void> = []
-  readonly determiningListeners: Array<(item: { id: number; url?: string; filename?: string }, suggest: (s: { filename: string; conflictAction?: string }) => void) => void> = []
+  readonly determiningListeners: Array<(item: CreatedDownload, suggest: (s: { filename: string; conflictAction?: string }) => void) => void> = []
   readonly downloaded: Array<{ url: string; filename?: string }> = []
   readonly cancelled: number[] = []
   readonly removedFiles: number[] = []
@@ -84,7 +84,7 @@ class FakeDownloads implements DownloadsApiSlice {
   }
 
   onDeterminingFilename = {
-    addListener: (listener: (item: { id: number; url?: string; filename?: string }, suggest: (s: { filename: string; conflictAction?: string }) => void) => void) =>
+    addListener: (listener: (item: CreatedDownload, suggest: (s: { filename: string; conflictAction?: string }) => void) => void) =>
       this.determiningListeners.push(listener),
     removeListener: (listener: unknown) => {
       const index = this.determiningListeners.indexOf(listener as (typeof this.determiningListeners)[number])
@@ -93,11 +93,11 @@ class FakeDownloads implements DownloadsApiSlice {
   }
 
   /** Fires the determining handler; records one entry per listener: the suggestion, or null when none was made. */
-  determine(id: number, url: string, filename: string): Array<{ id: number; filename: string } | null> {
+  determine(id: number, url: string, filename: string, more: { referrer?: string; byExtensionId?: string } = {}): Array<{ id: number; filename: string } | null> {
     const recorded: Array<{ id: number; filename: string } | null> = []
     for (const listener of [...this.determiningListeners]) {
       let made: { id: number; filename: string } | null = null
-      listener({ id, url, filename }, (suggestion) => {
+      listener({ id, url, filename, ...more }, (suggestion) => {
         made = { id, filename: suggestion.filename }
         this.suggestions.push(made)
       })
@@ -357,7 +357,7 @@ describe('awaitDownload: watch wins (task 7.3)', () => {
     expect(suggested).toEqual([{ id: 7, filename: `${DOWNLOAD_SUBFOLDER}/statement.pdf` }])
     downloads.createdListeners.forEach((listener) => listener({ id: 7, url: 'https://portal.supplier.example/download/form', mime: 'application/pdf', totalBytes: 4096 }))
     // A download from ANOTHER origin gets no rename (unloads itself for it).
-    const otherSuggested = downloads.determine(8, 'https://unrelated.example/x.zip', 'x.zip')
+    const otherSuggested = downloads.determine(8, 'https://unrelated.example/x.zip', 'x.zip', { referrer: 'https://unrelated.example/' })
     expect(otherSuggested).toEqual([null])
     // Completion.
     downloads.changedListeners.forEach((listener) => listener({ id: 7, state: { current: 'complete' }, filename: { current: '/downloads/BrowserWorkflowAutomation/statement.pdf' } }))
@@ -371,6 +371,33 @@ describe('awaitDownload: watch wins (task 7.3)', () => {
     // The claim is released after the outcome.
     expect(hooks.holdsClaim()).toBe(false)
     expect(downloads.determiningListeners).toHaveLength(0)
+  })
+
+  test('a file served from another address than the page is recognised', async () => {
+    const { hooks, downloads } = makeDeps(BUTTON_REPLY)
+    const token = await hooks.armDownload(['fetch', 'blob-catch', 'watch'], { targetLocators: ['role=button[name=Download]'] })
+    const pending = hooks.awaitDownload(token, FAR_FUTURE)
+    const file = 'https://files.cdn.example/i/42'
+    // This extension's own save, and a file of another page, are not it.
+    expect(downloads.determine(1, 'blob:chrome-extension://abc/1', 'x.bin', { byExtensionId: 'abc' })).toEqual([null])
+    expect(downloads.determine(2, file, 'other.pdf', { referrer: 'https://unrelated.example/' })).toEqual([null])
+    // The page started it; without any given name the site's own name stays.
+    expect(downloads.determine(3, file, 'invoice-42.pdf', { referrer: 'https://portal.supplier.example/' })).toEqual([{ id: 3, filename: `${DOWNLOAD_SUBFOLDER}/invoice-42.pdf` }])
+    downloads.changedListeners.forEach((listener) => listener({ id: 3, state: { current: 'complete' } }))
+    expect(await pending).toMatchObject({ ok: true, method: 'watch' })
+  })
+
+  test('a download whose page hides itself is taken only while nothing else was', async () => {
+    const { hooks, downloads } = makeDeps(BUTTON_REPLY)
+    await armFor(hooks)
+    expect(downloads.determine(1, 'https://files.cdn.example/1', 'a.pdf')).toEqual([{ id: 1, filename: `${DOWNLOAD_SUBFOLDER}/statement.pdf` }])
+    expect(downloads.determine(2, 'https://files.cdn.example/2', 'b.pdf')).toEqual([null])
+  })
+
+  test('a plain link to a file at another address is clicked and watched, not fetched', async () => {
+    const { hooks } = makeDeps({ ...PLAIN_LINK_REPLY, href: 'https://files.cdn.example/statement.pdf' })
+    expect((await armFor(hooks)).requiresClick).toBe(true)
+    expect(hooks.holdsClaim()).toBe(true)
   })
 
   test('an interrupted download fails interrupted with best-effort partial cleanup', async () => {

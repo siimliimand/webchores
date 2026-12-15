@@ -408,3 +408,13 @@ The engine refuses a step whose first answering locator matches several elements
 Consequence: in a list, the remaining locator is often the element's place in the page ("the button in the first row"), so the step follows the POSITION, not the item. That is right for "the first invoice" and wrong for "the invoice of March"; the latter needs a `within` scope, which guided steps do not write yet.
 
 Revisit trigger: a guided workflow that must find one particular row by its text.
+
+## 032 — 2026-12-15 — assumed — A download step recognises its file by the page that started it, not only by the file's address
+
+The watcher accepted only files from the same origin as the page or link, so a file served from another address (a file host, a payment provider) reached the disk while the step reported that nothing came. Now a download belongs to the step when it comes from the target's origin or when Chrome names the target's page as its referrer. One started by a different page, or by an extension, never belongs. A plain link to a file at another address is clicked and watched, because the page may only fetch from its own origin.
+
+Consequence: a page can hide that it started a download. The first such download while the step waits is taken to be the step's file. A file the user starts in those same seconds from a page that also hides itself (or from the address bar) could be mistaken for it. The alternative, refusing it, would make every such site fail.
+
+A file that neither the workflow nor the link names keeps the site's own name (numbered when the name is taken) instead of `file-<time>.bin`.
+
+Revisit trigger: a run that reports a file the user downloaded by hand.

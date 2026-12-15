@@ -34,6 +34,21 @@ import { isOffscreenToBackground } from '../lib/protocol'
 /** Files land in this subfolder of the user's Downloads folder (task 7.5, documented constant). */
 export const DOWNLOAD_SUBFOLDER = 'BrowserWorkflowAutomation'
 
+/** What Chrome tells about a download that started (the fields used here). */
+export interface CreatedDownload {
+  id: number
+  url?: string
+  /** The address after redirects. */
+  finalUrl?: string
+  /** The page that started it; empty when that page hides it. */
+  referrer?: string
+  /** Set when an extension started it (this one's own saves included). */
+  byExtensionId?: string
+  filename?: string
+  mime?: string
+  totalBytes?: number
+}
+
 /** The `chrome.downloads` slice the hooks act through (injected for tests). */
 export interface DownloadsApiSlice {
   download(options: { url: string; filename?: string; conflictAction?: 'uniquify' | 'overwrite' | 'prompt' }): Promise<number>
@@ -46,12 +61,12 @@ export interface DownloadsApiSlice {
     removeListener(listener: (delta: { id: number; state?: { current?: string }; filename?: { current?: string } }) => void): void
   }
   onCreated: {
-    addListener(listener: (item: { id: number; url?: string; filename?: string; mime?: string; totalBytes?: number }) => void): void
-    removeListener(listener: (item: { id: number; url?: string; filename?: string; mime?: string; totalBytes?: number }) => void): void
+    addListener(listener: (item: CreatedDownload) => void): void
+    removeListener(listener: (item: CreatedDownload) => void): void
   }
   /** Fires once per download while its filename is being determined; Chrome accepts ONE listener. */
   onDeterminingFilename: {
-    addListener(listener: (item: { id: number; url?: string; filename?: string }, suggest: (suggestion: { filename: string; conflictAction?: 'uniquify' | 'overwrite' | 'prompt' }) => void) => void): void
+    addListener(listener: (item: CreatedDownload, suggest: (suggestion: { filename: string; conflictAction?: 'uniquify' | 'overwrite' | 'prompt' }) => void) => void): void
     removeListener(listener: unknown): void
   }
 }
@@ -125,6 +140,8 @@ interface Arm {
   href?: string
   suggestedName?: string
   targetOrigin?: string
+  /** The origin of the page (or frame) the target is in. */
+  pageOrigin?: string
   isPlainLink: boolean
   /** Downloads seen by the watcher (id → item), for rename + cleanup. */
   watched: Map<number, WatchedDownload>
@@ -189,6 +206,11 @@ function deriveSaveName(arm: Arm): string {
   return timestampedName(new Date(arm.createdAt))
 }
 
+/** Whether the workflow, or the link itself, says what the file is called. */
+function hasKnownName(arm: Arm): boolean {
+  return sanitizeSegment(arm.saveName ?? '') !== '' || sanitizeSegment(arm.suggestedName ?? '') !== ''
+}
+
 function fullName(arm: Arm, overrideName?: string): string {
   const name = overrideName !== undefined ? sanitizeSegment(overrideName) : deriveSaveName(arm)
   return `${DOWNLOAD_SUBFOLDER}/${name}`
@@ -219,15 +241,22 @@ export function createChromeDownloadHooks(deps: DownloadHooksDeps): DownloadHook
   const liveArms = new Map<string, Arm>()
 
   /** The determining-filename handler (installed with the claim). */
-  const determiningListener = (item: { id: number; url?: string; filename?: string }, suggest: (s: { filename: string; conflictAction?: 'overwrite' }) => void): void => {
+  const determiningListener = (item: CreatedDownload, suggest: (s: { filename: string; conflictAction?: 'overwrite' | 'uniquify' }) => void): void => {
     const arm = claimedBy
     if (arm === null) return
-    if (!watchCandidate(arm, item.url)) return // anything else keeps Chrome's own name
+    if (!watchCandidate(arm, item)) return // anything else keeps Chrome's own name
     const watched: WatchedDownload = {
       id: item.id,
       ...(item.url !== undefined ? { filename: item.filename } : {}),
     }
     arm.watched.set(item.id, watched)
+    // Nothing named this file: the site's own name beats a made-up one, and
+    // must not replace an earlier file that happens to share it.
+    const siteName = sanitizeSegment(item.filename ?? '')
+    if (!hasKnownName(arm) && siteName !== '' && /^https?:/i.test(item.url ?? '')) {
+      suggest({ filename: fullName(arm, siteName), conflictAction: 'uniquify' })
+      return
+    }
     suggest({ filename: fullName(arm), conflictAction: 'overwrite' })
   }
   const determiningInstalled = { value: false }
@@ -245,10 +274,10 @@ export function createChromeDownloadHooks(deps: DownloadHooksDeps): DownloadHook
   }
 
   /** The onCreated listener (installed while any arm wants the watch method). */
-  const onCreatedListener = (item: { id: number; url?: string; filename?: string; mime?: string; totalBytes?: number }): void => {
+  const onCreatedListener = (item: CreatedDownload): void => {
     for (const arm of liveArms.values()) {
       if (!arm.methods.includes('watch')) continue
-      if (!watchCandidate(arm, item.url)) continue
+      if (!watchCandidate(arm, item)) continue
       // Merge into any entry the determining listener already registered
       // (Chrome can fire determining first, without the item's MIME/size).
       arm.watched.set(item.id, {
@@ -277,15 +306,27 @@ export function createChromeDownloadHooks(deps: DownloadHooksDeps): DownloadHook
   }
 
   /**
-   * Does a download belong to THIS arm? The honest, order-proof filter:
-   * its URL's origin must match the armed target's origin (the link href
-   * when known, else the page origin). Downloads from other origins (the
-   * user browsing elsewhere) keep their own names and are never reported.
+   * Does a download belong to THIS arm? Sites often serve files from another
+   * address than the page, so the file's own origin is not enough to refuse:
+   * - an extension's download never belongs (this one's own saves included);
+   * - it belongs when it comes from the target's origin, or when Chrome says
+   *   that the target's page started it;
+   * - one started by a DIFFERENT page never belongs (the user browsing
+   *   elsewhere): it keeps its own name and is never reported;
+   * - a page may hide that it started a download. The first such one while
+   *   the step waits for its file is taken to be that file (decision 032).
    */
-  function watchCandidate(arm: Arm, url: string | undefined): boolean {
-    const origin = originOf(url)
-    if (origin === undefined) return false
-    return arm.targetOrigin === undefined || origin === arm.targetOrigin
+  function watchCandidate(arm: Arm, item: CreatedDownload): boolean {
+    if (arm.watched.has(item.id)) return true
+    if ((item.byExtensionId ?? '') !== '' || /^(blob:)?chrome-extension:/i.test(item.url ?? '')) return false
+    const own = [arm.targetOrigin, arm.pageOrigin].filter((origin) => origin !== undefined)
+    if (own.length === 0) return true
+    const isOwn = (url: string | undefined): boolean => {
+      const origin = originOf(url)
+      return origin !== undefined && own.includes(origin)
+    }
+    if (isOwn(item.url) || isOwn(item.finalUrl) || isOwn(item.referrer)) return true
+    return (item.referrer ?? '') === '' && arm.watched.size === 0
   }
 
   /* ---------------- listeners (blob capture + onChanged) ---------------- */
@@ -403,7 +444,12 @@ export function createChromeDownloadHooks(deps: DownloadHooksDeps): DownloadHook
       reply = undefined
     }
     if (reply === undefined || reply.type !== 'download-target-result' || !reply.matched) return
-    arm.isPlainLink = reply.isPlainLink
+    arm.pageOrigin = originOf(reply.frameUrl)
+    // The page may only fetch from its own origin: a link to a file anywhere
+    // else is clicked and watched, like a button.
+    const linkOrigin = originOf(reply.href)
+    const elsewhere = linkOrigin !== undefined && arm.pageOrigin !== undefined && linkOrigin !== arm.pageOrigin
+    arm.isPlainLink = reply.isPlainLink && !elsewhere
     if (reply.href !== undefined) {
       arm.href = reply.href
       arm.targetOrigin = originOf(reply.href) ?? arm.targetOrigin
