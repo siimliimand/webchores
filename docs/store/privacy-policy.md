@@ -1,4 +1,4 @@
-# Privacy Policy — Browser Workflow Automation
+# Privacy Policy — WebChores: Browser Workflow Automation
 
 <!--
 Internal notes for future editors (not rendered on the public page):
@@ -18,7 +18,7 @@ The encryption-at-rest statements below describe the post-migration state; the
 migration is complete (decision-log 012), so the page may stay published.
 -->
 
-This policy describes Browser Workflow Automation and applies to the extension as
+This policy describes WebChores and applies to the extension as
 submitted to the Chrome Web Store and — only if you pair — to the paired server side.
 Statements about the server reflect what it stores today.
 

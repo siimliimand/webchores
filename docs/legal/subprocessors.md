@@ -1,8 +1,8 @@
-# Subprocessors — Browser Workflow Automation
+# Subprocessors — WebChores: Browser Workflow Automation
 
 A subprocessor is a third party that helps us run the service and therefore handles
 your data. This page names every party that stores account data for the paired
-(optional) server side of Browser Workflow Automation, terminates TLS for it, or takes
+(optional) server side of WebChores, terminates TLS for it, or takes
 your subscription payments — in plain terms, everyone besides us that can see server or
 payment data, what they do, what they can see, and where. We add a party to this list
 before it handles any data, and the list is reviewed before each addition. See also the

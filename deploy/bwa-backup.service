@@ -7,7 +7,7 @@
 # the periodic proof the dumps actually restore).
 
 [Unit]
-Description=Browser Workflow Automation database backup (pg_dump custom + gzip, 30d/12mo retention)
+Description=WebChores: Browser Workflow Automation database backup (pg_dump custom + gzip, 30d/12mo retention)
 After=network-online.target
 Wants=network-online.target
 # Conditionally skip when the API env file is absent (e.g. template copied early).

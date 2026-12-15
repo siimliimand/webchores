@@ -55,7 +55,7 @@ Check: `dig +short TXT <dkim-hostname>.<domain>` returns the key;
 
 1. Create/choose the Postmark **Server** (e.g. "BWA production") and copy its
    **Server Token** — this is `POSTMARK_TOKEN`.
-2. The sender address: `POSTMARK_FROM=Browser Workflow Automation
+2. The sender address: `POSTMARK_FROM=WebChores
    <no-reply@webchores.com>`. Once the domain is verified, ANY address on
    it may send — no separate signature needed.
 
@@ -67,7 +67,7 @@ On the VM (deploy/README.md §3 conventions):
 sudoedit /etc/bwa/bwa.env
 #   MAILER=postmark                      (was: MAILER=console)
 #   POSTMARK_TOKEN=<server token from §2>
-#   POSTMARK_FROM=Browser Workflow Automation <no-reply@webchores.com>
+#   POSTMARK_FROM=WebChores <no-reply@webchores.com>
 sudo systemctl restart bwa-api
 journalctl -u bwa-api -n 20        # boots clean; env validation in src/env.ts
                                    # refuses to start if token/from are missing

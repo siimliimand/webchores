@@ -90,7 +90,7 @@ const CONNECTOR_SCOPES = ['drafting', 'offline_access'] as const
  */
 export function createAuth({ db, mailer, env, rateLimit = true, rateLimitRules }: CreateAuthOptions) {
   return betterAuth({
-    appName: 'Browser Workflow Automation',
+    appName: 'WebChores',
     secret: env.AUTH_SECRET,
     baseURL: env.BASE_URL,
     trustedOrigins: env.WEB_ORIGIN ? [env.WEB_ORIGIN] : undefined,
@@ -128,7 +128,7 @@ export function createAuth({ db, mailer, env, rateLimit = true, rateLimitRules }
         await mailer.send({
           to: user.email,
           kind: 'password-reset',
-          subject: 'Reset your Browser Workflow Automation password',
+          subject: 'Reset your WebChores password',
           text: `Hello ${user.name},\n\nReset your password: ${url}\n\nThe link works for one hour. Token: ${token}`,
         })
       },
@@ -138,14 +138,14 @@ export function createAuth({ db, mailer, env, rateLimit = true, rateLimitRules }
         await mailer.send({
           to: user.email,
           kind: 'email-verification',
-          subject: 'Verify your Browser Workflow Automation email',
+          subject: 'Verify your WebChores email',
           text: `Hello ${user.name},\n\nConfirm your email address: ${url}\n\nToken: ${token}`,
         })
       },
     },
     plugins: [
       twoFactor({
-        issuer: 'Browser Workflow Automation',
+        issuer: 'WebChores',
       }),
       // The chat connector's OAuth 2.1 authorization server (add-chat-connector
       // task 2.2, decision-log 018): @better-auth/mcp over the OAuth provider

@@ -797,7 +797,7 @@ export function App() {
     <main className="panel">
       <header className="app-header">
         <div className="app-header-main">
-          <h1>Browser Workflow Automation</h1>
+          <h1>WebChores: Browser Workflow Automation</h1>
           {/* add-onboarding (task 2.1): Help reopens the guide — ALWAYS from
               its first card (focusCard absent), per spec "Skipped and
               reopened". */}

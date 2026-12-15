@@ -1,4 +1,4 @@
-# Store listing — Browser Workflow Automation
+# Store listing — WebChores: Browser Workflow Automation
 
 Task 2.3 part 1. Ready-to-paste listing copy for the Chrome Web Store developer dashboard.
 Every factual claim here is audited in `docs/store/claims-audit.md`; reviewer-facing detail
@@ -8,7 +8,7 @@ lives in `docs/store/reviewer-notes.md`.
 
 | Field | Value |
 | --- | --- |
-| Name | `Browser Workflow Automation` (fixed by the manifest, `apps/extension/wxt.config.ts`) |
+| Name | `WebChores: Browser Workflow Automation` (fixed by the manifest, `apps/extension/wxt.config.ts`) |
 | Category | Productivity |
 | Language | English (en-US) |
 | Visibility | **Unlisted** — a full review, but not publicly discoverable; strangers cannot find and install an import-only product. Public only at launch (phase 4), per decision-log 008 / design decision 10. |
@@ -21,7 +21,7 @@ lives in `docs/store/reviewer-notes.md`.
 
 ## Detailed description
 
-Browser Workflow Automation runs small, read-only browser jobs on a schedule — on your
+WebChores runs small, read-only browser jobs on a schedule — on your
 computer, in your Chrome, only while your computer is on. That is the whole product: you
 write or import a workflow as a JSON file, you approve exactly what it may do, and it runs
 in its own window while you keep working. Nothing runs on our servers.
@@ -77,7 +77,7 @@ Privacy policy URL: https://webchores.com/legal/privacy (store assets: see
 
 ## Notes-field short version (paste into the listing's notes field)
 
-Browser Workflow Automation runs user-authored, read-only workflow documents on a schedule,
+WebChores runs user-authored, read-only workflow documents on a schedule,
 on the user's own computer, only while it is on. Workflows are local JSON data files: import
 is an explicit file pick, validated and shown in plain language before anything runs, and
 the fixed step interpreter ships inside the package — no logic, code or workflow document is

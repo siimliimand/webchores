@@ -30,7 +30,7 @@ grep -q 'trustProxy' apps/backend/src/server.ts \
 grep -q '^NODE_ENV=production' /etc/bwa/bwa.env \
   || { echo 'FATAL: /etc/bwa/bwa.env has no NODE_ENV=production — add it (with the alert channel; the boot refuses without one). sudoedit /etc/bwa/bwa.env:'; echo '  NODE_ENV=production'; exit 1; }
 grep -q '^ALERTS_EMAIL=' /etc/bwa/bwa.env \
-  || { echo 'FATAL: /etc/bwa/bwa.env has no ALERTS_EMAIL — the production alert channel. sudoedit /etc/bwa/bwa.env:'; echo '  MAILER=postmark'; echo '  POSTMARK_TOKEN=<server token>'; echo '  POSTMARK_FROM=Browser Workflow Automation <no-reply@webchores.com>'; echo '  ALERTS_EMAIL=<ops mailbox that receives the alerts>'; exit 1; }
+  || { echo 'FATAL: /etc/bwa/bwa.env has no ALERTS_EMAIL — the production alert channel. sudoedit /etc/bwa/bwa.env:'; echo '  MAILER=postmark'; echo '  POSTMARK_TOKEN=<server token>'; echo '  POSTMARK_FROM=WebChores <no-reply@webchores.com>'; echo '  ALERTS_EMAIL=<ops mailbox that receives the alerts>'; exit 1; }
 command -v pnpm >/dev/null 2>&1 || { corepack enable; corepack prepare pnpm@9.15.9 --activate; }
 
 echo "== build =="

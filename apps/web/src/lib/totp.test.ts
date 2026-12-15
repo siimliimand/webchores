@@ -9,9 +9,9 @@ import { isTwoFactorChallenge, parseEnableResult, parseTotpUri, userTwoFactorEna
 describe('parseTotpUri', () => {
   test('the backend\u2019s URI shape: issuer from the query, label split at the colon', () => {
     const info = parseTotpUri(
-      'otpauth://totp/Browser%20Workflow%20Automation:ada%40example.com?secret=JBSWY3DPEHPK3PXP&issuer=Browser%20Workflow%20Automation',
+      'otpauth://totp/WebChores:ada%40example.com?secret=JBSWY3DPEHPK3PXP&issuer=WebChores',
     )
-    expect(info).toEqual({ issuer: 'Browser Workflow Automation', accountLabel: 'ada@example.com', secret: 'JBSWY3DPEHPK3PXP' })
+    expect(info).toEqual({ issuer: 'WebChores', accountLabel: 'ada@example.com', secret: 'JBSWY3DPEHPK3PXP' })
   })
 
   test('issuer falls back to the label prefix when the query lacks it', () => {

@@ -1,4 +1,4 @@
-# Reviewer notes — Browser Workflow Automation
+# Reviewer notes — WebChores: Browser Workflow Automation
 
 These are the notes for the Chrome Web Store listing's notes field (paste or link —
 `TODO(submission):` decide paste vs. link and add the URL). A short version lives in
@@ -230,7 +230,7 @@ differ slightly — the flow (file pick → validation → approval screen → r
      the manifest. Capture: file manager window, package root, `sample-workflow.json`
      visible.
 3. **Open the side panel** from the extension's toolbar icon (the panel is titled
-   "Browser Workflow Automation"). The status view shows the badge strip and the workflow
+   "WebChores: Browser Workflow Automation"). The status view shows the badge strip and the workflow
    list — empty on first run.
 4. **Import.** Use the panel's **Import workflow file** control and pick the saved
    `sample-workflow.json`. The panel sends the parsed document to the background, which

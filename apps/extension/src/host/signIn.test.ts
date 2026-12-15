@@ -118,7 +118,7 @@ describe('resolve + detach', () => {
     expect(await loadSignInRequests()).toEqual([])
     expect(openRequests).toBe(0)
     expect(badge.current.text).toBeNull()
-    expect(badge.current.title).toBe('Browser Workflow Automation')
+    expect(badge.current.title).toBe('WebChores: Browser Workflow Automation')
 
     expect(await signIn.resolveForSite(SITE)).toBe(false) // idempotent
   })

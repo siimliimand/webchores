@@ -88,7 +88,7 @@ anything is uploaded. Open today: B3, B5 (account), B6, B7, B8, B10, B11.
      ```
      MAILER=postmark
      POSTMARK_TOKEN=<server token>
-     POSTMARK_FROM=Browser Workflow Automation <no-reply@webchores.com>
+     POSTMARK_FROM=WebChores <no-reply@webchores.com>
      ALERTS_EMAIL=<an inbox you read daily>
      ```
      Restart and check the journal (conventions above).

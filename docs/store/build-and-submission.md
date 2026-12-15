@@ -73,7 +73,7 @@ The expected install-time warnings it prints (strings from <https://developer.ch
 
 Total expected install-time warnings: **0**.
 
-**b) Authoritative: `chrome.management.getPermissionWarningsByManifest`** — what Chrome itself computes for this manifest. In Chrome with the built extension loaded unpacked: `chrome://extensions` → Browser Workflow Automation → "service worker" link → in that console:
+**b) Authoritative: `chrome.management.getPermissionWarningsByManifest`** — what Chrome itself computes for this manifest. In Chrome with the built extension loaded unpacked: `chrome://extensions` → WebChores: Browser Workflow Automation → "service worker" link → in that console:
 
 ```js
 const manifestJson = await (await fetch(chrome.runtime.getURL("manifest.json"))).text();

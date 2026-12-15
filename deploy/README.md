@@ -163,7 +163,7 @@ TRUST_PROXY=127.0.0.1                        # trust nginx on loopback ONLY; req
                                              # could then spoof X-Forwarded-For and dodge the per-IP rate limits.
 MAILER=postmark
 POSTMARK_TOKEN=<Postmark server token>
-POSTMARK_FROM=Browser Workflow Automation <no-reply@webchores.com>
+POSTMARK_FROM=WebChores <no-reply@webchores.com>
 JOBS_ENABLED=true                            # crons below are pg-boss schedules (UTC)
 JOBS_MISSED_RUN_CRON=*/10 * * * *
 JOBS_RECONCILIATION_CRON=5 * * * *

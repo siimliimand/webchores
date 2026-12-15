@@ -33,7 +33,7 @@ export const envSchema = z.object({
   /** Postmark server token. Required when MAILER=postmark. */
   POSTMARK_TOKEN: z.string().min(1).optional(),
   /**
-   * From address for Postmark sends, e.g. 'Browser Workflow Automation
+   * From address for Postmark sends, e.g. 'WebChores
    * <no-reply@example.com>'. Must be a verified sender on the Postmark side
    * (SPF/DKIM on the product domain — deploy configures that, task 9.12).
    * Required when MAILER=postmark.

@@ -174,7 +174,7 @@ export function registerDeviceRoutes(app: FastifyInstance, deps: DeviceRoutesDep
       await removeDeviceAndWithdraw(deps.db, { id: device.id }, new Date())
       return uninstallPage(
         reply,
-        'This device has been removed from your Browser Workflow Automation account.\n\n' +
+        'This device has been removed from your WebChores account.\n\n' +
           'Its schedules were withdrawn server-side — no more run or missed-run emails from this device.\n' +
           'You can close this page.',
       )
@@ -184,7 +184,7 @@ export function registerDeviceRoutes(app: FastifyInstance, deps: DeviceRoutesDep
     // it, the user refreshes) — a removed device just re-answers politely.
     return uninstallPage(
       reply,
-      'This device was already removed from your Browser Workflow Automation account.\n\nYou can close this page.',
+      'This device was already removed from your WebChores account.\n\nYou can close this page.',
     )
   })
 }

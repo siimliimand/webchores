@@ -14,7 +14,7 @@ once it exists; link the reviewer notes at the published URL (see B8 in
 
 Hello,
 
-We are about to submit an extension ("Browser Workflow Automation") and would like
+We are about to submit an extension ("WebChores: Browser Workflow Automation") and would like
 guidance on one design question, in parallel with the review.
 
 **What the product is.** The extension runs short, read-only browser jobs on a schedule —

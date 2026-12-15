@@ -99,6 +99,6 @@ export async function applyBadge(action: BadgeApplier, state: BadgeState): Promi
   if (state.title !== null) {
     await action.setTitle({ title: state.title })
   } else {
-    await action.setTitle({ title: 'Browser Workflow Automation' })
+    await action.setTitle({ title: 'WebChores: Browser Workflow Automation' })
   }
 }

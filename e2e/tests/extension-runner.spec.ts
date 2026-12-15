@@ -38,7 +38,7 @@ test.describe('extension runner', () => {
 
     // The side panel tested as a TAB.
     const panel = await openSidePanel(extension.context, extension.extensionId)
-    await expect(panel.getByRole('heading', { name: 'Browser Workflow Automation' })).toBeVisible()
+    await expect(panel.getByRole('heading', { name: 'WebChores: Browser Workflow Automation' })).toBeVisible()
 
     // Connection indicator + badge strip need the first status snapshot.
     await expect(panel.getByText('Connected to background.')).toBeVisible()

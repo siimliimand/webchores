@@ -21,7 +21,7 @@ Artefact tag/branch:     (store build tag per task 1.5; the same artefact runs i
 Build variant:           store (STORE_THIN=1 → .output/chrome-mv3-store, recorder-free) — NOT the default, NOT the e2e variant, NOT OFFSCREEN_HOST
 Build env:               PROD_WEB_ORIGIN=https://webchores.com
                          BWA_DEFAULT_BACKEND_URL=https://webchores.com
-Manifest name/version:   Browser Workflow Automation / (version from the build)
+Manifest name/version:   WebChores: Browser Workflow Automation / (version from the build)
 Pre-submission gates:    docs/store/claims-audit.md gate blockers — all closed, INCLUDING the deployed-configuration checks (date: )
                          Email live in production — deploy/postmark-live-check.md all boxes ticked (date: )  [tasks 1.7, 2.3; B11]
                          Extension Update Testing Tool pass — clean (date: )   [task 2.4]

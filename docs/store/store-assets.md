@@ -65,7 +65,7 @@ the named-error inline display for a deliberately broken file (shows validation 
 
 ## Icon notes for whoever produces it
 
-- The manifest name is fixed: "Browser Workflow Automation" (`wxt.config.ts`); the icon
+- The manifest name is fixed: "WebChores: Browser Workflow Automation" (`wxt.config.ts`); the icon
   should read at 16 px (simple glyph, not the initials).
 - After adding `src/public/icon.png`, also declare the sizes WXT expects
   (16/32/48/128) or rely on the single 128 file plus Chrome's downscaling — decide at

@@ -167,7 +167,7 @@ describe(`built ${STORE_THIN ? "chrome-mv3-store" : "chrome-mv3"} manifest`, () 
   });
 
   test("name", () => {
-    expect(manifest.name).toBe("Browser Workflow Automation");
+    expect(manifest.name).toBe("WebChores: Browser Workflow Automation");
   });
 
   /**

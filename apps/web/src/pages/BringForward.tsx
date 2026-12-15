@@ -53,7 +53,7 @@ export function BringForwardPage() {
   const { plan, site, view } = useBringForward()
   return (
     <main className="page">
-      <h1>Browser Workflow Automation</h1>
+      <h1>WebChores: Browser Workflow Automation</h1>
       {site !== null && (
         <p className="site-line">
           A site needs you to sign in: <strong>{site}</strong>

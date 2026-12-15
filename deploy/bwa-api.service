@@ -19,7 +19,7 @@
 #     ALERTS_WEBHOOK_URL / ALERTS_EMAIL — see deploy/README.md §3)
 
 [Unit]
-Description=Browser Workflow Automation API (Fastify + pg-boss)
+Description=WebChores: Browser Workflow Automation API (Fastify + pg-boss)
 Documentation=file:///opt/bwa/apps/backend/README.md
 After=network-online.target
 Wants=network-online.target

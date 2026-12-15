@@ -229,7 +229,7 @@ function draftIdentityNote(workflowClientId: string): string {
  */
 export function buildConnectorMcpServer(db: Db, accountId: string, clientId = ''): McpServer {
   const server = new McpServer(
-    { name: 'browser-workflow-automation', title: 'Browser Workflow Automation', version: '1.0.0' },
+    { name: 'browser-workflow-automation', title: 'WebChores: Browser Workflow Automation', version: '1.0.0' },
     { instructions: 'Read the shared recording, then draft ONE workflow document for it and submit with submit_draft. Fix validation errors in the same conversation.' },
   )
 

@@ -4,7 +4,7 @@
 # retention + hourly reconcile at :05) so a dump never races a busy sweep.
 
 [Unit]
-Description=Daily Browser Workflow Automation database backup
+Description=Daily WebChores: Browser Workflow Automation database backup
 
 [Timer]
 OnCalendar=*-*-* 06:15:00 UTC

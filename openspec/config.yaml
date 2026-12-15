@@ -1,6 +1,6 @@
 schema: spec-driven
 context: |
-  Product: "Browser Workflow Automation" - a Chrome extension (Manifest V3, WXT, TypeScript)
+  Product: "WebChores: Browser Workflow Automation" - a Chrome extension (Manifest V3, WXT, TypeScript)
   that repeats read-only browser chores (Fetch and Watch workflows) on the user's own
   computer, plus a deliberately small EU-hosted TypeScript/PostgreSQL backend for accounts,
   workflow backup, run results, missed-run emails and, later, AI drafting and repair.

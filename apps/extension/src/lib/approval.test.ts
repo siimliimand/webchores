@@ -159,6 +159,6 @@ describe('applyBadge', () => {
     await applyBadge(action, { text: null, color: null, title: null })
     expect(calls.text).toBe('')
     expect(calls.color).toBe('#f9ab00') // stale color is harmless with empty text
-    expect(calls.title).toBe('Browser Workflow Automation')
+    expect(calls.title).toBe('WebChores: Browser Workflow Automation')
   })
 })

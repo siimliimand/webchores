@@ -1,4 +1,4 @@
-# Claude connector setup — Browser Workflow Automation
+# Claude connector setup — WebChores: Browser Workflow Automation
 
 This page describes the chat-connector drafting route ("Draft in my chat" in the
 extension) with Claude. The panel shows a short version of these steps after you share

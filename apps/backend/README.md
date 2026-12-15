@@ -1,6 +1,6 @@
 # @bwa/backend
 
-Fastify + Drizzle + PostgreSQL + pg-boss API for Browser Workflow Automation
+Fastify + Drizzle + PostgreSQL + pg-boss API for WebChores: Browser Workflow Automation
 (decisions 12–14). The scaffold (tasks 9.1–9.3) owns: the database schema +
 migrations, accounts (Better Auth: email+password, email verification, password
 reset, optional TOTP with backup codes), device pairing, and the pinned

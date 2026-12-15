@@ -106,7 +106,7 @@ test.describe('extension onboarding', () => {
     // The guide REPLACES the status view on first run: no Workflows section,
     // no app header.
     await expect(panel.locator('section[aria-label="Workflows"]')).toHaveCount(0)
-    await expect(panel.getByRole('heading', { name: 'Browser Workflow Automation' })).toHaveCount(0)
+    await expect(panel.getByRole('heading', { name: 'WebChores: Browser Workflow Automation' })).toHaveCount(0)
 
     /* -------------------------------------------------------------- */
     /* Step 2 — cards 2–3: the profile question with BOTH answers.      */
@@ -185,7 +185,7 @@ test.describe('extension onboarding', () => {
 
     await guide.getByRole('button', { name: 'Done' }).click()
     // The status view is back: the app header and the Workflows section.
-    await expect(panel.getByRole('heading', { name: 'Browser Workflow Automation' })).toBeVisible()
+    await expect(panel.getByRole('heading', { name: 'WebChores: Browser Workflow Automation' })).toBeVisible()
     await expect(panel.locator('section[aria-label="Workflows"]')).toBeVisible()
     await expect(panel.locator('section.onboarding')).toHaveCount(0)
 

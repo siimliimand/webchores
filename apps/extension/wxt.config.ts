@@ -173,7 +173,7 @@ export default defineConfig({
     },
   }),
   manifest: {
-    name: 'Browser Workflow Automation',
+    name: 'WebChores: Browser Workflow Automation',
     // The badge host surface (task 4.12): WITHOUT an `action` manifest key
     // `chrome.action` is undefined and every applyBadge call is a silent
     // no-op — found by the e2e runner specs (an empty action shows the

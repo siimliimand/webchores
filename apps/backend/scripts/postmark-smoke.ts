@@ -49,7 +49,7 @@ function usage(): string {
     '',
     'Optional:',
     '  --token <token>   Postmark SERVER token (else $POSTMARK_TOKEN).',
-    '  --from <addr>     Full From header, e.g. "Browser Workflow Automation',
+    '  --from <addr>     Full From header, e.g. "WebChores',
     '                    <no-reply@webchores.com>" (else $POSTMARK_FROM).',
     '  --yes             Actually send. Without it: dry run, no network requests.',
     '  --help            This text.',
@@ -113,7 +113,7 @@ try {
     kind: 'run-notice',
     subject: 'BWA email smoke test — safe to ignore',
     text:
-      'This is a deliverability smoke test from the Browser Workflow Automation backend ' +
+      'This is a deliverability smoke test from the WebChores backend ' +
       '(task 1.7, deploy/postmark-live-check.md). If you can read this in your inbox, ' +
       'the Postmark token, From address and domain DNS (DKIM + Return-Path) all work. ' +
       'No action needed — just note whether it landed in the inbox or in spam.',

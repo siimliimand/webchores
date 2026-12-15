@@ -1,8 +1,8 @@
-# Browser Workflow Automation — Terms of Service
+# WebChores: Browser Workflow Automation — Terms of Service
 
 *Effective 10 December 2026.*
 
-These terms govern your use of the Browser Workflow Automation browser
+These terms govern your use of the WebChores browser
 extension, the web application and the backup service (together, "the
 service"). The service is operated by the operator named in the imprint
 ("we", "us"). By creating an account, pairing a device or using the

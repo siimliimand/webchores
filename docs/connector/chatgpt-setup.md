@@ -1,4 +1,4 @@
-# ChatGPT connector setup — Browser Workflow Automation
+# ChatGPT connector setup — WebChores: Browser Workflow Automation
 
 This page describes the chat-connector drafting route ("Draft in my chat" in the
 extension) with ChatGPT. The panel shows a short version of the sharing steps after you
