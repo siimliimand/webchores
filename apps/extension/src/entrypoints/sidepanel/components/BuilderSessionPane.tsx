@@ -97,6 +97,8 @@ export function useBuilderSession(onDraftReady: (workflowId: string, version: nu
   const [loadState, setLoadState] = useState<'loading' | 'ready' | 'unavailable'>('loading')
   const [notice, setNotice] = useState<Feedback | null>(null)
   const [busy, setBusy] = useState(false)
+  /** The draft version the approval screen was already opened for. */
+  const handedOffRef = useRef<number | null>(null)
   const planRef = useRef(plan)
   planRef.current = plan
 
@@ -137,6 +139,9 @@ export function useBuilderSession(onDraftReady: (workflowId: string, version: nu
         return
       }
       setLoadState('ready')
+      // A draft finished on an EARLIER visit is shown, not jumped to: the
+      // user may have come to start something else.
+      if (reply.session?.status === 'draft-ready') handedOffRef.current = reply.session.draft?.version ?? null
       applyReply(reply)
     })()
     return () => {
@@ -205,9 +210,9 @@ export function useBuilderSession(onDraftReady: (workflowId: string, version: nu
     }
   }, [])
 
-  // The draft-ready hand-off fires exactly once per stored version (the
-  // existing approval screen takes over — the diff leads there).
-  const handedOffRef = useRef<number | null>(null)
+  // The draft-ready hand-off fires exactly once per stored version, while
+  // the user watches it finish (the existing approval screen takes over —
+  // the diff leads there).
   useEffect(() => {
     if (session === null || session.status !== 'draft-ready') return
     const draft = session.draft
@@ -644,7 +649,11 @@ export function BuilderSessionPane({ controller, onDone, onDraftReady, plan = nu
             <button type="button" className="btn btn--primary" onClick={() => onDraftReady(session.workflowId, draft.version)}>
               Review and approve the draft
             </button>
+            <button type="button" className="btn" disabled={busy} onClick={() => void cancelSession()}>
+              {editMode ? 'Request another change' : 'Start a new workflow'}
+            </button>
           </div>
+          <p className="muted">The draft is saved: you also find it in your workflows.</p>
         </div>
       )}
 
@@ -728,11 +737,13 @@ export function BuilderSessionPane({ controller, onDone, onDraftReady, plan = nu
         </details>
       )}
 
-      <div className="actions">
-        <button type="button" className="btn btn--hold" onClick={() => void cancelSession()} disabled={busy}>
-          Stop the session
-        </button>
-      </div>
+      {pane !== 'draft-ready' && (
+        <div className="actions">
+          <button type="button" className="btn btn--hold" onClick={() => void cancelSession()} disabled={busy}>
+            Stop the session
+          </button>
+        </div>
+      )}
     </section>
   )
 }

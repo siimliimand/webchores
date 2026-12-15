@@ -530,20 +530,42 @@ describe('BuilderView limit + draft-ready', () => {
     expect(onDraftReady).toHaveBeenCalledWith('wf_build', 2)
   })
 
-  test('draft-ready names the stored version and hands off to the approval screen', async () => {
+  test('a draft that finishes while the user watches hands off to the approval screen', async () => {
     const onDraftReady = vi.fn()
-    vi.mocked(api.builderGetState).mockResolvedValue(
-      replyWith(session({ status: 'draft-ready', draft: { version: 3, replayPassed: true }, stepCount: 4 })),
-    )
+    let push: (next: BuilderSessionStatus) => void = () => {}
+    vi.mocked(api.onBuilderEvent).mockImplementation((next) => {
+      push = next
+      return () => {}
+    })
+    vi.mocked(api.builderGetState).mockResolvedValue(replyWith(session({ status: 'replay' })))
     render(<BuilderView onDone={vi.fn()} onDraftReady={onDraftReady} />)
     await act(async () => {
       await Promise.resolve()
       await Promise.resolve()
     })
+    expect(onDraftReady).not.toHaveBeenCalled()
+    const finished = session({ status: 'draft-ready', draft: { version: 3, replayPassed: true }, stepCount: 4 })
+    await act(async () => push(finished))
+    await act(async () => push({ ...finished }))
     // The automatic hand-off fired exactly once.
     expect(onDraftReady).toHaveBeenCalledTimes(1)
     expect(onDraftReady).toHaveBeenCalledWith('wf_build', 3)
     expect(container.querySelector('[data-draft-ready]')?.textContent).toContain('Draft version 3 is stored')
+  })
+
+  test('a draft finished on an earlier visit is shown with a way to start anew, never jumped to', async () => {
+    const onDraftReady = vi.fn()
+    vi.mocked(api.builderGetState).mockResolvedValue(replyWith(session({ status: 'draft-ready', draft: { version: 3, replayPassed: true } })))
+    vi.mocked(api.builderCancel).mockResolvedValue(replyWith(null))
+    render(<BuilderView onDone={vi.fn()} onDraftReady={onDraftReady} />)
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(onDraftReady).not.toHaveBeenCalled()
+    const startNew = [...container.querySelectorAll('button')].find((button) => button.textContent === 'Start a new workflow')
+    await act(async () => startNew?.click())
+    expect(container.querySelector('.builder-goal-input')).not.toBeNull()
   })
 
   test('the draft-ready hand-off does NOT fire on a failed replay', async () => {

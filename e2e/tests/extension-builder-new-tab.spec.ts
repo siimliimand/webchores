@@ -365,6 +365,19 @@ test.describe('guided builder — the whole session moves to the new tab', () =>
     await checks.getByRole('button', { name: 'Approve this version' }).click({ timeout: 10_000 })
     await expect(checks.getByRole('button', { name: /^Approve/ })).toBeVisible()
     await expect(checks.locator('.readiness-gate')).toHaveCount(0)
+
+    // Back in the builder before the approval: the draft, not a jump.
+    const builder = await openSidePanel(context, sessionExtension.extensionId)
+    const open = builder.getByRole('button', { name: 'Build a workflow with AI' }).first()
+    await open.click()
+    await expect(builder.getByRole('button', { name: 'Start a new workflow' })).toBeVisible()
+    await checks.getByRole('button', { name: /^Approve/ }).click()
+    await expect(checks.locator('.chip--approved').first()).toBeVisible()
+    // Approved: the next visit is an empty start form.
+    await builder.reload()
+    await open.click()
+    await expect(builder.locator('.builder-goal-input')).toBeVisible()
+    expect(await state()).toBeNull()
     server.closeAllConnections()
     server.close()
   })

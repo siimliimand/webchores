@@ -2116,6 +2116,21 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
 
   /* ---------------- the session surface ---------------- */
 
+  /**
+   * The stored session, unless its work is over: once the user approved the
+   * draft it made, the session ends here. Kept, it would lead every later
+   * visit back to that approval and refuse each new session.
+   */
+  async function openSession(): Promise<BuilderSessionState | null> {
+    const existing = await loadBuilderSession()
+    if (existing === null || existing.status !== 'draft-ready' || existing.draft === null) return existing
+    const approved = await deps.loadWorkflowDoc(existing.workflowId)
+    if (approved === null || approved.doc.version < existing.draft.version) return existing
+    await unregisterBuilderScripts(deps.scripting)
+    await clearBuilderSession()
+    return null
+  }
+
   return {
     async start(input) {
       const name = input.name.trim()
@@ -2134,7 +2149,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
         return { ok: false, error: 'The standing answers must be the schema values (nothingFound: succeed_empty | stop | ask; several: stop | ask).' }
       }
 
-      const existing = await loadBuilderSession()
+      const existing = await openSession()
       if (existing !== null) {
         return { ok: false, error: `A guided session is already running ("${existing.name}"). Stop it before starting another.` }
       }
@@ -2269,12 +2284,12 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     },
 
     async state() {
-      const existing = await loadBuilderSession()
+      const existing = await openSession()
       return existing === null ? null : statusOf(existing)
     },
 
     async reattach() {
-      const existing = await loadBuilderSession()
+      const existing = await openSession()
       if (existing === null) return
       await registerBuilderScripts(deps.scripting, sessionPatterns(existing)).catch(() => {})
       await ensureFrame(existing)

@@ -859,6 +859,21 @@ describe('after a failed test run (decision 030)', () => {
     expect((await h.service.retryReplay()).ok).toBe(false)
   })
 
+  test('an approved draft ends its session; one still waiting for approval stays', async () => {
+    let runs = 0
+    const h = harness({
+      runColdReplay: async () => ((runs += 1) === 1 ? failedAt('s1') : { ok: true, report: { ranAt: new Date(NOW).toISOString(), version: 1, passed: true, runStatus: 'succeeded', steps: [] } }),
+    })
+    await failedSession(h)
+    expect((await h.service.retryReplay()).ok).toBe(true)
+    const { workflowId } = (await loadBuilderSession()) as BuilderSessionState
+    expect((await h.service.state())?.status).toBe('draft-ready')
+    h.editBaseline = { doc: { ...editBaselineDoc(), id: workflowId, version: 1 }, nextVersion: 2 }
+    expect(await h.service.state()).toBeNull()
+    expect(await loadBuilderSession()).toBeNull()
+    await settled()
+  })
+
   test('a fix keeps the steps before the failing one and runs them again', async () => {
     const h = harness({ runColdReplay: async () => failedAt('s2') })
     await failedSession(h)

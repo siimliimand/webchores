@@ -265,7 +265,7 @@ describe('EditView edit-mode start (the contract)', () => {
     expect(container.querySelector('[data-first-request]')).toBeNull()
   })
 
-  test('draft-ready renders the change note + replay result and hands the draft to the approval screen', async () => {
+  test('draft-ready renders the change note + replay result and leads to the approval screen', async () => {
     const onDraftValid = vi.fn()
     vi.mocked(loadWorkflowRecord).mockResolvedValue(record())
     // A reopened panel lands straight in the session (the mount get-state
@@ -286,8 +286,10 @@ describe('EditView edit-mode start (the contract)', () => {
     const card = container.querySelector('[data-draft-ready]')
     expect(card?.textContent).toContain('Draft version 5 is stored')
     expect(container.querySelector('[data-change-note]')?.textContent).toContain('Download the PDF instead of the CSV.')
-    // The automatic hand-off fired exactly once — the existing approval
-    // screen (diff leads) takes over.
+    // Finished on an earlier visit: no jump, the button leads to the
+    // existing approval screen (diff leads).
+    expect(onDraftValid).not.toHaveBeenCalled()
+    await act(async () => card?.querySelector<HTMLButtonElement>('.btn--primary')?.click())
     expect(onDraftValid).toHaveBeenCalledTimes(1)
     expect(onDraftValid).toHaveBeenCalledWith(WORKFLOW_ID, 5)
   })
