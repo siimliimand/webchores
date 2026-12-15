@@ -266,6 +266,25 @@ describe('formatRelativeTime + statusLabel', () => {
 /* Status sections                                                     */
 /* ------------------------------------------------------------------ */
 
+describe('a run on its workflow’s own row', () => {
+  const row = (overrides: Parameters<typeof snapshot>[0]) => toWorkflowRows(snapshot({ workflows: [entry({ id: 'wf-portal' })], ...overrides }), NOW)[0]
+
+  test('says what the run under way is doing', () => {
+    expect(row({})?.runNow).toBeUndefined()
+    expect(row({ activeRun: run({ workflowId: 'wf-portal', stepIndex: 2, status: 'running' }) })?.runNow).toMatchObject({ kind: 'running', text: expect.stringContaining('step 3') })
+    expect(row({ activeRun: run({ workflowId: 'wf-other', status: 'running' }) })?.runNow).toBeUndefined()
+    expect(row({ waitingRuns: [run({ workflowId: 'wf-portal', status: 'sign-in-requested' })] })?.runNow).toEqual({ kind: 'waiting', text: 'Waiting for you to sign in.' })
+  })
+
+  test('the last run says where the file is, or why it failed', () => {
+    const last = (state: Parameters<typeof run>[0]) =>
+      row({ lastRunPerWorkflow: { 'wf-portal': { runId: 'r1', workflowId: 'wf-portal', state: run(state), recordedAt: NOW.toISOString() } as RunRecord } })?.lastRun?.detail
+    expect(last({ status: 'succeeded', log: [] })).toBeUndefined()
+    expect(last({ status: 'succeeded', log: [{ stepId: 's1', status: 'passed', captureMethod: 'watch' }] as unknown as RunState['log'] })).toMatch(/The file is in your Downloads folder/)
+    expect(last({ status: 'failed-and-notified', failure: { code: 'X', message: 'No button.' } as RunState['failure'] })).toBe('No button.')
+  })
+})
+
 describe('toActiveRunView', () => {
   test('null when nothing runs', () => {
     expect(toActiveRunView(snapshot())).toBeNull()

@@ -142,7 +142,6 @@ test.describe('extension runner', () => {
     await expect(runForm).toBeVisible()
     await expect(runForm.locator('.notice')).toHaveCount(0)
     await runForm.getByRole('button', { name: 'Fetch' }).click()
-    await expect(panel.getByText('Run queued.')).toBeVisible({ timeout: 20_000 })
 
     // The run reaches `succeeded`: automation tab on the portal sign-in page.
     const runTab = await pollFor(

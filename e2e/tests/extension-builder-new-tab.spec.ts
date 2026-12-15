@@ -373,6 +373,13 @@ test.describe('guided builder — the whole session moves to the new tab', () =>
     await expect(builder.getByRole('button', { name: 'Start a new workflow' })).toBeVisible()
     await checks.getByRole('button', { name: /^Approve/ }).click()
     await expect(checks.locator('.chip--approved').first()).toBeVisible()
+    // "Run now" runs at once, and the workflow's own row says what happens.
+    const job = checks.locator('.workflow-row')
+    await job.getByRole('button', { name: 'Run now' }).click()
+    await expect(job.locator('[data-run-now]')).toContainText(/Starting|Running now/)
+    await expect(job.locator('[data-run-now="running"]')).toBeVisible()
+    await expect(job.locator('.last-run')).toContainText(/Succeeded · just now\. The file is in your Downloads folder/, { timeout: 60_000 })
+    await expect(job.locator('[data-run-now]')).toHaveCount(0)
     // Approved: the next visit is an empty start form.
     await builder.reload()
     await open.click()

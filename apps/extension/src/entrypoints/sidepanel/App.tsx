@@ -57,7 +57,7 @@ import { approvalBaselineFor, isRecorderInspectEnabled, pickRatingRequestRow, to
 import { settingsMessageFor } from './settings-logic'
 import type { PlanPanelState } from './plan-logic'
 import { approvalGateFor, type ApprovalGate } from './readiness-logic'
-import { prefillValues } from './onDemand'
+import { prefillValues, rerunPromptFor } from './onDemand'
 import { loadOnboardingSeen } from '../../onboarding/state'
 import { ApprovalScreen } from './components/ApprovalScreen'
 import { AccountSection } from './components/AccountSection'
@@ -179,8 +179,11 @@ export function App() {
   // One shared clock for every relative label of a render pass.
   const [now, setNow] = useState(() => new Date())
   // Task 3.4: the open on-demand input form (null = closed).
+  // The start under way (the background answers only after the first step)
+  // and the refusal, both shown on the workflow's row.
+  const [runStarting, setRunStarting] = useState<string | null>(null)
+  const [runNotice, setRunNotice] = useState<{ workflowId: string; text: string } | null>(null)
   const [runForm, setRunForm] = useState<{ workflowId: string; doc: WorkflowDocument; prefill: Record<string, string>; succeededKeys: ReadonlySet<string>; history: Awaited<ReturnType<typeof loadRunHistory>> } | null>(null)
-  const [runFormBusy, setRunFormBusy] = useState(false)
   // add-ratings-and-autonomy (task 3.1): run ids the user dismissed ("Not
   // now") this panel session — the snapshot would otherwise re-ask every
   // poll. Rated runs clear from the snapshot itself; dismissed ones only
@@ -249,6 +252,20 @@ export function App() {
   // Task 3.4 (design decision 5): "Run now" opens the on-demand input form
   // (prefilled with the next occurrence's values) instead of running
   // directly. The form lives above the workflow list until run/cancelled.
+  // A refused start is said on the workflow's own row; an accepted one shows
+  // there through the status snapshot (queued → running → last run).
+  const startRun = useCallback(
+    async (workflowId: string, inputs: Record<string, string>, rerun: boolean): Promise<void> => {
+      setRunStarting(workflowId)
+      const reply = await api.runOnDemand(workflowId, { inputs, ...(rerun ? { rerun: true } : {}) })
+      if (reply === null) setRunNotice({ workflowId, text: 'The background did not answer — the run was not started. Try again.' })
+      else if (!reply.ok) setRunNotice({ workflowId, text: reply.error ?? 'The run could not be started.' })
+      await refresh()
+      setRunStarting(null)
+    },
+    [refresh],
+  )
+
   const handleRunNow = useCallback(async (workflowId: string): Promise<void> => {
     try {
       const record = await loadWorkflowRecord(workflowId)
@@ -258,33 +275,29 @@ export function App() {
         return
       }
       const [keys, history] = await Promise.all([loadSucceededKeys(), loadRunHistory()])
-      setRunForm({
-        workflowId,
-        doc,
-        prefill: prefillValues(doc, new Date()),
-        succeededKeys: new Set(keys),
-        history,
-      })
+      const prefill = prefillValues(doc, new Date())
+      const succeededKeys = new Set(keys)
       setNotice(null)
+      setRunNotice(null)
+      // Nothing to fill in and nothing to confirm: the click runs it.
+      if (Object.keys(doc.inputs).length === 0 && rerunPromptFor(doc, prefill, succeededKeys, history) === null) {
+        await startRun(workflowId, {}, false)
+        return
+      }
+      setRunForm({ workflowId, doc, prefill, succeededKeys, history })
     } catch {
       setNotice({ kind: 'error', text: 'Could not read the workflow from storage.' })
     }
-  }, [])
+  }, [startRun])
 
   const handleRunFormSubmit = useCallback(
     async (values: Record<string, string>, rerun: boolean): Promise<void> => {
       if (runForm === null) return
       const workflowId = runForm.workflowId
-      setRunFormBusy(true)
-      const reply = await api.runOnDemand(workflowId, { inputs: values, ...(rerun ? { rerun: true } : {}) })
-      setRunFormBusy(false)
       setRunForm(null)
-      if (reply === null) setNotice({ kind: 'error', text: 'The background did not answer — the run was not queued.' })
-      else if (reply.ok) setNotice({ kind: 'info', text: rerun ? 'Re-run queued (recorded as a re-run).' : 'Run queued.' })
-      else setNotice({ kind: 'error', text: reply.error ?? 'The run could not be queued.' })
-      void refresh()
+      await startRun(workflowId, values, rerun)
     },
-    [refresh, runForm],
+    [runForm, startRun],
   )
 
   // Task 3.3: the paused schedule's Resume action — clears the pause and
@@ -874,22 +887,6 @@ export function App() {
             ) : null
           })()}
 
-          {/* Task 3.4: the on-demand input form, above the workflow list
-              while it is open. */}
-          {runForm !== null && (
-            <section className="section" aria-label="On-demand run">
-              <OnDemandRunForm
-                doc={runForm.doc}
-                prefill={runForm.prefill}
-                succeededKeys={runForm.succeededKeys}
-                history={runForm.history}
-                busy={runFormBusy}
-                onRun={(values, rerun) => void handleRunFormSubmit(values, rerun)}
-                onCancel={() => setRunForm(null)}
-              />
-            </section>
-          )}
-
           {/* add-guided-builder (tasks 4.1/4.3, teaching-loop spec): the
               guided session IS the new-workflow path — "New workflow from
               the panel → a guided session starts, and no stand-alone
@@ -954,6 +951,29 @@ export function App() {
             <WorkflowList
               rows={toWorkflowRows(snapshot, now)}
               onRunNow={(workflowId) => void handleRunNow(workflowId)}
+              runNotice={runNotice}
+              runStarting={runStarting}
+              // Task 3.4: the on-demand input form, on the workflow's own
+              // row — above the list it opened out of sight.
+              runForm={
+                runForm === null
+                  ? null
+                  : {
+                      workflowId: runForm.workflowId,
+                      form: (
+                        <OnDemandRunForm
+                          key={runForm.workflowId}
+                          doc={runForm.doc}
+                          prefill={runForm.prefill}
+                          succeededKeys={runForm.succeededKeys}
+                          history={runForm.history}
+                          busy={runStarting !== null}
+                          onRun={(values, rerun) => void handleRunFormSubmit(values, rerun)}
+                          onCancel={() => setRunForm(null)}
+                        />
+                      ),
+                    }
+              }
               onApprove={(workflowId, version) => void handleApproveFromList(workflowId, version)}
               onHistory={(workflowId) => void handleHistory(workflowId)}
               onReadiness={(workflowId) => setScreen({ kind: 'readiness', workflowId })}

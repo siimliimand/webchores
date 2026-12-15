@@ -172,12 +172,8 @@ test.describe('extension version gate', () => {
     const row = panel.locator('.workflow-row', { hasText: 'October statement check' })
     await expect(row).toBeVisible()
     await row.getByRole('button', { name: 'Run now' }).click()
-    const runForm = panel.locator('.on-demand-form')
-    await expect(runForm).toBeVisible()
-    await runForm.getByRole('button', { name: 'Fetch' }).click()
     // The reply arrives only after the FIRST step executed — poll, and poll
     // storage for the terminal state below (the runner spec's documented lag).
-    await expect(panel.getByText('Run queued.')).toBeVisible({ timeout: 20_000 })
 
     // The run ends `failed-and-notified` at the archive check (s3) — the
     // October assert (s2) PASSED before it, so the case pins a flow that

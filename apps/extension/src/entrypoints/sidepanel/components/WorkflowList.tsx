@@ -19,7 +19,7 @@
  * a small Flag action (`flag-run`) when the row knows the run's id.
  */
 
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { autonomyLabel, type WorkflowRow } from '../view-model'
 import { planPrompt, UPGRADE_LINK_LABEL, type PlanPanelState } from '../plan-logic'
 import { validateRenameName } from '../settings-logic'
@@ -28,6 +28,12 @@ import { FlagRunButton } from './FlagRunButton'
 export interface WorkflowListProps {
   rows: WorkflowRow[]
   onRunNow: (workflowId: string) => void
+  /** Why a start was refused, shown on that workflow's row. */
+  runNotice?: { workflowId: string; text: string } | null
+  /** The workflow whose run was just asked for; no status has arrived yet. */
+  runStarting?: string | null
+  /** The open input form of one workflow, shown on its row. */
+  runForm?: { workflowId: string; form: ReactNode } | null
   onApprove: (workflowId: string, version: number) => void
   /** Resume a paused schedule (task 3.3); absent = hidden. */
   onResumeSchedule?: (workflowId: string) => void
@@ -91,7 +97,7 @@ const BADGE_LABEL: Record<WorkflowRow['versions'][number]['badges'][number], str
   approved: 'approved',
 }
 
-export function WorkflowList({ rows, onRunNow, onApprove, onResumeSchedule, onToggleSuccessNotices, onHistory, onReadiness, onEdit, onRename, onDeleteWorkflow, onFlagLastRun, planState = null }: WorkflowListProps) {
+export function WorkflowList({ rows, onRunNow, runNotice = null, runStarting = null, runForm = null, onApprove, onResumeSchedule, onToggleSuccessNotices, onHistory, onReadiness, onEdit, onRename, onDeleteWorkflow, onFlagLastRun, planState = null }: WorkflowListProps) {
   // Two-click inline confirm for the delete-with-recording action.
   const [confirmingDeleteId, setConfirmingDeleteId] = useState<string | null>(null)
   // The rename control's two-step inline state (the same affordance): the
@@ -111,6 +117,7 @@ export function WorkflowList({ rows, onRunNow, onApprove, onResumeSchedule, onTo
     <ul className="workflow-list" id="workflow-list">
       {rows.map((row) => {
         const newest = row.newestUnapprovedVersion
+        const runNow = row.runNow ?? (runStarting === row.workflowId ? ({ kind: 'queued', text: 'Starting…' } as const) : undefined)
         const hasActive = row.versions.some((version) => version.active)
         const confirmingDelete = onDeleteWorkflow !== undefined && confirmingDeleteId === row.workflowId
         return (
@@ -142,8 +149,8 @@ export function WorkflowList({ rows, onRunNow, onApprove, onResumeSchedule, onTo
                   type="button"
                   className="btn btn--small"
                   onClick={() => onRunNow(row.workflowId)}
-                  disabled={!hasActive}
-                  title={hasActive ? 'Run this workflow now (choose the inputs first)' : 'Approve a version first'}
+                  disabled={!hasActive || runNow?.kind === 'running' || runNow?.kind === 'queued'}
+                  title={hasActive ? 'Run this workflow now' : 'Approve a version first'}
                 >
                   Run now
                 </button>
@@ -231,6 +238,18 @@ export function WorkflowList({ rows, onRunNow, onApprove, onResumeSchedule, onTo
               </span>
             </div>
 
+            {runNow !== undefined && (
+              <p className={`notice notice--${runNow.kind === 'waiting' ? 'warn' : 'ok'}`} role="status" data-run-now={runNow.kind}>
+                {runNow.text}
+              </p>
+            )}
+            {runNotice?.workflowId === row.workflowId && (
+              <p className="notice notice--error" role="alert">
+                {runNotice.text}
+              </p>
+            )}
+            {runForm?.workflowId === row.workflowId && runForm.form}
+
             {/* The rename control's inline form (the delete confirm's
                 two-step pattern): Save disabled until the name is valid —
                 a direct settings change, no AI involved. */}
@@ -292,6 +311,7 @@ export function WorkflowList({ rows, onRunNow, onApprove, onResumeSchedule, onTo
                 {row.lastRun === null
                   ? 'Never run.'
                   : `Last run: ${row.lastRun.statusLabel} · ${row.lastRun.whenLabel}.`}
+                {row.lastRun?.detail !== undefined && ` ${row.lastRun.detail}`}
               </p>
               {onFlagLastRun !== undefined && row.lastRun?.runId !== undefined && (
                 <FlagRunButton onFlag={(reason) => onFlagLastRun(row.workflowId, row.lastRun?.runId ?? '', reason)} />

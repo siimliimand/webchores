@@ -8,6 +8,7 @@
  * later; these modules must stay import-safe without a browser runtime.
  */
 
+import { DOWNLOAD_SUBFOLDER } from '../../adapter/downloadsHooks'
 import type { RunState, StepLogEntry } from '@bwa/interpreter'
 import { describeChange, diffWorkflows, isWarningChange, type WorkflowChange, type WorkflowDocument } from '@bwa/workflow-schema'
 import { deriveBadge, type BadgeKind } from '../../lib/badge'
@@ -41,6 +42,15 @@ export interface LastRunView {
    * older LastRunView literals keep compiling.
    */
   runId?: string
+  /** What came of it, in plain words: where the file is, or why it failed. */
+  detail?: string
+}
+
+/** What a run of this workflow is doing at this moment. */
+export interface RunNowView {
+  /** `waiting` = it needs the user. */
+  kind: 'running' | 'queued' | 'waiting'
+  text: string
 }
 
 export interface WorkflowRow {
@@ -50,6 +60,8 @@ export interface WorkflowRow {
   /** Highest version without an approval record; null when all approved. */
   newestUnapprovedVersion: number | null
   lastRun: LastRunView | null
+  /** Present while a run of this workflow is queued, running or waiting. */
+  runNow?: RunNowView
   /**
    * Task 3.3 (design decision 7): the schedule is paused after a
    * `pause_and_notify` failure — the row renders the paused state and a
@@ -171,7 +183,35 @@ function toLastRunView(record: RunRecord, now: Date): LastRunView {
     // add-ratings-and-autonomy (task 3.1): the Flag action on the last-run
     // line needs the run's id.
     runId: record.runId,
+    ...lastRunDetail(record.state),
   }
+}
+
+function lastRunDetail(state: RunState): { detail?: string } {
+  if (state.status === 'failed-and-notified' && state.failure !== undefined) return { detail: state.failure.message }
+  if (state.status !== 'succeeded') return {}
+  const files = (state.log ?? []).filter((entry) => entry.captureMethod !== undefined).length
+  if (files === 0) return {}
+  return { detail: `${files === 1 ? 'The file is' : `${files} files are`} in your Downloads folder, under “${DOWNLOAD_SUBFOLDER}”.` }
+}
+
+/** The workflow's run under way, if any: the one running first, then waiting, then queued. */
+export function toRunNowView(snapshot: StatusSnapshot, workflowId: string): RunNowView | undefined {
+  const active = snapshot.activeRun
+  if (active !== null && active.workflowId === workflowId) {
+    return { kind: 'running', text: `Running now, in its own window — step ${active.stepIndex + 1}.` }
+  }
+  const waiting = snapshot.waitingRuns.find((run) => run.workflowId === workflowId)
+  if (waiting !== undefined) {
+    return {
+      kind: 'waiting',
+      text: waiting.waiting?.message ?? (waiting.status === 'sign-in-requested' ? 'Waiting for you to sign in.' : 'Waiting for your answer.'),
+    }
+  }
+  if (snapshot.queuedRuns.some((run) => run.workflowId === workflowId)) {
+    return { kind: 'queued', text: snapshot.held ? 'Waiting: all runs are on hold.' : 'Waiting to start…' }
+  }
+  return undefined
 }
 
 /**
@@ -226,7 +266,10 @@ function toWorkflowRow(entry: WorkflowStatusEntry, lastRun: RunRecord | undefine
 /** Rows for the workflow list, sorted by name (then id) for stable display. */
 export function toWorkflowRows(snapshot: StatusSnapshot, now: Date): WorkflowRow[] {
   return snapshot.workflows
-    .map((entry) => toWorkflowRow(entry, snapshot.lastRunPerWorkflow[entry.id], now))
+    .map((entry) => {
+      const runNow = toRunNowView(snapshot, entry.id)
+      return { ...toWorkflowRow(entry, snapshot.lastRunPerWorkflow[entry.id], now), ...(runNow !== undefined ? { runNow } : {}) }
+    })
     .sort((a, b) => a.name.localeCompare(b.name) || a.workflowId.localeCompare(b.workflowId))
 }
 
