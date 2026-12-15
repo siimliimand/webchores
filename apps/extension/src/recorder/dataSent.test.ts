@@ -9,6 +9,7 @@
 
 import { describe, expect, test } from 'vitest'
 import {
+  couldChangeSomething,
   installDataSentObserver,
   isDataSendWithin,
   parseDataSentMessage,
@@ -136,7 +137,7 @@ describe('installDataSentObserver', () => {
   test('wraps fetch: reports and calls through', async () => {
     const { posted, scope } = makeScope()
     expect(installDataSentObserver(scope)).toBe(true)
-    const result = await scope.win.fetch?.('https://portal.example/api/search')
+    const result = await scope.win.fetch?.('https://portal.example/api/search', { method: 'POST' })
     expect(result).toEqual({ ok: true }) // the original answered
     expect(posted).toHaveLength(1)
     expect(posted[0]).toMatchObject({ source: OBSERVE_MESSAGE_SOURCE, kind: 'fetch', url: 'https://portal.example/api/search' })
@@ -150,12 +151,35 @@ describe('installDataSentObserver', () => {
     const proto = scope.xhrPrototype
     if (proto === undefined) throw new Error('fixture broken')
     const xhrThis: Record<string, unknown> = {}
-    proto.open.call(xhrThis, 'GET', 'https://portal.example/api/data')
+    proto.open.call(xhrThis, 'POST', 'https://portal.example/api/data')
     proto.send.call(xhrThis)
     expect(xhrTarget.opened).toBe(true) // original open ran
     expect(xhrTarget.sent).toBe(true) // original send ran
     expect(posted).toHaveLength(1)
     expect(posted[0]).toMatchObject({ source: OBSERVE_MESSAGE_SOURCE, kind: 'xhr', url: 'https://portal.example/api/data' })
+  })
+
+  test('reads go through unreported: fetch, XHR and a GET form', async () => {
+    const { posted, scope, xhrTarget } = makeScope()
+    installDataSentObserver(scope)
+    expect(await scope.win.fetch?.('https://portal.example/api/list')).toEqual({ ok: true })
+    const xhrThis: Record<string, unknown> = {}
+    scope.xhrPrototype?.open.call(xhrThis, 'get', 'https://portal.example/api/list')
+    scope.xhrPrototype?.send.call(xhrThis)
+    expect(xhrTarget.sent).toBe(true)
+    const form = document.createElement('form')
+    document.body.appendChild(form)
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    expect(posted).toEqual([])
+  })
+
+  test('a Request object carries its own method; init overrides it', async () => {
+    const { posted, scope } = makeScope()
+    installDataSentObserver(scope)
+    await scope.win.fetch?.({ url: 'https://portal.example/a', method: 'DELETE' })
+    await scope.win.fetch?.({ url: 'https://portal.example/b', method: 'GET' }, { method: 'PUT' })
+    await scope.win.fetch?.({ url: 'https://portal.example/c', method: 'GET' })
+    expect(posted.map((message) => message.url)).toEqual(['https://portal.example/a', 'https://portal.example/b'])
   })
 
   test('wraps sendBeacon', () => {
@@ -175,6 +199,7 @@ describe('installDataSentObserver', () => {
     if (doc === undefined) throw new Error('fixture broken')
     const form = doc.createElement('form')
     form.setAttribute('action', '/signin')
+    form.setAttribute('method', 'post')
     doc.body.appendChild(form)
     form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
     expect(posted).toHaveLength(1)
@@ -185,7 +210,7 @@ describe('installDataSentObserver', () => {
     const { posted, scope } = makeScope()
     expect(installDataSentObserver(scope)).toBe(true)
     expect(installDataSentObserver(scope)).toBe(false)
-    await scope.win.fetch?.('https://portal.example/once')
+    await scope.win.fetch?.('https://portal.example/once', { method: 'POST' })
     expect(posted).toHaveLength(1)
   })
 
@@ -245,5 +270,20 @@ describe('openedUrlsSince', () => {
   test('the guard refuses other sources and non-web addresses', () => {
     expect(parseOpenedUrlMessage({ source: OPEN_MESSAGE_SOURCE, url: 'javascript:alert(1)', at: '2026-12-15T10:00:00.000Z' })).toBeNull()
     expect(parseOpenedUrlMessage({ source: OBSERVE_MESSAGE_SOURCE, url: 'https://a.example/', at: '2026-12-15T10:00:00.000Z' })).toBeNull()
+  })
+})
+
+describe('couldChangeSomething', () => {
+  test('reads never; writes do, unclear cases included', () => {
+    expect(['GET', 'head', 'OPTIONS'].some((method) => couldChangeSomething(method, 'https://portal.example/x'))).toBe(false)
+    expect(['POST', 'put', 'PATCH', 'DELETE', 'unknown'].every((method) => couldChangeSomething(method, 'https://portal.example/x'))).toBe(true)
+    expect(couldChangeSomething('POST', undefined)).toBe(true)
+    expect(couldChangeSomething('POST', '/api/save', 'https://portal.example/page')).toBe(true)
+  })
+
+  test('known analytics do not count; a look-alike host does', () => {
+    expect(couldChangeSomething('POST', 'https://www.google-analytics.com/g/collect')).toBe(false)
+    expect(couldChangeSomething('POST', 'https://eu.i.posthog.com/e/')).toBe(false)
+    expect(couldChangeSomething('POST', 'https://notposthog.com/e/')).toBe(true)
   })
 })

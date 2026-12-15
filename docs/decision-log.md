@@ -377,3 +377,11 @@ A guided session follows a click into a new tab, but a saved run drives exactly 
 Known limit: a page that needs both its own tab and the opened one at the same time cannot be repeated.
 
 Revisit trigger: a real site whose opened page depends on `window.opener` or on the first tab staying open.
+
+## 029 — 2026-12-15 — decided — "Did this step change anything on the site?" is asked only for requests that could change something
+
+The observer counted every request within 1.2 s of a step, so almost every step on a modern site raised the question, data loading included. Decided by the owner: GET, HEAD and OPTIONS requests and GET forms no longer count as "sent data", and neither do requests to a short list of analytics and error-reporting hosts (`recorder/dataSent.ts`). Every other request, unclear ones included, still raises the question. This applies to guided sessions and the recorder alike, and is what "send data" means in their specs.
+
+Accepted risk: a site that changes something through a plain GET is not caught by the question. The approval before non-navigation clicks, the money-wording block and the read-only rule of version 1 are unchanged.
+
+Revisit trigger: a step found to have changed something without the question; sites that load data through POST (GraphQL) still asking too often.

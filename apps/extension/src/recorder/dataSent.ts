@@ -3,7 +3,8 @@
  *
  * A MAIN-world helper observes the page's outgoing activity DURING
  * RECORDING ONLY — `fetch`, `XMLHttpRequest` (`open`/`send`), `navigator`
- * `.sendBeacon`, and form `submit` events — and reports every occurrence to
+ * `.sendBeacon`, and form `submit` events — and reports every occurrence
+ * that could CHANGE something (`couldChangeSomething`, decision 029) to
  * the ISOLATED capture script via `window.postMessage`
  * (`{ source: 'bwa-recorder-observe', kind, url, at }`; plain string
  * fields only, so the payload crosses the world boundary cleanly). The
@@ -124,9 +125,53 @@ export function parseDataSentMessage(data: unknown): DataSentFeedEvent | null {
 /* The MAIN-world installer                                            */
 /* ------------------------------------------------------------------ */
 
-/** The `this` shape the XHR wrapper uses to remember the open URL. */
+/** Methods that only read, by the HTTP standard. */
+const READ_METHODS = ['GET', 'HEAD', 'OPTIONS']
+
+/**
+ * Analytics and error-reporting services: they receive data about the visit
+ * and cannot change anything on the site. Exact host or any subdomain; only
+ * hosts that do nothing else belong here.
+ */
+const ANALYTICS_HOSTS = [
+  'google-analytics.com',
+  'analytics.google.com',
+  'googletagmanager.com',
+  'doubleclick.net',
+  'posthog.com',
+  'segment.io',
+  'mixpanel.com',
+  'amplitude.com',
+  'plausible.io',
+  'hotjar.com',
+  'hotjar.io',
+  'clarity.ms',
+  'sentry.io',
+  'browser-intake-datadoghq.com',
+  'browser-intake-datadoghq.eu',
+  'nr-data.net',
+  'cloudflareinsights.com',
+]
+
+/**
+ * Whether a request could have changed something on the site, so the user is
+ * asked about it (decision 029). Reads and known analytics cannot; anything
+ * unclear — an unknown method, an unparseable address — counts.
+ */
+export function couldChangeSomething(method: string, url: string | undefined, base?: string): boolean {
+  if (READ_METHODS.includes(method.toUpperCase())) return false
+  try {
+    const host = new URL(url ?? '', base).hostname
+    return !ANALYTICS_HOSTS.some((known) => host === known || host.endsWith(`.${known}`))
+  } catch {
+    return true
+  }
+}
+
+/** The `this` shape the XHR wrapper uses to remember the open call. */
 export interface DataSentXhr {
   __bwaXhrUrl?: string
+  __bwaXhrMethod?: string
   [key: string]: unknown
 }
 
@@ -169,6 +214,27 @@ function describeFetchInput(input: unknown): string | undefined {
   }
 }
 
+/** The method a fetch uses: `init` wins over a Request's own; GET by default. */
+function fetchMethod(input: unknown, init: unknown): string {
+  try {
+    const fromInit = (init as { method?: unknown } | null | undefined)?.method
+    if (fromInit !== undefined) return String(fromInit)
+    const fromRequest = typeof input === 'object' && input !== null ? (input as { method?: unknown }).method : undefined
+    return typeof fromRequest === 'string' ? fromRequest : 'GET'
+  } catch {
+    return 'unknown'
+  }
+}
+
+/** The method a form submission uses; the pressed button may override the form's own. */
+function submitMethod(event: Event): string {
+  const submitter = (event as SubmitEvent).submitter
+  const form = event.target instanceof Element ? event.target : null
+  // A missing or invalid method means GET, as in the browser.
+  const method = (submitter?.getAttribute('formmethod') ?? form?.getAttribute('method') ?? '').trim().toLowerCase()
+  return method === 'post' || method === 'dialog' ? method : 'get'
+}
+
 /**
  * Installs the observer. Idempotent: a second installation (a re-injected
  * script) is a no-op returning false. There is NO uninstall — the patches
@@ -181,7 +247,8 @@ export function installDataSentObserver(scope: DataSentScope): boolean {
   if (holder[DATA_SENT_MARKER] === true) return false
   holder[DATA_SENT_MARKER] = true
 
-  const post = (kind: DataSentKind, url?: string): void => {
+  const post = (kind: DataSentKind, method: string, url?: string): void => {
+    if (!couldChangeSomething(method, url, scope.doc?.baseURI)) return
     scope.win.postMessage(
       { source: OBSERVE_MESSAGE_SOURCE, kind, ...(url !== undefined && url !== '' ? { url } : {}), at: new Date().toISOString() },
       '*',
@@ -192,7 +259,7 @@ export function installDataSentObserver(scope: DataSentScope): boolean {
   const originalFetch = scope.win.fetch
   if (typeof originalFetch === 'function') {
     scope.win.fetch = (input: unknown, init?: unknown): Promise<unknown> => {
-      post('fetch', describeFetchInput(input))
+      post('fetch', fetchMethod(input, init), describeFetchInput(input))
       return originalFetch.call(scope.win, input, init)
     }
   }
@@ -205,13 +272,14 @@ export function installDataSentObserver(scope: DataSentScope): boolean {
     xhrPrototype.open = function (this: DataSentXhr, method: string, url: string, ...rest: unknown[]): unknown {
       try {
         this.__bwaXhrUrl = String(url)
+        this.__bwaXhrMethod = String(method)
       } catch {
         // An exotic `this`: the request still goes out, only unreported.
       }
       return originalOpen.apply(this, [method, url, ...rest])
     }
     xhrPrototype.send = function (this: DataSentXhr, body?: unknown): unknown {
-      post('xhr', typeof this?.__bwaXhrUrl === 'string' ? this.__bwaXhrUrl : undefined)
+      post('xhr', this?.__bwaXhrMethod ?? 'unknown', typeof this?.__bwaXhrUrl === 'string' ? this.__bwaXhrUrl : undefined)
       return originalSend.call(this, body)
     }
   }
@@ -221,7 +289,7 @@ export function installDataSentObserver(scope: DataSentScope): boolean {
   const originalBeacon = navigator_?.sendBeacon
   if (navigator_ !== undefined && typeof originalBeacon === 'function') {
     navigator_.sendBeacon = (url: string | URL, data?: unknown): boolean => {
-      post('beacon', String(url))
+      post('beacon', 'POST', String(url))
       return originalBeacon.call(navigator_, url, data)
     }
   }
@@ -271,8 +339,10 @@ export function installDataSentObserver(scope: DataSentScope): boolean {
   scope.doc?.addEventListener('submit', (event) => {
     const target = event.target
     const action = target instanceof Element ? target.getAttribute('action') : null
+    const method = submitMethod(event)
+    if (method === 'dialog') return // closes a dialog; nothing is sent
     const docUrl = scope.doc?.location?.href
-    post('form-submit', action ?? (typeof docUrl === 'string' ? docUrl : undefined))
+    post('form-submit', method, action ?? (typeof docUrl === 'string' ? docUrl : undefined))
   }, { capture: true, passive: true })
 
   return true
