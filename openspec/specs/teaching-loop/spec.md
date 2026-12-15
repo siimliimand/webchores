@@ -85,6 +85,20 @@ Scheduling MUST be offered only when readiness passes for workflows whose first 
 - **WHEN** a hand-authored file is imported, approved and has no self-test result
 - **THEN** the schedule option is offered and the report shows the missing criterion
 
+### Requirement: The user chooses when a workflow runs by itself
+
+The side panel MUST let the user choose, for an approved workflow, that it runs only on demand or every day, week or month at a chosen time, and MUST show the choice and the next run in plain words. The choice MUST NOT create a new version or discard readiness evidence, approval or autonomy level. Turning the schedule off MUST always be possible.
+
+#### Scenario: Approved workflow gets a schedule
+
+- **WHEN** the user picks every month, day 1, 09:00 for an approved workflow that passed readiness
+- **THEN** the workflow runs at that time without further action, and no new version exists
+
+#### Scenario: Restoring an older version
+
+- **WHEN** the user restores an older version after choosing a schedule
+- **THEN** the workflow keeps running at the chosen time
+
 ### Requirement: Readiness evidence belongs to one version
 
 Self-test results, trial confirmations and effect confirmations MUST be stored for one workflow version, and a new version MUST start with no evidence.

@@ -33,6 +33,8 @@ import {
   enqueueOutboxEntry,
   enqueueRun,
   importWorkflow,
+  setNoOtherItems,
+  setWorkflowTrigger,
   isPairedSettings,
   isRunResultOutboxEntry,
   loadActiveRun,
@@ -264,6 +266,23 @@ describe('workflow store', () => {
 
     const all = await loadWorkflows()
     expect(Object.keys(all)).toEqual(['wf_test'])
+  })
+
+  test('a schedule is a setting: every version gets it, nothing else changes (decision 034)', async () => {
+    await importWorkflow(makeDoc(1))
+    await importWorkflow(makeDoc(2))
+    const id = makeDoc(1).id
+    await setWorkflowTrigger(id, undefined)
+    await setNoOtherItems(id, 1)
+    const before = await loadWorkflowRecord(id)
+    const trigger = { type: 'schedule' as const, cron: '0 9 1 * *', timezone: 'UTC' }
+    await setWorkflowTrigger(id, trigger)
+    const after = await loadWorkflowRecord(id)
+    expect(Object.values(after?.versions ?? {}).map((entry) => entry.doc.trigger)).toEqual([trigger, trigger])
+    expect(after?.versions[1]?.evidence?.noOtherItems).toBeDefined()
+    expect(after?.changeLog).toEqual(before?.changeLog)
+    await setWorkflowTrigger(id, undefined)
+    expect(await loadWorkflowRecord(id)).toEqual(before)
   })
 
   test('re-import of a new version upserts and keeps the change log append-only', async () => {

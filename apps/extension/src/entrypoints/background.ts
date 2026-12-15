@@ -59,7 +59,7 @@ import { createChromeDownloadHooks, type DownloadsApiSlice } from '../adapter/do
 import { saveCapturedFile, type DownloadsSaverDeps } from '../adapter/downloadsSaver'
 import { readActiveRunSnapshot, readRunCorrelation } from '../adapter/runReaders'
 import { ensureOffscreenDocument } from '../offscreen/ensure'
-import { loadWorkflowRecord, importWorkflow, recordApproval, recordDecline, recordScheduleChange, resolveExportVersion, restoreVersion, setActiveVersion, newestVersionOf, captureTestCasesFromRun, loadAutonomyStates, loadRatingForRun, loadRatings, loadRunFlags, retireTestCase, saveAutonomyState, saveRating, saveTestCase, setRunFlag, setVersionProvenance, loadLatestApprovedWorkflowDoc, renameWorkflow, STORAGE_KEYS, RATINGS_LIMIT, type RunRecord } from '../lib/stores'
+import { loadWorkflowRecord, importWorkflow, recordApproval, recordDecline, recordScheduleChange, resolveExportVersion, restoreVersion, setActiveVersion, setWorkflowTrigger, workflowOrigin, newestVersionOf, captureTestCasesFromRun, loadAutonomyStates, loadRatingForRun, loadRatings, loadRunFlags, retireTestCase, saveAutonomyState, saveRating, saveTestCase, setRunFlag, setVersionProvenance, loadLatestApprovedWorkflowDoc, renameWorkflow, STORAGE_KEYS, RATINGS_LIMIT, type RunRecord } from '../lib/stores'
 import { StoreError } from '../lib/errors'
 // Drafting self-test loop (task 4.1): the stored report the runner's terminal
 // hook writes, plus the queue-entry shape the replay rides (kept as a
@@ -70,7 +70,7 @@ import { computeApprovalRequest } from '../lib/approval'
 import { containsWithRecordedApprovals } from '../lib/e2eGrant'
 import { isExternalToBackground, isPanelToBackground, computeRatingRequest, type BackgroundToExternal, type BackgroundToPanel, type DeliveryStatusReply, type DraftingFlowReply, type OperationResult, type PanelToBackground, type RestoreResultReply, type StatusSnapshot } from '../lib/protocol'
 import type { Scheduler } from '../host/scheduler'
-import { validateWorkflow } from '@bwa/workflow-schema'
+import { nextOccurrence, validateWorkflow } from '@bwa/workflow-schema'
 import type { RepairFlowReply, RepairHandoverReply } from '../lib/protocol'
 import { createDelivery, OUTBOX_FLUSH_ALARM, OUTBOX_FLUSH_DEBOUNCE_ALARM, type Delivery, type FlushOutcome } from '../host/delivery'
 import {
@@ -86,7 +86,8 @@ import { ACCOUNT_DELETED_NOTICE, createBackendClient, backendErrorText, resolveS
 import { mergeRestoredRatings, planRestore, restoredAutonomyState, restoredRatingRecords, restoreSummary } from '../lib/restore'
 import { DEFAULT_BACKEND_URL } from '../lib/config'
 import { computeUninstallUrl } from '../lib/uninstall'
-import type { InputType } from '@bwa/workflow-schema'
+import type { InputType, ScheduleTrigger } from '@bwa/workflow-schema'
+import { readinessForVersion, scheduleGate } from './sidepanel/readiness-logic'
 import { createDraftFromRecording } from '../recorder/draft'
 import { createRecorderSession, isRecorderFrameMessage, type RecorderSession } from '../recorder/session'
 import {
@@ -630,6 +631,43 @@ async function approveVersion(
     }
   }
   return { type: 'approval-result', workflowId: raw.workflowId, version: raw.version, outcome: 'approved', ok: true }
+}
+
+/**
+ * When a workflow runs by itself (decision 034): a direct setting on the
+ * ACTIVE version. Taught workflows must have passed the readiness checks,
+ * like everywhere a schedule is offered; turning it off is always allowed.
+ */
+async function setSchedule(raw: Extract<PanelToBackground, { type: 'set-schedule' }>, scheduler: Scheduler): Promise<OperationResult> {
+  const refuse = (error: string): OperationResult => ({ type: 'operation-result', request: raw.type, ok: false, error })
+  const record = await loadWorkflowRecord(raw.workflowId)
+  const version = record?.activeVersion
+  const doc = version !== undefined ? record?.versions[version]?.doc : undefined
+  if (record === undefined || version === undefined || doc === undefined) return refuse('Approve a version first — then it can run by itself.')
+  if (raw.cron === null) {
+    await scheduler.unscheduleWorkflow(raw.workflowId, version)
+    await setWorkflowTrigger(raw.workflowId, undefined)
+  } else {
+    const report = readinessForVersion(record, version)
+    if (scheduleGate(workflowOrigin(record), report).blocked) {
+      const open = (report?.items ?? []).filter((item) => item.status !== 'pass').map((item) => `“${item.label}”`)
+      return refuse(`Not every check passed yet: ${open.join(', ')}. Press “Readiness” on this workflow to finish them.`)
+    }
+    const trigger: ScheduleTrigger = { ...doc.trigger, type: 'schedule', cron: raw.cron, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone }
+    // The message channel is untrusted: the one validator decides.
+    const validation = validateWorkflow({ ...doc, trigger })
+    if (!validation.ok) return refuse(validation.errors.map((issue) => issue.message).join(' '))
+    // Before anything is stored: a cron that cannot be read must not stay.
+    try {
+      if (nextOccurrence(trigger, raw.workflowId, new Date()) === null) return refuse('That schedule would never run.')
+    } catch {
+      return refuse('That time could not be read.')
+    }
+    await setWorkflowTrigger(raw.workflowId, trigger)
+    await scheduler.scheduleWorkflow(raw.workflowId, version)
+  }
+  backupSync.onWorkflowsChanged()
+  return { type: 'operation-result', request: raw.type, ok: true }
 }
 
 /**
@@ -1368,6 +1406,8 @@ async function routePanelMessage(
         ...(resumed ? {} : { error: 'No schedule exists for this workflow — approve and schedule a version first.' }),
       }
     }
+    case 'set-schedule':
+      return setSchedule(raw, scheduler)
     case 'set-success-notices': {
       // Task 6.1: the per-workflow toggle — on means success notices flow
       // for every success; off restores the first-two limit.

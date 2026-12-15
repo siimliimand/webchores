@@ -20,6 +20,7 @@
  */
 
 import { useState, type ReactNode } from 'react'
+import { ScheduleForm } from './ScheduleForm'
 import { autonomyLabel, type WorkflowRow } from '../view-model'
 import { planPrompt, UPGRADE_LINK_LABEL, type PlanPanelState } from '../plan-logic'
 import { validateRenameName } from '../settings-logic'
@@ -30,6 +31,8 @@ export interface WorkflowListProps {
   onRunNow: (workflowId: string) => void
   /** Why a start was refused, shown on that workflow's row. */
   runNotice?: { workflowId: string; text: string } | null
+  /** Save when a workflow runs by itself (null = never); resolves to the refusal, or null. Absent = hidden. */
+  onSetSchedule?: (workflowId: string, cron: string | null) => Promise<string | null>
   /** The workflow whose run was just asked for; no status has arrived yet. */
   runStarting?: string | null
   /** The open input form of one workflow, shown on its row. */
@@ -80,7 +83,7 @@ export interface WorkflowListProps {
 
 /** The autonomy chip's title per level (honest, plain — the ladder's meaning). */
 const AUTONOMY_TITLES: Record<number, string> = {
-  0: 'Draft — the workflow is proving itself; success notices are sent and trial runs ask you to rate them',
+  0: 'On trial — approved and working; you hear about every run until two have gone well',
   2: 'Automatic — runs run on schedule with success notices; a failure or flag drops it one level',
   3: 'Quiet — earned by five clean runs; only failure, sign-in and missed-run notices are sent',
 }
@@ -97,8 +100,9 @@ const BADGE_LABEL: Record<WorkflowRow['versions'][number]['badges'][number], str
   approved: 'approved',
 }
 
-export function WorkflowList({ rows, onRunNow, runNotice = null, runStarting = null, runForm = null, onApprove, onResumeSchedule, onToggleSuccessNotices, onHistory, onReadiness, onEdit, onRename, onDeleteWorkflow, onFlagLastRun, planState = null }: WorkflowListProps) {
+export function WorkflowList({ rows, onRunNow, runNotice = null, runStarting = null, runForm = null, onSetSchedule, onApprove, onResumeSchedule, onToggleSuccessNotices, onHistory, onReadiness, onEdit, onRename, onDeleteWorkflow, onFlagLastRun, planState = null }: WorkflowListProps) {
   // Two-click inline confirm for the delete-with-recording action.
+  const [schedulingId, setSchedulingId] = useState<string | null>(null)
   const [confirmingDeleteId, setConfirmingDeleteId] = useState<string | null>(null)
   // The rename control's two-step inline state (the same affordance): the
   // row being renamed and its draft name.
@@ -154,6 +158,17 @@ export function WorkflowList({ rows, onRunNow, runNotice = null, runStarting = n
                 >
                   Run now
                 </button>
+                {onSetSchedule !== undefined && (
+                  <button
+                    type="button"
+                    className="btn btn--small"
+                    onClick={() => setSchedulingId(schedulingId === row.workflowId ? null : row.workflowId)}
+                    disabled={!hasActive}
+                    title={hasActive ? 'Choose when this workflow runs by itself' : 'Approve a version first'}
+                  >
+                    Schedule
+                  </button>
+                )}
                 {onHistory !== undefined && (
                   <button
                     type="button"
@@ -238,6 +253,19 @@ export function WorkflowList({ rows, onRunNow, runNotice = null, runStarting = n
               </span>
             </div>
 
+            {row.schedule !== undefined && !row.schedulePaused && (
+              <p className="muted" data-schedule>
+                {row.schedule.text}
+              </p>
+            )}
+            {onSetSchedule !== undefined && schedulingId === row.workflowId && (
+              <ScheduleForm
+                name={row.name}
+                trigger={row.schedule?.trigger}
+                onSave={(cron) => onSetSchedule(row.workflowId, cron)}
+                onClose={() => setSchedulingId(null)}
+              />
+            )}
             {runNow !== undefined && (
               <p className={`notice notice--${runNow.kind === 'waiting' ? 'warn' : 'ok'}`} role="status" data-run-now={runNow.kind}>
                 {runNow.text}

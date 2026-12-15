@@ -8,6 +8,8 @@
  * later; these modules must stay import-safe without a browser runtime.
  */
 
+import { nextOccurrence, type ScheduleTrigger } from '@bwa/workflow-schema'
+import { scheduleWords } from '../../lib/scheduleChoice'
 import { DOWNLOAD_SUBFOLDER } from '../../adapter/downloadsHooks'
 import type { RunState, StepLogEntry } from '@bwa/interpreter'
 import { describeChange, diffWorkflows, isWarningChange, type WorkflowChange, type WorkflowDocument } from '@bwa/workflow-schema'
@@ -46,6 +48,14 @@ export interface LastRunView {
   detail?: string
 }
 
+/** "Runs by itself every day at 09:00. Next: Fri, 1 Jan, 09:00." */
+function scheduleText(trigger: ScheduleTrigger, workflowId: string, now: Date): string {
+  const next = nextOccurrence(trigger, workflowId, now)
+  if (next === null) return `${scheduleWords(trigger)}.`
+  const when = new Intl.DateTimeFormat('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: trigger.timezone }).format(next.dueTime)
+  return `${scheduleWords(trigger)}. Next: ${when}.`
+}
+
 /** What a run of this workflow is doing at this moment. */
 export interface RunNowView {
   /** `waiting` = it needs the user. */
@@ -60,6 +70,8 @@ export interface WorkflowRow {
   /** Highest version without an approval record; null when all approved. */
   newestUnapprovedVersion: number | null
   lastRun: LastRunView | null
+  /** The active version's trigger and what it means in words, when it runs by itself. */
+  schedule?: { trigger: ScheduleTrigger; text: string }
   /** Present while a run of this workflow is queued, running or waiting. */
   runNow?: RunNowView
   /**
@@ -103,13 +115,14 @@ export interface WorkflowRow {
 
 /**
  * The autonomy ladder's plain words (add-ratings-and-autonomy, tasks
- * 5.3/6.1): 0 → 'Draft', 2 → 'Automatic', 3 → 'Quiet'. Anything the ladder
+ * 5.3/6.1): 0 → 'On trial', 2 → 'Automatic', 3 → 'Quiet'. Anything the ladder
  * does not know (undefined on an older snapshot literal, the reserved 1, an
  * out-of-range number) falls back to the neutral 'Autonomy' — the UI never
  * invents a level it was not given.
  */
 export function autonomyLabel(level: number | undefined): string {
-  if (level === 0) return 'Draft'
+  // Not "Draft": the workflow is approved and works; only its notices differ.
+  if (level === 0) return 'On trial'
   if (level === 2) return 'Automatic'
   if (level === 3) return 'Quiet'
   return 'Autonomy'
@@ -243,6 +256,7 @@ function toWorkflowRow(entry: WorkflowStatusEntry, lastRun: RunRecord | undefine
     newestUnapprovedVersion: newestUnapproved === undefined ? null : newestUnapproved.version,
     lastRun: lastRun === undefined ? null : toLastRunView(lastRun, now),
     schedulePaused: entry.schedulePaused === true,
+    ...(entry.trigger !== undefined ? { schedule: { trigger: entry.trigger, text: scheduleText(entry.trigger, entry.id, now) } } : {}),
     successNotices: entry.successNotices === true,
     // add-email-file-attachments (task 3.3): the pinned wording — it names
     // the saved file when a run log carried the skip note, else "the file".

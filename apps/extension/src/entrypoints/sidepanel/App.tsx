@@ -337,6 +337,16 @@ export function App() {
     [refresh],
   )
 
+  const handleSetSchedule = useCallback(
+    async (workflowId: string, cron: string | null): Promise<string | null> => {
+      const reply = await api.dispatchSettingsMessage(settingsMessageFor({ kind: 'run-time', workflowId, cron }))
+      await refresh()
+      if (reply === null) return 'The background did not answer — the schedule was not saved. Try again.'
+      return reply.ok ? null : (reply.error ?? 'The schedule could not be saved.')
+    },
+    [refresh],
+  )
+
   const handleDismissNotices = useCallback(async (): Promise<void> => {
     await api.dismissDeviceNotices()
     void refresh()
@@ -953,6 +963,7 @@ export function App() {
               onRunNow={(workflowId) => void handleRunNow(workflowId)}
               runNotice={runNotice}
               runStarting={runStarting}
+              onSetSchedule={handleSetSchedule}
               // Task 3.4: the on-demand input form, on the workflow's own
               // row — above the list it opened out of sight.
               runForm={

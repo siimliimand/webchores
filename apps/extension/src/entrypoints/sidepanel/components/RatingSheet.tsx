@@ -43,7 +43,7 @@ export function ratingSheetCopy(reason: RatingSheetProps['reason']): { title: st
   if (reason === 'trial-run') {
     return {
       title: 'Rate this trial run',
-      intro: 'This workflow is at the Draft level — every trial run asks you to judge it. Two clean runs move it up to Automatic.',
+      intro: 'This workflow is on trial — every run asks you to judge it. Two clean runs move it up to Automatic.',
     }
   }
   return {

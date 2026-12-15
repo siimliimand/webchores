@@ -425,4 +425,16 @@ The readiness check asked for two trials "with other input values" also when a w
 
 Also changed: "Results defined" failed for every download the AI builder made (its steps carry no `expect`), with no way to fix it in the panel. A download already fails when no file arrives, so it now counts as defined.
 
-Found on the way, not solved: no screen lets the user choose a schedule. Workflows from the recorder and the AI builder have no `trigger`, so approving them only makes "Run now" available.
+Found on the way: no screen let the user choose a schedule. Solved by decision 034.
+
+## 034 — 2026-12-15 — assumed — When a workflow runs by itself is a setting, chosen on its row
+
+The owner asked how to make an approved workflow automatic; nothing in the panel could. The workflow's row now has "Schedule": only on demand, or every day, week or month at a time in the computer's timezone. It needs an approved version, and for taught workflows passed readiness checks; turning it off is always allowed.
+
+Choosing a schedule edits the stored `trigger` in place instead of making a new version. The steps, sites and permissions the user approved do not change, so evidence, approval and autonomy level stay. This is an exception to "any content change bumps the version", which still holds for workflow files and for every other change. All stored versions get the same trigger, so restoring or approving another version does not change when the workflow runs. A restored older version therefore no longer brings back its old time, once the user has picked one.
+
+Days 29 to 31 are not offered: cron skips the months that lack them.
+
+Autonomy level 0 is shown in the panel as "On trial" instead of "Draft", because the owner read "Draft" as "not yet automatic". The web app still says "Draft" until its next change.
+
+Revisit trigger: a user who needs several times a day, weekdays only or the last day of the month.

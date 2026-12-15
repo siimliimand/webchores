@@ -505,7 +505,7 @@ function ReadyCard({ scheduled, onApprove }: { scheduled: boolean; onApprove: ()
       <p>
         {scheduled
           ? 'Next: approve this version. It then runs on its schedule.'
-          : 'Next: approve this version. It has no schedule: after that you start it with “Run now”.'}
+          : 'Next: approve this version. Then start it with “Run now”, or press “Schedule” to let it run by itself.'}
       </p>
       <div className="actions">
         <button type="button" className="btn btn--primary" onClick={onApprove}>

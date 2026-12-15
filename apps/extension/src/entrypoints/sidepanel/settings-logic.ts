@@ -8,8 +8,8 @@
  * WHERE each setting lives today (no separate settings screen exists):
  * - Schedule: the approval screen's Approve click IS the schedule request
  *   (`approve-version` then `schedule-version`); unscheduling rides the
- *   version row. The schedule itself is the document's own trigger — the
- *   panel never edits times directly.
+ *   version row. WHEN it runs is the row's Schedule form (`set-schedule`,
+ *   decision 034): it sets the stored versions' trigger, no new version.
  * - Notifications: the per-workflow success-notice toggle on each
  *   WorkflowList row (`set-success-notices`).
  * - Paused schedule: the row's Resume action (`resume-schedule`).
@@ -39,6 +39,8 @@ export type SettingsIntent =
   | { kind: 'resume-schedule'; workflowId: string }
   /** Toggle the per-workflow success-notice emails. */
   | { kind: 'success-notices'; workflowId: string; enabled: boolean }
+  /** When the workflow runs by itself; null = only on demand. */
+  | { kind: 'run-time'; workflowId: string; cron: string | null }
   /**
    * add-guided-builder (the session/protocol task's `workflow-rename`): the
    * NAME direct control (design decision 8 lists the name as a setting —
@@ -47,7 +49,7 @@ export type SettingsIntent =
   | { kind: 'rename'; workflowId: string; name: string }
 
 /** The only message types a settings change may ever dispatch. */
-export const SETTINGS_MESSAGE_TYPES = ['schedule-version', 'unschedule-version', 'resume-schedule', 'set-success-notices', 'approve-version', 'decline-version', 'workflow-rename'] as const
+export const SETTINGS_MESSAGE_TYPES = ['schedule-version', 'unschedule-version', 'resume-schedule', 'set-success-notices', 'set-schedule', 'approve-version', 'decline-version', 'workflow-rename'] as const
 
 export type SettingsMessageType = (typeof SETTINGS_MESSAGE_TYPES)[number]
 
@@ -59,7 +61,7 @@ export type SettingsMessageType = (typeof SETTINGS_MESSAGE_TYPES)[number]
  */
 export function settingsMessageFor(
   intent: SettingsIntent,
-): Extract<PanelToBackground, { type: 'schedule-version' | 'unschedule-version' | 'resume-schedule' | 'set-success-notices' }> | { type: 'workflow-rename'; workflowId: string; name: string } {
+): Extract<PanelToBackground, { type: 'schedule-version' | 'unschedule-version' | 'resume-schedule' | 'set-success-notices' | 'set-schedule' }> | { type: 'workflow-rename'; workflowId: string; name: string } {
   switch (intent.kind) {
     case 'schedule':
       return { type: 'schedule-version', workflowId: intent.workflowId, version: intent.version }
@@ -69,6 +71,8 @@ export function settingsMessageFor(
       return { type: 'resume-schedule', workflowId: intent.workflowId }
     case 'success-notices':
       return { type: 'set-success-notices', workflowId: intent.workflowId, enabled: intent.enabled }
+    case 'run-time':
+      return { type: 'set-schedule', workflowId: intent.workflowId, cron: intent.cron }
     case 'rename':
       return { type: 'workflow-rename', workflowId: intent.workflowId, name: intent.name }
   }

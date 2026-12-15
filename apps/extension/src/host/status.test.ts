@@ -16,6 +16,7 @@ import {
   saveSchedule,
   setActiveRun,
   setActiveVersion,
+  setWorkflowTrigger,
 } from '../lib/stores'
 import { makeFetchDoc, makeHarness, portalDomain, portalOrigin, type HostHarness } from './fakes'
 
@@ -27,7 +28,7 @@ beforeEach(async () => {
 
 describe('buildStatusSnapshot', () => {
   test('aggregates workflows, runs, queue, hold flag, last-run map and badge', async () => {
-    const doc = makeFetchDoc('wf_snap')
+    const doc = { ...makeFetchDoc('wf_snap'), trigger: { type: 'schedule' as const, cron: '0 9 * * *', timezone: 'UTC' } }
     await importWorkflow(doc)
     await recordApproval('wf_snap', 1, { requestedOrigins: [portalOrigin()], requestedOptionalPermissions: [] })
     await setActiveVersion('wf_snap', 1)
@@ -61,7 +62,7 @@ describe('buildStatusSnapshot', () => {
   })
 
   test('the scheduled flag reads the schedule store, not the change log; the hold flag turns the badge red', async () => {
-    const doc = makeFetchDoc('wf_flags')
+    const doc = { ...makeFetchDoc('wf_flags'), trigger: { type: 'schedule' as const, cron: '0 9 * * *', timezone: 'UTC' } }
     await importWorkflow(doc)
     await setActiveVersion('wf_flags', 1)
     await engageKillSwitch()
@@ -76,6 +77,11 @@ describe('buildStatusSnapshot', () => {
     await saveSchedule('wf_flags', { version: 1 })
     snapshot = await h.host.buildStatusSnapshot()
     expect(snapshot.workflows[0]?.versions[0]?.scheduled).toBe(true)
+    // An entry without a trigger never fires, so it is not "scheduled".
+    await setWorkflowTrigger('wf_flags', undefined)
+    snapshot = await h.host.buildStatusSnapshot()
+    expect(snapshot.workflows[0]?.versions[0]?.scheduled).toBe(false)
+    expect(snapshot.workflows[0]?.trigger).toBeUndefined()
     await removeSchedule('wf_flags')
     snapshot = await h.host.buildStatusSnapshot()
     expect(snapshot.workflows[0]?.versions[0]?.scheduled).toBe(false)

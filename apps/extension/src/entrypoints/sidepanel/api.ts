@@ -200,6 +200,13 @@ export async function resumeSchedule(workflowId: string): Promise<OperationResul
   return result !== null && result.request === 'resume-schedule' ? result : null
 }
 
+/** When the workflow runs by itself (decision 034). */
+export async function setSchedule(workflowId: string, cron: string | null): Promise<OperationResult | null> {
+  const reply = await send({ type: 'set-schedule', workflowId, cron })
+  const result = replyOf<OperationResult>(reply, 'operation-result')
+  return result !== null && result.request === 'set-schedule' ? result : null
+}
+
 /** Toggle the per-workflow success notices (task 6.1). */
 export async function setSuccessNotices(workflowId: string, enabled: boolean): Promise<OperationResult | null> {
   const reply = await send({ type: 'set-success-notices', workflowId, enabled })
@@ -997,6 +1004,8 @@ export async function dispatchSettingsMessage(message: SettingsDispatchMessage):
       return unscheduleVersion(message.workflowId, message.version)
     case 'resume-schedule':
       return resumeSchedule(message.workflowId)
+    case 'set-schedule':
+      return setSchedule(message.workflowId, message.cron)
     case 'set-success-notices':
       return setSuccessNotices(message.workflowId, message.enabled)
     case 'workflow-rename':

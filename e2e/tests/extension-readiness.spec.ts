@@ -525,7 +525,7 @@ test.describe('extension readiness', () => {
     )
     // The row's chips show what the approval did (the golden-path proof).
     await expect(workflowRow.locator('.chip--approved')).toBeVisible({ timeout: 20_000 })
-    await expect(workflowRow.locator('.chip--scheduled')).toBeVisible()
+    await expect(workflowRow.getByRole('button', { name: 'Schedule' })).toBeEnabled()
     await expect(workflowRow.locator('.chip--active')).toBeVisible()
   })
 

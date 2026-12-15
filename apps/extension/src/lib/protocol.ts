@@ -16,7 +16,7 @@
  */
 
 import type { StepLogEntry, WaitCheck, PlainEvent, ReadResult, RunState, WaitOutcome, Locator } from '@bwa/interpreter'
-import type { InputType, RecordingDocument, Target, WorkflowDocument } from '@bwa/workflow-schema'
+import type { InputType, RecordingDocument, ScheduleTrigger, Target, WorkflowDocument } from '@bwa/workflow-schema'
 import type { RecorderFrameToBackground } from '../recorder/messages'
 import type { AwaySummary, QueueEntry, RunRecord } from './stores'
 import type { AutonomyEvent, CaseReplayResult, RatingRecord, TestCaseRecord } from './stores'
@@ -114,6 +114,8 @@ export type PanelToBackground =
   | { type: 'set-effect-confirmed'; workflowId: string; version: number; stepIds: string[] }
   /** Resume a paused schedule (task 3.3): clears the pause, sets `enabledAt`. */
   | { type: 'resume-schedule'; workflowId: string }
+  /** When the workflow runs by itself (decision 034): five-field cron in the device's timezone; null = never. */
+  | { type: 'set-schedule'; workflowId: string; cron: string | null }
   /** Per-workflow success-notice toggle (task 6.1). */
   | { type: 'set-success-notices'; workflowId: string; enabled: boolean }
   /**
@@ -600,6 +602,8 @@ export interface WorkflowStatusEntry {
    * by older tests / fixtures may omit it.
    */
   schedulePaused?: boolean
+  /** The active version's schedule trigger, when it has one. */
+  trigger?: ScheduleTrigger
   /**
    * Task 6.1: true when the user turned success notices ON for this
    * workflow (they then flow for every success). OPTIONAL, same convention.
@@ -1446,6 +1450,7 @@ export interface BackgroundToPanelMap {
   'set-effect-confirmed': OperationResult
   'resume-schedule': OperationResult
   'set-success-notices': OperationResult
+  'set-schedule': OperationResult
   'get-schedule-owner': ScheduleOwnerReply
   'dismiss-device-notices': OperationResult
   'get-status': StatusReply
@@ -1876,6 +1881,7 @@ const PANEL_MESSAGE_TYPES = [
   'set-effect-confirmed',
   'resume-schedule',
   'set-success-notices',
+  'set-schedule',
   'get-schedule-owner',
   'dismiss-device-notices',
   'get-status',

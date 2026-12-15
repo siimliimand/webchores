@@ -33,6 +33,7 @@ const EVERY_INTENT: SettingsIntent[] = [
   { kind: 'resume-schedule', workflowId: WF },
   { kind: 'success-notices', workflowId: WF, enabled: true },
   { kind: 'success-notices', workflowId: WF, enabled: false },
+  { kind: 'run-time', workflowId: WF, cron: '0 9 * * *' },
 ]
 
 describe('settings change without AI (task 4.3)', () => {

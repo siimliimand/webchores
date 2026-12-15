@@ -70,7 +70,7 @@ describe('ratingSheetCopy', () => {
   test('the title is honest per reason: trial run vs flagged run', () => {
     expect(ratingSheetCopy('trial-run').title).toBe('Rate this trial run')
     expect(ratingSheetCopy('flagged').title).toBe('A flag marked this run — what went wrong?')
-    expect(ratingSheetCopy('trial-run').intro).toContain('Draft')
+    expect(ratingSheetCopy('trial-run').intro).toContain('on trial')
     expect(ratingSheetCopy('flagged').intro).toContain('dropped one level')
   })
 })

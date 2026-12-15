@@ -229,7 +229,7 @@ describe('toWorkflowRows', () => {
 
 describe('autonomyLabel (add-ratings-and-autonomy)', () => {
   test('the read-only ladder maps to its plain words', () => {
-    expect(autonomyLabel(0)).toBe('Draft')
+    expect(autonomyLabel(0)).toBe('On trial')
     expect(autonomyLabel(2)).toBe('Automatic')
     expect(autonomyLabel(3)).toBe('Quiet')
   })
@@ -274,6 +274,12 @@ describe('a run on its workflow’s own row', () => {
     expect(row({ activeRun: run({ workflowId: 'wf-portal', stepIndex: 2, status: 'running' }) })?.runNow).toMatchObject({ kind: 'running', text: expect.stringContaining('step 3') })
     expect(row({ activeRun: run({ workflowId: 'wf-other', status: 'running' }) })?.runNow).toBeUndefined()
     expect(row({ waitingRuns: [run({ workflowId: 'wf-portal', status: 'sign-in-requested' })] })?.runNow).toEqual({ kind: 'waiting', text: 'Waiting for you to sign in.' })
+  })
+
+  test('a workflow with a schedule says when it runs next', () => {
+    expect(row({})?.schedule).toBeUndefined()
+    const scheduled = entry({ id: 'wf-portal', trigger: { type: 'schedule', cron: '0 9 1 * *', timezone: 'UTC' } })
+    expect(toWorkflowRows(snapshot({ workflows: [scheduled] }), NOW)[0]?.schedule?.text).toMatch(/^Runs by itself every month on day 1, at 09:00\. Next: Wed,? 1 Apr,? 09:00\.$/)
   })
 
   test('the last run says where the file is, or why it failed', () => {

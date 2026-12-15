@@ -23,7 +23,7 @@
  */
 
 import type { RunState, StepLogEntry } from '@bwa/interpreter'
-import type { WorkflowDocument } from '@bwa/workflow-schema'
+import type { ScheduleTrigger, WorkflowDocument } from '@bwa/workflow-schema'
 import type { PlanEntitlementName, PlanEntitlements, PlanName } from './backend'
 import { getStorageDriver } from './storage'
 import { StoreError } from './errors'
@@ -940,6 +940,26 @@ export async function recordScheduleChange(
       version,
       detail,
     })
+    await saveWorkflowRecord(record)
+  })
+}
+
+/**
+ * Set (or remove) when a workflow runs by itself. A setting, not a change of
+ * the job (decision 034): no new version, and evidence, approvals and level
+ * stay. EVERY stored version gets it, so that restoring an older one or
+ * approving a waiting draft never changes when the workflow runs. The
+ * alarms are the scheduler's.
+ */
+export async function setWorkflowTrigger(id: string, trigger: ScheduleTrigger | undefined): Promise<void> {
+  await withStoreLock(STORAGE_KEYS.workflows, async () => {
+    const record = await requireRecord(id)
+    for (const entry of Object.values(record.versions)) {
+      const doc: WorkflowDocument = { ...entry.doc }
+      if (trigger === undefined) delete doc.trigger
+      else doc.trigger = trigger
+      entry.doc = doc
+    }
     await saveWorkflowRecord(record)
   })
 }

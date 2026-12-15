@@ -92,7 +92,7 @@ test.describe('extension runner', () => {
     await panel.getByRole('button', { name: 'Approve and grant access' }).click()
     await expect(approvalScreen).not.toBeVisible({ timeout: 10_000 })
 
-    // The stored record shows the approved, active, scheduled version.
+    // The stored record shows the approved, active version.
     const workflows = await pollFor<WorkflowStoreMirror>(
       'the approval record in storage',
       async () => (await readStorage<WorkflowStoreMirror>(panel, STORAGE_KEYS.workflows)) ?? {},
@@ -104,7 +104,8 @@ test.describe('extension runner', () => {
     const row = panel.locator('.workflow-row', { hasText: 'Golden path workflow' })
     await expect(row).toBeVisible()
     await expect(row.locator('.chip--approved')).toBeVisible()
-    await expect(row.locator('.chip--scheduled')).toBeVisible()
+    // The document has no schedule: it never starts by itself, and the row does not claim it.
+    await expect(row.locator('.chip--scheduled')).toHaveCount(0)
     await expect(row.locator('.chip--active')).toBeVisible()
     await expect(row.getByRole('button', { name: 'Run now' })).toBeEnabled()
 

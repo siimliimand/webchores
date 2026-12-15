@@ -207,7 +207,7 @@ test.describe('guided builder — the whole session moves to the new tab', () =>
   })
 
   test('the whole job: invoice tab, download, finish — and the saved workflow repeats it', async ({ sessionExtension }) => {
-    test.setTimeout(240_000)
+    test.setTimeout(420_000)
     const { context, background } = sessionExtension
     // A REAL server: Playwright's routes miss tabs the extension opens.
     // "View invoice" asks for a per-click address AFTER opening a blank tab;
@@ -375,11 +375,32 @@ test.describe('guided builder — the whole session moves to the new tab', () =>
     await expect(checks.locator('.chip--approved').first()).toBeVisible()
     // "Run now" runs at once, and the workflow's own row says what happens.
     const job = checks.locator('.workflow-row')
+    const linksBeforeRun = links
     await job.getByRole('button', { name: 'Run now' }).click()
     await expect(job.locator('[data-run-now]')).toContainText(/Starting|Running now/)
     await expect(job.locator('[data-run-now="running"]')).toBeVisible()
-    await expect(job.locator('.last-run')).toContainText(/Succeeded · just now\. The file is in your Downloads folder/, { timeout: 60_000 })
-    await expect(job.locator('[data-run-now]')).toHaveCount(0)
+    // Over first: until then the row shows the self-test as the last run.
+    await expect(job.locator('[data-run-now]')).toHaveCount(0, { timeout: 60_000 })
+    await expect(job.locator('.last-run')).toContainText(/Succeeded · just now\. The file is in your Downloads folder/)
+    expect(links).toBe(linksBeforeRun + 1)
+    // A schedule picked in the panel really starts it: due within two minutes.
+    const linksBeforeSchedule = links
+    await job.getByRole('button', { name: 'Schedule' }).click()
+    const due = new Date(Date.now() + 90_000)
+    const time = `${String(due.getHours()).padStart(2, '0')}:${String(due.getMinutes()).padStart(2, '0')}`
+    await job.locator('.schedule-form select').first().selectOption({ label: 'Every day' })
+    await job.getByLabel('Time').fill(time)
+    await job.getByRole('button', { name: 'Save' }).click()
+    await expect(job.locator('[data-schedule]')).toContainText(`Runs by itself every day at ${time}. Next: `)
+    await expect(job.locator('.chip--scheduled')).toBeVisible()
+    await expect(job.locator('.version-item')).toHaveCount(1) // a setting, not a new version
+    await expect.poll(() => links, { timeout: 120_000 }).toBe(linksBeforeSchedule + 1)
+    await expect(job.locator('[data-run-now]')).toHaveCount(0, { timeout: 60_000 })
+    await expect(job.locator('.last-run')).toContainText('Succeeded · just now')
+    await job.getByRole('button', { name: 'Schedule' }).click()
+    await job.locator('.schedule-form select').first().selectOption({ index: 0 })
+    await job.getByRole('button', { name: 'Save' }).click()
+    await expect(job.locator('[data-schedule]')).toHaveCount(0)
     // Approved: the next visit is an empty start form.
     await builder.reload()
     await open.click()

@@ -36,7 +36,8 @@ import { loadWatchStore } from './watchStore'
  * flow (audit trail); they no longer decide the flag.
  */
 function isScheduled(schedules: ScheduleStore, record: WorkflowRecord, version: number): boolean {
-  return schedules[record.id]?.version === version
+  // Approval stores an entry for every workflow; without a trigger it never fires.
+  return schedules[record.id]?.version === version && record.versions[version]?.doc.trigger !== undefined
 }
 
 /**
@@ -110,11 +111,13 @@ function workflowEntry(record: WorkflowRecord, schedules: ScheduleStore, noticeP
         ...(entry?.evidence !== undefined ? { evidence: entry.evidence } : {}),
       }
     })
+  const trigger = record.activeVersion !== undefined ? record.versions[record.activeVersion]?.doc.trigger : undefined
   return {
     id: record.id,
     name: record.name,
     activeVersion: record.activeVersion ?? null,
     versions,
+    ...(trigger !== undefined ? { trigger } : {}),
     // Task 3.3: the schedule's paused state (design decision 7) — the
     // panel renders the paused card with a Resume action.
     ...(schedules[record.id]?.paused === true ? { schedulePaused: true } : {}),
