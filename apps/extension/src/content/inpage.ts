@@ -31,6 +31,7 @@ import {
   waitForInDocument,
   type DownloadCommand,
 } from './inpageCore'
+import { OPEN_IN_TAB_EVENT } from './openInTab'
 import { BLOB_CAPTURE_EVENT, type BlobCaptureDetail } from './blobCatch'
 
 /** The `chrome.runtime` slice a content script may use. */
@@ -195,6 +196,8 @@ export function startInpage(runtime: InpageRuntime, doc: Document = document): (
           })
           return false
         }
+        // A tab the page opens because of this click stays in the run's tab.
+        if (command.event.kind === 'click') doc.dispatchEvent(new Event(OPEN_IN_TAB_EVENT))
         const applied = applyEvent(element, command.event)
         sendResponse({ type: 'dispatch-event-result', ...applied })
         return false

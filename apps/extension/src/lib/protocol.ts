@@ -1214,6 +1214,8 @@ export interface BuilderSessionStatus {
   lastError: BuilderLastError | null
   /** status 'approval': the proposal awaiting approve/reject. */
   proposal: BuilderProposalView | null
+  /** The built workflow saves files: finishing asks Chrome for the downloads permission. */
+  needsDownloads?: boolean
   /** "Let me show you" was used in another tab: offer to continue there (`site` empty when unreadable). */
   tabMove?: { site: string }
   /** status 'confirm': the ran step's checks + one-line result. */

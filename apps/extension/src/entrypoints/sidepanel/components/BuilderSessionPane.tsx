@@ -589,7 +589,12 @@ export function BuilderSessionPane({ controller, onDone, onDraftReady, plan = nu
         <StandingPane
           answers={session.standingAnswers}
           busy={busy}
-          onConfirm={(nothingFound, several) => void run(() => api.builderStandingAnswers(nothingFound, several))}
+          onConfirm={(nothingFound, several) => {
+            // The test run downloads for real: Chrome's prompt FIRST, inside
+            // the click (no prompt when already allowed).
+            const access = session.needsDownloads === true ? api.requestDownloadsAccess() : Promise.resolve(true)
+            void access.then(() => run(() => api.builderStandingAnswers(nothingFound, several)))
+          }}
         />
       )}
 

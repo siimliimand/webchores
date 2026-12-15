@@ -21,7 +21,7 @@
  * user marked as changing MUST become a named typed input").
  */
 
-import type { CaptureMeta, InputType, RecordingDocument, RecordingStep } from '@bwa/workflow-schema'
+import type { CaptureMeta, InputType, RecordingDocument, RecordingStep, WorkflowDocument } from '@bwa/workflow-schema'
 import type { OutlineEntry } from '../content/outline'
 
 const WHOLE_PLACEHOLDER = /^\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}$/
@@ -176,6 +176,8 @@ export function sessionRecordingFrom(state: {
   /** Further sites the session was allowed onto (a link led there). */
   extraOrigins?: readonly string[]
   startedAt: string
+  /** The page the session began on: the workflow opens it first. */
+  startUrl?: string
   log: ReadonlyArray<RecordingStep>
   declaredInputs: Record<string, { type: InputType }>
   capturedAt: string
@@ -189,7 +191,53 @@ export function sessionRecordingFrom(state: {
     capturedAt: state.capturedAt,
     domains: [state.origin, ...(state.extraOrigins ?? []).filter((origin) => origin !== state.origin)],
     inputs: { ...state.declaredInputs },
-    steps: [...state.log],
+    steps: [...openStartPage(state.startUrl, state.log), ...state.log.map(withAnswer)],
+  }
+}
+
+/**
+ * The session begins on a page the user already had open; a run has no page
+ * until a navigate step opens one. Empty when the log opens its own page.
+ */
+function openStartPage(startUrl: string | undefined, log: ReadonlyArray<RecordingStep>): RecordingStep[] {
+  if (startUrl === undefined || log.length === 0 || log[0]?.type === 'navigate') return []
+  return [
+    {
+      id: 'open-start-page',
+      type: 'navigate',
+      url: startUrl,
+      capture: { url: startUrl, mainFrame: true, locators: [{ locator: 'css=body', matches: 1 }], dataSent: false },
+    },
+  ]
+}
+
+/**
+ * Sessions saved before the answer was stored: a data-sent step reaches the
+ * log ONLY after the user answered "it only shows results" (the other answer
+ * drops the step), so that answer is known.
+ */
+function withAnswer(step: RecordingStep): RecordingStep {
+  if (step.capture.dataSent !== true || step.capture.effectAnswer !== undefined) return step
+  return { ...step, capture: { ...step.capture, effectAnswer: 'show-only', effect: 'read' } }
+}
+
+/**
+ * A step that opens a page or clicks is done when the NEXT step's target is
+ * there — true when the session ran, whether the click changed the page or
+ * not, and it makes the run wait for pages that fill in slowly. (The
+ * recorder's own checks are too strict after a click — "the clicked element
+ * is still present" is false on another page — and too weak after opening
+ * one: an error page has a body too.)
+ */
+export function withNextTargetExpects(doc: WorkflowDocument): WorkflowDocument {
+  return {
+    ...doc,
+    steps: doc.steps.map((step, index) => {
+      if (step.type !== 'click' && step.type !== 'navigate') return step
+      const next = doc.steps[index + 1]
+      const locator = next !== undefined && 'target' in next ? next.target?.locators[0] : undefined
+      return locator === undefined && step.type === 'navigate' ? step : { ...step, expect: { elementPresent: locator ?? 'css=body' } }
+    }),
   }
 }
 

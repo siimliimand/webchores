@@ -498,6 +498,25 @@ describe('command outcomes', () => {
     expect(Date.now() - new Date(seen[0] ?? '').getTime()).toBeLessThan(5_000) // an ISO deadline was passed
   })
 
+  test('a page change mid-wait does not end the wait: it goes on in the page that replaces it', async () => {
+    const h = makeHarness()
+    const pending = h.adapter.openPage('https://portal.example/x')
+    h.runtime.notify(100, 0, 'https://portal.example/x')
+    const session = await pending
+    let asked = 0
+    h.bus.addFrame(
+      100,
+      new FakeFrame(0, 'https://portal.example/x', (message) => {
+        if (message.type !== 'wait-for') return undefined
+        asked += 1
+        if (asked === 1) throw new Error('The message port closed before a response was received.')
+        return { type: 'wait-for-result', result: { met: true } }
+      }),
+    )
+    await expect(session.waitFor({ elementPresent: 'css=#next' }, new Date(Date.now() + 5_000))).resolves.toEqual({ met: true })
+    expect(asked).toBe(2)
+  })
+
   test('a frame that never replies → typed timeout at the command backstop', async () => {
     vi.useFakeTimers()
     try {

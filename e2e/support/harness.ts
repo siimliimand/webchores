@@ -81,6 +81,8 @@ export interface LaunchOptions {
  * extension's chrome.storage state survives across the two launches.
    */
   userDataDir?: string
+  /** Keep Chrome's popup blocker ON (Playwright turns it off by default). */
+  popupBlocker?: boolean
 }
 
 /**
@@ -98,6 +100,7 @@ export async function launchWithExtension(
   const context = await chromium.launchPersistentContext(options.userDataDir ?? '', {
     channel: 'chromium',
     headless: true,
+    ...(options.popupBlocker === true ? { ignoreDefaultArgs: ['--disable-popup-blocking'] } : {}),
     args: [
       `--disable-extensions-except=${extensionPath}`,
       `--load-extension=${extensionPath}`,

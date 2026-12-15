@@ -162,6 +162,8 @@ export function recordedInputValues(doc: WorkflowDocument, mapping: MappingEntri
 export interface SelfTestObservation {
   /** The page the step executed on (resolved navigate URL; see below). */
   url?: string
+  /** True when a click ran since that page was opened: it may have led elsewhere, so `url` is only a lower bound. */
+  clickedSince?: boolean
   /** The step's run-log entry (declared checks + status). */
   log?: StepLogEntry
   /** The downloaded file's metadata, when the hooks kept it for the run. */
@@ -204,11 +206,17 @@ export function collectSelfTestObservations(doc: WorkflowDocument, run: Pick<Run
 
   const observations: SelfTestObservations = {}
   let lastUrl: string | null = null
+  let clickedSince = false
   for (const step of doc.steps) {
     const resolved = resolvedNavigateUrl(step, values)
-    if (resolved !== null) lastUrl = resolved
+    if (resolved !== null) {
+      lastUrl = resolved
+      clickedSince = false
+    }
     const observation: SelfTestObservation = {}
     if (lastUrl !== null) observation.url = lastUrl
+    if (clickedSince) observation.clickedSince = true
+    if (step.type === 'click') clickedSince = true
     const entry = logByStep.get(step.id)
     if (entry !== undefined) observation.log = entry
     const file = fileByStep.get(step.id)
@@ -274,6 +282,10 @@ export function evaluateSelfTest(params: SelfTestEvaluation): SelfTestReport {
       const actual = safeUrl(observation.url)
       if (expected === null || actual === null) {
         checks.push({ check: 'page', status: 'skipped', detail: 'a page URL could not be parsed to compare host and path' })
+      } else if (observation.clickedSince === true && (expected.host !== actual.host || expected.path !== actual.path)) {
+        // The run log keeps no addresses, so a page a CLICK led to is
+        // unknown here; the click's own expected result vouches for it.
+        checks.push({ check: 'page', status: 'skipped', detail: 'an earlier click may have led to this page; the replay does not report where it landed' })
       } else if (expected.host !== actual.host) {
         checks.push({
           check: 'page',

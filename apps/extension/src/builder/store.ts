@@ -72,8 +72,12 @@ export interface BuilderPendingProposal {
  */
 export interface BuilderRanStep {
   proposal: BuilderPendingProposal
-  /** The URL the action ran on (the log step's capture.url). */
+  /** The page after the step (the result line; a navigate step's address). */
   url: string
+  /** The page the step ran ON (the log step's capture.url). */
+  fromUrl?: string
+  /** The effect question's answer, when it was asked. */
+  effectAnswer?: 'show-only'
   startedAtIso: string
   /** True when the data-sent observer fired within the window after this step. */
   dataSent: boolean

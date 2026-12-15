@@ -8,7 +8,7 @@
 
 import { describe, expect, test } from 'vitest'
 import { validateRecording } from '@bwa/workflow-schema'
-import { declaresInput, goalLogStepOf, logValueFor, sessionRecordingFrom, stepFromRanStep, needsLocators } from './log'
+import { declaresInput, goalLogStepOf, logValueFor, sessionRecordingFrom, stepFromRanStep, needsLocators, withNextTargetExpects } from './log'
 import type { OutlineEntry } from '../content/outline'
 
 const ENTRY: OutlineEntry = { id: 'e3', role: 'button', name: 'Search', nearby: 'Invoices | {{v1}}' }
@@ -212,5 +212,30 @@ describe('needsLocators', () => {
     expect(needsLocators('click')).toBe(true)
     expect(needsLocators('extract')).toBe(true)
     expect(needsLocators('navigate')).toBe(false)
+  })
+})
+
+describe('a session log becomes a workflow that can run from nothing', () => {
+  const step = (number: number, kind: string, name: string, dataSent = false) => {
+    const built = stepFromRanStep({ step: number, kind, locators: [{ locator: `text=${name}`, matches: 1 }], entry: null, url: 'https://portal.example/credits', dataSent })
+    if (built === null) throw new Error('fixture step must build')
+    return built
+  }
+  const recordingOf = (log: ReturnType<typeof step>[]) =>
+    sessionRecordingFrom({ workflowId: 'wf', name: 'Invoice', origin: 'portal.example', startedAt: '2026-12-15T08:00:00.000Z', startUrl: 'https://portal.example/credits', log, declaredInputs: {}, capturedAt: '2026-12-15T08:05:00.000Z' })
+
+  test('it opens the start page first, and every page change waits for the next target', async () => {
+    const { createDraftFromRecording } = await import('../recorder/draft')
+    const result = await createDraftFromRecording(recordingOf([step(1, 'click', 'View invoice'), step(2, 'download', 'Download')]), async () => ({}))
+    if (!result.ok) throw new Error(result.errors.join(' '))
+    const steps = withNextTargetExpects(result.doc).steps
+    expect(steps[0]).toMatchObject({ type: 'navigate', url: 'https://portal.example/credits', expect: { elementPresent: 'text=View invoice' } })
+    expect(steps[1]).toMatchObject({ type: 'click', expect: { elementPresent: 'text=Download' } })
+  })
+
+  test('a step saved before its answer was stored is still accepted (it was answered to get into the log)', async () => {
+    const { createDraftFromRecording } = await import('../recorder/draft')
+    const result = await createDraftFromRecording(recordingOf([step(1, 'click', 'View invoice', true)]), async () => ({}))
+    expect(result.ok).toBe(true)
   })
 })

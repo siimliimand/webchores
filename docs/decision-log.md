@@ -365,3 +365,15 @@ Decided by the owner:
 Fixed alongside (bugs, not decisions): the model's `expect.urlIncludes` was never evaluated (now checked by the background against the tab's address), and a click that loads a new page no longer reports "the page did not answer" — the background waits for the new page and checks the expectation there; a step that acted but missed its expectation reaches the confirm pane instead of being re-proposed as if nothing happened.
 
 Revisit trigger: 6.2's token measurements; a session hitting 60 turns in normal use; abuse visible in `ai_usage` under the guided purposes.
+
+## 028 — 2026-12-15 — assumed — A saved run stays in one tab: a tab the page opens after a run's click opens in the run's own tab; the replay check does not judge the page a click led to
+
+A guided session follows a click into a new tab, but a saved run drives exactly one tab, and Chrome's popup blocker stops `window.open` when nobody is at the computer. So a workflow such as "credits page → View invoice (new tab) → download" could be built but not repeated.
+
+1. **For 15 seconds after a run's own click, `window.open` and script-clicked new-tab links navigate the run's tab** (`content/openInTab.ts`, MAIN world, top frame, approved sites only). Outside that window the page's behaviour is untouched, the user's own browsing included.
+2. **A guided workflow opens the page the session began on as its first step, and each open/click step expects the next step's target.** The recorder's "clicked element still present" is false once a click leads to another page.
+3. **The cold replay marks the `page` check `skipped` after a click when the address differs**, because the run log keeps no addresses; the click's own expected result vouches for the page. Runs with no click before the step are judged as before.
+
+Known limit: a page that needs both its own tab and the opened one at the same time cannot be repeated.
+
+Revisit trigger: a real site whose opened page depends on `window.opener` or on the first tab staying open.

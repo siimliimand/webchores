@@ -520,6 +520,11 @@ describe('the data-sent hold (decision 2)', () => {
     const state = await waitForState((s) => s?.status === 'confirm', 'confirm')
     expect(state.ranStep?.dataSent).toBe(true)
     expect(state.ranStep?.checks.noOpenEffectQuestion).toBe(true)
+
+    // The ANSWER reaches the log: without it the finished draft is refused.
+    expect((await h.service.confirmStep()).ok).toBe(true)
+    const kept = await waitForState((s) => s?.status === 'questions', 'questions')
+    expect(kept.log[0]?.capture).toMatchObject({ dataSent: true, effectAnswer: 'show-only', effect: 'read' })
   await settled()
   })
 
@@ -756,7 +761,7 @@ describe('the done gate + draft + cold replay (tasks 3.4/3.5, decisions 6 + 7)',
     expect(h.imports[0]?.doc.buildMode).toBe('guided')
     expect(validateWorkflow(h.imports[0]?.doc).ok).toBe(true)
     const storedRecording = await loadRecording((state as BuilderSessionState).workflowId)
-    expect(storedRecording?.steps.map((step) => step.type)).toEqual(['click', 'download'])
+    expect(storedRecording?.steps.map((step) => step.type)).toEqual(['navigate', 'click', 'download'])
     expect(finished.draft).toEqual({ version: 1, replayPassed: true })
     expect(h.replays).toHaveLength(1)
     // The standing answers ride the document (decision 7).

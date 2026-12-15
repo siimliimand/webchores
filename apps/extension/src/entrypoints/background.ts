@@ -508,7 +508,7 @@ const scriptingRegistrator: ScriptingRegistrator = {
 }
 
 /** The `chrome.downloads` slice for the download hooks; null without the optional permission (task 7). */
-const downloadsSlice: DownloadsApiSlice | null = (browser as unknown as { downloads?: DownloadsApiSlice }).downloads ?? null
+const downloadsApi = (): DownloadsApiSlice | null => (browser as unknown as { downloads?: DownloadsApiSlice }).downloads ?? null
 
 async function ensureStartupInpageRegistration(): Promise<void> {
   await reensureInpageRegistration({ scripting: scriptingRegistrator })
@@ -2345,7 +2345,14 @@ export default defineBackground(() => {
   // DOWNLOADS_UNAVAILABLE) and attached to the adapter's single slot. The
   // blob-capture forward rides the runtime.onMessage listener the hooks
   // subscribe/unsubscribe per arm.
-  if (downloadsSlice !== null) {
+  // The permission is optional and may be granted while this worker runs
+  // (finishing a guided build asks for it right before the test run), so
+  // the hooks attach at startup or on the grant, whichever comes first.
+  let downloadsAttached = false
+  const attachDownloadsWhenAllowed = (): void => {
+    const downloadsSlice = downloadsApi()
+    if (downloadsAttached || downloadsSlice === null) return
+    downloadsAttached = true
     pageAdapter.attachDownloads(
       createChromeDownloadHooks({
         downloads: downloadsSlice,
@@ -2385,6 +2392,8 @@ export default defineBackground(() => {
       return saveCapturedFile(saverDeps, name, bytes, mime)
     })
   }
+  attachDownloadsWhenAllowed()
+  browser.permissions.onAdded.addListener(attachDownloadsWhenAllowed)
 
   const host = createHost({
     adapter: pageAdapter,

@@ -591,17 +591,19 @@ export function createChromePageAdapter(deps: ChromePageAdapterDeps): ChromePage
       // Backstop slightly past the page's own deadline: normally the page
       // answers `{timedOut}` first; the backstop covers a dead frame.
       const backstopMs = Math.max(inPageMs, MIN_COMMAND_TIMEOUT_MS) + 2_000
-      const replies = await fanOut(
+      const deadlineIso = new Date(deps.now().getTime() + inPageMs).toISOString()
+      let replies = await fanOut(
         this.tabId,
-        {
-          type: 'wait-for',
-          runId: corr.runId,
-          stepId: corr.stepId,
-          check,
-          deadlineIso: new Date(deps.now().getTime() + inPageMs).toISOString(),
-        },
+        { type: 'wait-for', runId: corr.runId, stepId: corr.stepId, check, deadlineIso },
         backstopMs,
       )
+      // A click's page change tears the waiting frame down mid-wait: keep
+      // waiting on the page that replaces it, inside the same deadline.
+      for (let retry = 0; replies.length === 0 && retry < Math.ceil(inPageMs / 250) && deps.now().getTime() < deadline.getTime(); retry += 1) {
+        await delay(250)
+        const left = Math.max(deadline.getTime() - deps.now().getTime(), MIN_COMMAND_TIMEOUT_MS) + 2_000
+        replies = await fanOut(this.tabId, { type: 'wait-for', runId: corr.runId, stepId: corr.stepId, check, deadlineIso }, left)
+      }
       const met = replies.find((entry) => entry.reply.type === 'wait-for-result' && entry.reply.result.met)
       if (met !== undefined) {
         const result = (met.reply as { type: 'wait-for-result'; result: WaitOutcome }).result

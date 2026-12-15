@@ -65,6 +65,7 @@
  * and carries counts only — never prompt/answer/outline text.
  */
 
+import { withNextTargetExpects } from './log'
 import { siteFromInput } from '../lib/siteInput'
 import {
   buildDoneRefusedTurn,
@@ -591,6 +592,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
               ...(proposal.siteUnknown === true ? { siteUnknown: true } : {}),
               ...(proposal.siteHint !== undefined ? { siteHint: proposal.siteHint } : {}),
             },
+      needsDownloads: session.log.some((step) => step.type === 'download' || step.type === 'save_page'),
       ...(session.tabMove !== undefined ? { tabMove: { site: hostOf(session.tabMove.url) ?? '' } } : {}),
       stepResult:
         session.ranStep === null
@@ -1556,6 +1558,8 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     // the mutate returns; no nested persistence here.
     session.status = 'running'
 
+    const pageStatus = await tabCommand(session, { type: 'builder-page-status', sessionId: session.sessionId })
+    const fromUrl = typeof pageStatus === 'object' && pageStatus !== null ? (pageStatus as { url?: unknown }).url : undefined
     const startedAtIso = now().toISOString()
     const resolved =
       proposal.action.value !== undefined && proposal.action.kind !== 'extract'
@@ -1600,6 +1604,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     const ran: BuilderRanStep = {
       proposal,
       url: outcome.url ?? session.startUrl,
+      ...(typeof fromUrl === 'string' ? { fromUrl } : {}),
       startedAtIso,
       dataSent: false,
       checks: { expectedMet: false, locatorUnique: false, noOpenEffectQuestion: false },
@@ -1846,6 +1851,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
       origin: session.origin,
       ...(session.extraOrigins !== undefined ? { extraOrigins: session.extraOrigins } : {}),
       startedAt: session.startedAt,
+      startUrl: session.startUrl,
       log: session.log,
       declaredInputs,
       capturedAt: now().toISOString(),
@@ -1932,7 +1938,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     }
     const result = await createDraftFromRecording(recording, async () => record)
     if (!result.ok) return { ok: false, errors: result.errors }
-    return { ok: true, doc: applyStandingAnswersToDoc(result.doc, session.standingAnswers) }
+    return { ok: true, doc: applyStandingAnswersToDoc(withNextTargetExpects(result.doc), session.standingAnswers) }
   }
 
   /* ---------------- the shared step plumbing ---------------- */
@@ -2317,8 +2323,9 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
           kind: ran.proposal.action.kind,
           locators: ran.proposal.locators,
           entry: ran.proposal.entry,
-          url: ran.url,
+          url: ran.proposal.action.kind === 'navigate' ? ran.url : (ran.fromUrl ?? ran.url),
           dataSent: ran.dataSent,
+          ...(ran.effectAnswer !== undefined ? { effectAnswer: ran.effectAnswer } : {}),
           ...(ran.proposal.action.value !== undefined && !isExtract ? { value: ran.proposal.action.value } : {}),
           ...(isExtract && ran.proposal.action.value !== undefined
             ? { extractName: bareInputName(ran.proposal.action.value) ?? placeholderName(ran.proposal.action.value) ?? undefined }
@@ -2390,6 +2397,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
           return { ok: true, stop: false }
         }
         ran.dataSent = true
+        ran.effectAnswer = 'show-only'
         const finished = await finishRanStep(session)
         return finished
       })

@@ -557,6 +557,18 @@ export async function requestProviderOriginPermission(provider: DraftingProvider
 }
 
 /**
+ * The downloads permission for the built workflow's test run — from the
+ * panel click that finishes the build. False when the user refused.
+ */
+export async function requestDownloadsAccess(): Promise<boolean> {
+  try {
+    return (await browser.permissions.request({ permissions: ['downloads'] })) === true
+  } catch {
+    return false
+  }
+}
+
+/**
  * Request site access for the site a builder step's link opens — IN THE
  * PANEL, from the approve click (the live user gesture; call it before any
  * other await in the handler). Per-scheme patterns, never `*://` (soak

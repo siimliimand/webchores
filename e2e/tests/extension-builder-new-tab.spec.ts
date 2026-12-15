@@ -1,11 +1,13 @@
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
 import type { Page } from 'playwright'
 
 import { expect, seedOnboardingSeen, test as base } from '../support/fixtures.js'
-import { E2E_OTHER_SITE_HOSTNAME, launchWithExtension, portalUrl, resolveRunnerExtensionPath, type ExtensionSession, type Portal } from '../support/harness.js'
+import { E2E_OTHER_SITE_HOSTNAME, E2E_PORTAL_HOSTNAME, launchWithExtension, portalUrl, resolveRunnerExtensionPath, type ExtensionSession, type Portal } from '../support/harness.js'
 import { openSidePanel, panelRequest } from '../support/runner.js'
 
 /**
@@ -34,7 +36,7 @@ const test = base.extend<{ sessionExtension: ExtensionSession }>({
     const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as { host_permissions: string[] }
     manifest.host_permissions.push(SITE_PATTERN)
     writeFileSync(manifestPath, JSON.stringify(manifest))
-    const extension = await launchWithExtension(copy)
+    const extension = await launchWithExtension(copy, { popupBlocker: true })
     await seedOnboardingSeen(extension)
     await onExtensionsPage(extension, `(async () => {
       await chrome.developerPrivate.updateExtensionConfiguration({ extensionId: '${extension.extensionId}', hostAccess: 'ON_SPECIFIC_SITES' });
@@ -65,6 +67,7 @@ interface Status {
   picked: { name: string } | null
   tabMove?: { site: string }
   error: string | null
+  draft: { replayPassed: boolean | null; replayError?: string } | null
 }
 
 const controls = (other: string): string => `(() => {
@@ -200,5 +203,97 @@ test.describe('guided builder — the whole session moves to the new tab', () =>
     expect(await panelRequest(panel, { type: 'builder-use-tab', site: 'pay-e2e.test' })).toMatchObject({ ok: true, session: { status: 'pick' } })
     await invoice.getByRole('heading', { name: 'Notices' }).click()
     await expect.poll(async () => (await state()).picked?.name).toBe('Notices')
+  })
+
+  test('the whole job: invoice tab, download, finish — and the saved workflow repeats it', async ({ sessionExtension }) => {
+    test.setTimeout(240_000)
+    const { context, background } = sessionExtension
+    // A REAL server: Playwright's routes miss tabs the extension opens.
+    // "View invoice" asks for a per-click address AFTER opening a blank tab;
+    // "Download invoice" sends a request too (the effect question).
+    let links = 0
+    const server = createServer((request, response) => {
+      const { port } = server.address() as AddressInfo
+      const html = (body: string): void => {
+        response.setHeader('content-type', 'text/html')
+        response.end(`<!doctype html><title>Page</title><main>${body}</main>`)
+      }
+      if (request.url === '/billing') {
+        html(`<h1>Credits</h1><button id="view">View invoice</button><script>
+          document.getElementById('view').onclick = () => { const w = window.open('', '_blank'); fetch('/link', { method: 'POST' }).then((r) => r.text()).then((url) => { w.location.href = url }) }
+        </script>`)
+      } else if (request.url === '/link') {
+        links += 1
+        response.end(`http://${E2E_OTHER_SITE_HOSTNAME}:${port}/invoice?k=${links}`)
+      } else if (request.url?.startsWith('/invoice') === true) {
+        html(`<h1>Invoice</h1><button id="dl">Download invoice</button><script>
+          document.getElementById('dl').onclick = async () => { await fetch('/log', { method: 'POST' }); const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['%PDF-1.4 invoice'], { type: 'application/pdf' })); a.download = 'invoice.pdf'; document.body.append(a); a.click() }
+        </script>`)
+      } else {
+        response.statusCode = request.url === '/log' ? 200 : 404
+        response.end('ok')
+      }
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const start = `http://${E2E_PORTAL_HOSTNAME}:${(server.address() as AddressInfo).port}/billing`
+
+    const page = await context.newPage()
+    await page.goto(start)
+    const panel = await openSidePanel(context, sessionExtension.extensionId)
+    await page.bringToFront()
+    const state = async (): Promise<Status> => (await panelRequest<{ session: Status }>(panel, { type: 'builder-get-state' })).session
+    const send = async (message: Record<string, unknown>): Promise<void> => {
+      expect(await panelRequest(panel, message), JSON.stringify(message)).toMatchObject({ ok: true })
+    }
+    const settle = async (): Promise<string> => {
+      await expect.poll(async () => (await state()).status, { timeout: 60_000 }).not.toMatch(/first-request|proposing|running/)
+      return (await state()).status
+    }
+    const script = (...answers: object[]) => background.evaluate((values) => {
+      ;(globalThis as unknown as { __bwa_test_builderAnswers: string[] }).__bwa_test_builderAnswers = values
+    }, answers.map((answer) => '```json\n' + JSON.stringify(answer) + '\n```'))
+    const idOf = async (name: string): Promise<string> => {
+      const text = (await state()).pendingRequest?.text ?? ''
+      const id = [...text.matchAll(new RegExp(`"id": "(e\\d+)",\\s+"role": "button",\\s+"name": "${name}"`, 'g'))].at(-1)?.[1]
+      expect(id, text.slice(-1500)).toBeDefined()
+      return id as string
+    }
+
+    await send({ type: 'builder-start', name: 'Invoice', goal: 'download the invoice', provider: 'hosted', standingAnswers: { nothingFound: 'stop', several: 'ask' } })
+    await expect.poll(async () => (await state()).status).toBe('first-request')
+    await script({ say: '', action: { kind: 'click', target: await idOf('View invoice'), expect: { text: 'The invoice', urlIncludes: 'pay-e2e.test' } } }, { say: '', questions: ['Go on?'] })
+    await send({ type: 'builder-send-request' })
+    if ((await settle()) === 'approval' && (await state()).proposal?.siteUnknown !== true) {
+      // A user at the computer has just used the page, so its popup opens;
+      // the saved run below gets no such click.
+      await page.getByRole('heading', { name: 'Credits' }).click()
+      await send({ type: 'builder-approve-step' })
+      await settle()
+    }
+    expect((await state()).proposal?.siteUnknown, JSON.stringify({ ...(await state()), pendingRequest: null, tabs: context.pages().map((p) => p.url()) })).toBe(true)
+    await grantOtherSite(sessionExtension)
+    await send({ type: 'builder-approve-step', site: 'pay-e2e.test' })
+    await send({ type: 'builder-confirm-step' })
+    expect(await settle()).toBe('questions')
+
+    await script({ say: '', action: { kind: 'download', target: await idOf('Download invoice'), expect: { text: 'The file' } } }, { say: '', done: true })
+    await send({ type: 'builder-answer-questions', answers: [{ id: 'q1', question: 'Go on?', answer: 'yes' }] })
+    if ((await settle()) === 'approval') {
+      await send({ type: 'builder-approve-step' })
+      await settle()
+    }
+    expect((await state()).status).toBe('effect-question')
+    await send({ type: 'builder-answer-effect', answer: 'show-only' })
+    await send({ type: 'builder-confirm-step' })
+    expect(await settle(), (await state()).error ?? '').toBe('standing-questions')
+
+    // Finishing builds the workflow and repeats it from scratch.
+    await panelRequest(panel, { type: 'builder-standing-answers', nothingFound: 'stop', several: 'ask' })
+    await expect.poll(async () => { const s = await state(); return s.status === 'draft-ready' || s.status === 'error' || s.status === 'questions' ? s : null }, { timeout: 150_000 }).not.toBeNull()
+    const end = await state()
+    expect(end, JSON.stringify({ status: end.status, error: end.error, draft: end.draft, request: end.pendingRequest?.text.slice(-1500) })).toMatchObject({ status: 'draft-ready', draft: { replayPassed: true } })
+    expect(links).toBe(2) // once while building, once in the saved run
+    server.closeAllConnections()
+    server.close()
   })
 })
