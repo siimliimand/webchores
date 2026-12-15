@@ -188,11 +188,26 @@ export function sessionRecordingFrom(state: {
     id: state.workflowId,
     workflowId: state.workflowId,
     name: state.name,
+    source: 'guided',
     capturedAt: state.capturedAt,
     domains: [state.origin, ...(state.extraOrigins ?? []).filter((origin) => origin !== state.origin)],
     inputs: { ...state.declaredInputs },
     steps: [...openStartPage(state.startUrl, state.log), ...state.log.map(withAnswer)],
   }
+}
+
+/** The id of the step that opens the page a guided session began on. */
+const OPEN_START_STEP_ID = 'open-start-page'
+
+/**
+ * Whether the guided builder made this recording. Ones saved before the
+ * `source` marker existed are known by their first step: a stand-alone
+ * recording always opens its page first, as step "s1".
+ */
+export function isGuidedRecording(recording: RecordingDocument): boolean {
+  if (recording.source === 'guided') return true
+  const first = recording.steps[0]
+  return first !== undefined && (first.type !== 'navigate' || first.id === OPEN_START_STEP_ID)
 }
 
 /**
@@ -203,7 +218,7 @@ function openStartPage(startUrl: string | undefined, log: ReadonlyArray<Recordin
   if (startUrl === undefined || log.length === 0 || log[0]?.type === 'navigate') return []
   return [
     {
-      id: 'open-start-page',
+      id: OPEN_START_STEP_ID,
       type: 'navigate',
       url: startUrl,
       capture: { url: startUrl, mainFrame: true, locators: [{ locator: 'css=body', matches: 1 }], dataSent: false },

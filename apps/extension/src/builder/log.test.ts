@@ -8,7 +8,7 @@
 
 import { describe, expect, test } from 'vitest'
 import { validateRecording } from '@bwa/workflow-schema'
-import { declaresInput, goalLogStepOf, logValueFor, sessionRecordingFrom, stepFromRanStep, needsLocators, withNextTargetExpects } from './log'
+import { declaresInput, goalLogStepOf, logValueFor, sessionRecordingFrom, stepFromRanStep, needsLocators, withNextTargetExpects, isGuidedRecording } from './log'
 import type { OutlineEntry } from '../content/outline'
 
 const ENTRY: OutlineEntry = { id: 'e3', role: 'button', name: 'Search', nearby: 'Invoices | {{v1}}' }
@@ -237,5 +237,15 @@ describe('a session log becomes a workflow that can run from nothing', () => {
     const { createDraftFromRecording } = await import('../recorder/draft')
     const result = await createDraftFromRecording(recordingOf([step(1, 'click', 'View invoice', true)]), async () => ({}))
     expect(result.ok).toBe(true)
+  })
+
+  test('a guided recording is recognised, also one saved before the marker existed', () => {
+    const { source, ...unmarked } = recordingOf([step(1, 'click', 'View invoice')])
+    expect(source).toBe('guided')
+    expect(isGuidedRecording(unmarked)).toBe(true) // opens the start page by its own step
+    expect(isGuidedRecording({ ...unmarked, steps: unmarked.steps.slice(1) })).toBe(true) // the oldest: starts with the click
+    const recorded = { ...unmarked.steps[0], id: 's1' } as (typeof unmarked.steps)[number]
+    expect(isGuidedRecording({ ...unmarked, steps: [recorded] })).toBe(false)
+    expect(isGuidedRecording({ ...unmarked, steps: [] })).toBe(false)
   })
 })

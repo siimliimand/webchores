@@ -293,6 +293,14 @@ test.describe('guided builder — the whole session moves to the new tab', () =>
     const end = await state()
     expect(end, JSON.stringify({ status: end.status, error: end.error, draft: end.draft, request: end.pendingRequest?.text.slice(-1500) })).toMatchObject({ status: 'draft-ready', draft: { replayPassed: true } })
     expect(links).toBe(2) // once while building, once in the saved run
+
+    // The builder made the workflow, so its recording offers no second way to.
+    const statusPanel = await openSidePanel(context, sessionExtension.extensionId)
+    const row = statusPanel.locator('.recording-row')
+    await expect(row.getByRole('button')).toHaveText(['Open', 'Delete'])
+    await row.getByRole('button', { name: 'Open' }).click()
+    await expect(statusPanel.getByRole('heading', { name: 'What was recorded' })).toBeVisible()
+    await expect(statusPanel.getByRole('button', { name: /draft/i })).toHaveCount(0)
     server.closeAllConnections()
     server.close()
   })

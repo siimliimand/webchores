@@ -709,9 +709,10 @@ describe('listSummaries + deleteRecording', () => {
       stepCount: 2,
       signInSuspended: false,
       hasDraft: true, // the fake declares a draft for this lineage
+      guided: false,
     })
     const suspended = rows.find((row) => row.workflowId === 'wf_suspend_list')
-    expect(suspended).toMatchObject({ stepCount: 0, signInSuspended: true, hasDraft: false })
+    expect(suspended).toMatchObject({ stepCount: 0, signInSuspended: true, hasDraft: false, guided: false })
   })
 
   test('deleteRecording removes the recording and its mappings', async () => {

@@ -34,6 +34,7 @@ import {
   validateMarkInput,
   type EffectByStep,
 } from '../../../recorder/review'
+import { isGuidedRecording } from '../../../builder/log'
 import { stepSentence } from '../../../recorder/plainLanguage'
 import { onboardingCopy } from '../../../onboarding/copy'
 import { isWriteRefusal } from '../../../onboarding/write-refusal'
@@ -224,34 +225,45 @@ export function RecordingReview({ workflowId, onDone, onChanged, onDraftCreated,
         ))}
       </ol>
 
-      <h2 className="section-title">Create the draft</h2>
-      <div className="review-draft card">
-        <input
-          type="text"
-          className="field-input"
-          placeholder="Workflow name"
-          aria-label="Draft workflow name"
-          value={draftName}
-          onChange={(event) => setDraftName(event.target.value)}
-        />
+      {isGuidedRecording(recording) ? (
+        // The guided builder makes the workflow itself; a draft from here would skip its checks.
         <div className="actions">
-          <button type="button" className="btn btn--primary" onClick={() => void createDraft()} disabled={busy}>
-            Create draft
-          </button>
-          {onDraftWithAi !== undefined && (
-            <button type="button" className="btn" onClick={() => onDraftWithAi(workflowId)} disabled={busy}>
-              Draft with AI…
-            </button>
-          )}
           <button type="button" className="btn" onClick={onDone}>
             Back
           </button>
         </div>
-        <p className="muted">
-          The draft replays with the values captured here; values you marked as inputs become the workflow's inputs.
-          Money-moving actions cannot be included — version 1 cannot repeat them.
-        </p>
-      </div>
+      ) : (
+        <>
+          <h2 className="section-title">Create the draft</h2>
+          <div className="review-draft card">
+            <input
+              type="text"
+              className="field-input"
+              placeholder="Workflow name"
+              aria-label="Draft workflow name"
+              value={draftName}
+              onChange={(event) => setDraftName(event.target.value)}
+            />
+            <div className="actions">
+              <button type="button" className="btn btn--primary" onClick={() => void createDraft()} disabled={busy}>
+                Create draft
+              </button>
+              {onDraftWithAi !== undefined && (
+                <button type="button" className="btn" onClick={() => onDraftWithAi(workflowId)} disabled={busy}>
+                  Draft with AI…
+                </button>
+              )}
+              <button type="button" className="btn" onClick={onDone}>
+                Back
+              </button>
+            </div>
+            <p className="muted">
+              The draft replays with the values captured here; values you marked as inputs become the workflow's inputs.
+              Money-moving actions cannot be included — version 1 cannot repeat them.
+            </p>
+          </div>
+        </>
+      )}
       {draftFeedback !== null && (
         <p className={`notice notice--${draftFeedback.kind === 'error' ? 'error' : 'ok'}`} role="status">
           {draftFeedback.text}

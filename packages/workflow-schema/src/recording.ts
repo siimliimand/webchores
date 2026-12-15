@@ -109,6 +109,8 @@ export const recordingDocumentSchema = z.strictObject({
   /** The workflow lineage this recording belongs to (its draft's id); the store keys recordings by it. */
   workflowId: z.string().min(1),
   name: z.string().min(1),
+  /** Set when the guided AI builder made it (it makes the workflow itself); absent on stand-alone recordings. */
+  source: z.literal('guided').optional(),
   /** ISO moment capture stopped. */
   capturedAt: z.string().min(1),
   /** Hosts captured; capture only ever ran on granted origins. */

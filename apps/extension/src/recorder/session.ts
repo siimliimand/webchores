@@ -30,6 +30,7 @@
  * the device-only mapping store (recorder/store.ts).
  */
 
+import { isGuidedRecording } from '../builder/log'
 import {
   extractPlaceholderNames,
   hostnamePattern,
@@ -845,6 +846,7 @@ export function createRecorderSession(deps: RecorderSessionDeps): RecorderSessio
         stepCount: doc.steps.length,
         signInSuspended: doc.signInSuspended === true,
         hasDraft: await deps.workflowHasVersions(doc.workflowId),
+        guided: isGuidedRecording(doc),
       })),
     )
   }

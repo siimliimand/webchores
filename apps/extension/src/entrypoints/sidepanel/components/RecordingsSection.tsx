@@ -3,7 +3,8 @@
  * row per stored recording — name, captured date, step count, domains, the
  * sign-in-suspended marker and the hasDraft marker — with the per-row
  * actions Open (review screen), Inspect (dev flag), Create draft, Replay
- * and Delete.
+ * and Delete. A recording the guided AI builder made offers only Open and
+ * Delete: the builder makes (and test-runs) the workflow itself.
  *
  * Replay (tasks 4.1/4.2): `recorder-replay` starts an ordinary on-demand
  * run; an accepted reply links to the run's report screen, and refusals
@@ -236,14 +237,16 @@ function RecordingRow(props: RecordingRowProps) {
               Inspect
             </button>
           )}
-          {!row.hasDraft && (
+          {!row.guided && !row.hasDraft && (
             <button type="button" className="btn btn--primary btn--small" onClick={props.onCreateDraft} disabled={props.busy} title="Turn the recording into a draft workflow version">
               Create draft
             </button>
           )}
-          <button type="button" className="btn btn--small" onClick={props.onReplay} disabled={props.busy} title="Replay the recording as a run">
-            Replay
-          </button>
+          {!row.guided && (
+            <button type="button" className="btn btn--small" onClick={props.onReplay} disabled={props.busy} title="Replay the recording as a run">
+              Replay
+            </button>
+          )}
           {props.confirmingDelete ? (
             <>
               <button type="button" className="btn btn--small btn--release" onClick={props.onDelete} disabled={props.busy}>

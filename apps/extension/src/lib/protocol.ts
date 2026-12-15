@@ -784,6 +784,8 @@ export interface RecorderListRow {
   signInSuspended: boolean
   /** True when a draft workflow (any version) already exists for this lineage. */
   hasDraft: boolean
+  /** True when the guided AI builder made it: the builder makes the workflow, so no Create draft / Replay. */
+  guided: boolean
 }
 
 /** `recorder-list` reply. */

@@ -750,6 +750,7 @@ export interface RecordingRowView {
   domains: string[]
   signInSuspended: boolean
   hasDraft: boolean
+  guided: boolean
 }
 
 /** Rows for the recordings list, newest capture first (ties keep input order). */
@@ -770,6 +771,7 @@ export function toRecordingRows(recordings: RecorderListRow[], now: Date): Recor
       domains: [...recording.domains],
       signInSuspended: recording.signInSuspended,
       hasDraft: recording.hasDraft,
+      guided: recording.guided,
     }))
 }
 

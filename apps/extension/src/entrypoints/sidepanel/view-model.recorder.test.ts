@@ -151,6 +151,7 @@ describe('toRecordingRows', () => {
     stepCount: 4,
     signInSuspended: true,
     hasDraft: true,
+    guided: false,
   }
 
   test('maps a row with relative captured time and every marker', () => {
@@ -165,6 +166,7 @@ describe('toRecordingRows', () => {
         domains: ['portal.supplier.example'],
         signInSuspended: true,
         hasDraft: true,
+    guided: false,
       },
     ])
   })
