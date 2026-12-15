@@ -141,7 +141,7 @@ export function scheduleGate(origin: WorkflowOrigin, report: ReadinessReport | u
     gated: true,
     blocked: !ready,
     notice: ready
-      ? 'Ready — the schedule option is available when you approve this version.'
+      ? 'Ready — every check passed, so you can approve this version.'
       : 'This workflow taught itself to the panel — the schedule option stays hidden until every item below passes.',
   }
 }
@@ -347,6 +347,32 @@ export function nextMonth(value: string): string | undefined {
   const month = Number(match[2])
   if (!Number.isInteger(year) || !Number.isInteger(month) || month < 1 || month > 12) return undefined
   return month === 12 ? `${year + 1}-01` : `${year}-${String(month + 1).padStart(2, '0')}`
+}
+
+/** The slice of the status snapshot that says which runs are under way. */
+export interface RunsUnderWay {
+  activeRun: RunMarkers | null
+  waitingRuns: readonly RunMarkers[]
+  queuedRuns: readonly RunMarkers[]
+}
+interface RunMarkers {
+  workflowId: string
+  trial?: { version: number }
+  selfTest?: { version: number }
+}
+
+/**
+ * What a started trial or self-test of this version is doing now, in plain
+ * words; undefined when none is under way.
+ */
+export function runUnderWayLine(runs: RunsUnderWay | null, kind: 'trial' | 'selfTest', workflowId: string, version: number): string | undefined {
+  if (runs === null) return undefined
+  const isIt = (run: RunMarkers): boolean => run.workflowId === workflowId && run[kind]?.version === version
+  const name = kind === 'trial' ? 'The trial' : 'The self-test'
+  if (runs.activeRun !== null && isIt(runs.activeRun)) return `${name} is running… The result appears here when it finishes.`
+  if (runs.waitingRuns.some(isIt)) return `${name} is waiting for you — go back to the workflows to see what it needs.`
+  if (runs.queuedRuns.some(isIt)) return `${name} is in the queue and starts by itself.`
+  return undefined
 }
 
 /** One stored trial as the view's history line renders it. */

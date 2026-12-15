@@ -354,6 +354,17 @@ test.describe('guided builder — the whole session moves to the new tab', () =>
     await row.getByRole('button', { name: 'Open' }).click()
     await expect(statusPanel.getByRole('heading', { name: 'What was recorded' })).toBeVisible()
     await expect(statusPanel.getByRole('button', { name: /draft/i })).toHaveCount(0)
+
+    // It has nothing to fill in, so no trial is asked for: every check
+    // passed, and the readiness view leads to the approval.
+    const checks = await openSidePanel(context, sessionExtension.extensionId)
+    await checks.getByRole('button', { name: 'Readiness' }).first().click({ timeout: 10_000 })
+    await expect(checks.locator('li[data-readiness-id="trials-confirmed"]')).toContainText('no values to fill in')
+    await expect(checks.getByRole('button', { name: 'Run a trial' })).toHaveCount(0)
+    await expect(checks.locator('.readiness-status--pass')).toHaveCount(7)
+    await checks.getByRole('button', { name: 'Approve this version' }).click({ timeout: 10_000 })
+    await expect(checks.getByRole('button', { name: /^Approve/ })).toBeVisible()
+    await expect(checks.locator('.readiness-gate')).toHaveCount(0)
     server.closeAllConnections()
     server.close()
   })

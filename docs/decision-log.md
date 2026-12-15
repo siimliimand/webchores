@@ -418,3 +418,11 @@ Consequence: a page can hide that it started a download. The first such download
 A file that neither the workflow nor the link names keeps the site's own name (numbered when the name is taken) instead of `file-<time>.bin`.
 
 Revisit trigger: a run that reports a file the user downloaded by hand.
+
+## 033 — 2026-12-15 — decided (owner) — A workflow without inputs needs no trial runs
+
+The readiness check asked for two trials "with other input values" also when a workflow has none, so the owner did not know what to do. Such a trial only repeats the self-test. The criterion now passes by itself for a workflow without inputs; a result the user rejected still fails it. The readiness view also shows a started trial or self-test as under way, and names approval as the next step once everything passed.
+
+Also changed: "Results defined" failed for every download the AI builder made (its steps carry no `expect`), with no way to fix it in the panel. A download already fails when no file arrives, so it now counts as defined.
+
+Found on the way, not solved: no screen lets the user choose a schedule. Workflows from the recorder and the AI builder have no `trigger`, so approving them only makes "Run now" available.

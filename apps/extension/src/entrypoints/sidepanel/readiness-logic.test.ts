@@ -21,6 +21,7 @@ import {
   pendingEffectStepIds,
   readinessEvidenceFrom,
   readinessForVersion,
+  runUnderWayLine,
   readinessVersionOf,
   scheduleGate,
   standingAnswerNote,
@@ -202,6 +203,26 @@ describe('readinessForVersion / readinessVersionOf', () => {
 /* ------------------------------------------------------------------ */
 /* The schedule gate (design decision 6)                                */
 /* ------------------------------------------------------------------ */
+
+describe('runUnderWayLine', () => {
+  const trialRun = { workflowId: 'wf_portal', trial: { version: 2 } }
+  const none = { activeRun: null, waitingRuns: [], queuedRuns: [] }
+
+  test('says what the started run of THIS version is doing', () => {
+    expect(runUnderWayLine({ ...none, activeRun: trialRun }, 'trial', 'wf_portal', 2)).toMatch(/is running/)
+    expect(runUnderWayLine({ ...none, queuedRuns: [trialRun] }, 'trial', 'wf_portal', 2)).toMatch(/in the queue/)
+    expect(runUnderWayLine({ ...none, waitingRuns: [trialRun] }, 'trial', 'wf_portal', 2)).toMatch(/waiting for you/)
+  })
+
+  test('says nothing for another version, another workflow, another kind or no run', () => {
+    const runs = { ...none, activeRun: trialRun }
+    expect(runUnderWayLine(runs, 'trial', 'wf_portal', 1)).toBeUndefined()
+    expect(runUnderWayLine(runs, 'trial', 'wf_other', 2)).toBeUndefined()
+    expect(runUnderWayLine(runs, 'selfTest', 'wf_portal', 2)).toBeUndefined()
+    expect(runUnderWayLine(none, 'trial', 'wf_portal', 2)).toBeUndefined()
+    expect(runUnderWayLine(null, 'trial', 'wf_portal', 2)).toBeUndefined()
+  })
+})
 
 describe('scheduleGate', () => {
   test('recording origin blocks until ready (spec: Recorded workflow not ready)', () => {

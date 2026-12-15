@@ -691,6 +691,7 @@ export function App() {
           workflowId={screen.workflowId}
           now={now}
           onDone={backToStatus}
+          onApprove={(workflowId, version) => void handleApproveFromList(workflowId, version)}
           onChanged={() => void refresh()}
         />
       </main>

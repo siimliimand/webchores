@@ -59,7 +59,7 @@ The agent MUST ask at most three questions at a time. For every fetch workflow i
 
 ### Requirement: Readiness is a fixed checklist
 
-The agent MUST offer scheduling only when all readiness criteria pass: inputs named, expected results defined, effects settled with the user's confirmation, the empty and multiple cases answered, the self-test replay passed, and the draft works on two other real items or the user confirms no others exist. The readiness report MUST name each criterion's result.
+The agent MUST offer scheduling only when all readiness criteria pass: inputs named, expected results defined, effects settled with the user's confirmation, the empty and multiple cases answered, the self-test replay passed, and the draft works on two other real items or the user confirms no others exist, or the workflow declares no inputs. A download step defines its own result: it fails when no file arrives. The readiness report MUST name each criterion's result.
 
 #### Scenario: A criterion fails
 
@@ -96,7 +96,12 @@ Self-test results, trial confirmations and effect confirmations MUST be stored f
 
 ### Requirement: Trial items are confirmed by the user
 
-The "two more items pass" criterion MUST pass only after two on-demand runs with input values different from the recording succeeded and the user confirmed each result, or after the user recorded that no other items exist.
+The "two more items pass" criterion MUST pass only after two on-demand runs with input values different from the recording succeeded and the user confirmed each result, or after the user recorded that no other items exist. A workflow that declares no inputs has no other items, and the criterion MUST pass for it without a trial.
+
+#### Scenario: Workflow without inputs
+
+- **WHEN** a workflow that declares no inputs is checked and no trial result was rejected
+- **THEN** the criterion passes and the report says that there is nothing to try
 
 #### Scenario: Trial run rejected
 

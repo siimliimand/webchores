@@ -134,8 +134,13 @@ describe('evaluateReadiness — results defined', () => {
     expect(item.reason).toContain('"get"')
   })
 
-  test('fails when the item step declares an empty expect', () => {
+  test('passes for a download without an expect: it fails by itself when no file arrives', () => {
     const doc = baseDoc({ steps: [nav, { ...download, expect: {} }] })
+    expect(statusOf(doc, fullEvidence, 'results-defined')).toMatchObject({ status: 'pass', reason: expect.stringMatching(/waits for its file/) })
+  })
+
+  test('fails when an item step that is no download declares an empty expect', () => {
+    const doc = baseDoc({ steps: [nav, { id: 'get', type: 'click', effect: 'read', target: { locators: ['text=Show'] }, expect: {} }] })
     const item = statusOf(doc, fullEvidence, 'results-defined')
     expect(item.status).toBe('fail')
     expect(item.reason).toMatch(/add an expect/)
@@ -271,6 +276,12 @@ describe('evaluateReadiness — two more items passed', () => {
     const item = statusOf(baseDoc(), {}, 'trials-confirmed')
     expect(item.status).toBe('missing')
     expect(item.reason).toMatch(/No trial runs confirmed yet/)
+  })
+
+  test('passes by itself when the workflow has no inputs, unless a result was rejected', () => {
+    const doc = { ...baseDoc(), inputs: {} }
+    expect(statusOf(doc, {}, 'trials-confirmed')).toMatchObject({ status: 'pass', reason: expect.stringMatching(/no values to fill in/) })
+    expect(statusOf(doc, { trials: [{ inputs: {}, confirmed: false }] }, 'trials-confirmed').status).toBe('fail')
   })
 
   test('is missing with only one of two trials confirmed', () => {

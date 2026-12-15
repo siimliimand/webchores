@@ -22,7 +22,7 @@
  * thin renderer over the pure `readiness-logic` module.
  */
 
-import { useCallback, useEffect, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import type { ReadinessItemId, RecordingDocument, WorkflowDocument } from '@bwa/workflow-schema'
 import { loadWorkflowRecord, workflowOrigin, type WorkflowRecord } from '../../../lib/stores'
 import { effectByStepFromRecording } from '../../../recorder/review'
@@ -39,11 +39,13 @@ import {
   pendingTrialConfirmation,
   readinessForVersion,
   readinessVersionOf,
+  runUnderWayLine,
   scheduleGate,
   standingAnswerNote,
   standingAnswersOf,
   suggestTrialInputs,
   trialHistoryLine,
+  type RunsUnderWay,
   type StandingAnswers,
 } from '../readiness-logic'
 import { formatRelativeTime } from '../view-model'
@@ -59,6 +61,8 @@ export interface ReadinessViewProps {
   now: Date
   /** Back to the status view. */
   onDone: () => void
+  /** Open the approval screen for the version that passed every check. */
+  onApprove: (workflowId: string, version: number) => void
   /** Called after a mutation other views reflect (answers saved, trial started). */
   onChanged?: () => void
 }
@@ -68,7 +72,7 @@ interface Feedback {
   text: string
 }
 
-export function ReadinessView({ workflowId, now, onDone, onChanged }: ReadinessViewProps) {
+export function ReadinessView({ workflowId, now, onDone, onApprove, onChanged }: ReadinessViewProps) {
   const [record, setRecord] = useState<WorkflowRecord | null>(null)
   const [missing, setMissing] = useState(false)
   const [recording, setRecording] = useState<RecordingDocument | null>(null)
@@ -81,8 +85,14 @@ export function ReadinessView({ workflowId, now, onDone, onChanged }: ReadinessV
   // Same rule for the trial form's values.
   const [trialEdits, setTrialEdits] = useState<{ version: number; values: Record<string, string> } | null>(null)
 
+  // Trials and self-tests under way (the record only holds finished ones).
+  const [runs, setRuns] = useState<RunsUnderWay | null>(null)
+
   const reloadRecord = useCallback(async (): Promise<void> => {
     try {
+      // The runs FIRST: one that ends in between is then in the record.
+      const snapshot = await api.getStatus()
+      if (snapshot !== null) setRuns(snapshot)
       const next = await loadWorkflowRecord(workflowId)
       if (next === undefined) {
         setMissing(true)
@@ -177,6 +187,8 @@ export function ReadinessView({ workflowId, now, onDone, onChanged }: ReadinessV
   const setTrialValue = (name: string, value: string): void => setTrialEdits({ version, values: { ...trialValues, [name]: value } })
 
   const declaredInputs = Object.entries(doc.inputs)
+  const selfTestUnderWay = runUnderWayLine(runs, 'selfTest', workflowId, version)
+  const trialUnderWay = runUnderWayLine(runs, 'trial', workflowId, version)
 
   /** Saves BOTH standing questions and the item pick as the NEXT version (decision 5: it starts with no evidence). */
   const saveAnswers = async (): Promise<void> => {
@@ -243,10 +255,7 @@ export function ReadinessView({ workflowId, now, onDone, onChanged }: ReadinessV
         setFeedback({ kind: 'error', text: reply.error ?? 'The self-test could not start.' })
         return
       }
-      setFeedback({
-        kind: 'info',
-        text: `Self-test queued (run ${reply.runId}) — the replay runs with the recorded values; the result appears here when it finishes.`,
-      })
+      await reloadRecord() // the item itself says that it runs
       onChanged?.()
     } finally {
       setBusy(false)
@@ -266,10 +275,7 @@ export function ReadinessView({ workflowId, now, onDone, onChanged }: ReadinessV
         setFeedback({ kind: 'error', text: reply.error ?? 'The trial could not start.' })
         return
       }
-      setFeedback({
-        kind: 'info',
-        text: `Trial run queued (run ${reply.runId}) — you will be asked whether it fetched the right result.`,
-      })
+      await reloadRecord() // the item itself says that it runs
       onChanged?.()
     } finally {
       setBusy(false)
@@ -356,14 +362,20 @@ export function ReadinessView({ workflowId, now, onDone, onChanged }: ReadinessV
             {selfTest.passed ? ' — it passed.' : firstMismatchText(selfTest) !== undefined ? ` — ${firstMismatchText(selfTest)}.` : ' — it failed.'}
           </p>
         )}
+        {selfTestUnderWay !== undefined && (
+          <p className="notice notice--ok" role="status">
+            {selfTestUnderWay}
+          </p>
+        )}
         <div className="row-actions">
-          <button type="button" className="btn btn--small btn--primary" disabled={busy} onClick={() => void startSelfTest()}>
+          <button type="button" className="btn btn--small btn--primary" disabled={busy || selfTestUnderWay !== undefined} onClick={() => void startSelfTest()}>
             Run the self-test
           </button>
         </div>
       </div>
     ),
-    'trials-confirmed': (
+    // Without inputs there is nothing to try and the item passes by itself.
+    'trials-confirmed': declaredInputs.length === 0 ? undefined : (
       <div className="readiness-fix">
         {pendingTrial !== undefined && (
           <TrialConfirmCard
@@ -374,10 +386,14 @@ export function ReadinessView({ workflowId, now, onDone, onChanged }: ReadinessV
             onNoOtherItems={() => void recordNoOtherItems()}
           />
         )}
+        {trialUnderWay !== undefined && (
+          <p className="notice notice--ok" role="status">
+            {trialUnderWay}
+          </p>
+        )}
         <p className="muted readiness-item-reason">
           Run a trial with input values different from the recording (months are bumped one forward), then say whether it fetched the right result.
         </p>
-        {declaredInputs.length > 0 ? (
           <div className="on-demand-fields">
             {declaredInputs.map(([name, input]) => (
               <label key={name} className="on-demand-field">
@@ -392,11 +408,8 @@ export function ReadinessView({ workflowId, now, onDone, onChanged }: ReadinessV
               </label>
             ))}
           </div>
-        ) : (
-          <p className="muted readiness-item-reason">This workflow takes no inputs — the trial runs with none.</p>
-        )}
         <div className="row-actions">
-          <button type="button" className="btn btn--small btn--primary" disabled={busy} onClick={() => void startTrial()}>
+          <button type="button" className="btn btn--small btn--primary" disabled={busy || trialUnderWay !== undefined} onClick={() => void startTrial()}>
             Run a trial
           </button>
           <button type="button" className="btn btn--small" disabled={busy} onClick={() => void recordNoOtherItems()}>
@@ -467,12 +480,39 @@ export function ReadinessView({ workflowId, now, onDone, onChanged }: ReadinessV
         </div>
       )}
 
+      {report?.ready === true && !answersChanged && record.approvals[version] === undefined && (
+        <ReadyCard scheduled={doc.trigger !== undefined} onApprove={() => onApprove(workflowId, version)} />
+      )}
+
       {feedback !== null && (
         <p className={`notice notice--${feedback.kind === 'error' ? 'error' : 'ok'}`} role="status">
           {feedback.text}
         </p>
       )}
     </section>
+  )
+}
+
+/** The next step once every check passed; scrolls into view, as the list above it is long. */
+function ReadyCard({ scheduled, onApprove }: { scheduled: boolean; onApprove: () => void }) {
+  const card = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    card.current?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+  }, [])
+  return (
+    <div ref={card} className="card readiness-ready">
+      <h2 className="section-title">Every check passed</h2>
+      <p>
+        {scheduled
+          ? 'Next: approve this version. It then runs on its schedule.'
+          : 'Next: approve this version. It has no schedule: after that you start it with “Run now”.'}
+      </p>
+      <div className="actions">
+        <button type="button" className="btn btn--primary" onClick={onApprove}>
+          {scheduled ? 'Approve and schedule' : 'Approve this version'}
+        </button>
+      </div>
+    </div>
   )
 }
 

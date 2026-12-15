@@ -415,7 +415,7 @@ test.describe('extension readiness', () => {
     /* and passes → the report is stored per version.                 */
     /* ------------------------------------------------------------ */
     await readiness.getByRole('button', { name: 'Run the self-test' }).click()
-    await expect(readiness.getByText('Self-test queued', { exact: false })).toBeVisible({
+    await expect(readiness.getByText('The self-test is', { exact: false })).toBeVisible({
       timeout: 20_000,
     })
     const selfTested = await pollFor<ReadinessWorkflowStoreMirror>(
@@ -442,7 +442,7 @@ test.describe('extension readiness', () => {
     await expect(trialField).toHaveValue('2026-04')
 
     await readiness.getByRole('button', { name: 'Run a trial' }).click()
-    await expect(readiness.getByText('Trial run queued', { exact: false })).toBeVisible({
+    await expect(readiness.getByText('The trial is', { exact: false })).toBeVisible({
       timeout: 20_000,
     })
     await pollFor<ReadinessWorkflowStoreMirror>(
@@ -507,12 +507,11 @@ test.describe('extension readiness', () => {
     /* approve click approves AND schedules v2.                       */
     /* ------------------------------------------------------------ */
     await expect(
-      readiness.getByText('Ready — the schedule option is available', { exact: false }),
+      readiness.getByText('Ready — every check passed', { exact: false }),
     ).toBeVisible({ timeout: 20_000 })
 
-    await readiness.getByRole('button', { name: '← Back to workflows' }).click()
-    await expect(workflowRow).toBeVisible({ timeout: 20_000 })
-    await workflowRow.getByRole('button', { name: 'Approve v2' }).click()
+    // The view itself names the next step and leads there.
+    await readiness.locator('.readiness-ready').getByRole('button', { name: /^Approve/ }).click()
     await expect(approvalScreen).toBeVisible({ timeout: 20_000 })
     // NO gate now: the schedule-carrying approve button is offered.
     await expect(approvalScreen.locator('.readiness-gate')).toHaveCount(0)
@@ -528,6 +527,34 @@ test.describe('extension readiness', () => {
     await expect(workflowRow.locator('.chip--approved')).toBeVisible({ timeout: 20_000 })
     await expect(workflowRow.locator('.chip--scheduled')).toBeVisible()
     await expect(workflowRow.locator('.chip--active')).toBeVisible()
+  })
+
+  test('a started trial shows as under way, then its question comes into view', async ({ runnerExtension: extension, portal }) => {
+    const origin = portalUrl(portal)
+    await signInForRunTabs(extension.context, origin)
+    const panel = await openSidePanel(extension.context, extension.extensionId)
+    await panel.setViewportSize({ width: 400, height: 500 }) // the list is longer than a side panel
+    const doc = validateWorkflowAgainstSchema(casesEmptyDoc(origin))
+    await importViaBackground(panel, doc)
+    await approveViaBackground(panel, doc.id, doc.version)
+
+    await panel.getByRole('button', { name: 'Readiness' }).first().click()
+    const trials = panel.locator('li[data-readiness-id="trials-confirmed"]')
+    const fields = trials.locator('.on-demand-field input')
+    await fields.nth(0).fill('2026-05')
+    await fields.nth(1).fill('May 2026')
+    const run = trials.getByRole('button', { name: 'Run a trial' })
+    await run.click()
+    await expect(trials.getByText(/The trial is (running|in the queue)/)).toBeVisible()
+    await expect(run).toBeDisabled()
+    await panel.evaluate('window.scrollTo(0, 0)')
+
+    const question = trials.getByRole('heading', { name: 'Is this the right result?' })
+    await expect(question).toBeInViewport({ timeout: 60_000 })
+    await expect(trials.getByText(/The trial is/)).toHaveCount(0)
+    await expect(run).toBeEnabled()
+    await trials.getByRole('button', { name: 'Yes — the right result' }).click()
+    await expect(trials).toContainText('One of two trial runs confirmed')
   })
 
   /**

@@ -7,6 +7,7 @@
  * decision and every line comes from the pure `trialPrompt` module.
  */
 
+import { useEffect, useRef } from 'react'
 import { TRIAL_ANSWER_LABELS, TRIAL_NO_OTHER_ITEMS_LABEL, TRIAL_QUESTION, trialPromptLines } from '../trialPrompt'
 import type { TrialRunRecord } from '../../../lib/stores'
 
@@ -22,8 +23,13 @@ export interface TrialConfirmCardProps {
 
 export function TrialConfirmCard({ trial, busy, onConfirm, onReject, onNoOtherItems }: TrialConfirmCardProps) {
   const lines = trialPromptLines(trial)
+  // The question arrives minutes after the click, in a long list: show it.
+  const card = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    card.current?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+  }, [trial.runId])
   return (
-    <div className="trial-confirm card" aria-label={`Trial result of ${trial.runId}`}>
+    <div ref={card} className="trial-confirm card" aria-label={`Trial result of ${trial.runId}`}>
       <h3 className="section-title">{TRIAL_QUESTION}</h3>
       <p className="muted">This trial run finished — check that it fetched what you expected.</p>
       <ul className="trial-confirm-lines">

@@ -220,7 +220,7 @@ function inputsNamedItem(doc: WorkflowDocument): ReadinessItem {
 
 /**
  * 2. Results defined: the item step declares what result it waits for (a
- * non-empty `expect`), so an empty or broken page cannot pass for a result.
+ * non-empty `expect`, or a download, which waits for its file), so an empty or broken page cannot pass for a result.
  */
 function resultsDefinedItem(doc: WorkflowDocument): ReadinessItem {
   const label = 'Results defined'
@@ -249,6 +249,15 @@ function resultsDefinedItem(doc: WorkflowDocument): ReadinessItem {
       label,
       status: 'pass',
       reason: `Step "${step.id}" declares what result it waits for.`,
+    }
+  }
+  // A download has its result built in: the step fails unless a file arrives.
+  if (step.type === 'download') {
+    return {
+      id: 'results-defined',
+      label,
+      status: 'pass',
+      reason: `Step "${step.id}" waits for its file and fails when none arrives.`,
     }
   }
   return {
@@ -393,14 +402,16 @@ function replayItem(evidence: ReadinessEvidence): ReadinessItem {
 
 /**
  * Two more items passed: two confirmed trial runs on other input values, or
- * the stored "there are no other items" answer (teaching-loop spec).
+ * the stored "there are no other items" answer (teaching-loop spec). A
+ * workflow without inputs has no other items by construction: a trial would
+ * only repeat the self-test (decision 033).
  *
  * Order of checks: a REJECTED trial names that run and keeps the criterion
  * failed even when enough other trials were confirmed or "no other items" was
  * recorded afterwards — a rejected result is the strongest signal the draft
  * picks the wrong item, and the report must keep naming it.
  */
-function trialsItem(evidence: ReadinessEvidence): ReadinessItem {
+function trialsItem(doc: WorkflowDocument, evidence: ReadinessEvidence): ReadinessItem {
   const label = 'Two more items passed'
   const trials = evidence.trials ?? []
   const rejected = trials.find((trial) => !trial.confirmed)
@@ -418,6 +429,14 @@ function trialsItem(evidence: ReadinessEvidence): ReadinessItem {
       label,
       status: 'pass',
       reason: 'You recorded that there are no other items to try.',
+    }
+  }
+  if (Object.keys(doc.inputs).length === 0) {
+    return {
+      id: 'trials-confirmed',
+      label,
+      status: 'pass',
+      reason: 'Nothing to try: this workflow has no values to fill in, so every run does the same thing.',
     }
   }
   const confirmedCount = trials.length
@@ -452,7 +471,7 @@ export function evaluateReadiness(doc: WorkflowDocument, evidence: ReadinessEvid
     emptyCaseItem(doc),
     severalCaseItem(doc),
     replayItem(evidence),
-    trialsItem(evidence),
+    trialsItem(doc, evidence),
   ]
   return { ready: items.every((item) => item.status === 'pass'), items }
 }
