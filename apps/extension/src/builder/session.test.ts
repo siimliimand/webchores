@@ -1008,6 +1008,26 @@ describe('pick mode (the user can point)', () => {
 })
 
 describe('pick mode — re-pointing and a frame-built outline', () => {
+  test('pointing brings the session tab to the front (never a tab the user cannot see)', async () => {
+    const updates: Array<{ tabId: number; update: unknown }> = []
+    const h = harness({
+      tabs: {
+        query: async () => [{ id: 7, url: 'https://portal.example/start', windowId: 3 }],
+        get: async (tabId) => ({ id: tabId, url: 'https://portal.example/start', windowId: 3 }),
+        update: async (tabId, update) => {
+          updates.push({ tabId, update })
+          return {}
+        },
+      },
+    })
+    h.answers = [QUESTIONS_ANSWER]
+    await startSession(h)
+    await waitForState((s) => s?.status === 'questions', 'questions')
+    expect((await h.service.pickStart()).ok).toBe(true)
+    expect(updates).toContainEqual({ tabId: 7, update: { active: true } })
+  await settled()
+  })
+
   test('"point again" re-arms the frame after a pick and clears the shown pick', async () => {
     const h = harness()
     h.answers = [QUESTIONS_ANSWER]

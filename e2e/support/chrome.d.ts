@@ -38,6 +38,14 @@ declare namespace chrome {
     function getTitle(details: { tabId?: number }): Promise<string | { title: string }>
   }
 
+  namespace tabs {
+    function query(query: { url?: string }): Promise<Array<{ id?: number; url?: string }>>
+  }
+
+  namespace scripting {
+    function executeScript(injection: { target: { tabId: number }; files: string[]; world?: 'MAIN' | 'ISOLATED' }): Promise<unknown>
+  }
+
   namespace downloads {
     /** Only the fields the download specs read (chrome.downloads.DownloadItem). */
     interface DownloadItem {

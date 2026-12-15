@@ -2627,6 +2627,9 @@ export default defineBackground(() => {
       /** `early-check:<workflowId>` alarm fire (probe → raise-or-join). */
       handleEarlyCheck: (workflowId: string): Promise<void> => scheduler.handleEarlyCheck(workflowId),
       /** `signin-group-email` alarm fire (one grouped morning email). */
+      /** The guided builder's one-step run (the real background wiring) and its new-tab lookup. */
+      builderRunStep: (tab: BuilderTabTarget, request: BuilderRunRequest): Promise<BuilderRunOutcome> => runBuilderStepInTab(tab, request),
+      builderOpenedTabSince: (tab: BuilderTabTarget, sinceIso: string, waitMs: number) => openedTabSince(tab, sinceIso, waitMs),
       sendGroupedEarlyCheckEmail: async (): Promise<string[]> => {
         const sites = await scheduler.sendGroupedEarlyCheckEmail()
         await host.recomputeBadge()

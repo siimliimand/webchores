@@ -2320,6 +2320,9 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
         // Already pointing with nothing picked: nothing to do. With a pick
         // shown, this is "point again" — re-arm in the page.
         if (session.status === 'pick' && session.picked === null) return { ok: true, stop: true }
+        // Pointing happens in the session's tab: bring it to the front, so
+        // the user never points into a tab they cannot see.
+        await deps.tabs.update(session.tabId, { active: true }).catch(() => {})
         await ensureFrame(session)
         const reply = await tabCommand(session, { type: 'builder-pick-start', sessionId: session.sessionId })
         const ok = typeof reply === 'object' && reply !== null && (reply as { ok?: unknown }).ok === true

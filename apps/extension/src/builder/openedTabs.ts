@@ -22,8 +22,8 @@ export const CREATED_TAB_TTL_MS = 10 * 60_000
 export interface CreatedTabRegistry {
   record(created: { id?: number; openerTabId?: number; windowId?: number }, at?: number): void
   /**
-   * The first tab created at or after `sinceMs` by `openerTabId` — or, when
-   * the browser gave no opener (a `noopener` window), in the opener's window.
+   * The tab created at or after `sinceMs` that most likely belongs to the
+   * opener's step: one naming it as opener, else in its window, else any.
    */
   find(opener: { tabId: number; windowId?: number }, sinceMs: number): number | null
 }
@@ -43,12 +43,18 @@ export function createTabRegistry(now: () => number = Date.now): CreatedTabRegis
       })
     },
     find(opener, sinceMs) {
-      for (const record of records) {
-        if (record.at < sinceMs || record.tabId === opener.tabId) continue
-        if (record.openerTabId === opener.tabId) return record.tabId
-        if (record.openerTabId === undefined && opener.windowId !== undefined && record.windowId === opener.windowId) return record.tabId
-      }
-      return null
+      // Chrome's openerTabId is not the page that opened the tab: it names
+      // the tab that was ACTIVE then (measured in a real browser — a page in
+      // a background tab gets another tab as the opener). So the opener only
+      // ranks: a tab it names wins, else the first tab created since the step
+      // in the same window, else in any window (window.open with size
+      // features makes a popup window).
+      const fresh = records.filter((record) => record.at >= sinceMs && record.tabId !== opener.tabId)
+      const byOpener = fresh.find((record) => record.openerTabId === opener.tabId)
+      if (byOpener !== undefined) return byOpener.tabId
+      const sameWindow = opener.windowId !== undefined ? fresh.find((record) => record.windowId === opener.windowId) : undefined
+      if (sameWindow !== undefined) return sameWindow.tabId
+      return fresh[0]?.tabId ?? null
     },
   }
 }
