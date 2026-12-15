@@ -49,6 +49,7 @@ export {
   buildUnknownIdTurn,
   parseEditAnswer,
   parseGuidedAnswer,
+  GUIDED_STEP_KINDS,
   type EditAnswer,
   type GuidedAction,
   type GuidedAnswer,

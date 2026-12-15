@@ -32,7 +32,7 @@ import type { BuilderToContent } from '../lib/protocol'
 import { loadMappingEntries, saveMappingEntry, saveRecording, loadRecording } from '../recorder/store'
 import { canAttempt, recordAttempt, attemptsRemaining } from '../drafting/attempts'
 import { DraftingApiError } from '../drafting/errors'
-import { BUILDER_SESSION_MAX_TURNS, createBuilderSession, type BuilderSessionDeps, type BuilderRunOutcome } from './session'
+import { BUILDER_SESSION_MAX_TURNS, LATE_TAB_WAIT_MS, createBuilderSession, type BuilderSessionDeps, type BuilderRunOutcome } from './session'
 import { loadBuilderSession, saveBuilderSession, type BuilderSessionState } from './store'
 import { loadBuilderUsage } from './usage'
 
@@ -648,6 +648,44 @@ describe('questions and values', () => {
     expect(state.tabId).toBe(7)
     expect(state.pendingNewTab).toBeUndefined()
     expect(state.turns.some((turn) => turn.content.includes('The user REJECTED the step'))).toBe(true)
+  await settled()
+  })
+
+  test('a click that missed its result waits for a LATE new tab (the page fetched its address first) and offers its site', async () => {
+    const waits: number[] = []
+    const h = harness({
+      permissions: { contains: async (request) => !request.origins.some((origin) => origin.includes('stripe.example')) },
+      runStep: async () => ({ ok: false, url: 'https://portal.example/start', checks: [{ check: 'urlIncludes', passed: false, expected: 'stripe' }], matchCount: 1 }),
+      openedTabSince: async (_opener, _since, waitMs) => {
+        waits.push(waitMs)
+        return { tabId: 99, url: 'https://invoice.stripe.example/i/1#abc' }
+      },
+    })
+    h.answers = [proposalAnswer('e1', 'click', 'View invoice'), QUESTIONS_ANSWER]
+    await startSession(h)
+    const held = await waitForState((s) => s?.status === 'approval', 'approval for the late tab')
+    expect(waits).toEqual([LATE_TAB_WAIT_MS])
+    expect(held.pendingNewTab?.tabId).toBe(99)
+    expect((await h.service.state())?.proposal?.leavesTo).toBe('invoice.stripe.example')
+  await settled()
+  })
+
+  test('a tab that opens while the user looks at the result is followed on confirm, once', async () => {
+    let lateTab: { tabId: number; url: string } | null = null
+    const h = harness({
+      openedTabSince: async () => lateTab,
+    })
+    h.answers = [proposalAnswer('e1', 'click', 'Open billing'), QUESTIONS_ANSWER]
+    await startSession(h)
+    await waitForState((s) => s?.status === 'confirm', 'confirm')
+    lateTab = { tabId: 55, url: 'https://billing.portal.example/x' }
+    expect((await h.service.confirmStep()).ok).toBe(true)
+    const moved = await waitForState((s) => s?.status === 'confirm' && s.tabId === 55, 'confirm in the late tab')
+    expect(moved.log).toHaveLength(0)
+    expect((await h.service.confirmStep()).ok).toBe(true)
+    const state = await waitForState((s) => s?.status === 'questions', 'questions')
+    expect(state.log).toHaveLength(1)
+    expect(state.tabId).toBe(55)
   await settled()
   })
 

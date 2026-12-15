@@ -83,6 +83,8 @@ export interface BuilderRanStep {
   extracted: Array<{ name: string; value: string }>
   /** True when the target's candidates matched several elements. */
   ambiguous: boolean
+  /** True once a tab this step opened was followed (or offered): never followed twice. */
+  followedTab?: boolean
 }
 
 /** The persisted session state (builder/session.ts owns the transitions). */

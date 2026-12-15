@@ -1,4 +1,4 @@
-import { STEP_TYPES, identifierPattern, type StepType } from '@bwa/workflow-schema'
+import { identifierPattern, type StepType } from '@bwa/workflow-schema'
 import { MAX_QUESTIONS } from './parse'
 import type { DraftingTurn } from './turn'
 
@@ -13,8 +13,8 @@ import type { DraftingTurn } from './turn'
  * exactly like `processAnswer` in `turn.ts`.
  *
  * `@bwa/workflow-schema` is already a direct dependency (guide.ts and
- * prompt.ts import from it), so the step vocabulary is validated against
- * `STEP_TYPES` directly and needs no parser parameter.
+ * prompt.ts import from it); a proposal's kind is validated against
+ * `GUIDED_STEP_KINDS`, the runnable part of its `STEP_TYPES`.
  */
 
 /**
@@ -75,6 +75,15 @@ export type GuidedAnswer =
 export type ParsedGuidedAnswer = GuidedAnswer
 
 /**
+ * The step kinds a guided session can RUN on the page, one at a time. The
+ * rest of the vocabulary (transform, assert, branch, loop, compare, output,
+ * ask_human) are document constructs: proposed as a step they could never be
+ * ran or confirmed, so the parser refuses them and the model asks a
+ * question instead.
+ */
+export const GUIDED_STEP_KINDS = ['navigate', 'click', 'type', 'select', 'check', 'extract', 'wait_for', 'download', 'save_page'] as const satisfies readonly StepType[]
+
+/**
  * The guided answer contract, quoted verbatim by the session prompt
  * (`guidedPrompt.ts`) and by every feedback turn here, so all of them state
  * the same shapes. The example fence carries an unquoted `<step type>` token
@@ -86,11 +95,11 @@ export const GUIDED_ANSWER_CONTRACT = [
   '```json',
   '{ "say": "<plain words for the user>", "action": { "kind": <step type>, "target": "<outline id>", "value": "<optional input name or placeholder>", "expect": { "text": "<expected result in plain words>", "textVisible": "<optional>", "urlIncludes": "<optional>" } } }',
   '```',
-  `- "kind" is one of the step vocabulary: ${STEP_TYPES.join(', ')}.`,
+  `- "kind" is one of: ${GUIDED_STEP_KINDS.join(', ')}. To ask the user something, use "questions" — never a step.`,
   '- "target" is an outline id from the page outline, like "e12" — NEVER a CSS selector or locator string.',
   '- ONE step per turn — never two actions and never an "actions" array.',
   '- "value" ONLY on type, select and check steps (an input name or a {{placeholder}} naming it — never a literal value); never on click, navigate or any other step.',
-  '- To follow a link, propose a click on it — do not ask the user first. The extension follows the page the click opens (a new tab too), sends you that page\'s outline, and asks the user before it opens another site. Never ask the user to paste an address.',
+  '- To follow a link, propose a click on it — do not ask the user first. The extension follows the page the click opens (a new tab too), sends you that page\'s outline, and asks the user before it opens another site. Never ask the user to paste an address or to switch tabs: the outline you get is always the page the session is on.',
   '- "expect" always carries "text": the expected result in plain words.',
   '- To ask instead: { "say": "...", "questions": [ "..." ] } — at most THREE questions, never more.',
   '- To claim done: { "say": "...", "done": true } — ONLY when the extension\'s goal checks pass; the extension refuses "done" when they fail.',
@@ -170,8 +179,10 @@ function describeAction(raw: unknown): { action: GuidedAction } | { error: strin
   if (!isRecord(raw)) return { error: '"action" must be one step object with "kind" and "target"' }
 
   const kind = raw.kind
-  if (typeof kind !== 'string' || !(STEP_TYPES as readonly string[]).includes(kind)) {
-    return { error: `"kind" must be one of the step vocabulary: ${STEP_TYPES.join(', ')}` }
+  if (typeof kind !== 'string' || !(GUIDED_STEP_KINDS as readonly string[]).includes(kind)) {
+    return {
+      error: `"kind" must be one of: ${GUIDED_STEP_KINDS.join(', ')} — a step acts on the page; to ask the user something, answer with "questions" instead`,
+    }
   }
   const target = raw.target
   if (typeof target !== 'string' || !OUTLINE_ID_PATTERN.test(target)) {

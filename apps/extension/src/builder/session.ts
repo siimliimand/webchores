@@ -218,6 +218,11 @@ export interface BuilderSessionDeps {
   runStep(tab: BuilderTabTarget, request: BuilderRunRequest): Promise<BuilderRunOutcome>
   /** True when the page sent data within the window AFTER `sinceIso` (decision 2's observer). */
   dataSentSince(tab: BuilderTabTarget, sinceIso: string): Promise<boolean>
+  /**
+   * A web tab `openerTabId` opened at or after `sinceIso` and still open,
+   * waiting up to `waitMs` for one to appear; null when none did.
+   */
+  openedTabSince?(openerTabId: number, sinceIso: string, waitMs: number): Promise<{ tabId: number; url: string } | null>
   /** Push the fresh status to the panel (fire-and-forget). */
   emit(session: BuilderSessionStatus): void
   /**
@@ -270,6 +275,9 @@ export const BUILDER_FRAME_SCRIPT_ID = 'bwa-builder-frame'
  * outline follow-ups. The server enforces the same cap per session id.
  */
 export const BUILDER_SESSION_MAX_TURNS = 60
+
+/** How long a click that missed its expected result waits for a late new tab (ms). */
+export const LATE_TAB_WAIT_MS = 8_000
 
 /** The step kinds that write a value (type text, pick an option, tick a box). */
 const VALUE_KINDS: ReadonlySet<string> = new Set(['type', 'select', 'check'])
@@ -1597,18 +1605,17 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     // The step made the page open a NEW TAB: the session follows it — at
     // once when the site is already covered, else after the user allows it
     // (the approval card names the site; rejecting drops the step).
-    if (outcome.openedTab !== undefined) {
-      session.pendingNewTab = outcome.openedTab
-      if (sessionCovers(session, outcome.openedTab.url)) return adoptOpenedTab(session)
-      const host = hostOf(outcome.openedTab.url)
-      if (host !== null) {
-        proposal.leavesTo = host
-        proposal.effect = 'needs-approval'
-        session.pendingProposal = proposal
-        session.status = 'approval'
-        return { ok: true, stop: true }
-      }
-      delete session.pendingNewTab
+    // A page may open the tab only after asking its server for the address
+    // (an invoice link made per click): when the click missed its expected
+    // result, give such a late tab a few more seconds to appear.
+    let openedTab = outcome.openedTab
+    if (openedTab === undefined && proposal.action.kind === 'click' && deps.openedTabSince !== undefined) {
+      const missed = (outcome.checks ?? []).some((check) => !check.passed)
+      openedTab = (await deps.openedTabSince(session.tabId, startedAtIso, missed ? LATE_TAB_WAIT_MS : 0).catch(() => null)) ?? undefined
+    }
+    if (openedTab !== undefined) {
+      const followed = followOpenedTab(session, openedTab)
+      if (followed !== null) return followed
     }
 
     // The data-sent hold (decision 2): an unexpected send asks the existing
@@ -1622,6 +1629,29 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
       return { ok: true, stop: true }
     }
     return finishRanStep(session)
+  }
+
+  /**
+   * Follows a tab the ran step opened: at once when its site is covered,
+   * else through the approval card naming the site (rejecting keeps the
+   * session where it was). Null when the tab has no usable address.
+   */
+  function followOpenedTab(session: BuilderSessionState, opened: { tabId: number; url: string }): Promise<StepMutation> | null {
+    const ran = session.ranStep
+    if (ran === null) return null
+    ran.followedTab = true
+    session.pendingNewTab = opened
+    if (sessionCovers(session, opened.url)) return adoptOpenedTab(session)
+    const host = hostOf(opened.url)
+    if (host === null) {
+      delete session.pendingNewTab
+      return null
+    }
+    ran.proposal.leavesTo = host
+    ran.proposal.effect = 'needs-approval'
+    session.pendingProposal = ran.proposal
+    session.status = 'approval'
+    return Promise.resolve({ ok: true, stop: true })
   }
 
   /**
@@ -2175,6 +2205,16 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
         // it work, the model's expectation was wrong. A target that is not
         // found uniquely, or an open effect question, still blocks: a replay
         // could not repeat that step.
+        // A tab the click opened after the run stopped watching (the page
+        // fetched the address first): follow it now instead of confirming a
+        // step whose result lives in a tab the session cannot see.
+        if (ran.proposal.action.kind === 'click' && ran.followedTab !== true && deps.openedTabSince !== undefined) {
+          const late = await deps.openedTabSince(session.tabId, ran.startedAtIso, 0).catch(() => null)
+          if (late !== null) {
+            const followed = followOpenedTab(session, late)
+            if (followed !== null) return followed
+          }
+        }
         const keptAnyway = keepAnyway && !ran.checks.expectedMet && ran.checks.locatorUnique && ran.checks.noOpenEffectQuestion
         if (!allChecksPass(ran.checks) && !keptAnyway) {
           return { ok: false, error: 'A check failed for this step — it cannot be confirmed.' }

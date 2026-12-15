@@ -3,6 +3,7 @@ import { STEP_TYPES } from '@bwa/workflow-schema'
 import {
   EDIT_ANSWER_CONTRACT,
   GUIDED_ANSWER_CONTRACT,
+  GUIDED_STEP_KINDS,
   OUTLINE_ID_PATTERN,
   buildUnknownIdTurn,
   parseEditAnswer,
@@ -45,16 +46,25 @@ describe('parseGuidedAnswer — proposals', () => {
     expect(asPlaceholder).toMatchObject({ type: 'proposal', action: { value: '{{month}}' } })
   })
 
-  test('every step-vocabulary kind parses; an unknown kind is refused with the vocabulary listed', () => {
-    for (const kind of STEP_TYPES) {
+  test('every runnable kind parses; an unknown kind is refused with the kinds listed', () => {
+    for (const kind of GUIDED_STEP_KINDS) {
       const parsed = parseGuidedAnswer(fenced({ say: '', action: { kind, target: 'e1' } }))
       expect(parsed).toMatchObject({ type: 'proposal', action: { kind } })
     }
     const refused = parseGuidedAnswer(fenced({ say: '', action: { kind: 'hover', target: 'e1' } }))
     expect(refused.type).toBe('refused')
     if (refused.type !== 'refused') return
-    expect(refused.reason).toContain('step vocabulary')
+    expect(refused.reason).toContain('must be one of')
     expect(refused.feedbackTurn.content).toContain('navigate, click, type')
+  })
+
+  test('document-only kinds (ask_human, assert, …) are refused as steps — the model asks a question instead', () => {
+    for (const kind of STEP_TYPES.filter((type) => !(GUIDED_STEP_KINDS as readonly string[]).includes(type))) {
+      const refused = parseGuidedAnswer(fenced({ say: '', action: { kind, target: 'e1' } }))
+      expect(refused.type).toBe('refused')
+      if (refused.type !== 'refused') continue
+      expect(refused.reason).toContain('"questions"')
+    }
   })
 
   test('expect requires the plain-words text and validates the structured fields', () => {

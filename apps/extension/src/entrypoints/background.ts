@@ -31,6 +31,7 @@
  */
 
 import { browser, defineBackground } from '#imports'
+import { createTabRegistry } from '../builder/openedTabs'
 import {
   buildStatusSnapshot,
   createHost,
@@ -932,6 +933,44 @@ function watchOpenedTabs(openerTabId: number): { collect(waitMs: number): Promis
       }
     },
   }
+}
+
+/** Every tab the browser opened lately (registered at startup): a click's late new tab is found here. */
+const createdTabs = createTabRegistry()
+
+/**
+ * A web tab `openerTabId` opened at or after `sinceIso` that is still open,
+ * waiting up to `waitMs` for it to appear and then up to 15 s for its
+ * address; null when none did.
+ */
+async function openedTabSince(openerTabId: number, sinceIso: string, waitMs: number): Promise<{ tabId: number; url: string } | null> {
+  const sinceMs = Date.parse(sinceIso)
+  if (Number.isNaN(sinceMs)) return null
+  let windowId: number | undefined
+  try {
+    windowId = (await browser.tabs.get(openerTabId)).windowId
+  } catch {
+    windowId = undefined
+  }
+  const appearBy = Date.now() + waitMs
+  let tabId = createdTabs.find({ tabId: openerTabId, ...(windowId !== undefined ? { windowId } : {}) }, sinceMs)
+  while (tabId === null && Date.now() < appearBy) {
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    tabId = createdTabs.find({ tabId: openerTabId, ...(windowId !== undefined ? { windowId } : {}) }, sinceMs)
+  }
+  if (tabId === null) return null
+  const addressBy = Date.now() + 15_000
+  while (Date.now() < addressBy) {
+    try {
+      const current = await browser.tabs.get(tabId)
+      const url = current.url !== undefined && /^https?:/i.test(current.url) ? current.url : current.pendingUrl
+      if (url !== undefined && /^https?:/i.test(url)) return { tabId, url }
+    } catch {
+      return null // the tab closed again
+    }
+    await new Promise((resolve) => setTimeout(resolve, 250))
+  }
+  return null
 }
 
 /** Polls the session tab until a builder frame answers with a ready page; its URL, or null at the deadline. */
@@ -2272,6 +2311,8 @@ function logHookFailure(hook: string): (error: unknown) => void {
 }
 
 export default defineBackground(() => {
+  // Registered first, synchronously: a click's late new tab is looked up here.
+  browser.tabs.onCreated.addListener((created) => createdTabs.record(created))
   // Watchdog arms drive the chrome adapter's step pump (see chromeAdapter.ts).
   const observedAlarms = createObservedAlarms(alarms)
 
@@ -2551,6 +2592,7 @@ export default defineBackground(() => {
         },
         sendToTab: (tab, message) => sendBuilderCommand(tab, message),
         runStep: (tab, request) => runBuilderStepInTab(tab, request),
+        openedTabSince: (openerTabId, sinceIso, waitMs) => openedTabSince(openerTabId, sinceIso, waitMs),
         dataSentSince: async (tab, sinceIso) => {
           const reply = await sendBuilderCommand(tab, { type: 'builder-data-sent-since', sessionId: tab.sessionId, sinceIso })
           return typeof reply === 'object' && reply !== null && (reply as { sent?: unknown }).sent === true
