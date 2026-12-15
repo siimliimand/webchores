@@ -1595,3 +1595,48 @@ ol {
 .new-workflow-card p {
   margin: 0 0 4px;
 }
+
+/* The guided builder's busy state: must stand out — the user waits here. */
+.builder-working {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 10px 0;
+  padding: 12px 14px;
+  border: 2px solid var(--accent);
+  border-left-width: 6px;
+  background: color-mix(in srgb, var(--accent) 12%, var(--card));
+}
+
+.builder-working__spinner {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border: 3px solid color-mix(in srgb, var(--accent) 25%, transparent);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: builder-working-spin 0.8s linear infinite;
+}
+
+.builder-working__title {
+  margin: 0;
+  font-weight: 700;
+  font-size: 1.05em;
+}
+
+.builder-working__note {
+  margin: 2px 0 0;
+  color: var(--muted);
+}
+
+@keyframes builder-working-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .builder-working__spinner {
+    animation-duration: 2.4s;
+  }
+}

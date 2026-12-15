@@ -312,7 +312,7 @@ export function BuilderSessionPane({ controller, onDone, onDraftReady, plan = nu
       )}
       {topNotice}
 
-      {pane === 'working' && <p className="muted" role="status">{session.status === 'running' ? 'Running the step on the page…' : 'The AI is working on the next step…'}</p>}
+      {pane === 'working' && <WorkingCard running={session.status === 'running'} />}
 
       {/* THE FIRST-REQUEST GATE (privacy spec: the first request's full
           text MUST be viewable before it is sent): the session waits in
@@ -846,6 +846,32 @@ function ConfirmPane({
         )}
       </div>
       <RejectControl busy={busy} dataReject="post-run" onReject={onReject} />
+    </div>
+  )
+}
+
+/**
+ * The busy state, made hard to miss: the user must WAIT here — clicking on
+ * the page while the AI picks the next step (or while a step runs) changes
+ * the page under it. Spinner + bold line + what not to do + elapsed time
+ * (so a slow answer still looks alive).
+ */
+function WorkingCard({ running }: { running: boolean }) {
+  const [seconds, setSeconds] = useState(0)
+  useEffect(() => {
+    setSeconds(0)
+    const timer = setInterval(() => setSeconds((value) => value + 1), 1000)
+    return () => clearInterval(timer)
+  }, [running])
+  return (
+    <div className="card builder-working" role="status" aria-live="polite" data-working>
+      <span className="builder-working__spinner" aria-hidden="true" />
+      <div>
+        <p className="builder-working__title">{running ? 'Running the step on the page…' : 'The AI is working on the next step…'}</p>
+        <p className="builder-working__note">
+          Please wait — don’t click on the page or close this panel.{seconds >= 3 ? ` (${seconds} s)` : ''}
+        </p>
+      </div>
     </div>
   )
 }

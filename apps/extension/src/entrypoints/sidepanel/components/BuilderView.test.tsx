@@ -361,6 +361,19 @@ describe('BuilderView confirm pane', () => {
     expect(container.textContent).toContain('Target found exactly once')
   })
 
+  test('while the AI works, a prominent busy card asks the user to wait', async () => {
+    vi.mocked(api.builderGetState).mockResolvedValue(replyWith(session({ status: 'proposing' })))
+    render(<BuilderView onDone={vi.fn()} onDraftReady={vi.fn()} />)
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    const card = container.querySelector('[data-working]')
+    expect(card?.getAttribute('role')).toBe('status')
+    expect(card?.textContent).toContain('The AI is working on the next step')
+    expect(card?.textContent).toContain('don’t click on the page')
+  })
+
   test('a failed check hides Confirm and shows the failure notes instead', async () => {
     vi.mocked(api.builderGetState).mockResolvedValue(
       replyWith(
