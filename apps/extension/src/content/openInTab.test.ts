@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, test } from 'vitest'
-import { installOpenInTab, OPEN_IN_TAB_EVENT, OPEN_IN_TAB_WINDOW_MS } from './openInTab'
+import { installOpenInTab, PAGE_ACTIVE_EVENT, OPEN_IN_TAB_EVENT, OPEN_IN_TAB_WINDOW_MS } from './openInTab'
 
 interface OpenedWindow {
   location: { href: string } | string
@@ -65,5 +65,35 @@ describe('installOpenInTab', () => {
     link.setAttribute('download', '')
     s.anchorPrototype.click.call(link)
     expect(s.clicked).toEqual(['_self', '_blank'])
+  })
+})
+
+describe('forms and activity', () => {
+  test('a form sent to a new tab stays here, only while armed; its target comes back', async () => {
+    const doc = document.implementation.createHTMLDocument('page')
+    const targets: Array<string | null> = []
+    const formPrototype = { submit(this: HTMLFormElement): void { targets.push(this.getAttribute('target')) } }
+    installOpenInTab({ win: { open: () => null }, doc, anchorPrototype: { click() {} }, formPrototype, navigate: () => {}, now: () => 1 })
+    const form = doc.createElement('form')
+    form.setAttribute('target', '_blank')
+    formPrototype.submit.call(form)
+    doc.dispatchEvent(new Event(OPEN_IN_TAB_EVENT))
+    formPrototype.submit.call(form)
+    expect(targets).toEqual(['_blank', '_self'])
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    expect(form.getAttribute('target')).toBe('_blank')
+  })
+
+  test('requests signal activity after a run click; before one the page keeps its own fetch', () => {
+    const doc = document.implementation.createHTMLDocument('page')
+    const own = async (): Promise<unknown> => 'ok'
+    const win: { open(): unknown; fetch(input?: unknown): Promise<unknown> } = { open: () => null, fetch: own }
+    let signals = 0
+    doc.addEventListener(PAGE_ACTIVE_EVENT, () => (signals += 1))
+    installOpenInTab({ win, doc, anchorPrototype: { click() {} }, navigate: () => {}, now: () => 1 })
+    expect(win.fetch).toBe(own)
+    doc.dispatchEvent(new Event(OPEN_IN_TAB_EVENT))
+    void win.fetch('/link')
+    expect(signals).toBe(1)
   })
 })

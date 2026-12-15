@@ -385,3 +385,18 @@ The observer counted every request within 1.2 s of a step, so almost every step 
 Accepted risk: a site that changes something through a plain GET is not caught by the question. The approval before non-navigation clicks, the money-wording block and the read-only rule of version 1 are unchanged.
 
 Revisit trigger: a step found to have changed something without the question; sites that load data through POST (GraphQL) still asking too often.
+
+## 030 — 2026-12-15 — assumed — A failed test run waits for the user; a fix goes back to the failing step and replaces it; a run repeats a click the page ignored
+
+The owner's first complete build (2026-12-15) failed its test run, and the repair could not succeed: the AI could only add steps after the broken one, and its tab was gone.
+
+1. **A failed test run holds the session (`replay-failed`) and shows what failed.** "Test again" repeats the same draft without an AI turn; "Let the AI fix it" is the attempt that 016/027 limit. Before, the AI started by itself. The report still returns to the model, when the user chooses the fix.
+2. **A fix goes back.** The start page opens in a new tab, the steps before the failing one run again, and the failing step and everything after it leave the session and are redone.
+3. **A session whose tab no longer answers continues** in the tab in front when it may read it, else in a new tab on the start page, and the model gets that page.
+4. **A run repeats a click that had no effect at all** (`content/deadClick.ts`): buttons often show before the page reacts to them. Any sign of life — a handled event, a page change, a request, a new tab, leaving the page — ends it. Links and form fields are clicked once.
+
+Fixed alongside (a bug, not a decision): a new run took up the tab an earlier run of the same workflow had left open and went on there without loading the page.
+
+Revisit trigger: a site where a repeated click did something twice; users who always press the same one of the two buttons.
+
+Follows from that bug fix: two runs waiting for one sign-in now each keep their own tab. One sign-in still resumes both: a resumed run whose tab shows the sign-in page loads its own page again.

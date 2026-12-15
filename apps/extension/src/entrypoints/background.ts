@@ -252,6 +252,7 @@ const tabsMessaging: TabsMessagingDep = {
     return { id: found.id }
   },
   remove: (tabId) => browser.tabs.remove(tabId),
+  update: (tabId, update) => browser.tabs.update(tabId, update),
   sendMessage: (tabId, message, options) => browser.tabs.sendMessage(tabId, message, options),
 }
 
@@ -323,7 +324,7 @@ const backupSync = createBackupSync({ now: () => new Date(), alarms })
  * `{ ok: false }` refusal, which keeps the draft and surfaces a
  * document-level failure report instead of hanging in `self_testing`.
  */
-const SELF_TEST_WAIT_MS = 90_000
+const SELF_TEST_WAIT_MS = 240_000
 /** The poll cadence for the stored report (the runner writes it once). */
 const SELF_TEST_POLL_MS = 1_000
 
@@ -357,6 +358,8 @@ async function runDraftingSelfTest(workflowId: string, version: number): Promise
       console.error('[bwa] in-page script registration failed', error)
     }
   }
+  // The same version may be tested again: an earlier report is not this run's.
+  const before = (await getSelfTestResult(workflowId, version))?.ranAt
   const started = await startSelfTestRun(workflowId, version, {
     recordings: { load: (workflowId) => loadRecording(workflowId) },
     mappingEntries: (workflowId) => loadMappingEntries(workflowId),
@@ -367,7 +370,7 @@ async function runDraftingSelfTest(workflowId: string, version: number): Promise
   const deadline = Date.now() + SELF_TEST_WAIT_MS
   while (Date.now() < deadline) {
     const report = await getSelfTestResult(workflowId, version)
-    if (report !== undefined) return { ok: true, report }
+    if (report !== undefined && report.ranAt !== before) return { ok: true, report }
     await new Promise((resolve) => setTimeout(resolve, SELF_TEST_POLL_MS))
   }
   return { ok: false, error: `The self-test replay of version ${version} did not finish in ${Math.round(SELF_TEST_WAIT_MS / 1000)}s.` }
@@ -2141,6 +2144,8 @@ async function routePanelMessage(
     case 'builder-pick-choice':
     case 'builder-set-value':
     case 'builder-grant-screenshot':
+    case 'builder-retry-replay':
+    case 'builder-fix-replay':
     case 'builder-standing-answers':
     case 'builder-send-request':
     case 'builder-reject-step': {
@@ -2223,6 +2228,10 @@ function dispatchBuilderDecision(
       return builder.setStandingAnswers(raw.nothingFound, raw.several)
     case 'builder-reject-step':
       return builder.rejectStep(raw.words)
+    case 'builder-retry-replay':
+      return builder.retryReplay()
+    case 'builder-fix-replay':
+      return builder.fixReplay()
     default:
       return Promise.resolve({ ok: false, error: 'Unknown builder request.', session: null })
   }
@@ -2571,6 +2580,7 @@ export default defineBackground(() => {
           query: recorderTabs.query,
           get: recorderTabs.get,
           update: (tabId, update) => browser.tabs.update(tabId, update),
+          create: (properties) => browser.tabs.create(properties),
         },
         permissions,
         scripting: {

@@ -25,6 +25,8 @@ export default defineUnlistedScript(() => {
       win: window as unknown as Parameters<typeof installOpenInTab>[0]['win'],
       doc: document,
       anchorPrototype: HTMLAnchorElement.prototype,
+      formPrototype: HTMLFormElement.prototype,
+      xhrPrototype: XMLHttpRequest.prototype as unknown as NonNullable<Parameters<typeof installOpenInTab>[0]['xhrPrototype']>,
       navigate: (url) => window.location.assign(url),
       now: () => Date.now(),
     })

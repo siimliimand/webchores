@@ -604,6 +604,33 @@ export function BuilderSessionPane({ controller, onDone, onDraftReady, plan = nu
         </p>
       )}
 
+      {pane === 'replay-failed' && draft !== null && (
+        <div className="card" data-replay-failed>
+          <p className="notice notice--error" role="alert">
+            The workflow is built, but its test run failed.
+          </p>
+          <p>{draft.replayError ?? 'No details were reported.'}</p>
+          <div className="actions">
+            <button
+              type="button"
+              className="btn btn--primary"
+              disabled={busy}
+              onClick={() => {
+                // A refused downloads permission is one way to fail: ask again, inside the click.
+                const access = session.needsDownloads === true ? api.requestDownloadsAccess() : Promise.resolve(true)
+                void access.then(() => run(() => api.builderRetryReplay()))
+              }}
+            >
+              Test again
+            </button>
+            <button type="button" className="btn" disabled={busy} onClick={() => void run(() => api.builderFixReplay())}>
+              Let the AI fix it
+            </button>
+          </div>
+          <p className="muted">“Let the AI fix it” opens the start page, goes back to the step that failed and builds from there again.</p>
+        </div>
+      )}
+
       {pane === 'draft-ready' && draft !== null && (
         <div className="card builder-draft-ready" data-draft-ready>
           <p className="notice notice--ok" role="status">

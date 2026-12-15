@@ -315,6 +315,44 @@ describe('openPage', () => {
     expect(h.automation.opened).toHaveLength(1) // no second tab
     expect(second).toBe(first)
   })
+
+  test('a resumed run leaves a sign-in page the user already passed in another tab', async () => {
+    const h = makeHarness()
+    const pending = h.adapter.openPage('https://portal.example/statements')
+    h.runtime.notify(100, 0, 'https://portal.example/signin')
+    const first = await pending
+    let signedOut = true
+    h.bus.addFrame(100, new FakeFrame(0, 'https://portal.example/signin', (message) => (message.type === 'has-sign-in-signal' ? { type: 'sign-in-signal-result', present: signedOut, url: 'https://portal.example/signin' } : undefined)))
+    const loads: string[] = []
+    Object.assign(h.bus, {
+      update: async (tabId: number, update: { url: string }) => {
+        loads.push(update.url)
+        signedOut = false
+        h.runtime.notify(tabId, 0, update.url)
+      },
+    })
+    expect(await h.adapter.openPage('https://portal.example/statements', { reuseExisting: true })).toBe(first)
+    expect(await h.adapter.openPage('https://portal.example/statements', { reuseExisting: true })).toBe(first)
+    expect(loads).toEqual(['https://portal.example/statements']) // only while it showed the sign-in page
+  })
+
+  test('a NEW run never takes up the tab an earlier run of the same workflow left behind', async () => {
+    let correlation: { runId: string; stepId: string } | null = null
+    const h = makeHarness()
+    h.readRunCorrelation.mockImplementation(async () => correlation)
+    const open = async (tabId: number) => {
+      const pending = h.adapter.openPage('https://portal.example/statements', { reuseExisting: true })
+      h.runtime.notify(tabId, 0, 'https://portal.example/statements')
+      return pending
+    }
+    const first = await open(100)
+    // The first run, once persisted, finds its own tab again (resume) …
+    correlation = { runId: 'run-1', stepId: 's1' }
+    expect(await h.adapter.openPage('https://portal.example/statements', { reuseExisting: true })).toBe(first)
+    // … the next run starts on a fresh page.
+    correlation = null
+    expect(await open(101)).not.toBe(first)
+  })
 })
 
 /* ------------------------------------------------------------------ */

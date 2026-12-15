@@ -196,8 +196,11 @@ export function sessionRecordingFrom(state: {
   }
 }
 
+/** How long a run waits for the next step's target after opening a page or clicking (ms). */
+const NEXT_TARGET_WAIT_MS = 30_000
+
 /** The id of the step that opens the page a guided session began on. */
-const OPEN_START_STEP_ID = 'open-start-page'
+export const OPEN_START_STEP_ID = 'open-start-page'
 
 /**
  * Whether the guided builder made this recording. Ones saved before the
@@ -251,7 +254,9 @@ export function withNextTargetExpects(doc: WorkflowDocument): WorkflowDocument {
       if (step.type !== 'click' && step.type !== 'navigate') return step
       const next = doc.steps[index + 1]
       const locator = next !== undefined && 'target' in next ? next.target?.locators[0] : undefined
-      return locator === undefined && step.type === 'navigate' ? step : { ...step, expect: { elementPresent: locator ?? 'css=body' } }
+      if (locator === undefined && step.type === 'navigate') return step
+      // Another site may open slowly after the click: wait longer than the default.
+      return { ...step, expect: { elementPresent: locator ?? 'css=body', timeoutMs: NEXT_TARGET_WAIT_MS } }
     }),
   }
 }

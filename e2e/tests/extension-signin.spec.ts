@@ -206,16 +206,22 @@ test.describe('extension sign-in flow', () => {
     )
     expect(emails[0]?.payload.reason).toBe('run')
 
-    // One sign-in on the automation tab(s). Sampling guard: while A holds
+    // ONE sign-in, on ONE of the two tabs (each run keeps its own). Sampling guard: while A holds
     // the slot after the resume, B must never appear as the active run (the
     // runs resume one after the other).
     let bWasActiveDuringA = false
-    await signInOnAutomationTabs(extension, origin)
+    const parked = portalPages(extension, origin).filter((page) => page.url().includes('/signin'))
+    expect(parked).toHaveLength(2)
+    await fillPortalSignIn(parked[0] as Page)
     await pollFor<RunHistoryRecord[]>(
       'workflow A resuming to succeeded after the sign-in',
       async () => {
         const active = await readStorage<{ workflowId: string } | null>(panel, STORAGE_KEYS.activeRun)
-        if (active !== null && active !== undefined && active.workflowId === docB.id) bWasActiveDuringA = true
+        if (active !== null && active !== undefined && active.workflowId === docB.id) {
+          // Read AFTER B was seen active: A may have finished just before.
+          const records = (await readStorage<RunHistoryRecord[]>(panel, STORAGE_KEYS.runHistory)) ?? []
+          if (!records.some((r) => r.runId === runIdA && r.state.status === 'succeeded')) bWasActiveDuringA = true
+        }
         return (await readStorage<RunHistoryRecord[]>(panel, STORAGE_KEYS.runHistory)) ?? []
       },
       (records) => records.some((r) => r.runId === runIdA && r.state.status === 'succeeded'),

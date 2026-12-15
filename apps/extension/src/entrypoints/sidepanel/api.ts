@@ -899,6 +899,16 @@ export async function builderGrantScreenshot(granted: boolean): Promise<BuilderR
   return replyOf<BuilderResultReply>(await send({ type: 'builder-grant-screenshot', granted }), 'builder-result')
 }
 
+/** After a failed test run: the same draft once more. */
+export async function builderRetryReplay(): Promise<BuilderResultReply | null> {
+  return replyOf<BuilderResultReply>(await send({ type: 'builder-retry-replay' }), 'builder-result')
+}
+
+/** After a failed test run: back to the failing step, for the AI to redo. */
+export async function builderFixReplay(): Promise<BuilderResultReply | null> {
+  return replyOf<BuilderResultReply>(await send({ type: 'builder-fix-replay' }), 'builder-result')
+}
+
 /** The two standing answers, confirmed or changed after the done claim. */
 export async function builderStandingAnswers(nothingFound: StandingAnswers['nothingFound'], several: StandingAnswers['several']): Promise<BuilderResultReply | null> {
   return replyOf<BuilderResultReply>(await send({ type: 'builder-standing-answers', nothingFound, several }), 'builder-result')

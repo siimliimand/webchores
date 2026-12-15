@@ -421,6 +421,10 @@ export type PanelToBackground =
    * still sees each one as it is composed, via `pendingRequest`).
    */
   | { type: 'builder-send-request' }
+  /** status 'replay-failed': run the same draft again (no AI turn). */
+  | { type: 'builder-retry-replay' }
+  /** status 'replay-failed': go back to the failing step and let the AI redo it (an attempt). */
+  | { type: 'builder-fix-replay' }
   /* ---------------------------------------------------------------- */
   /* Workflow rename (add-guided-builder task 4.3: a DIRECT control —  */
   /* no AI call anywhere on this path). Answered by the shared         */
@@ -1161,6 +1165,7 @@ export interface BuilderSessionStatus {
    * awaits grant/deny · 'value' a proposed step needs a value the user must
    * type · 'standing-questions' the done claim was accepted, the two
    * standing answers await confirmation · 'replay' the cold replay runs ·
+   * 'replay-failed' it failed: test again, or let the AI fix it ·
    * 'draft-ready' the draft is stored and the replay is decided (approval
    * hand-off) · 'limit-reached' the attempt budget ran out (draft + report
    * kept) · 'error' an honest failure (the session stays; the next user
@@ -1180,6 +1185,7 @@ export interface BuilderSessionStatus {
     | 'value'
     | 'standing-questions'
     | 'replay'
+    | 'replay-failed'
     | 'draft-ready'
     | 'limit-reached'
     | 'error'
@@ -1507,6 +1513,8 @@ export interface BackgroundToPanelMap {
   'builder-grant-screenshot': BuilderResultReply
   'builder-standing-answers': BuilderResultReply
   'builder-send-request': BuilderResultReply
+  'builder-retry-replay': BuilderResultReply
+  'builder-fix-replay': BuilderResultReply
   'builder-event': BuilderEvent
   /* Task 6.1's debug seam: its own reply shape (a data read, not a session
      mutation — the one builder request BuilderResultReply does not answer). */
@@ -1930,6 +1938,8 @@ const PANEL_MESSAGE_TYPES = [
   'builder-grant-screenshot',
   'builder-standing-answers',
   'builder-send-request',
+  'builder-retry-replay',
+  'builder-fix-replay',
   'builder-get-usage',
   'workflow-rename',
   'drafting-test-key',

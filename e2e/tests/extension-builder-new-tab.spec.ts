@@ -68,6 +68,7 @@ interface Status {
   tabMove?: { site: string }
   error: string | null
   draft: { replayPassed: boolean | null; replayError?: string } | null
+  stepCount?: number
 }
 
 const controls = (other: string): string => `(() => {
@@ -212,6 +213,7 @@ test.describe('guided builder — the whole session moves to the new tab', () =>
     // "View invoice" asks for a per-click address AFTER opening a blank tab;
     // "Download invoice" sends a request too (the effect question).
     let links = 0
+    let broken = false // the button never starts to work
     const server = createServer((request, response) => {
       const { port } = server.address() as AddressInfo
       const html = (body: string): void => {
@@ -220,7 +222,12 @@ test.describe('guided builder — the whole session moves to the new tab', () =>
       }
       if (request.url === '/billing') {
         html(`<h1>Credits</h1><button id="view">View invoice</button><script>
-          document.getElementById('view').onclick = () => { const w = window.open('', '_blank'); fetch('/link', { method: 'POST' }).then((r) => r.text()).then((url) => { w.location.href = url }) }
+          // Like a server-rendered app: the button shows at once, but does
+          // nothing until the page's script has attached to it.
+          if (!${broken}) setTimeout(() => {
+            document.documentElement.dataset.ready = ''
+            document.getElementById('view').onclick = () => { const w = window.open('', '_blank'); fetch('/link', { method: 'POST' }).then((r) => r.text()).then((url) => { w.location.href = url }) }
+          }, 2500)
         </script>`)
       } else if (request.url === '/link') {
         links += 1
@@ -267,6 +274,7 @@ test.describe('guided builder — the whole session moves to the new tab', () =>
       // A user at the computer has just used the page, so its popup opens;
       // the saved run below gets no such click.
       await page.getByRole('heading', { name: 'Credits' }).click()
+      await page.waitForSelector('html[data-ready]')
       await send({ type: 'builder-approve-step' })
       await settle()
     }
@@ -276,6 +284,7 @@ test.describe('guided builder — the whole session moves to the new tab', () =>
     await send({ type: 'builder-confirm-step' })
     expect(await settle()).toBe('questions')
 
+    const download = async (): Promise<void> => {
     await script({ say: '', action: { kind: 'download', target: await idOf('Download invoice'), expect: { text: 'The file' } } }, { say: '', done: true })
     await send({ type: 'builder-answer-questions', answers: [{ id: 'q1', question: 'Go on?', answer: 'yes' }] })
     if ((await settle()) === 'approval') {
@@ -286,13 +295,46 @@ test.describe('guided builder — the whole session moves to the new tab', () =>
     await send({ type: 'builder-answer-effect', answer: 'show-only' })
     await send({ type: 'builder-confirm-step' })
     expect(await settle(), (await state()).error ?? '').toBe('standing-questions')
+    }
+    await download()
 
-    // Finishing builds the workflow and repeats it from scratch.
+    // Finishing builds the workflow and repeats it from scratch — here the
+    // site does not work at that moment, and the invoice tab is closed.
+    const finished = async (): Promise<Status> => {
+      await expect.poll(async () => (await state()).status, { timeout: 100_000 }).toMatch(/draft-ready|replay-failed|error/)
+      return state()
+    }
+    broken = true
     await panelRequest(panel, { type: 'builder-standing-answers', nothingFound: 'stop', several: 'ask' })
-    await expect.poll(async () => { const s = await state(); return s.status === 'draft-ready' || s.status === 'error' || s.status === 'questions' ? s : null }, { timeout: 150_000 }).not.toBeNull()
-    const end = await state()
-    expect(end, JSON.stringify({ status: end.status, error: end.error, draft: end.draft, request: end.pendingRequest?.text.slice(-1500) })).toMatchObject({ status: 'draft-ready', draft: { replayPassed: true } })
-    expect(links).toBe(2) // once while building, once in the saved run
+    expect(await finished()).toMatchObject({ status: 'replay-failed', draft: { replayPassed: false } })
+    for (const open of context.pages()) if (open.url().includes('/invoice')) await open.close()
+    broken = false
+
+    // "Let the AI fix it": back on the start page, the failing click is
+    // redone in a new tab and REPLACES the old one.
+    await script({ say: '', questions: ['Ready?'] })
+    await send({ type: 'builder-fix-replay' })
+    expect(await settle()).toBe('questions')
+    expect(await state()).toMatchObject({ stepCount: 0 })
+    const again = context.pages().filter((open) => open.url() === start).at(-1) as Page
+    await again.waitForSelector('html[data-ready]')
+    await again.getByRole('heading', { name: 'Credits' }).click()
+    await script({ say: '', action: { kind: 'click', target: await idOf('View invoice'), expect: { text: 'The invoice', urlIncludes: 'pay-e2e.test' } } }, { say: '', questions: ['Go on?'] })
+    await send({ type: 'builder-answer-questions', answers: [{ id: 'q1', question: 'Ready?', answer: 'yes' }] })
+    if ((await settle()) === 'approval') {
+      await send({ type: 'builder-approve-step' })
+      await settle()
+    }
+    expect((await state()).status, (await state()).error ?? '').toBe('confirm')
+    await send({ type: 'builder-confirm-step' })
+    expect(await settle()).toBe('questions')
+    await download()
+
+    const linksBefore = links
+    await panelRequest(panel, { type: 'builder-standing-answers', nothingFound: 'stop', several: 'ask' })
+    const end = await finished()
+    expect(end, JSON.stringify({ status: end.status, error: end.error, draft: end.draft })).toMatchObject({ status: 'draft-ready', draft: { replayPassed: true } })
+    expect(links).toBe(linksBefore + 1) // the click was repeated until it worked, never twice
 
     // The builder made the workflow, so its recording offers no second way to.
     const statusPanel = await openSidePanel(context, sessionExtension.extensionId)

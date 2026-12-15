@@ -123,6 +123,7 @@ function harness(overrides: Partial<BuilderSessionDeps> = {}, frame: FrameScript
       query: async () => [{ id: 7, url: START_URL, windowId: 3 }],
       get: async (tabId) => ({ id: tabId, url: START_URL, windowId: 3 }),
       update: async () => ({}),
+      create: async () => ({ id: 42 }),
     },
     permissions: { contains: async () => true },
     scripting: {
@@ -808,12 +809,81 @@ describe('the done gate + draft + cold replay (tasks 3.4/3.5, decisions 6 + 7)',
     await h.service.confirmStep()
     await waitForState((s) => s?.say.includes('All done') === true, 'done')
     await h.service.setStandingAnswers('ask', 'ask')
+    const held = await waitForState((s) => s?.status === 'replay-failed', 'the failed test run')
+    expect(held.draft?.replayError).toContain('the replay reached another host')
+    expect(held.log).toHaveLength(2)
+    expect(h.sentTurnLists).toHaveLength(3) // nothing goes to the AI by itself
+    const runsBefore = h.runCalls.length
+    expect((await h.service.fixReplay()).ok).toBe(true)
     const state = await waitForState((s) => s?.status === 'questions', 'the feedback round')
+    // Back to before the failing FIRST step: a fix replaces it, in a fresh tab.
+    expect(state.log).toHaveLength(0)
+    expect(state.tabId).toBe(42)
+    expect(h.runCalls).toHaveLength(runsBefore)
     expect(h.imports).toHaveLength(1) // the draft was kept
     expect(state.lastReport?.message).toBe('the replay reached another host')
     const feedback = state.turns.find((turn) => turn.content.includes('FAILED its cold replay'))
     expect(feedback?.content).toContain('the replay reached another host')
   await settled()
+  })
+})
+
+describe('after a failed test run (decision 030)', () => {
+  const failedAt = (stepId: string) => ({
+    ok: true as const,
+    report: { ranAt: new Date(NOW).toISOString(), version: 1, passed: false, runStatus: 'failed-and-notified' as const, firstFailure: { stepId, stepLabel: 'a step', check: 'expects', detail: 'not there' }, steps: [] },
+  })
+  async function failedSession(h: Harness): Promise<void> {
+    h.answers = [proposalAnswer('e1', 'click'), proposalAnswer('e1', 'download'), DONE_ANSWER, QUESTIONS_ANSWER]
+    await startSession(h)
+    await waitForState((s) => s?.status === 'confirm', 'confirm 1')
+    await h.service.confirmStep()
+    await waitForState((s) => s?.status === 'confirm', 'confirm 2')
+    await h.service.confirmStep()
+    await waitForState((s) => s?.say.includes('All done') === true, 'done')
+    await h.service.setStandingAnswers('ask', 'ask')
+    await waitForState((s) => s?.status === 'replay-failed', 'replay-failed')
+  }
+
+  test('"Test again" runs the same draft without the AI and can pass', async () => {
+    let runs = 0
+    const h = harness({
+      runColdReplay: async () => ((runs += 1) === 1 ? failedAt('s1') : { ok: true, report: { ranAt: new Date(NOW).toISOString(), version: 1, passed: true, runStatus: 'succeeded', steps: [] } }),
+    })
+    await failedSession(h)
+    expect((await h.service.retryReplay()).ok).toBe(true)
+    const state = (await loadBuilderSession()) as BuilderSessionState
+    expect(state).toMatchObject({ status: 'draft-ready', draft: { replayPassed: true } })
+    expect(state.log).toHaveLength(2)
+    expect(h.sentTurnLists).toHaveLength(3)
+    expect((await h.service.retryReplay()).ok).toBe(false)
+  })
+
+  test('a fix keeps the steps before the failing one and runs them again', async () => {
+    const h = harness({ runColdReplay: async () => failedAt('s2') })
+    await failedSession(h)
+    const runsBefore = h.runCalls.length
+    expect((await h.service.fixReplay()).ok).toBe(true)
+    const state = await waitForState((s) => s?.status === 'questions', 'the fix turn')
+    expect(state.log.map((step) => step.id)).toEqual(['s1'])
+    expect(h.runCalls.slice(runsBefore).map((call) => call.kind)).toEqual(['click'])
+    const turn = h.sentTurnLists.at(-1)?.at(-1)?.content
+    expect(turn).toContain('FAILED its cold replay')
+    expect(turn).toContain('went BACK')
+    expect(turn).toContain('REFRESHED PAGE OUTLINE')
+  })
+
+  test('answering after the session tab was closed continues in a fresh tab, with its outline', async () => {
+    const h = harness()
+    h.answers = [QUESTIONS_ANSWER]
+    await startSession(h)
+    await waitForState((s) => s?.status === 'questions', 'questions')
+    // Tab 7 is gone; only the new one answers.
+    const service = h.rebuild({ sendToTab: async (tab, message) => (tab.tabId === 42 ? h.deps.sendToTab(tab, message) : null) })
+    expect((await service.answerQuestions([{ id: 'q1', question: 'Which month?', answer: 'March' }])).ok).toBe(true)
+    const state = await waitForState((s) => s?.status === 'questions' && h.sentTurnLists.length === 2, 'the next turn')
+    expect(state.tabId).toBe(42)
+    expect(h.sentTurnLists.at(-1)?.at(-1)?.content).toContain('CONTINUES IN ANOTHER TAB')
   })
 })
 
@@ -867,12 +937,13 @@ describe('the turn cap + the replay-fix attempt budget (decisions 6/7, decision-
     await h.service.confirmStep()
     await waitForState((s) => s?.say.includes('All done') === true, 'done')
     await h.service.setStandingAnswers('ask', 'ask')
-    // The replay's feedback turn is an ATTEMPT — and the budget is spent.
-    const state = await waitForState((s) => s?.status === 'limit-reached', 'limit-reached')
-    expect(state.error).toContain('fixing a failed test run')
+    // The fix is an ATTEMPT — and the budget is spent: refused, nothing lost.
+    await waitForState((s) => s?.status === 'replay-failed', 'replay-failed')
+    expect(await h.service.fixReplay()).toMatchObject({ ok: false, error: expect.stringContaining('fixing a failed test run') })
+    const state = (await loadBuilderSession()) as BuilderSessionState
+    expect(state.log).toHaveLength(2)
     expect(h.imports).toHaveLength(1)
     expect(state.lastReport?.message).toBe('drift')
-    expect(state.turns.some((turn) => turn.content.includes('FAILED its cold replay'))).toBe(true)
   await settled()
   })
 

@@ -56,6 +56,8 @@ export type BuilderPane =
   | 'standing-questions'
   /** The cold replay runs. */
   | 'replay'
+  /** The test run failed: test again, or let the AI fix it. */
+  | 'replay-failed'
   /** The draft is stored and the replay passed: the approval hand-off. */
   | 'draft-ready'
   /** The attempt budget ran out (draft + report kept). */
@@ -94,6 +96,8 @@ export function builderPane(session: BuilderSessionStatus | null): BuilderPane {
       return 'standing-questions'
     case 'replay':
       return 'replay'
+    case 'replay-failed':
+      return 'replay-failed'
     case 'draft-ready':
       return 'draft-ready'
     case 'limit-reached':
@@ -293,9 +297,9 @@ export function pickedLine(entry: OutlineEntry | null): string | null {
 
 /** The status line while the cold replay runs / its verdict afterwards. */
 export function replayLine(draft: NonNullable<BuilderSessionStatus['draft']>): string {
-  if (draft.replayPassed === null) return 'Testing the draft on its own (a cold replay from the start page)…'
+  if (draft.replayPassed === null) return 'Testing the draft on its own in a new window — leave that window open until it finishes…'
   if (draft.replayPassed) return 'The cold replay passed — the draft ran on its own from the start page.'
-  return draft.replayError !== undefined ? `The cold replay failed: ${draft.replayError}` : 'The cold replay failed — the report goes back to the model.'
+  return draft.replayError !== undefined ? `The cold replay failed: ${draft.replayError}` : 'The cold replay failed.'
 }
 
 /** The draft-ready card's line. */

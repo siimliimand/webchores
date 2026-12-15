@@ -31,6 +31,7 @@ import {
   waitForInDocument,
   type DownloadCommand,
 } from './inpageCore'
+import { clickUntilAlive } from './deadClick'
 import { OPEN_IN_TAB_EVENT } from './openInTab'
 import { BLOB_CAPTURE_EVENT, type BlobCaptureDetail } from './blobCatch'
 
@@ -196,9 +197,32 @@ export function startInpage(runtime: InpageRuntime, doc: Document = document): (
           })
           return false
         }
-        // A tab the page opens because of this click stays in the run's tab.
-        if (command.event.kind === 'click') doc.dispatchEvent(new Event(OPEN_IN_TAB_EVENT))
-        const applied = applyEvent(element, command.event)
+        let applied: ReturnType<typeof applyEvent> = { ok: true }
+        if (command.event.kind === 'click') {
+          const { locator, within, event } = command
+          let clicks = 0
+          // The first click happens now, so its outcome is this reply's; a
+          // page that does not react yet gets the click again meanwhile.
+          void clickUntilAlive(
+            {
+              doc,
+              find: () => {
+                const scope = within === undefined ? null : resolveWithin(within, doc)
+                if (scope !== null && !scope.ok) return null
+                return resolveLocator(locator, scope === null ? doc : scope.container)?.element ?? null
+              },
+              click: (target) => {
+                // A tab the page opens because of this click stays in the run's tab.
+                doc.dispatchEvent(new Event(OPEN_IN_TAB_EVENT))
+                const outcome = applyEvent(target, event)
+                if ((clicks += 1) === 1) applied = outcome
+              },
+            },
+            element,
+          ).catch(() => {})
+        } else {
+          applied = applyEvent(element, command.event)
+        }
         sendResponse({ type: 'dispatch-event-result', ...applied })
         return false
       }

@@ -65,7 +65,7 @@
  * and carries counts only — never prompt/answer/outline text.
  */
 
-import { withNextTargetExpects } from './log'
+import { OPEN_START_STEP_ID, withNextTargetExpects } from './log'
 import { siteFromInput } from '../lib/siteInput'
 import {
   buildDoneRefusedTurn,
@@ -165,6 +165,7 @@ export interface BuilderTabs {
   query(queryInfo: { active: true; lastFocusedWindow: true }): Promise<Array<{ id?: number; url?: string; windowId?: number }>>
   get(tabId: number): Promise<{ id?: number; url?: string; windowId?: number }>
   update(tabId: number, update: { url?: string; active?: boolean }): Promise<unknown>
+  create?(properties: { url: string; active: boolean }): Promise<{ id?: number }>
 }
 
 /** One executed step's observation (the run seam's reply, plain data). */
@@ -545,6 +546,10 @@ export interface BuilderSession {
   pickChoice(choice: 'do-this' | 'context', instruction: string): Promise<BuilderOutcome>
   setValue(value: string): Promise<BuilderOutcome>
   grantScreenshot(granted: boolean): Promise<BuilderOutcome>
+  /** After a failed test run: runs the same draft again (no AI turn). */
+  retryReplay(): Promise<BuilderOutcome>
+  /** After a failed test run: goes back to the failing step and lets the AI redo it. */
+  fixReplay(): Promise<BuilderOutcome>
   setStandingAnswers(nothingFound: StandingAnswers['nothingFound'], several: StandingAnswers['several']): Promise<BuilderOutcome>
 }
 
@@ -1078,6 +1083,11 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
             ? await requestOutlineMore(session, parsed.request.near)
             : await requestOutlineRegion(session, parsed.request.landmark)
         if (outline === null) {
+          const moved = await reattachLostTab(session)
+          if (moved !== null) {
+            session.turns = [...session.turns, { role: 'user', content: moved }]
+            return false
+          }
           session.turns = [
             ...session.turns,
             buildUnrunnableTurn('the page outline could not be read (the page may have been navigating — the user can continue from the panel)'),
@@ -1787,6 +1797,91 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     return false
   }
 
+  /**
+   * Opens the start page in a fresh tab (the old one may be closed, or on
+   * another site) and makes it the session's tab. False when unreadable.
+   */
+  async function openStartTab(session: BuilderSessionState): Promise<boolean> {
+    if (deps.tabs.create === undefined) return false
+    const id = (await deps.tabs.create({ url: session.startUrl, active: true }).catch(() => null))?.id
+    if (id === undefined) return false
+    session.tabId = id
+    return waitForFrame(session)
+  }
+
+  /**
+   * Goes back to just before the failing step: the confirmed steps from it
+   * on leave the log (a fix REPLACES them — a step added at the end would
+   * leave the broken one in the workflow), and the ones before it run again
+   * from the start page, so the page is where the fix must start. Saving
+   * and reading steps stay confirmed without running: they move no page.
+   */
+  async function rewindToFailure(session: BuilderSessionState, failedStepId: string | undefined): Promise<{ outline: WireOutline; note: string } | { error: string }> {
+    const failedAt = failedStepId === undefined || failedStepId === OPEN_START_STEP_ID ? 0 : Math.max(0, session.log.findIndex((step) => step.id === failedStepId))
+    if (!(await openStartTab(session))) return { error: 'The start page could not be opened in a new tab — check that you are signed in there and try again.' }
+    let kept = 0
+    for (const step of session.log.slice(0, failedAt)) {
+      if (!['extract', 'download', 'save_page'].includes(step.type)) {
+        if (!(await rerunStep(session, step, kept + 1))) break
+      }
+      kept += 1
+    }
+    const removed = session.log.length - kept
+    session.log = session.log.slice(0, kept)
+    session.ranStep = null
+    session.pendingProposal = null
+    session.pendingQuestions = null
+    session.picked = null
+    session.error = null
+    delete session.pendingNewTab
+    delete session.tabMove
+    delete session.movedTab
+    const outline = await buildFreshOutline(session)
+    if (outline === null) return { error: 'The page could not be read after going back — try again.' }
+    session.outline = outline
+    return {
+      outline,
+      note: `The session went BACK: the last ${removed} confirmed step(s), from the failing one on, were REMOVED from the workflow. ${kept === 0 ? 'No step is confirmed now; the page is the start page (the workflow opens it by itself).' : `Steps 1–${kept} are still confirmed and were just run again; the page is the one after step ${kept}.`} Redo the removed steps from here, one at a time, correcting the failing one. If the failing step was right and only too early, propose it again.`,
+    }
+  }
+
+  /** Runs one confirmed step again in the session's tab (the page may still be loading), following a tab it opens. */
+  async function rerunStep(session: BuilderSessionState, step: RecordingStep, stepNumber: number): Promise<boolean> {
+    const request = await runRequestFromDocStep(session, step as unknown as WorkflowStep, stepNumber)
+    if (request === null) return false
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      const since = now().toISOString()
+      const outcome = await deps.runStep(session, request)
+      if (outcome.ok) {
+        const opened = outcome.openedTab ?? (step.type === 'click' ? await deps.openedTabSince?.(session, since, 0).catch(() => null) : null)
+        if (opened !== null && opened !== undefined) session.tabId = opened.tabId
+        return waitForFrame(session)
+      }
+      await new Promise((resolve) => setTimeout(resolve, 500))
+    }
+    return false
+  }
+
+  /**
+   * The session's tab may be gone (closed, or taken to a site the session
+   * has no access to): continue in the tab the user is looking at when the
+   * session may read it, else in a fresh tab on the start page. Returns the
+   * text that tells the model, or null when the tab still answers.
+   */
+  async function reattachLostTab(session: BuilderSessionState): Promise<string | null> {
+    await ensureFrame(session)
+    const probe = await tabCommand(session, { type: 'builder-page-status', sessionId: session.sessionId })
+    if (typeof probe === 'object' && probe !== null) return null
+    const front = (await deps.tabs.query({ active: true, lastFocusedWindow: true }).catch(() => []))[0]
+    const useFront = front?.id !== undefined && front.id !== session.tabId && front.url !== undefined && sessionCovers(session, front.url)
+    if (useFront) session.tabId = front.id as number
+    if (!(useFront && (await waitForFrame(session))) && !(await openStartTab(session))) return null
+    const outline = await buildFreshOutline(session)
+    if (outline === null) return null
+    session.outline = outline
+    return `The session's tab was gone, so the session CONTINUES IN ANOTHER TAB. The confirmed steps are unchanged; the page it is on now is below.\n\n${buildOutlineTurn(outline).content}`
+  }
+
   /** Evaluates the three checks over the ran step and holds for confirm/reject. */
   async function finishRanStep(session: BuilderSessionState): Promise<StepMutation> {
     const ran = session.ranStep
@@ -1885,40 +1980,33 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
   /**
    * PHASE 2 of the ending: the cold replay (decision 7) over the stored
    * version, its verdict applied under the lock — pass → draft-ready; fail →
-   * the masked report is KEPT with the draft and the guided feedback turn
-   * becomes the next pending user turn (the loop sends it within the
-   * budget).
+   * the report is KEPT with the draft and the session holds in
+   * 'replay-failed' (decision 030): the user tests again, or lets the AI
+   * redo the failing step (`fixReplay`).
    */
-  async function runReplayPhase(workflowId: string, version: number): Promise<{ drive: boolean; status: BuilderSessionStatus | null }> {
+  async function runReplayPhase(workflowId: string, version: number): Promise<BuilderSessionStatus | null> {
     const run = await deps.runColdReplay(workflowId, version)
-    const next = await mutateBuilderSession(async (current) => {
-      if (current === null || current.workflowId !== workflowId) return { next: null, result: false }
+    await mutateBuilderSession(async (current) => {
+      if (current === null || current.workflowId !== workflowId) return { next: null, result: undefined }
       const session: BuilderSessionState = current
-      let stop: boolean
       if (!run.ok) {
         session.draft = { version, replayPassed: false, replayError: run.error }
         session.lastReport = { step: 'the draft replay', check: 'the replay could not start', message: run.error }
-        session.turns = [...session.turns, buildGuidedReplayFeedback(session.lastReport)]
-        session.pendingTurnIsAttempt = true
-        stop = false
+        session.status = 'replay-failed'
       } else {
         const report = selfTestFailureReportFrom(run.report)
         if (report === null) {
           session.draft = { version, replayPassed: true }
           session.status = 'draft-ready'
-          stop = true
         } else {
-          session.draft = { version, replayPassed: false }
+          session.draft = { version, replayPassed: false, replayError: `${report.step}: ${report.message ?? report.check}` }
           session.lastReport = report
-          session.turns = [...session.turns, buildGuidedReplayFeedback(report)]
-          session.pendingTurnIsAttempt = true
-          stop = false
+          session.status = 'replay-failed'
         }
       }
-      return { next: session, result: stop }
+      return { next: session, result: undefined }
     })
-    const status = await emitFresh()
-    return { drive: next === false, status }
+    return emitFresh()
   }
 
   /**
@@ -2408,7 +2496,9 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
         if (session.status !== 'questions' || session.pendingQuestions === null) {
           return { ok: false, error: 'No questions are waiting for answers.' }
         }
-        session.turns = [...session.turns, buildQuestionAnswersTurn(answers)]
+        const answered = buildQuestionAnswersTurn(answers)
+        const moved = await reattachLostTab(session)
+        session.turns = [...session.turns, moved === null ? answered : { ...answered, content: `${answered.content}\n\n${moved}` }]
         session.pendingQuestions = null
         session.status = 'proposing'
         return { ok: true, stop: false }
@@ -2582,11 +2672,38 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
         const replayed = await runEditReplayPhase(fresh.workflowId, prepared.version)
         return { ok: true, session: (replayed ?? status) as BuilderSessionStatus }
       }
-      const replay = await runReplayPhase(fresh.workflowId, prepared.version)
-      if (replay.drive) {
-        void drive((await loadBuilderSession())?.workflowId ?? '')
-      }
-      return { ok: true, session: replay.status as BuilderSessionStatus }
+      const replayed = await runReplayPhase(fresh.workflowId, prepared.version)
+      return { ok: true, session: replayed as BuilderSessionStatus }
+    },
+
+    async retryReplay() {
+      const claimed = await mutateBuilderSession(async (session): Promise<{ next: BuilderSessionState | null; result: { workflowId: string; version: number } | null }> => {
+        if (session === null || session.status !== 'replay-failed' || session.draft === null) return { next: session, result: null }
+        session.draft = { version: session.draft.version, replayPassed: null }
+        session.status = 'replay'
+        return { next: session, result: { workflowId: session.workflowId, version: session.draft.version } }
+      })
+      const status = await emitFresh()
+      if (claimed === null) return { ok: false, error: 'No failed test run is waiting.', session: status }
+      const replayed = await runReplayPhase(claimed.workflowId, claimed.version)
+      return { ok: true, session: replayed as BuilderSessionStatus }
+    },
+
+    async fixReplay() {
+      return thisStep(async (session) => {
+        const report = session.lastReport
+        if (session.status !== 'replay-failed' || report === null || report === undefined) return { ok: false, error: 'No failed test run is waiting.' }
+        // Checked BEFORE going back: a refused fix must not cost confirmed steps.
+        if (!(await deps.canAttempt(session.workflowId, session.attemptsUsed, now().getTime()))) {
+          return { ok: false, error: 'The limit for fixing a failed test run is reached (3 per session, 10 per workflow per day). The draft is kept — you can still test it again.' }
+        }
+        const rewound = await rewindToFailure(session, report.stepId)
+        if ('error' in rewound) return { ok: false, error: rewound.error }
+        session.turns = [...session.turns, { role: 'user', content: `${buildGuidedReplayFeedback(report).content}\n\n${rewound.note}\n\n${buildOutlineTurn(rewound.outline).content}` }]
+        session.pendingTurnIsAttempt = true
+        session.status = 'proposing'
+        return { ok: true, stop: false }
+      })
     },
   }
 }

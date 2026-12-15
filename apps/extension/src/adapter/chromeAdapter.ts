@@ -85,6 +85,8 @@ export interface TabsMessagingDep {
   create(createData: { windowId?: number; url?: string; active?: boolean }): Promise<{ id: number }>
   get(tabId: number): Promise<{ id: number }>
   remove(tabId: number): Promise<void>
+  /** Loads an address in an open tab. Optional: without it a kept tab is taken up as it is. */
+  update?(tabId: number, update: { url: string }): Promise<unknown>
   sendMessage(tabId: number, message: unknown, options?: { frameId?: number }): Promise<unknown>
 }
 
@@ -419,6 +421,8 @@ export function createChromePageAdapter(deps: ChromePageAdapterDeps): ChromePage
     const pending = pendingTab
     if (pending === undefined || runId === '') return
     pendingTab = undefined
+    // From here on the tab is THIS run's: only it may take the tab up again.
+    for (const entry of sessions) if (entry.tabId === pending.tabId && entry.runId === '') entry.runId = runId
     if (deps.automation.registerTab === undefined) return
     try {
       await deps.automation.registerTab(runId, pending.tabId)
@@ -903,14 +907,18 @@ export function createChromePageAdapter(deps: ChromePageAdapterDeps): ChromePage
       const corr = await deps.readRunCorrelation()
       const runId = corr?.runId ?? ''
 
-      if (opts?.reuseExisting === true) {
+      // Reuse is for a run taking up its OWN tab again (waiting/resume). A run
+      // without a correlation has only just started and owns none: a tab with
+      // the same address is an earlier run's, possibly clicked far away from
+      // that address since.
+      if (opts?.reuseExisting === true && runId !== '') {
+        // The run's first tab was opened before the run was persisted: adopt it.
+        await settlePendingRegistration(runId)
         for (const entry of [...sessions].reverse()) {
-          if (entry.requestedUrl !== url) continue
-          // A session opened before the run was persisted (the first-navigate
-          // gap) has runId '' and is adopted: the waiting/resume path keeps
-          // exactly that tab instead of opening a second one.
-          if (entry.runId !== runId && entry.runId !== '') continue
-          if (await tabAlive(entry.tabId)) return entry.session
+          if (entry.requestedUrl !== url || entry.runId !== runId) continue
+          if (!(await tabAlive(entry.tabId))) continue
+          await leaveSignInPage(entry, url)
+          return entry.session
         }
       }
 
@@ -1037,6 +1045,27 @@ export function createChromePageAdapter(deps: ChromePageAdapterDeps): ChromePage
     }
     frames.delete(tabId)
     notifiedTabs.delete(tabId)
+  }
+
+  /**
+   * A resumed run's tab can still show the sign-in page although the user
+   * has signed in — in another run's tab (one sign-in resumes every run
+   * waiting for the site). Loads the wanted page; a tab past its sign-in
+   * stays untouched.
+   */
+  async function leaveSignInPage(entry: OpenSession, url: string): Promise<void> {
+    if (deps.tabs.update === undefined) return
+    const signal = await entry.session.hasSignInSignal().catch(() => null)
+    if (signal?.present !== true) return
+    notifiedTabs.delete(entry.tabId)
+    await deps.tabs.update(entry.tabId, { url })
+    // Only the NEW page's own announcement counts: the old one still answers.
+    const timeoutMs = deps.pageReadyTimeoutMs ?? DEFAULT_PAGE_READY_TIMEOUT_MS
+    const deadline = deps.now().getTime() + timeoutMs
+    while (!notifiedTabs.has(entry.tabId)) {
+      if (deps.now().getTime() >= deadline) throw new AdapterTimeoutError(`page-ready for tab ${entry.tabId}`, timeoutMs)
+      await delay(100)
+    }
   }
 
   async function waitForPageReady(tabId: number): Promise<void> {
