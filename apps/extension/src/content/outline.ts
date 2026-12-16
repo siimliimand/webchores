@@ -43,7 +43,7 @@
 /// <reference lib="dom" />
 /// <reference lib="dom.iterable" />
 
-import { computedRole, deepQueryAll, isElementVisible } from '@bwa/interpreter'
+import { computedRole, deepQueryAll, findCaptionPairs, isElementVisible } from '@bwa/interpreter'
 import type { InputType } from '@bwa/workflow-schema'
 import { computeA11yContext, composedAncestors, isSensitiveField } from '../recorder/a11y'
 import { createPlaceholderNamer, maskValue, type PlaceholderNamer } from '../recorder/mask'
@@ -323,6 +323,50 @@ interface BuiltPair {
   forcedPlaceholder?: string
 }
 
+/** Most distinct captions the outline lists. */
+const MAX_CAPTIONS = 100
+
+/**
+ * The captions that have a value next to them ("Töö tüüp" above "täistööaeg"),
+ * one entry per distinct caption text. The entry names the caption and says a
+ * value exists; the value itself is never in it. The index maps the entry to
+ * the VALUE's element, so a pick or a read lands on what the caption names.
+ * Fields (inputs, selects) are skipped: their values are masked elsewhere.
+ */
+function captionPairs(root: Document | DocumentFragment, inViewportOf: (el: Element) => boolean): BuiltPair[] {
+  const byText = new Map<string, { first: BuiltPair; places: number }>()
+  for (const pair of findCaptionPairs(root)) {
+    if (isSensitiveField(pair.value) || pair.value.querySelector('input, select, textarea') !== null) continue
+    if (pair.value.matches('input, select, textarea')) continue
+    // A control or a heading already has its own entry; a caption is plain text.
+    const role = computedRole(pair.caption)
+    if (role !== null && entryKind(pair.caption, role) !== null) continue
+    if (pair.caption.closest('a, button, label, [role="button"], [role="link"]') !== null) continue
+    if (pair.caption.querySelector('a, button, input, select, textarea') !== null) continue
+    const key = pair.captionText.toLowerCase()
+    const seen = byText.get(key)
+    if (seen !== undefined) {
+      seen.places += 1
+      continue
+    }
+    byText.set(key, {
+      places: 1,
+      first: {
+        entry: { id: '', role: 'caption', name: pair.captionText, nearby: '', state: 'has value' },
+        element: pair.caption,
+        inViewport: inViewportOf(pair.caption),
+      },
+    })
+  }
+  const out: BuiltPair[] = []
+  for (const { first, places } of byText.values()) {
+    if (places > 1) first.entry.state = `has value, ${places} places`
+    out.push(first)
+  }
+  out.sort((a, b) => (a.inViewport === b.inViewport ? 0 : a.inViewport ? -1 : 1))
+  return out.slice(0, MAX_CAPTIONS)
+}
+
 /**
  * Builds one outline entry from the element's a11y context (reusing
  * `computeA11yContext`, so names and nearby text match what recordings
@@ -465,6 +509,8 @@ export function buildOutline(root: Document | DocumentFragment, deps: OutlineDep
   // Stable sort: viewport entries keep their walk order ahead of the rest
   // (ES2019+ sorts are stable, so within-group document order survives).
   const sorted = pairs.slice().sort((a, b) => (a.inViewport === b.inViewport ? 0 : a.inViewport ? -1 : 1))
+  // Captions come last, so the size cap never pushes out a button or a link.
+  sorted.push(...captionPairs(root, inViewportOf))
   sorted.forEach((pair, index) => {
     pair.entry.id = `e${index + 1}`
   })

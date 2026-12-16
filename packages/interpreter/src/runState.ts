@@ -147,6 +147,77 @@ export interface LoopFrame {
   items: string[] | null
   /** For `over` loops: the variable name the array came from; null otherwise. */
   overVar: string | null
+  /**
+   * Result pages (`loop.pages`). `iteration` counts items on the CURRENT page.
+   * The page number from 1 (absent = 1, as saved by an older version).
+   */
+  page?: number
+  /** Items finished on the result pages before this one. */
+  itemsBefore?: number
+  /** Addresses of the result pages done, without `#…`, so no page is done twice. */
+  visited?: string[]
+  /** The pager was on an earlier result page; its disappearing is a changed page. */
+  sawPager?: boolean
+  /** Per optional read in the body: items where the value was there and where it was missing. */
+  optionalReads?: Record<string, { present: number; missing: number }>
+  /** The item being done now: what identifies it (hashed), and its link (device only). */
+  currentId?: string
+  currentLink?: string
+  /** Attempts already made at this item after a short problem (0..3). */
+  attempt?: number
+  /** The item was given up for now: `redo` tries it again after a pause, `aside` sets it aside. Read by the loop step. */
+  abort?: 'redo' | 'aside'
+  /** Rows each collect step held when this item began: an unfinished item gives its rows back. */
+  rowMarks?: Record<string, number>
+  /** This item is a set-aside one being tried once more at the end. */
+  retryOf?: string
+}
+
+/** An item that could not be done now (add-builder-conditions-and-paging, group 9). */
+export interface AsideItem {
+  /** Hashed identity. */
+  id: string
+  /** Its link, when it had one (device only; the panel lists it). */
+  link?: string
+  /** Why, in words for the run log. */
+  reason: string
+  /** `transient`: a page problem; `aside`: something was not found or a check failed. */
+  reasonKind: 'transient' | 'aside'
+  attempts: number
+  /** The result page it was on (for the way back after it). */
+  pageUrl: string
+  /** Tried once more at the end already. */
+  retried?: true
+}
+
+/**
+ * What a long repeat has done so far. It rides the run state, survives a
+ * restart of the run and is taken over by a continued run. Only hashes of
+ * the items are kept besides the links of the ones set aside.
+ */
+export interface ItemProgress {
+  loopStepId: string
+  /** Hashed identities of the items that are done, in the order they finished. */
+  done: string[]
+  aside: AsideItem[]
+  /** Items that failed again at the end: left out. */
+  leftOut: AsideItem[]
+  /** Items passed over because they were done already (this run). */
+  skipped: number
+  /** Items finished or set aside, and those that failed, for the stop rules. */
+  tried: number
+  failed: number
+  /** Failed items in a row. */
+  failStreak: number
+  /** Addresses of the result pages from the first to the one being done. */
+  pageUrls: string[]
+  /** The end-of-job pass over the set-aside items is running. */
+  retrying?: boolean
+  /** Do not go on before this moment (ISO): a pause between attempts. */
+  retryAt?: string
+  /** The pause is waiting for the computer to be online. */
+  waitingOnline?: boolean
+  lastFinishedAt?: string
 }
 
 /** One produced `output` record (task 3.6). Never carries file bytes. */
@@ -395,6 +466,8 @@ export interface RunState {
    * commits them only together with the `succeeded` record.
    */
   collectPending?: CollectedRows[]
+  /** What a long repeat has done so far (items done, set aside, left out). */
+  progress?: ItemProgress
   /**
    * Names of remembered inputs the USER set for this run (add-workflow-memory
    * design decision 2): such a value is used for the run but never moves the

@@ -116,6 +116,9 @@ function waitingRun(workflowId: string, runId = 'run-1'): RunState {
 function liveSessionStub(opts: { read?: Partial<ReadResult>; waitMet?: boolean } = {}): PageSession {
   return {
     currentUrl: async () => STATEMENTS,
+    readItemIdentities: async () => ({ matched: false, items: [] }),
+    probeNextPage: async () => ({ pagerSeen: false, nextFound: false }),
+    openNextPage: async () => {},
     dispatch: async () => {},
     read: async () => ({
       matched: true,

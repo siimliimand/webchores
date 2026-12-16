@@ -1060,40 +1060,16 @@ describe('provider failures and refusals', () => {
   await settled()
   })
 
-  test('a screenshot request holds; a decline answers granted:false; a grant composes the masked description', async () => {
+  test('a screenshot request is refused: the AI is told to ask the user to point, and the session does not wait', async () => {
     const h = harness()
     h.answers = [
       ['```json', '{ "say": "Need pixels", "screenshot": { "reason": "icon-only controls" } }', '```'].join('\n'),
       QUESTIONS_ANSWER,
     ]
     await startSession(h)
-    const state = await waitForState((s) => s?.status === 'screenshot', 'screenshot')
-    expect(state.screenshotReason).toBe('icon-only controls')
-    const declined = await h.service.grantScreenshot(false)
-    expect(declined.ok).toBe(true)
-    const afterDecline = await waitForState((s) => s?.status === 'questions', 'questions')
-    expect(afterDecline.turns.some((turn) => turn.content.includes('DECLINED the screenshot'))).toBe(true)
-
-    // A grant with the masker wired composes the masked description.
-    const h2 = harness({
-      captureVisibleTab: async () => 'data:image/jpeg;base64,zzz',
-      sendToOffscreen: async (message) => {
-        expect((message as { type?: string }).type).toBe('mask-screenshot')
-        return { type: 'mask-screenshot-result', ok: true, dataUrl: 'data:image/jpeg;base64,masked' }
-      },
-    })
-    h2.answers = [
-      ['```json', '{ "say": "Need pixels", "screenshot": { "reason": "canvas" } }', '```'].join('\n'),
-      QUESTIONS_ANSWER,
-    ]
-    await startSession(h2)
-    await waitForState((s) => s?.status === 'screenshot', 'screenshot 2')
-    await h2.service.grantScreenshot(true)
-    const afterGrant = await waitForState((s) => s?.status === 'questions' && s.turns.some((turn) => turn.content.includes('Masked screenshot')), 'the masked turn')
-    // The grant asked the frame for the field boxes and composed the text
-    // description (the provider channel carries turns, not images).
-    expect(h2.sent.some((command) => command.type === 'builder-field-rects')).toBe(true)
-    expect(afterGrant.turns.some((turn) => turn.content.includes('field area'))).toBe(true)
+    const state = await waitForState((s) => s?.status === 'questions', 'questions')
+    expect(state.turns.some((turn) => turn.content.includes('ask the user to point at the element'))).toBe(true)
+    expect(h.sent.some((command) => command.type === 'builder-field-rects')).toBe(false)
   await settled()
   })
 })
@@ -1858,6 +1834,348 @@ describe('for each item of a list', () => {
   })
 })
 
+describe('conditions and rows for each item (add-builder-conditions-and-paging)', () => {
+  const SIMILAR = { locator: 'css=ul > li > a', count: 3, names: ['Ad 1', 'Ad 2', 'Ad 3'] }
+  const goal = 'save the ads whose type contains osaline'
+  const conditionAnswer = (is: string, text: string, target = 'e4') =>
+    ['```json', `{ "say": "Checking", "condition": { "target": "${target}", "is": "${is}", "text": "${text}" } }`, '```'].join('\n')
+  const rowAnswer = (from: string) =>
+    ['```json', `{ "say": "Saving a row", "row": { "columns": [ { "name": "URL", "from": "page_url" }, { "name": "Title", "from": "${from}" } ], "file": "ads.csv" } }`, '```'].join('\n')
+  const OPEN = proposalAnswer('e1', 'click', 'Open one', ', "each": true')
+  const READ_TITLE = proposalAnswer('e4', 'extract', 'Read the title', ', "value": "title"')
+
+  /** `kind`: what the ad shows under "Töö tüüp" (the scripted read). */
+  function adHarness(kind: string) {
+    const h = harness()
+    const { sendToTab, runStep } = h.deps
+    h.service = h.rebuild({
+      sendToTab: async (tab, message) => {
+        const reply = await sendToTab(tab, message)
+        if (message.type === 'builder-highlight-proposal') return { ...(reply as object), similar: SIMILAR }
+        return reply
+      },
+      runStep: async (tab, request) => ({
+        ...(await runStep(tab, request)),
+        ...(request.kind === 'click' ? { openedTab: { tabId: 99, url: 'https://portal.example/ad/1' } } : {}),
+        ...(request.kind === 'extract' ? { extracted: [{ name: request.extractName ?? 'x', value: request.extractName === 'title' ? 'Kokk' : kind }] } : {}),
+      }),
+    })
+    return h
+  }
+  async function openFirstAd(h: ReturnType<typeof adHarness>): Promise<void> {
+    await h.service.start({ ...startInput(), goal })
+    await waitForState((s) => s !== null && s.outline !== null, 'the first outline')
+    await h.service.sendRequest()
+    await waitForState((s) => s?.status === 'confirm', 'the ad')
+    await h.service.confirmStep()
+  }
+
+  test('a matching item: the card says so, the log keeps one step, the AI hears only the verdict', async () => {
+    const h = adHarness('Täistööaeg või Osaline tööaeg')
+    h.answers = [OPEN, conditionAnswer('contains', 'osaline'), QUESTIONS_ANSWER]
+    await openFirstAd(h)
+    const shown = await waitForState((s) => s?.status === 'confirm' && s.pendingProposal?.condition !== undefined, 'the condition card')
+    expect(shown.ranStep?.conditionMatched).toBe(true)
+    const status = await h.service.state()
+    expect(status?.proposal?.condition).toEqual({ is: 'contains', text: 'osaline' })
+    expect(status?.stepResult?.conditionMatched).toBe(true)
+    expect(status?.stepResult?.resultLine).toContain('The shown item matches')
+    expect(status?.stepResult?.resultLine).not.toContain('Täistööaeg')
+    await h.service.confirmStep()
+    const after = await waitForState((s) => s?.status === 'questions', 'the next turn')
+    expect(after.log.map((step) => step.type)).toEqual(['click', 'extract'])
+    expect(after.log[1]).toMatchObject({ type: 'extract', set: 'cond_1', optional: true, capture: { condition: { is: 'contains', text: 'osaline' } } })
+    const heard = JSON.stringify(after.turns)
+    expect(heard).toContain('MATCHED')
+    expect(heard).not.toContain('Täistööaeg')
+  })
+
+  test('an item that does not match still goes on, and the AI is told so without the value', async () => {
+    const h = adHarness('Täistööaeg')
+    h.answers = [OPEN, conditionAnswer('contains', 'osaline'), QUESTIONS_ANSWER]
+    await openFirstAd(h)
+    await waitForState((s) => s?.status === 'confirm' && s.pendingProposal?.condition !== undefined, 'the condition card')
+    expect((await h.service.state())?.stepResult?.conditionMatched).toBe(false)
+    await h.service.confirmStep()
+    const after = await waitForState((s) => s?.status === 'questions', 'the next turn')
+    expect(JSON.stringify(after.turns)).toContain('did NOT match')
+    expect(JSON.stringify(after.turns)).not.toContain('Täistööaeg')
+  })
+
+  test('a condition text the user never wrote is refused and nothing runs', async () => {
+    const h = adHarness('Osaline')
+    h.answers = [OPEN, conditionAnswer('contains', 'kokk'), QUESTIONS_ANSWER]
+    await openFirstAd(h)
+    const state = await waitForState((s) => s?.status === 'questions', 'the refusal')
+    expect(state.log).toHaveLength(1)
+    expect(JSON.stringify(state.turns)).toContain('is not in anything the user wrote')
+    expect(h.runCalls.filter((call) => call.kind === 'extract')).toEqual([])
+  })
+
+  test('a condition needs an open repeat', async () => {
+    const h = adHarness('Osaline')
+    h.answers = [conditionAnswer('contains', 'osaline'), QUESTIONS_ANSWER]
+    await h.service.start({ ...startInput(), goal })
+    await waitForState((s) => s !== null && s.outline !== null, 'the first outline')
+    await h.service.sendRequest()
+    const state = await waitForState((s) => s?.status === 'questions', 'the refusal')
+    expect(JSON.stringify(state.turns)).toContain('needs an open repeat')
+    expect(state.log).toEqual([])
+  })
+
+  test('a row: columns from confirmed reads and the page address, goal kind row, one collect step', async () => {
+    const h = adHarness('Osaline')
+    h.answers = [OPEN, READ_TITLE, rowAnswer('title'), DONE_ANSWER]
+    await openFirstAd(h)
+    await waitForState((s) => s?.status === 'confirm' && s.pendingProposal?.action.kind === 'extract', 'the title')
+    await h.service.confirmStep()
+    await waitForState((s) => s?.status === 'confirm' && s.pendingProposal?.row !== undefined, 'the row card')
+    const status = await h.service.state()
+    expect(status?.proposal?.row).toEqual({ columns: [{ name: 'URL', from: 'page_url' }, { name: 'Title', from: 'title' }], file: 'ads.csv' })
+    expect(status?.stepResult?.resultLine).toContain('Nothing is written now')
+    await h.service.confirmStep()
+    const state = await waitForState((s) => s?.status === 'next-step', 'the row is kept')
+    expect(state.log.map((step) => step.type)).toEqual(['click', 'extract', 'collect'])
+    expect(state.goalExpect).toEqual({ kind: 'row' })
+    expect(state.log[2]).toMatchObject({ values: { URL: '{{page_url}}', Title: '{{title}}' }, mode: 'append', key: ['URL'], saveAs: 'ads.csv' })
+    expect(h.runCalls.filter((call) => call.kind === 'collect')).toEqual([])
+
+    // The draft repeats the item steps and saves the row itself — no automatic collect beside it.
+    await finishBuilding(h)
+    await h.service.setStandingAnswers('stop', 'stop')
+    const doc = h.imports.at(-1)?.doc
+    expect(validateWorkflow(doc).ok).toBe(true)
+    expect(doc?.steps.find((step) => step.type === 'loop')).toMatchObject({ steps: ['s1', 's2', 's3', 'back_s1'] })
+    expect(doc?.steps.filter((step) => step.type === 'collect').map((step) => step.id)).toEqual(['s3'])
+  })
+
+  test('the user edits the text on the card: the verdict is worked out again, and the edit is kept', async () => {
+    const h = adHarness('Täistööaeg')
+    h.answers = [OPEN, conditionAnswer('contains', 'osaline'), QUESTIONS_ANSWER]
+    await openFirstAd(h)
+    await waitForState((s) => s?.status === 'confirm' && s.pendingProposal?.condition !== undefined, 'the condition card')
+    expect((await h.service.state())?.stepResult?.conditionMatched).toBe(false)
+    expect((await h.service.editCondition('  ')).ok).toBe(false)
+    expect((await h.service.editCondition('TÄISTÖÖAEG')).ok).toBe(true)
+    const status = await h.service.state()
+    expect(status?.proposal?.condition).toEqual({ is: 'contains', text: 'TÄISTÖÖAEG' })
+    expect(status?.stepResult?.conditionMatched).toBe(true)
+    await h.service.confirmStep()
+    const after = await waitForState((s) => s?.status === 'questions', 'the next turn')
+    expect(after.log[1]?.capture.condition).toEqual({ is: 'contains', text: 'TÄISTÖÖAEG' })
+  })
+
+  test('removing the last step: gone from the log, the goal worked out again, the AI told once', async () => {
+    const h = adHarness('Osaline')
+    h.answers = [OPEN, READ_TITLE, rowAnswer('title'), DONE_ANSWER]
+    await openFirstAd(h)
+    await waitForState((s) => s?.status === 'confirm' && s.pendingProposal?.action.kind === 'extract', 'the title')
+    await h.service.confirmStep()
+    await waitForState((s) => s?.status === 'confirm' && s.pendingProposal?.row !== undefined, 'the row card')
+    await h.service.confirmStep()
+    await waitForState((s) => s?.status === 'next-step', 'the row is kept')
+    expect((await h.service.removeLastStep()).ok).toBe(true)
+    const state = await loadBuilderSession()
+    expect(state?.log.map((step) => step.type)).toEqual(['click', 'extract'])
+    expect(state?.goalExpect).toEqual({ kind: 'extract', names: ['title'] })
+    expect(state?.heldTurn).toContain('REMOVED the last confirmed step')
+    expect((await h.service.state())?.steps).toHaveLength(2)
+  })
+
+  test('removing the step that opened a repeat closes the repeat with it', async () => {
+    const h = adHarness('Osaline')
+    h.answers = [OPEN, DONE_ANSWER]
+    await openFirstAd(h)
+    await waitForState((s) => s?.status === 'next-step', 'the rest')
+    expect((await h.service.state())?.openRepeat).toEqual({ count: 3 })
+    expect((await h.service.removeLastStep()).ok).toBe(true)
+    const status = await h.service.state()
+    expect(status?.openRepeat).toBeNull()
+    expect(status?.steps).toEqual([])
+    expect((await h.service.removeLastStep()).ok).toBe(false)
+  })
+
+  test('an instruction that added nothing says so', async () => {
+    const h = adHarness('Osaline')
+    h.answers = [DONE_ANSWER]
+    await h.service.start({ ...startInput(), goal })
+    await waitForState((s) => s !== null && s.outline !== null, 'the first outline')
+    await h.service.sendRequest()
+    const state = await waitForState((s) => s?.status === 'next-step', 'the rest')
+    expect(state.notice).toBe('Nothing was added to the workflow for this instruction.')
+  })
+
+  test('a column that no confirmed step reads is refused', async () => {
+    const h = adHarness('Osaline')
+    h.answers = [OPEN, rowAnswer('salary'), QUESTIONS_ANSWER]
+    await openFirstAd(h)
+    const state = await waitForState((s) => s?.status === 'questions', 'the refusal')
+    expect(JSON.stringify(state.turns)).toContain('which no confirmed step reads')
+    expect(state.log).toHaveLength(1)
+  })
+})
+
+describe('result pages (add-builder-conditions-and-paging)', () => {
+  const LIST = 'https://portal.example/reports'
+  const SIMILAR = { locator: 'css=ul > li > a', count: 3, names: ['Ad 1', 'Ad 2', 'Ad 3'] }
+  const BACK = ['```json', '{ "say": "Back to the list", "back": true }', '```'].join('\n')
+  const NEXT = ['```json', '{ "say": "More pages", "nextPages": { "target": "e3x" } }', '```'].join('\n').replace('e3x', 'e2')
+  const OPEN = proposalAnswer('e1', 'click', 'Open one', ', "each": true')
+  const DOWNLOAD = proposalAnswer('e4', 'download', 'Download it')
+
+  function pagesHarness(options: { counts?: number[]; nextUrl?: string; pager?: object; nextFails?: string } = {}) {
+    const counts = [...(options.counts ?? [3, 4])]
+    const h = harness()
+    const { sendToTab, runStep } = h.deps
+    const stepKinds: Array<{ kind: string; url?: string; nextPage?: unknown }> = []
+    h.service = h.rebuild({
+      tabs: { ...h.deps.tabs, remove: async () => {} },
+      sendToTab: async (tab, message) => {
+        if (message.type === 'builder-pager') return { type: 'builder-pager-result', ok: true, by: 'number', target: ['css=ul.pager'], ...(options.pager ?? {}) }
+        if (message.type === 'builder-highlight-locator') return { type: 'builder-highlight-locator-result', matched: true, matches: counts.shift() ?? 0 }
+        const reply = await sendToTab(tab, message)
+        if (message.type === 'builder-highlight-proposal') return { ...(reply as object), similar: SIMILAR }
+        if (message.type === 'builder-check-expect' && message.expect.elementPresent === SIMILAR.locator) {
+          return { type: 'builder-check-expect-result', checks: [{ check: 'elementPresent', passed: true }], url: LIST }
+        }
+        return reply
+      },
+      runStep: async (tab, request) => {
+        stepKinds.push({ kind: request.kind, ...(request.url !== undefined ? { url: request.url } : {}), ...(request.nextPage !== undefined ? { nextPage: request.nextPage } : {}) })
+        if (request.kind === 'next-page') {
+          return options.nextFails !== undefined ? { ok: false, error: options.nextFails } : { ok: true, url: options.nextUrl ?? `${LIST}?page=2`, checks: [] }
+        }
+        return { ...(await runStep(tab, request)), ...(request.kind === 'click' ? { openedTab: { tabId: 99, url: 'https://portal.example/item/1' } } : {}) }
+      },
+    })
+    return { h, stepKinds }
+  }
+  async function closeTheRepeat(h: Harness): Promise<void> {
+    await h.service.start(startInput())
+    await waitForState((s) => s !== null && s.outline !== null, 'the first outline')
+    await h.service.sendRequest()
+    await waitForState((s) => s?.status === 'confirm', 'the item')
+    await h.service.confirmStep()
+    await waitForState((s) => s?.status === 'confirm' && s.log.length === 1, 'the download')
+    await h.service.confirmStep()
+  }
+
+  test('a numbers-only pager: page 2 is opened and counted, the session comes back to page 1, the draft carries the pages', async () => {
+    const { h, stepKinds } = pagesHarness()
+    h.answers = [OPEN, DOWNLOAD, BACK, NEXT, DONE_ANSWER]
+    await closeTheRepeat(h)
+    await waitForState((s) => s?.status === 'confirm' && s.pendingProposal?.pages !== undefined, 'the pages card')
+    const status = await h.service.state()
+    expect(status?.proposal?.pages).toEqual({ by: 'number', itemsOnNextPage: 4, itemsOnFirstPage: 3 })
+    expect(stepKinds.at(-2)).toEqual({ kind: 'next-page', nextPage: { by: 'number', target: ['css=ul.pager'], currentPage: 1 } })
+    expect(stepKinds.at(-1)).toEqual({ kind: 'navigate', url: LIST })
+    await h.service.confirmStep()
+    const state = await waitForState((s) => s?.status === 'next-step', 'the pages are kept')
+    expect(state.log.at(-1)?.capture.pages).toEqual({ by: 'number', count: 4 })
+    expect(JSON.stringify(state.turns)).toContain('covers ALL result pages')
+
+    await finishBuilding(h)
+    await h.service.setStandingAnswers('stop', 'stop')
+    const doc = h.imports.at(-1)?.doc
+    expect(validateWorkflow(doc).ok).toBe(true)
+    expect(doc?.steps.find((step) => step.type === 'loop')).toMatchObject({ pages: { by: 'number', target: ['css=ul.pager'], max: 100 } })
+    expect(doc?.steps.some((step) => step.type === 'click' && step.id === state.log.at(-1)?.id)).toBe(false)
+  })
+
+  test('page 2 without the list is refused, and the session returns to page 1', async () => {
+    const { h, stepKinds } = pagesHarness({ counts: [3, 0] })
+    h.answers = [OPEN, DOWNLOAD, BACK, NEXT, QUESTIONS_ANSWER]
+    await closeTheRepeat(h)
+    const state = await waitForState((s) => s?.status === 'questions', 'the refusal')
+    expect(JSON.stringify(state.turns)).toContain('the list of items was not found there')
+    expect(stepKinds.at(-1)).toEqual({ kind: 'navigate', url: LIST })
+    expect(state.log.some((step) => step.capture.pages !== undefined)).toBe(false)
+  })
+
+  test('an address that does not change is refused', async () => {
+    const { h } = pagesHarness({ nextUrl: `${LIST}#2` })
+    h.answers = [OPEN, DOWNLOAD, BACK, NEXT, QUESTIONS_ANSWER]
+    await closeTheRepeat(h)
+    const state = await waitForState((s) => s?.status === 'questions', 'the refusal')
+    expect(JSON.stringify(state.turns)).toContain('the address did not change')
+  })
+
+  test('a pager that cannot be opened is refused and nothing is added', async () => {
+    const { h } = pagesHarness({ nextFails: 'the control for the next page was not found, or it is disabled' })
+    h.answers = [OPEN, DOWNLOAD, BACK, NEXT, QUESTIONS_ANSWER]
+    await closeTheRepeat(h)
+    const state = await waitForState((s) => s?.status === 'questions', 'the refusal')
+    expect(JSON.stringify(state.turns)).toContain('opening the next result page failed')
+    expect(state.log).toHaveLength(3)
+  })
+
+  test('result pages need a closed repeat', async () => {
+    const { h } = pagesHarness()
+    h.answers = [NEXT, QUESTIONS_ANSWER]
+    await h.service.start(startInput())
+    await waitForState((s) => s !== null && s.outline !== null, 'the first outline')
+    await h.service.sendRequest()
+    const state = await waitForState((s) => s?.status === 'questions', 'the refusal')
+    expect(JSON.stringify(state.turns)).toContain('the repeat must be closed first')
+  })
+})
+
+describe('download evidence (add-builder-conditions-and-paging 6.5)', () => {
+  const DOWNLOAD = proposalAnswer('e1', 'download', 'Download it')
+
+  function downloadHarness(seen: 'started' | 'none' | 'no-permission', granted = true) {
+    const asked: number[] = []
+    const h = harness()
+    h.service = h.rebuild({
+      downloadsGranted: async () => granted,
+      downloadStartedSince: async (_tab, _since, waitMs) => {
+        asked.push(waitMs)
+        return seen
+      },
+    })
+    return { h, asked }
+  }
+
+  test('a download that starts within 5 seconds (a file, an attachment or a caught blob alike) reaches the card', async () => {
+    const { h, asked } = downloadHarness('started')
+    h.answers = [DOWNLOAD]
+    await startSession(h)
+    const state = await waitForState((s) => s?.status === 'confirm', 'the card')
+    expect(asked).toEqual([5_000])
+    expect(state.ranStep?.proposal.action.kind).toBe('download')
+  })
+
+  test('a click that starts no download is no download step: nothing is added and the AI hears why', async () => {
+    const { h } = downloadHarness('none')
+    h.answers = [DOWNLOAD, QUESTIONS_ANSWER]
+    await startSession(h)
+    const state = await waitForState((s) => s?.status === 'questions', 'the failure turn')
+    expect(state.log).toEqual([])
+    expect(JSON.stringify(state.turns)).toContain('no file started downloading within 5 seconds')
+  })
+
+  test('without Chrome\'s downloads access the proposal waits for the user, who is asked with the approval', async () => {
+    const { h } = downloadHarness('started', false)
+    h.answers = [DOWNLOAD]
+    await startSession(h)
+    await waitForState((s) => s?.status === 'approval', 'the approval')
+    const status = await h.service.state()
+    expect(status?.needsDownloads).toBe(true)
+    expect(status?.proposal?.effect).toBe('needs-approval')
+  })
+
+  test('a declined permission leaves the step unkept and says why in the panel', async () => {
+    const { h } = downloadHarness('no-permission', false)
+    h.answers = [DOWNLOAD, QUESTIONS_ANSWER]
+    await startSession(h)
+    await waitForState((s) => s?.status === 'approval', 'the approval')
+    await h.service.approveStep()
+    const state = await waitForState((s) => s?.status === 'questions', 'the failure turn')
+    expect(state.log).toEqual([])
+    expect(state.notice).toContain('Downloads are not allowed yet')
+  })
+})
+
 /* ------------------------------------------------------------------ */
 /* The user leads (add-user-led-builder-steps)                          */
 /* ------------------------------------------------------------------ */
@@ -2132,7 +2450,7 @@ describe('dropping an instruction (2.6)', () => {
     expect(h.sentTurnLists).toHaveLength(2)
   })
 
-  test('at questions, a value hold and a screenshot request', async () => {
+  test('at questions and a value hold', async () => {
     const q = harness()
     q.answers = [QUESTIONS_ANSWER]
     await startSession(q)
@@ -2142,11 +2460,6 @@ describe('dropping an instruction (2.6)', () => {
     v.answers = [proposalAnswer('e4', 'type', 'Typing', ', "value": "month_1"')]
     await startSession(v)
     await dropAt(v, 'value')
-
-    const sc = harness()
-    sc.answers = [['```json', '{ "say": "Need pixels", "screenshot": { "reason": "icons" } }', '```'].join('\n')]
-    await startSession(sc)
-    await dropAt(sc, 'screenshot')
   })
 
   test('after a failed request: the next instruction joins the unanswered turn, roles still alternate', async () => {
@@ -2380,7 +2693,7 @@ describe('a session stored by the previous version (2.10)', () => {
     await waitForState((s) => s?.outline !== null, 'outline')
     const held = (await loadBuilderSession()) as BuilderSessionState
     const old = { ...held } as Partial<BuilderSessionState>
-    for (const key of ['instruction', 'heldTurn', 'restUrl', 'movedByHand', 'pickFrom', 'notice'] as const) delete old[key]
+    for (const key of ['instruction', 'heldTurn', 'restUrl', 'movedByHand', 'pickFrom', 'notice', 'instructionStartSteps', 'userWords'] as const) delete old[key]
     await saveBuilderSession({ ...(old as BuilderSessionState), standingAnswers: { nothingFound: 'ask', several: 'ask' } })
     h.answers = [DONE_ANSWER]
     expect((await h.service.sendRequest()).ok).toBe(true)
@@ -2398,7 +2711,7 @@ describe('a session stored by the previous version (2.10)', () => {
 describe('every item of a list is the user\'s choice (3.1, 3.2)', () => {
   const SIM = { locator: 'css=ul > li > a', count: 3, names: ['Reports', 'Bills', 'Orders'] }
 
-  function similarHarness(similar: typeof SIM | undefined, options: { listThere?: boolean } = {}) {
+  function similarHarness(similar: typeof SIM | undefined, options: { listThere?: boolean; foundAgain?: { locator: string; count: number }; landed?: string } = {}) {
     const closed: number[] = []
     const h = harness()
     const { sendToTab, runStep } = h.deps
@@ -2408,8 +2721,9 @@ describe('every item of a list is the user\'s choice (3.1, 3.2)', () => {
         const reply = await sendToTab(tab, message)
         if (message.type === 'builder-highlight-proposal' && similar !== undefined) return { ...(reply as object), similar }
         if (message.type === 'builder-check-expect' && message.expect.elementPresent === SIM.locator) {
-          return { type: 'builder-check-expect-result', checks: [{ check: 'elementPresent', passed: options.listThere !== false }], url: REPORTS }
+          return { type: 'builder-check-expect-result', checks: [{ check: 'elementPresent', passed: options.listThere !== false }], url: options.landed ?? REPORTS }
         }
+        if (message.type === 'builder-find-list') return { type: 'builder-find-list-result', ...(options.foundAgain !== undefined ? { list: options.foundAgain } : {}) }
         return reply
       },
       runStep: async (tab, request) => ({ ...(await runStep(tab, request)), ...(request.kind === 'click' ? { openedTab: { tabId: 99, url: 'https://portal.example/item/1' } } : {}) }),
@@ -2511,6 +2825,32 @@ describe('every item of a list is the user\'s choice (3.1, 3.2)', () => {
     expect(state.log).toHaveLength(1)
     expect((await h.service.state())?.openRepeat).toEqual({ count: 3 })
     expect(h.sentTurnLists).toHaveLength(sentBefore)
+  })
+
+  test('a list whose locator no longer answers is found again from the opened item, and the workflow uses the new locator', async () => {
+    const found = { locator: 'css=main > article > a', count: 5 }
+    const { h } = similarHarness(SIM, { listThere: false, foundAgain: found })
+    await atConfirm(h, [proposalAnswer('e1', 'click', 'Open one', LAST)])
+    await h.service.confirmStep(false, true)
+    await waitForState((s) => s?.status === 'next-step', 'the wait')
+    expect((await h.service.endRepeat()).ok).toBe(true)
+    const state = (await loadBuilderSession()) as BuilderSessionState
+    expect(state.notice).toBeNull()
+    expect(state.log[0]?.capture.each).toEqual(found)
+    expect(state.log.at(-1)?.capture.endsEach).toBe(true)
+    expect(state.heldTurn).toContain('5')
+  })
+
+  test.each([
+    ['the filter is not blamed when the list page opened at the same address', REPORTS, 'does not mean that your search or filter changed'],
+    ['another address is named as the reason', 'https://portal.example/login', 'led to another page'],
+  ])('%s', async (_name, landed, words) => {
+    const { h } = similarHarness(SIM, { listThere: false, landed })
+    await atConfirm(h, [proposalAnswer('e1', 'click', 'Open one', LAST)])
+    await h.service.confirmStep(false, true)
+    await waitForState((s) => s?.status === 'next-step', 'the wait')
+    await h.service.endRepeat()
+    expect(((await loadBuilderSession()) as BuilderSessionState).notice).toContain(words)
   })
 
   test('there is nothing to end without an open repeat', async () => {

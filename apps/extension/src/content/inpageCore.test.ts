@@ -17,6 +17,8 @@ import {
   applyEvent,
   extractVisibleText,
   fetchUrlInPage,
+  findNextPageControl,
+  pagerOfControl,
   hasSignInSignalInDocument,
   isCaptchaPresentInDocument,
   resolveDownloadTargetInDocument,
@@ -991,5 +993,57 @@ describe('resolveInDocument with a within scope', () => {
     expect(reply.ok).toBe(true)
     if (!reply.ok) return
     expect(reply.matchCount).toBe(2)
+  })
+})
+
+describe('the next result page (add-builder-conditions-and-paging 3.4)', () => {
+  const numbers = { by: 'number' as const, target: ['css=ul.pager'] }
+  const pager = (inner: string): Document => docWith(`<ul class="pager">${inner}</ul><link rel="next" href="/broken">`)
+
+  test('a numbers-only pager: the control whose whole text is the current number plus one', () => {
+    const doc = pager('<li><a href="#" aria-disabled="true">1</a></li><li><a id="two" href="/2">2</a></li><li><a href="/12">12</a></li>')
+    const found = findNextPageControl(doc, numbers, 1)
+    expect(found.pagerSeen).toBe(true)
+    expect(found.control?.id).toBe('two')
+  })
+
+  test('the last page has the pager but no control', () => {
+    const doc = pager('<li><a href="/1">1</a></li><li><a aria-disabled="true">2</a></li>')
+    expect(findNextPageControl(doc, numbers, 2)).toMatchObject({ pagerSeen: true, control: null })
+  })
+
+  test('no pager at all is not an error and is not seen', () => {
+    expect(findNextPageControl(docWith('<p>one page</p>'), numbers, 1)).toEqual({ pagerSeen: false, control: null })
+  })
+
+  test('the head rel=next is never used', () => {
+    const doc = docWith('<p>one page</p><link rel="next" href="/2">')
+    expect(findNextPageControl(doc, { by: 'link', target: ['role=link[name=Next]'] }, 1).control).toBeNull()
+  })
+
+  test('a next link is found, a disabled one (or inside a disabled item) is not', () => {
+    const link = { by: 'link' as const, target: ['role=link[name=Next]'] }
+    expect(findNextPageControl(docWith('<a href="/2">Next</a>'), link, 1).control).not.toBeNull()
+    expect(findNextPageControl(docWith('<a href="/2" aria-disabled="true">Next</a>'), link, 1).control).toBeNull()
+    expect(findNextPageControl(docWith('<li aria-disabled="true"><a href="/2">Next</a></li>'), link, 1).control).toBeNull()
+  })
+})
+
+describe('what the user pointed at in a pager (add-builder-conditions-and-paging 6.3)', () => {
+  test('a number belongs to a numbered pager: the container is the target', () => {
+    const doc = docWith('<div id="outer"><ul class="pager"><li><a id="a">1</a></li><li><a id="b">2</a></li><li><a>3</a></li></ul></div>')
+    const found = pagerOfControl(doc.getElementById('b') as Element)
+    expect(found?.by).toBe('number')
+    expect((found?.element as Element).className).toBe('pager')
+  })
+
+  test('a "next" link is its own target, also when the click lands on its inner text', () => {
+    const doc = docWith('<a id="next" href="/2"><span id="inner">Next ›</span></a>')
+    const found = pagerOfControl(doc.getElementById('inner') as Element)
+    expect(found).toEqual({ by: 'link', element: doc.getElementById('next') })
+  })
+
+  test('a lone number outside any pager has no container', () => {
+    expect(pagerOfControl(docWith('<p><a id="only">2</a></p>').getElementById('only') as Element)).toBeNull()
   })
 })

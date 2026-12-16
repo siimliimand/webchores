@@ -180,6 +180,29 @@ describe('ids made anew on every page load', () => {
   })
 })
 
+describe('generated attribute values are not used as locators', () => {
+  const listAt = (suffix: string): string => `<ul id="jobs_list_${suffix}" data-ref="list_${suffix}"><li><a href="/a" name="ad_${suffix}">One</a></li><li><a href="/b">Two</a></li></ul>`
+
+  test('no attr candidate carries a value that differs between two loads', () => {
+    const first = docWith(listAt('6b223fdd36ae1'))
+    const second = docWith(listAt('6b2247b17ec5d'))
+    const locators = (doc: Document): string[] => computeLocatorCandidates(doc, el(doc, 'ul')).map((candidate) => candidate.locator)
+    expect(locators(first).filter((locator) => /6b22/.test(locator))).toEqual([])
+    const css = locators(first).find((locator) => locator.startsWith('css='))
+    // The path made on the first load finds the list on the second.
+    expect(second.querySelectorAll((css ?? '').slice(4))).toHaveLength(1)
+    const link = computeLocatorCandidates(first, el(first, 'a')).map((candidate) => candidate.locator)
+    expect(link.filter((locator) => /6b22/.test(locator))).toEqual([])
+  })
+
+  test('a record number in an id or attribute stays usable', () => {
+    const doc = docWith('<div id="item-1069429" data-id="1069429"><button>Open</button></div>')
+    const locators = computeLocatorCandidates(doc, el(doc, 'div')).map((candidate) => candidate.locator)
+    expect(locators).toContain('attr:id=item-1069429')
+    expect(locators).toContain('attr:data-id=1069429')
+  })
+})
+
 describe('pos candidates', () => {
   test('counts 1 when the injected elementFromPoint hits the target (or a descendant)', () => {
     const doc = docWith('<button id="b">Go</button>')

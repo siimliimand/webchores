@@ -88,6 +88,18 @@ function outlineTrailerLines(outline: PageOutline): string[] {
 const STANDING_QUESTIONS_LINE =
   'The product asks the user what to do when an item is not found or several match, once, at the end. Do NOT ask about that yourself.'
 
+/**
+ * When to use which answer form (add-builder-conditions-and-paging). The
+ * extension does the reading, comparing, saving and counting; the model only
+ * chooses the form and never claims a result it cannot see.
+ */
+const FORM_RULES: string[] = [
+  '7. A condition ("only the ads where Töö tüüp contains osaline") is a "condition" answer, never an extract followed by your own judgement of the value. You are told only whether the shown item matched, never the value. Use it only inside a repeat, and only with a text the USER wrote.',
+  '8. "Save the address / title / … of each ad to a file" is a "row" answer. Columns come from "page_url" and from values that confirmed extract steps read. The file is chosen by the user in the panel and written when the workflow runs, so NEVER say a file was saved, created or downloaded unless a confirmed download step really started a download.',
+  '9. "Do the same on the next pages" is a "nextPages" answer, only after the steps for one item are closed with "back" and the user asks for more pages. Name the next link or a number of the pager.',
+  '10. A question with known answers (yes/no above all) carries its "options", in the language of the question. Do not offer two ways forward inside the text of one question without also giving them as options.',
+]
+
 /** Said in every turn that opens an instruction: the model does that and nothing more. */
 const LIMIT_LINE =
   'Do only what the current instruction asks — nothing beyond it, even if the goal suggests more. The user confirms every step and ends the session; you never do.'
@@ -171,8 +183,12 @@ export function buildGuidedSessionStart(input: GuidedSessionStartInput): Draftin
     '4. Never decide the session is finished: only the user ends it. Say "done" only when the current instruction is finished or was already true on the page.',
   )
   lines.push(
-    '5. When the outline is not enough, ask for more of it ({ "outline": "more", "near": "<outline id>" } or { "outline": "region", "landmark": "<landmark name>" }), or ask for a screenshot with a reason — the user consents first.',
+    '5. When the outline is not enough, ask for more of it ({ "outline": "more", "near": "<outline id>" } or { "outline": "region", "landmark": "<landmark name>" }), or ask the user to point at the element. Pictures cannot be sent to you.',
   )
+  lines.push(
+    '6. Every extract step carries a NAME in "value", used once in the session. A value that is read without a name is lost.',
+  )
+  lines.push(...FORM_RULES)
   lines.push('')
   lines.push(STANDING_QUESTIONS_LINE)
   lines.push('')
@@ -351,6 +367,60 @@ export function buildWentBackTurn(input: { repeated?: { count: number }; finishe
   }
   lines.push('', input.finished === true ? 'The user ended that part themselves. Nothing is asked of you now.' : CONTINUE_LINE)
   return { role: 'user', content: lines.join('\n') }
+}
+
+/**
+ * The result of a condition the extension evaluated (add-builder-conditions-
+ * and-paging). The value that was read is NEVER part of it: only whether the
+ * shown item matched.
+ */
+export function buildConditionResultTurn(input: { matched: boolean; is: 'contains' | 'not_contains'; text: string; confirmed: boolean }): DraftingTurn {
+  const word = input.is === 'contains' ? 'contains' : 'does not contain'
+  const lines = [
+    `The extension evaluated your condition ("the value ${word} ${JSON.stringify(input.text)}"). The shown item ${input.matched ? 'MATCHED' : 'did NOT match'}. You are not told the value itself.`,
+    input.confirmed
+      ? 'The user CONFIRMED the condition: the steps after it now run only for matching items. Do not do the steps for items that do not match.'
+      : 'The user did NOT confirm the condition. Propose something else or ask a question.',
+    '',
+    CONTINUE_LINE,
+  ]
+  return { role: 'user', content: lines.join('\n') }
+}
+
+/** The result of a row the user confirmed or rejected. Nothing was written to any file. */
+export function buildRowResultTurn(input: { columns: readonly string[]; file: string; confirmed: boolean }): DraftingTurn {
+  const lines = [
+    input.confirmed
+      ? `The user CONFIRMED saving one row (${input.columns.join(', ')}) for each item to "${input.file}". Nothing was written during the session: the file is written when the workflow runs. Do not say anything was saved.`
+      : 'The user did NOT confirm the row. Propose something else or ask a question.',
+    '',
+    CONTINUE_LINE,
+  ]
+  return { role: 'user', content: lines.join('\n') }
+}
+
+/** The result of result pages: page 2 was opened and counted, and the repeat now covers all pages. */
+export function buildNextPagesResultTurn(input: { confirmed: boolean; itemsOnNextPage?: number }): DraftingTurn {
+  const lines = [
+    input.confirmed
+      ? `The user CONFIRMED going on to the next result pages (${input.itemsOnNextPage ?? 0} items were found on the second page). The repeat now covers ALL result pages and the session is back on the first page. Steps after the repeat must not depend on the page.`
+      : 'The user did NOT confirm result pages; the repeat covers the first page only.',
+    '',
+    CONTINUE_LINE,
+  ]
+  return { role: 'user', content: lines.join('\n') }
+}
+
+/**
+ * The turn that sends back a proposal the extension refused (a condition text
+ * the user never wrote, a column nobody read, a name already used, a second
+ * condition outside a repeat …). The reason is the extension's own words.
+ */
+export function buildProposalRefusedTurn(reason: string): DraftingTurn {
+  return {
+    role: 'user',
+    content: [`The extension did not accept your proposal: ${reason}`, 'Nothing ran and nothing was added. Propose something that fits, or ask a question.', '', GUIDED_ANSWER_CONTRACT].join('\n'),
+  }
 }
 
 /** One answered question: the id the panel showed, the question as asked, the user's answer. */

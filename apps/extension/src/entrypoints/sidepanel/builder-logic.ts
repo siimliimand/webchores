@@ -582,6 +582,49 @@ export const DROP_INSTRUCTION_LABEL = 'Do something else'
 export const MOVED_GO_BACK_LABEL = 'Go back to that page'
 export const MOVED_CONTINUE_LABEL = 'Continue anyway'
 
+export const REMOVE_LAST_STEP_LABEL = 'Remove last step'
+
+/* Questions with options (add-builder-conditions-and-paging 8.2) */
+export const QUESTION_CHOOSE_LABEL = 'Choose…'
+export const QUESTION_OTHER_LABEL = 'Another answer…'
+/** The select value that opens the free-text box (never sent). */
+export const QUESTION_OTHER_VALUE = '__other__'
+
+/* Cards for a condition, a row and result pages (8.3) */
+
+/** What kind of special card the confirm pane shows, or null for an ordinary step. */
+export function specialCardOf(session: BuilderSessionStatus): 'condition' | 'row' | 'pages' | null {
+  const proposal = session.proposal
+  if (proposal === null) return null
+  if (proposal.condition !== undefined) return 'condition'
+  if (proposal.row !== undefined) return 'row'
+  if (proposal.pages !== undefined) return 'pages'
+  return null
+}
+
+/** The condition's rule in plain words. */
+export function conditionRuleLine(condition: { is: 'contains' | 'not_contains'; text: string }): string {
+  return `Keep an item when the value ${condition.is === 'contains' ? 'contains' : 'does not contain'} “${condition.text}”. Capital letters do not matter.`
+}
+
+/** The verdict on the item on screen. */
+export function conditionVerdictLine(matched: boolean | undefined): string {
+  return matched === true ? '✓ The item on screen matches.' : '✗ The item on screen does not match.'
+}
+
+export const CONDITION_OTHERS_LINE = 'Items that do not match are skipped in the finished workflow. Here you keep going with this one.'
+export const ROW_NOTHING_WRITTEN_LINE = 'Nothing is written now. One row per item is added when the workflow runs.'
+
+/** The row's columns as "Name ← where it comes from". */
+export function rowColumnLines(row: { columns: Array<{ name: string; from: string }> }): string[] {
+  return row.columns.map((column) => `${column.name} ← ${column.from === 'page_url' ? 'the address of the page' : `the value “${column.from}”`}`)
+}
+
+export function pagesCardLine(pages: { itemsOnNextPage: number; itemsOnFirstPage: number }): string {
+  const count = (n: number): string => `${n} item${n === 1 ? '' : 's'}`
+  return `Page 2 opened and shows ${count(pages.itemsOnNextPage)} (page 1 has ${pages.itemsOnFirstPage}). The workflow goes through all result pages.`
+}
+
 /** The open repeat's line, or null when no repeat is open. */
 export function openRepeatLine(session: BuilderSessionStatus): string | null {
   if (session.openRepeat === null) return null

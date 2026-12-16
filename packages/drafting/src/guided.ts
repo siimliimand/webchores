@@ -54,6 +54,37 @@ export interface GuidedAction {
   last?: true
 }
 
+/**
+ * A condition on the shown item (add-builder-conditions-and-paging): the
+ * extension reads the value, compares it and shows the result; the AI never
+ * judges the value. `text` must come from the user's own words.
+ */
+export interface GuidedCondition {
+  /** An outline id (a caption entry, or the element that holds the value). */
+  target: string
+  is: 'contains' | 'not_contains'
+  text: string
+}
+
+/** One column of a row: the name in the file and where the value comes from. */
+export interface GuidedRowColumn {
+  name: string
+  /** `page_url`, or the name of a value an earlier confirmed step read. */
+  from: string
+}
+
+/** One row of values added to a CSV file for each item. Nothing is written during the session. */
+export interface GuidedRow {
+  columns: GuidedRowColumn[]
+  /** The file name from the instruction; the user chooses where it lives. */
+  file: string
+}
+
+/** Go on to the next result pages: `target` is the next link or any number of the pager. */
+export interface GuidedNextPages {
+  target: string
+}
+
 /** A request for more outline (design decision 4): around an id, or a landmark's region. */
 export type GuidedOutlineRequest =
   | { mode: 'more'; near: string }
@@ -66,7 +97,10 @@ export type GuidedOutlineRequest =
  */
 export type GuidedAnswer =
   | { type: 'proposal'; say: string; action: GuidedAction }
-  | { type: 'questions'; say: string; questions: string[] }
+  | { type: 'questions'; say: string; questions: string[]; options?: Array<string[] | null> }
+  | { type: 'condition'; say: string; condition: GuidedCondition }
+  | { type: 'row'; say: string; row: GuidedRow }
+  | { type: 'next-pages'; say: string; nextPages: GuidedNextPages }
   /** The current instruction is finished (the user, not the AI, ends the session). */
   | { type: 'done'; say: string }
   /** Go back to the page (and tab) the last page was opened from; ends the repeated steps. */
@@ -106,15 +140,18 @@ export const GUIDED_ANSWER_CONTRACT = [
   '- "target" is an outline id from the page outline, like "e12" — NEVER a CSS selector or locator string.',
   '- "last": true in "action" marks the step that FINISHES the user\'s current instruction (the extension then waits for the user without asking you again). Leave it out when more steps are still needed for the same instruction.',
   '- ONE step per turn — never two actions and never an "actions" array.',
-  '- "value" ONLY on type, select and check steps (an input name or a {{placeholder}} naming it — never a literal value); never on click, navigate or any other step.',
+  '- "value" on type, select and check steps is an input name or a {{placeholder}} naming it — never a literal value. On an extract step "value" is REQUIRED and is the NAME of the value that is read (letters, digits, underscore; not used before in this session). On any other step it is not allowed.',
   '- To follow a link, propose a click on it — do not ask the user first. The extension follows the page the click opens (a new tab too), sends you that page\'s outline, and asks the user before it opens another site. Never ask the user to paste an address or to switch tabs: the outline you get is always the page the session is on.',
   '- FOR EACH ITEM of a list: when the same work must be done for every item, propose the click that opens ONE item (or the download in one row) with "each": true in "action". The extension finds the other items. Then do the work for that one item only, step by step; the finished workflow repeats those steps for every item. Never propose the second item yourself.',
   '- TO GO BACK to the page you came from (the list): { "say": "...", "back": true }. The extension closes the tab the item opened in, returns to the list and opens it again. Use it when the work on an item page is done; never look for a "back" link. With "each" it also ends the repeated steps: steps after it are done once.',
   '- "expect" always carries "text": the expected result in plain words.',
-  '- To ask instead: { "say": "...", "questions": [ "..." ] } — at most THREE questions, never more.',
+  '- ONLY WHEN a value on the page decides, inside a repeat: { "say": "...", "condition": { "target": "e12", "is": "contains", "text": "osaline" } } ("is": "contains" or "not_contains"). "target" is the caption entry (role caption) or the element that holds the value. "text" must be a text the USER wrote; never invent it. The extension reads the value and compares it; you never judge a value yourself. You will be told only whether the shown item matched.',
+  '- TO SAVE A ROW for each item: { "say": "...", "row": { "columns": [ { "name": "URL", "from": "page_url" }, { "name": "Title", "from": "title" } ], "file": "ads.csv" } }. "from" is "page_url" (the address of the open page) or the name of a value that a CONFIRMED extract step read. "file" is the file name the user gave. Nothing is saved during the session and you must never say a file was saved.',
+  '- TO GO ON TO THE NEXT RESULT PAGES after the steps for one item are shown and the repeat is closed: { "say": "...", "nextPages": { "target": "e77" } } where "target" is the next link or any number of the pager. Only use it when the user asks for more pages.',
+  '- To ask instead: { "say": "...", "questions": [ "..." ] } — at most THREE questions, never more. A question with a few known answers (every yes/no question included) MUST carry them, in the language of the question: { "question": "...", "options": [ "Yes", "No" ] } with 2 to 6 options of at most 120 characters. Other questions stay plain strings.',
   '- To say the current instruction is finished: { "say": "...", "done": true } — for example when it was already true on the page or after a step that was not marked "last". It never ends the session; the user does that. Do nothing beyond the current instruction.',
   '- To see more of the page outline: { "outline": "more", "near": "e12" } or { "outline": "region", "landmark": "main" }.',
-  '- To ask for a screenshot (the user consents first): { "screenshot": { "reason": "why you need it" } }.',
+  '- Pictures cannot be sent to you. If the outline is not enough, ask the user to point at the element.',
 ].join('\n')
 
 /**
@@ -201,7 +238,11 @@ function describeAction(raw: unknown): { action: GuidedAction } | { error: strin
     }
   }
   const rawValue = raw.value
-  if (rawValue !== undefined && (typeof rawValue !== 'string' || !isPlaceholderOrInputName(rawValue))) {
+  if (kind === 'extract') {
+    if (typeof rawValue !== 'string' || !identifierPattern.test(rawValue)) {
+      return { error: 'an extract step needs "value": the NAME of the value it reads (letters, digits, underscore, like "job_type") — a value that is read without a name is lost' }
+    }
+  } else if (rawValue !== undefined && (typeof rawValue !== 'string' || !isPlaceholderOrInputName(rawValue))) {
     return {
       error:
         '"value" must be an input name or a {{placeholder}} naming it — never a literal value (the workflow stays masked)',
@@ -248,9 +289,37 @@ function describeAction(raw: unknown): { action: GuidedAction } | { error: strin
   }
 }
 
-function describeQuestions(raw: unknown): { questions: string[] } | { error: string } {
+/** Most characters of one answer in a list, and how many answers a list may have. */
+const OPTION_MAX_LENGTH = 120
+const OPTIONS_MIN = 2
+const OPTIONS_MAX = 6
+
+function describeQuestions(raw: unknown): { questions: string[]; options?: Array<string[] | null> } | { error: string } {
   if (!Array.isArray(raw)) return { error: '"questions" must be an array of question strings' }
-  const questions = raw.filter((question): question is string => typeof question === 'string')
+  const questions: string[] = []
+  const options: Array<string[] | null> = []
+  let anyOptions = false
+  for (const item of raw) {
+    if (typeof item === 'string') {
+      questions.push(item)
+      options.push(null)
+    } else if (isRecord(item)) {
+      if (typeof item.question !== 'string' || item.question.trim() === '') {
+        return { error: 'a question with answers must be { "question": "...", "options": [ "...", "..." ] }' }
+      }
+      const list = item.options
+      if (!Array.isArray(list) || list.length < OPTIONS_MIN || list.length > OPTIONS_MAX) {
+        return { error: `"options" must list ${OPTIONS_MIN} to ${OPTIONS_MAX} possible answers` }
+      }
+      const cleaned = list.map((entry) => (typeof entry === 'string' ? entry.trim() : ''))
+      if (cleaned.some((entry) => entry === '' || entry.length > OPTION_MAX_LENGTH) || new Set(cleaned.map((entry) => entry.toLowerCase())).size !== cleaned.length) {
+        return { error: `every option must be a different, non-empty text of at most ${OPTION_MAX_LENGTH} characters` }
+      }
+      questions.push(item.question)
+      options.push(cleaned)
+      anyOptions = true
+    }
+  }
   if (questions.length === 0) {
     return {
       error:
@@ -265,7 +334,57 @@ function describeQuestions(raw: unknown): { questions: string[] } | { error: str
       error: `at most ${MAX_QUESTIONS} questions per turn — you sent ${questions.length}; ask the ${MAX_QUESTIONS} most important now and the rest next turn`,
     }
   }
-  return { questions }
+  return anyOptions ? { questions, options } : { questions }
+}
+
+const TEXT_MAX_LENGTH = 200
+const FILE_NAME_MAX_LENGTH = 120
+const COLUMN_NAME_MAX_LENGTH = 60
+const MAX_ROW_COLUMNS = 20
+
+function describeCondition(raw: unknown): { condition: GuidedCondition } | { error: string } {
+  if (!isRecord(raw)) return { error: '"condition" must be { "target": "e12", "is": "contains", "text": "..." }' }
+  if (typeof raw.target !== 'string' || !OUTLINE_ID_PATTERN.test(raw.target)) {
+    return { error: '"condition.target" must be an outline id (like "e12") of the caption or the element that holds the value' }
+  }
+  if (raw.is !== 'contains' && raw.is !== 'not_contains') {
+    return { error: '"condition.is" must be "contains" or "not_contains" — other comparisons are not supported' }
+  }
+  if (typeof raw.text !== 'string' || raw.text.trim() === '' || raw.text.length > TEXT_MAX_LENGTH) {
+    return { error: `"condition.text" must be the text to look for, taken from the user's own words (1 to ${TEXT_MAX_LENGTH} characters)` }
+  }
+  return { condition: { target: raw.target, is: raw.is, text: raw.text.trim() } }
+}
+
+function describeRow(raw: unknown): { row: GuidedRow } | { error: string } {
+  if (!isRecord(raw)) return { error: '"row" must be { "columns": [ { "name": "...", "from": "page_url" } ], "file": "ads.csv" }' }
+  const columns = raw.columns
+  if (!Array.isArray(columns) || columns.length === 0 || columns.length > MAX_ROW_COLUMNS) {
+    return { error: `"row.columns" must list 1 to ${MAX_ROW_COLUMNS} columns` }
+  }
+  const out: GuidedRowColumn[] = []
+  for (const column of columns) {
+    if (!isRecord(column) || typeof column.name !== 'string' || column.name.trim() === '' || column.name.length > COLUMN_NAME_MAX_LENGTH) {
+      return { error: `every column needs a "name" of 1 to ${COLUMN_NAME_MAX_LENGTH} characters` }
+    }
+    if (typeof column.from !== 'string' || !identifierPattern.test(column.from)) {
+      return { error: 'every column needs "from": "page_url" or the name of a value read by a confirmed step' }
+    }
+    out.push({ name: column.name.trim(), from: column.from })
+  }
+  if (new Set(out.map((column) => column.name.toLowerCase())).size !== out.length) return { error: 'column names must differ from each other' }
+  const file = raw.file
+  if (typeof file !== 'string' || file.trim() === '' || file.length > FILE_NAME_MAX_LENGTH || /[\\/]/.test(file)) {
+    return { error: '"row.file" must be a plain file name like "ads.csv", without a folder' }
+  }
+  return { row: { columns: out, file: file.trim() } }
+}
+
+function describeNextPages(raw: unknown): { nextPages: GuidedNextPages } | { error: string } {
+  if (!isRecord(raw) || typeof raw.target !== 'string' || !OUTLINE_ID_PATTERN.test(raw.target)) {
+    return { error: '"nextPages" must be { "target": "e77" }: the outline id of the next link or of a number in the pager' }
+  }
+  return { nextPages: { target: raw.target } }
 }
 
 function describeOutlineRequest(
@@ -285,7 +404,7 @@ function describeOutlineRequest(
 }
 
 /** The answer's top-level claims; more than one means the turn does several things at once. */
-const CLAIM_KEYS = ['action', 'questions', 'done', 'back', 'outline', 'screenshot'] as const
+const CLAIM_KEYS = ['action', 'questions', 'condition', 'row', 'nextPages', 'done', 'back', 'outline', 'screenshot'] as const
 
 function describeGuidedAnswer(value: Record<string, unknown>): GuidedAnswer {
   const say = readSay(value)
@@ -315,7 +434,21 @@ function describeGuidedAnswer(value: Record<string, unknown>): GuidedAnswer {
     }
     case 'questions': {
       const described = describeQuestions(value.questions)
-      return 'error' in described ? refused(described.error, say.say) : { type: 'questions', say: say.say, questions: described.questions }
+      return 'error' in described
+        ? refused(described.error, say.say)
+        : { type: 'questions', say: say.say, questions: described.questions, ...(described.options !== undefined ? { options: described.options } : {}) }
+    }
+    case 'condition': {
+      const described = describeCondition(value.condition)
+      return 'error' in described ? refused(described.error, say.say) : { type: 'condition', say: say.say, condition: described.condition }
+    }
+    case 'row': {
+      const described = describeRow(value.row)
+      return 'error' in described ? refused(described.error, say.say) : { type: 'row', say: say.say, row: described.row }
+    }
+    case 'nextPages': {
+      const described = describeNextPages(value.nextPages)
+      return 'error' in described ? refused(described.error, say.say) : { type: 'next-pages', say: say.say, nextPages: described.nextPages }
     }
     case 'done':
       if (value.done !== true) {
@@ -330,14 +463,9 @@ function describeGuidedAnswer(value: Record<string, unknown>): GuidedAnswer {
         ? refused(described.error, say.say)
         : { type: 'outline-request', say: say.say, request: described.request }
     }
-    case 'screenshot': {
-      const raw = value.screenshot
-      const reason = isRecord(raw) ? raw.reason : undefined
-      if (typeof reason !== 'string' || reason.trim() === '') {
-        return refused('a screenshot request must state why: { "screenshot": { "reason": "..." } } — the user decides from your reason', say.say)
-      }
-      return { type: 'screenshot-request', say: say.say, reason }
-    }
+    case 'screenshot':
+      // Pictures never reach the model, so asking for one only costs the user a click and a turn.
+      return refused('screenshots cannot be sent to you — ask the user to point at the element instead, or ask for more outline', say.say)
     default:
       return refused('the reply carried none of "action", "questions", "done"', say.say)
   }

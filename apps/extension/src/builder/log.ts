@@ -54,6 +54,29 @@ export interface ConfirmedStepInput {
   each?: { locator: string; count: number }
   /** The navigate step goes back to the list and ends the repeated steps. */
   endsEach?: true
+  /** An extract step that is a condition on the shown item. */
+  condition?: { is: 'contains' | 'not_contains'; text: string }
+}
+
+/** The log entry for "one row for each item": a collect step that needs no page element. */
+export function rowLogStep(input: {
+  step: number
+  url: string
+  columns: ReadonlyArray<{ name: string; from: string }>
+  file: string
+}): RecordingStep {
+  const values: Record<string, string> = {}
+  for (const column of input.columns) values[column.name] = `{{${column.from}}}`
+  const keyed = input.columns.find((column) => column.from === 'page_url')
+  return {
+    id: `s${input.step}`,
+    type: 'collect',
+    values,
+    mode: 'append',
+    ...(keyed !== undefined ? { key: [keyed.name] } : {}),
+    saveAs: input.file,
+    capture: { url: input.url, mainFrame: true, locators: [{ locator: 'css=body', matches: 1 }], dataSent: false },
+  }
 }
 
 /**
@@ -100,6 +123,7 @@ export function stepFromRanStep(input: ConfirmedStepInput): RecordingStep | null
     dataSent: input.dataSent,
     ...(input.each !== undefined ? { each: input.each } : {}),
     ...(input.endsEach === true ? { endsEach: true as const } : {}),
+    ...(input.condition !== undefined ? { condition: input.condition } : {}),
     // The money lock never reaches a confirmed step (blocked outright at
     // proposal time), so no moneyLocked field is ever written here.
     ...(input.effectAnswer !== undefined
@@ -137,7 +161,14 @@ export function stepFromRanStep(input: ConfirmedStepInput): RecordingStep | null
     case 'check':
       return { id, type: input.kind, target, ...(value !== undefined ? { value } : {}), capture } as RecordingStep
     case 'extract':
-      return { id, type: 'extract', ...(input.extractName !== undefined ? { set: input.extractName } : {}), target, capture }
+      return {
+        id,
+        type: 'extract',
+        ...(input.extractName !== undefined ? { set: input.extractName } : {}),
+        ...(input.condition !== undefined ? { optional: true as const } : {}),
+        target,
+        capture,
+      }
     case 'download':
       return {
         id,
@@ -319,6 +350,9 @@ const STEP_VERBS: Readonly<Record<string, string>> = {
  * shows it). Never the locators.
  */
 export function stepLineOf(step: RecordingStep): string {
+  if (step.capture.pages !== undefined) return 'On to the next result pages'
+  if (step.capture.condition !== undefined) return `Keep items where the value ${step.capture.condition.is === 'contains' ? 'contains' : 'does not contain'} “${step.capture.condition.text}”`
+  if (step.type === 'collect') return `Save a row for each item to “${step.saveAs}”`
   const verb = STEP_VERBS[step.type] ?? step.type
   const name = step.capture.a11y?.name
   const base = name !== undefined && name !== '' ? `${verb} “${name}”` : step.type === 'navigate' ? `${verb} a page` : verb

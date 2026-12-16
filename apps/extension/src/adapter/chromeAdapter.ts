@@ -39,6 +39,9 @@
  */
 
 import type {
+  ItemIdentityRead,
+  NextPageProbe,
+  NextPageSpec,
   OpenPageOptions,
   PageAdapter,
   PageAdapterCapabilities,
@@ -609,6 +612,50 @@ export function createChromePageAdapter(deps: ChromePageAdapterDeps): ChromePage
       )
       if (scopedMiss !== undefined && scopedMiss.reply.type === 'read-rows-result') return scopedMiss.reply.result
       return { matched: false, locatorIndex: null, matchedLocator: null, rows: [] }
+    }
+
+    async readItemIdentities(locators: string[]): Promise<ItemIdentityRead> {
+      const corr = await correlation()
+      const replies = await fanOut(this.tabId, { type: 'item-identities', runId: corr.runId, stepId: corr.stepId, locators }, commandTimeout())
+      const best = pickReply(replies, (reply) => reply.type === 'item-identities-result' && reply.matched)
+      if (best?.type === 'item-identities-result') return { matched: true, items: best.items }
+      return { matched: false, items: [] }
+    }
+
+    async probeNextPage(spec: NextPageSpec, currentPage: number): Promise<NextPageProbe> {
+      const corr = await correlation()
+      const replies = await fanOut(
+        this.tabId,
+        { type: 'next-page', runId: corr.runId, stepId: corr.stepId, spec, currentPage, act: 'probe' },
+        commandTimeout(),
+      )
+      let pagerSeen = false
+      let nextFound = false
+      for (const { reply } of replies) {
+        if (reply.type !== 'next-page-result') continue
+        pagerSeen = pagerSeen || reply.pagerSeen
+        nextFound = nextFound || reply.nextFound
+      }
+      return { pagerSeen, nextFound }
+    }
+
+    async openNextPage(spec: NextPageSpec, currentPage: number): Promise<void> {
+      const corr = await correlation()
+      const replies = await fanOut(
+        this.tabId,
+        { type: 'next-page', runId: corr.runId, stepId: corr.stepId, spec, currentPage, act: 'probe' },
+        commandTimeout(),
+      )
+      const found = pickReply(replies, (reply) => reply.type === 'next-page-result' && reply.nextFound)
+      if (found?.type !== 'next-page-result') throw new Error('openNextPage: no control for the next result page')
+      const frameId = frameIdForUrl(this.tabId, found.frameUrl ?? '')
+      const reply = await sendCommand(
+        this.tabId,
+        { type: 'next-page', runId: corr.runId, stepId: corr.stepId, spec, currentPage, act: 'click' },
+        { frameId, timeoutMs: commandTimeout() },
+      )
+      if (reply?.type === 'next-page-result' && reply.ok === true) return
+      throw new Error(`openNextPage failed: ${reply?.type === 'next-page-result' ? (reply.error ?? 'the control is gone') : 'no reply'}`)
     }
 
     async waitFor(check: WaitCheck, deadline: Date): Promise<WaitOutcome> {

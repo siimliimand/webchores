@@ -12,6 +12,9 @@
 import type { RecordingStep, WorkflowDocument, WorkflowStep } from '@bwa/workflow-schema'
 import { withNextTargetExpects } from './log'
 
+/** The most result pages one run opens. */
+export const MAX_RESULT_PAGES = 100
+
 /** The most items one run does; the workflow says so, and a longer list is cut with a warning. */
 export const MAX_REPEATED_ITEMS = 100
 
@@ -53,6 +56,14 @@ function repeatSpans(log: ReadonlyArray<RecordingStep>): RepeatSpan[] {
   return spans
 }
 
+/** The repeat the log has just closed (its last entry goes back to the list), when no result pages follow it yet. */
+export function closedRepeatAtEnd(log: ReadonlyArray<RecordingStep>): { listUrl: string; each: { locator: string; count: number } } | null {
+  const last = repeatSpans(log).at(-1)
+  const end = log.at(-1)
+  if (last === undefined || !last.closed || end === undefined || last.ids.at(-1) !== end.id) return null
+  return { listUrl: last.first.capture.url, each: last.each }
+}
+
 /** The repeat the session is in the middle of, or null. */
 export function openRepeat(log: ReadonlyArray<RecordingStep>): { listUrl: string; each: { locator: string; count: number } } | null {
   const last = repeatSpans(log).at(-1)
@@ -69,7 +80,7 @@ export function logStepIdOf(stepId: string): string {
 
 /** True when the workflow saves the values it reads for each item as a file. */
 export function savesRepeatedRows(log: ReadonlyArray<RecordingStep>): boolean {
-  return repeatSpans(log).some((span) => log.some((step) => step.type === 'extract' && step.set !== undefined && span.ids.includes(step.id)))
+  return repeatSpans(log).some((span) => log.some((step) => (step.type === 'collect' || (step.type === 'extract' && step.set !== undefined)) && span.ids.includes(step.id)))
 }
 
 /**
@@ -83,6 +94,8 @@ function locatorsForEveryItem(step: RecordingStep, itemName: string): string[] {
   const all = step.target.locators
   const reads = step.type === 'extract' || step.type === 'save_page'
   const kept = all.filter((locator) => {
+    // A value found by its caption stands in the same place on every item.
+    if (locator.startsWith('beside=')) return true
     if (locator.startsWith('css=')) return !/#[^ >]*\d|\[id="[^"]*\d/.test(locator)
     if (locator.startsWith('attr:')) return /^attr:(name|data-testid|data-test|data-cy|data-qa|placeholder)=/.test(locator)
     if (reads || locator.startsWith('pos=') || locator.startsWith('text=')) return false
@@ -104,7 +117,12 @@ function fileNameFrom(name: string): string {
  * each item become the rows of one CSV file — a variable alone would keep
  * the last item only.
  */
-export function withRepeats(doc: WorkflowDocument, log: ReadonlyArray<RecordingStep>): WorkflowDocument {
+export function withRepeats(document: WorkflowDocument, fullLog: ReadonlyArray<RecordingStep>): WorkflowDocument {
+  // "On to the next result pages" is an entry of its own in the log; the
+  // loop it belongs to carries it as `pages`, so it is no step of the document.
+  const pageEntries = fullLog.filter((step) => step.capture.pages !== undefined)
+  const log = fullLog.filter((step) => step.capture.pages === undefined)
+  const doc: WorkflowDocument = pageEntries.length === 0 ? document : { ...document, steps: document.steps.filter((step) => !pageEntries.some((entry) => entry.id === step.id)) }
   const spans = repeatSpans(log).filter((span) => doc.steps.some((step) => step.id === span.first.id))
   if (spans.length === 0) return withNextTargetExpects(doc)
 
@@ -132,12 +150,13 @@ export function withRepeats(doc: WorkflowDocument, log: ReadonlyArray<RecordingS
   let files = 0
   for (const span of spans) {
     const loopId = `${LOOP_PREFIX}${span.first.id}`
+    const ownRows = span.ids.some((id) => steps.find((candidate) => candidate.id === id)?.type === 'collect')
     const rows: Record<string, string> = {}
     for (const id of span.ids) {
       const step = steps.find((candidate) => candidate.id === id)
       if (step?.type === 'extract' && step.set !== undefined) rows[step.set] = `{{${step.set}}}`
     }
-    if (Object.keys(rows).length > 0) {
+    if (!ownRows && Object.keys(rows).length > 0) {
       files += 1
       const collect: WorkflowStep = {
         id: `${ROWS_PREFIX}${span.first.id}`,
@@ -152,15 +171,53 @@ export function withRepeats(doc: WorkflowDocument, log: ReadonlyArray<RecordingS
       span.ids.splice(-1, 0, collect.id)
     }
     const backId = span.ids.length > 1 ? span.ids.at(-1) : undefined
+    // A condition: the read is followed by the check that skips the other items.
+    for (const id of [...span.ids]) {
+      const condition = recorded.get(id)?.capture.condition
+      const read = steps.find((candidate) => candidate.id === id)
+      if (condition === undefined || read?.type !== 'extract' || read.set === undefined || backId === undefined) continue
+      const next = span.ids[span.ids.indexOf(id) + 1] ?? backId
+      const check: WorkflowStep = {
+        id: `check_${id}`,
+        type: 'branch',
+        left: `{{${read.set}}}`,
+        op: 'contains',
+        right: condition.text,
+        ignoreCase: true,
+        thenStep: condition.is === 'contains' ? next : backId,
+        elseStep: condition.is === 'contains' ? backId : next,
+      }
+      const readAt = steps.findIndex((candidate) => candidate.id === id)
+      steps = [...steps.slice(0, readAt + 1), check, ...steps.slice(readAt + 1)]
+      span.ids.splice(span.ids.indexOf(id) + 1, 0, check.id)
+    }
+    // Result pages: the loop goes on with the next page, and the way back returns to the page it is on.
+    const lastAt = fullLog.findIndex((step) => step.id === span.ids.at(-1))
+    const afterSpan = span.closed && lastAt >= 0 ? fullLog[lastAt + 1] : undefined
+    const pageEntry = afterSpan !== undefined && afterSpan.capture.pages !== undefined ? afterSpan : undefined
+    const pages = pageEntry !== undefined && pageEntry.capture.pages !== undefined && 'target' in pageEntry && pageEntry.target !== undefined
+      ? { by: pageEntry.capture.pages.by, target: pageEntry.target.locators, max: MAX_RESULT_PAGES }
+      : undefined
     const at = steps.findIndex((step) => step.id === span.first.id)
-    const loop: WorkflowStep = { id: loopId, type: 'loop', each: [span.each.locator], maxIterations: MAX_REPEATED_ITEMS, steps: span.ids }
+    const loop: WorkflowStep = {
+      id: loopId,
+      type: 'loop',
+      each: [span.each.locator],
+      ...(pages !== undefined ? { pages } : {}),
+      maxIterations: MAX_REPEATED_ITEMS,
+      steps: span.ids,
+    }
     steps = [...steps.slice(0, at), loop, ...steps.slice(at)].map((step) => {
       if (step.id === span.first.id && 'target' in step && step.target !== undefined) {
         return { ...step, target: { locators: [`nth={{${loopId}_item}}|${span.each.locator}`] } } as WorkflowStep
       }
       // Back on the list: the list is there again.
       if (step.id === backId && step.type === 'navigate') {
-        return { ...step, expect: { elementPresent: span.each.locator, timeoutMs: 30_000 } }
+        return {
+          ...step,
+          ...(pages !== undefined ? { url: `{{${loopId}_page_url}}` } : {}),
+          expect: { elementPresent: span.each.locator, timeoutMs: 30_000 },
+        }
       }
       return step
     })

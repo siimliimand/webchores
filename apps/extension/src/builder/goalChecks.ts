@@ -70,6 +70,11 @@ export function goalChecks(log: ReadonlyArray<GoalLogStep>, declared: BuilderGoa
       }
       return failed.length === 0 ? { passed: true, failedChecks: [] } : { passed: false, failedChecks: failed }
     }
+    case 'row': {
+      return log.some((step) => step.type === 'collect')
+        ? { passed: true, failedChecks: [] }
+        : { passed: false, failedChecks: ['no step saves a row yet'] }
+    }
     case 'none':
       return {
         passed: false,

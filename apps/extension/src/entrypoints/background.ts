@@ -998,6 +998,26 @@ async function canReadSite(url: string): Promise<boolean> {
   }
 }
 
+/**
+ * Whether a download started after `sinceIso` (the guided builder's evidence
+ * that a download step downloads): Chrome lists every download the page
+ * starts — a link, an attachment, a blob — so one search covers them all.
+ */
+async function builderDownloadStartedSince(sinceIso: string, waitMs: number): Promise<'started' | 'none' | 'no-permission'> {
+  const api = (browser as unknown as { downloads?: { search(query: { startedAfter: string; limit: number }): Promise<unknown[]> } }).downloads
+  if (api === undefined || api === null) return 'no-permission'
+  const deadline = Date.now() + waitMs
+  for (;;) {
+    try {
+      if ((await api.search({ startedAfter: sinceIso, limit: 1 })).length > 0) return 'started'
+    } catch {
+      return 'none'
+    }
+    if (Date.now() >= deadline) return 'none'
+    await new Promise((resolve) => setTimeout(resolve, 250))
+  }
+}
+
 /** Polls the session tab until a builder frame answers with a ready page; its URL, or null at the deadline. */
 async function waitForBuilderPage(tab: BuilderTabTarget): Promise<string | null> {
   const deadline = Date.now() + BUILDER_NAVIGATE_SETTLE_MS
@@ -1088,6 +1108,43 @@ async function runBuilderStepInTab(tab: BuilderTabTarget, request: BuilderRunReq
     if (landedUrl === null) return { ok: false, error: 'the page did not finish loading within 20 seconds' }
     const settled = await checkExpectInTab(tab, request, landedUrl)
     return { ok: true, url: settled.url, checks: settled.checks }
+  }
+  if (request.kind === 'next-page') {
+    const next = request.nextPage
+    if (next === undefined) return { ok: false, error: 'the step carries no pager' }
+    let before: string | undefined
+    try {
+      before = (await browser.tabs.get(tab.tabId)).url
+    } catch {
+      return { ok: false, error: 'the tab is gone' }
+    }
+    const reply = await sendBuilderCommand(tab, {
+      type: 'builder-next-page',
+      sessionId: tab.sessionId,
+      spec: { by: next.by, target: next.target },
+      currentPage: next.currentPage,
+      act: 'open',
+    })
+    if (typeof reply !== 'object' || reply === null || (reply as { type?: unknown }).type !== 'builder-next-page-result') {
+      return { ok: false, error: 'the page did not answer' }
+    }
+    const answer = reply as { pagerSeen: boolean; nextFound: boolean }
+    if (!answer.nextFound) {
+      return { ok: false, error: answer.pagerSeen ? 'the control for the next page was not found, or it is disabled' : 'the pager was not found on the page' }
+    }
+    // The click leaves the page (or changes it): wait for the address to change, then for the new page.
+    const moveDeadline = Date.now() + 8_000
+    while (Date.now() < moveDeadline) {
+      await new Promise((resolve) => setTimeout(resolve, BUILDER_NAVIGATE_POLL_MS))
+      try {
+        if ((await browser.tabs.get(tab.tabId)).url !== before) break
+      } catch {
+        return { ok: false, error: 'the tab is gone' }
+      }
+    }
+    const landed = await waitForBuilderPage(tab)
+    if (landed === null) return { ok: false, error: 'the next page did not finish loading within 20 seconds' }
+    return { ok: true, url: landed, checks: [] }
   }
   // A click may make the PAGE open a new tab (window.open, a scripted
   // target=_blank): watch for tabs this tab opens while the step runs, so
@@ -2190,6 +2247,8 @@ async function routePanelMessage(
     case 'builder-pick-stop':
     case 'builder-pick-choice':
     case 'builder-set-value':
+    case 'builder-edit-condition':
+    case 'builder-remove-last-step':
     case 'builder-grant-screenshot':
     case 'builder-retry-turn':
     case 'builder-retry-replay':
@@ -2280,6 +2339,10 @@ function dispatchBuilderDecision(
       return builder.pickChoice(raw.choice, raw.instruction, raw.whenMoved)
     case 'builder-set-value':
       return builder.setValue(raw.value)
+    case 'builder-edit-condition':
+      return builder.editCondition(raw.text)
+    case 'builder-remove-last-step':
+      return builder.removeLastStep()
     case 'builder-grant-screenshot':
       return builder.grantScreenshot(raw.granted)
     case 'builder-standing-answers':
@@ -2677,6 +2740,8 @@ export default defineBackground(() => {
         },
         sendToTab: (tab, message) => sendBuilderCommand(tab, message),
         runStep: (tab, request) => runBuilderStepInTab(tab, request),
+        downloadsGranted: async () => downloadsApi() !== null,
+        downloadStartedSince: (_tab, sinceIso, waitMs) => builderDownloadStartedSince(sinceIso, waitMs),
         openedTabSince: (tab, sinceIso, waitMs) => openedTabSince(tab, sinceIso, waitMs),
         dataSentSince: async (tab, sinceIso) => {
           const reply = await sendBuilderCommand(tab, { type: 'builder-data-sent-since', sessionId: tab.sessionId, sinceIso })

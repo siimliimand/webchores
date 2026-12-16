@@ -36,10 +36,10 @@ import type { BuilderContentReply, BuilderPickedReport, BuilderToContent } from 
 import { buildOutline, entryForPick, buildOutlineMore, buildOutlineRegion, type OutlineBuild, type PageOutline } from './outline'
 import { createOverlay, type Overlay } from './overlay'
 import { startPickMode, type PickModeHandle } from './pickMode'
-import { applyEvent, waitForInDocument } from './inpageCore'
+import { applyEvent, findNextPageControl, pagerOfControl, waitForInDocument } from './inpageCore'
 import { isDataSendWithin, openedUrlsSince, parseDataSentMessage, parseOpenedUrlMessage, type DataSentFeedEvent, type OpenedUrlEvent } from '../recorder/dataSent'
 import { computeLocatorCandidates } from '../recorder/locators'
-import { findSimilarItems } from './similarItems'
+import { findListAgain, findSimilarItems } from './similarItems'
 
 /** The step-execution request the `builder-run-step` command carries. */
 interface RunStepPayload {
@@ -329,8 +329,14 @@ export function createBuilderFrame(deps: BuilderFrameDeps = {}): BuilderFrameCon
         }
         overlayOf().setProposal(element, { step: command.step, kind: command.kind })
         const scope = element.ownerDocument ?? doc
-        const candidates = computeLocatorCandidates(scope, element)
         const entry = outlineBuild.index.entryFor(element)
+        // A caption entry stands for the value beside it: the ad's fields are
+        // optional, so the caption (never a position) is what finds it again.
+        const captionLocator = entry !== null && entry.role === 'caption' && entry.name !== '' ? `beside=${entry.name}` : null
+        const candidates =
+          captionLocator !== null
+            ? [{ locator: captionLocator, matches: resolveLocatorCandidates(captionLocator, scope).length, within: undefined as string | undefined }]
+            : computeLocatorCandidates(scope, element)
         // A navigate runs from the target link's address (the nearest
         // anchor's absolute href; other targets carry none).
         const anchor = element.closest('a[href]')
@@ -353,6 +359,33 @@ export function createBuilderFrame(deps: BuilderFrameDeps = {}): BuilderFrameCon
         const matches = resolveLocatorCandidates(command.locator, doc)
         overlayOf().setMultipleMatches(matches.slice(0, 8))
         return { type: 'builder-highlight-locator-result', matched: matches.length > 0, matches: matches.length }
+      }
+      case 'builder-find-list': {
+        const list = findListAgain(doc, command.itemLocators)
+        return { type: 'builder-find-list-result', ...(list !== null ? { list: { locator: list.locator, count: list.count } } : {}) }
+      }
+      case 'builder-pager': {
+        if (outlineBuild === null) return { type: 'builder-pager-result', ok: false, reason: 'no-outline' }
+        const element = outlineBuild.index.resolve(command.id)
+        if (element === null) return { type: 'builder-pager-result', ok: false, reason: 'unknown-id' }
+        const pager = pagerOfControl(element)
+        if (pager === null) return { type: 'builder-pager-result', ok: false, reason: 'no-pager' }
+        const scope = element.ownerDocument ?? doc
+        // Only what finds exactly this control again on another page: no positions.
+        const target = computeLocatorCandidates(scope, pager.element)
+          .filter((candidate) => candidate.matches === 1 && !candidate.locator.startsWith('pos='))
+          .map((candidate) => candidate.locator)
+        if (target.length === 0) return { type: 'builder-pager-result', ok: false, reason: 'no-locator' }
+        return { type: 'builder-pager-result', ok: true, by: pager.by, target }
+      }
+      case 'builder-next-page': {
+        const found = findNextPageControl(doc, command.spec, command.currentPage)
+        const control = found.control
+        if (command.act === 'open' && control !== null) {
+          // After the answer has left: the click may take the page away.
+          setTimeout(() => applyEvent(control, { kind: 'click' }), 50)
+        }
+        return { type: 'builder-next-page-result', pagerSeen: found.pagerSeen, nextFound: control !== null }
       }
       case 'builder-clear-highlight': {
         overlay?.clear()

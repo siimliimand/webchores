@@ -156,12 +156,13 @@ export const identifierPattern = /^[A-Za-z_][A-Za-z0-9_]*$/
 // ---------------------------------------------------------------------------
 
 /** Locator classes in the contractual order: semantic first, structural last. */
-export const LOCATOR_CLASSES = ['role', 'label', 'attr', 'text', 'css', 'pos'] as const
+export const LOCATOR_CLASSES = ['role', 'label', 'beside', 'attr', 'text', 'css', 'pos'] as const
 export type LocatorClass = (typeof LOCATOR_CLASSES)[number]
 
 export const LOCATOR_RANKS: Record<LocatorClass, number> = {
   role: 0,
   label: 1,
+  beside: 1,
   attr: 2,
   text: 3,
   css: 4,
@@ -185,6 +186,8 @@ const LOCATOR_PATTERNS: Record<LocatorClass, RegExp> = {
   // role=<aria-role>[name=<accessible name>]
   role: /^role=[a-z]+(\[name=[^\]]*\])?$/,
   label: /^label=.+$/s,
+  // beside=<caption>: the value next to a caption; the caption is never empty.
+  beside: /^beside=(?!\s*$).+$/s,
   attr: /^attr:[A-Za-z_][A-Za-z0-9_-]*=.+$/s,
   text: /^text=.+$/s,
   css: /^css=.+$/s,
@@ -343,6 +346,11 @@ const extractStepSchema = z.strictObject({
     .regex(identifierPattern, 'set must be a variable name (letters, digits, underscore)')
     .optional(),
   target: targetSchema,
+  /**
+   * True when the value may be missing on the page: a missing value reads as
+   * an empty text instead of failing the step. Absent = required, as before.
+   */
+  optional: z.boolean().optional(),
   expect: expectSchema,
   onFail: onFailSchema,
 })
@@ -370,10 +378,25 @@ const branchStepSchema = z.strictObject({
   left: z.string(),
   op: z.enum(BRANCH_OPS),
   right: z.string(),
+  /** Compare without regard to upper and lower case; only with `==`, `!=` and `contains` (BRANCH_INVALID). */
+  ignoreCase: z.boolean().optional(),
   thenStep: stepIdSchema,
   elseStep: stepIdSchema.optional(),
   onFail: onFailSchema,
 })
+
+/**
+ * How a repeat over a page list reaches its next result page. `link`: `target`
+ * is the next link or button. `number`: `target` is the pager's container; the
+ * run clicks the control whose whole text is the current page number plus one.
+ * `max` (2..100, required by LOOP_PAGES_INVALID) is the most pages opened.
+ */
+export const loopPagesSchema = z.strictObject({
+  by: z.enum(['link', 'number']),
+  target: z.array(z.string().min(1)).min(1),
+  max: z.number().int().min(2).max(100).optional(),
+})
+export type LoopPages = z.infer<typeof loopPagesSchema>
 
 const loopStepSchema = z.strictObject({
   id: stepIdSchema,
@@ -388,6 +411,8 @@ const loopStepSchema = z.strictObject({
    * holds the rules the JSON Schema cannot express).
    */
   each: z.array(z.string().min(1)).min(1).optional(),
+  /** Go on to the next result pages after the last item of a page; only with `each`. `maxIterations` then counts items per page. */
+  pages: loopPagesSchema.optional(),
   /** Required in practice; enforced semantically (LOOP_CAP_MISSING) so the JSON Schema stays a superset. */
   maxIterations: z.number().int().min(1).max(1000).optional(),
   steps: z.array(stepIdSchema).min(1),

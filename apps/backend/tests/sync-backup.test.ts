@@ -114,6 +114,39 @@ describe.skipIf(!hasTestDatabase)('sync backup/restore', () => {
     expect(wf2.testCases).toEqual([])
   })
 
+  it('stores and returns a document with conditions, a page address row and result pages unchanged', async () => {
+    const doc = {
+      id: 'wf-cp',
+      schema: '1.0',
+      version: 1,
+      name: 'Part-time ads',
+      kind: 'fetch',
+      permissions: { domains: ['jobs.example'], writes: false },
+      inputs: {},
+      steps: [
+        { id: 'list', type: 'navigate', url: 'https://jobs.example/ads', expect: {} },
+        { id: 'each', type: 'loop', each: ['css=li a'], maxIterations: 30, pages: { by: 'number', target: ['css=ul.pager'], max: 41 }, steps: ['open', 'kind', 'cond', 'row', 'back'] },
+        { id: 'open', type: 'click', effect: 'read', target: { locators: ['nth={{each_item}}|css=li a'] }, expect: {} },
+        { id: 'kind', type: 'extract', set: 'cond_1', optional: true, target: { locators: ['beside=Töö tüüp'] }, expect: {} },
+        { id: 'cond', type: 'branch', left: '{{cond_1}}', op: 'contains', right: 'osaline', ignoreCase: true, thenStep: 'row', elseStep: 'back' },
+        { id: 'row', type: 'collect', values: { URL: '{{page_url}}' }, mode: 'append', key: ['URL'], saveAs: 'ads.csv' },
+        { id: 'back', type: 'navigate', url: '{{each_page_url}}', expect: {} },
+      ],
+    }
+    const accountC = await createVerifiedAccount(app, db, 'carol@example.com')
+    const deviceC = await pairDevice(app, accountC)
+    const post = await app.app.inject({
+      method: 'POST',
+      url: BACKUP,
+      headers: withBearer(deviceC.token),
+      payload: backupBody([{ clientId: 'wf-cp', name: 'Part-time ads', versions: { '1': doc }, activeVersion: 1, approvals: {}, testCases: [] }]),
+    })
+    expect(post.statusCode).toBe(200)
+    const get = await app.app.inject({ method: 'GET', url: BACKUP, headers: withBearer(deviceC.token) })
+    const restored = (get.json() as { workflows: Array<{ clientId: string; versions: Record<string, unknown> }> }).workflows.find((w) => w.clientId === 'wf-cp')
+    expect(restored?.versions['1']).toEqual(doc)
+  })
+
   it('keeps the device-reported active version through the envelope (not just max version)', async () => {
     // wf-1 has versions 2 and 3 with active=3; a workflow whose reported
     // active version is NOT the highest proves the marker is honored.

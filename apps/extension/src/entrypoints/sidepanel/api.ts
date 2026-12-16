@@ -932,6 +932,16 @@ export async function builderSetValue(value: string): Promise<BuilderResultReply
   return replyOf<BuilderResultReply>(await send({ type: 'builder-set-value', value }), 'builder-result')
 }
 
+/** The user's own text for the condition on the card. */
+export async function builderEditCondition(text: string): Promise<BuilderResultReply | null> {
+  return replyOf<BuilderResultReply>(await send({ type: 'builder-edit-condition', text }), 'builder-result')
+}
+
+/** Takes the last confirmed step out of the workflow. */
+export async function builderRemoveLastStep(): Promise<BuilderResultReply | null> {
+  return replyOf<BuilderResultReply>(await send({ type: 'builder-remove-last-step' }), 'builder-result')
+}
+
 /** The screenshot request's answer (the user consents first). */
 export async function builderGrantScreenshot(granted: boolean): Promise<BuilderResultReply | null> {
   return replyOf<BuilderResultReply>(await send({ type: 'builder-grant-screenshot', granted }), 'builder-result')

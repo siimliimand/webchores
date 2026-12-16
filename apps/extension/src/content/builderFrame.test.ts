@@ -80,6 +80,24 @@ describe('builder-highlight-proposal', () => {
     expect(reply.href).toBe('https://portal.example/reports')
   })
 
+  test('a caption entry is found again by its caption, never by a position', async () => {
+    stage('<dl><dt>Töö tüüp</dt><dd>Osaline</dd></dl>')
+    const controller = frame()
+    const built = await buildOutlineInFrame(controller)
+    void built
+    const caption = controller.currentOutline()?.entries.find((entry) => entry.role === 'caption')
+    if (caption === undefined) throw new Error('no caption entry')
+    const reply = await controller.handleCommand({
+      type: 'builder-highlight-proposal',
+      sessionId: 's1',
+      id: caption.id,
+      step: 1,
+      kind: 'extract',
+    })
+    if (reply === null || reply.type !== 'builder-highlight-proposal-result') throw new Error('wrong reply')
+    expect(reply.locators).toEqual([{ locator: 'beside=Töö tüüp', matches: 1 }])
+  })
+
   test('an id outside the (current) outline is refused with unknown-id', async () => {
     stage('<button>Go</button>')
     const controller = frame()
@@ -413,6 +431,7 @@ const COMMAND_TYPES: AllCommands[] = [
   'builder-outline-region',
   'builder-highlight-proposal',
   'builder-highlight-locator',
+  'builder-find-list',
   'builder-clear-highlight',
   'builder-pick-start',
   'builder-pick-stop',

@@ -336,3 +336,39 @@ describe('OutlineIndex — resolution and the locator handoff (task 2.2)', () =>
     expect(candidates?.[0]?.matches).toBe(1)
   })
 })
+
+describe('captions with a value (add-builder-conditions-and-paging 4.2)', () => {
+  const ad = '<div><div>Töö tüüp</div><div>täistööaeg või osaline tööaeg</div><div>Asukoht</div><div>Tallinn</div></div>'
+
+  test('a caption has an entry marked as having a value, and the value is nowhere in the outline', () => {
+    const { outline } = buildOutline(docWith(ad))
+    const entry = outline.entries.find((candidate) => candidate.name === 'Töö tüüp')
+    expect(entry).toMatchObject({ role: 'caption', state: 'has value' })
+    expect(JSON.stringify(outline)).not.toContain('täistööaeg')
+    expect(JSON.stringify(outline)).not.toContain('Tallinn')
+  })
+
+  test('captions come last, so the size cap drops them before a button', () => {
+    const build = buildOutline(docWith(`${ad}<button>Search</button><button>Save</button>`), { maxEntries: 3 })
+    expect(build.outline.entries.map((entry) => entry.name)).toEqual(['Search', 'Save', 'Töö tüüp'])
+    expect(build.outline.truncated).toBe(true)
+  })
+
+  test('the same caption on every card is one entry that says how many places', () => {
+    const { outline } = buildOutline(docWith(`${ad}${ad}${ad}`))
+    const captions = outline.entries.filter((entry) => entry.role === 'caption' && entry.name === 'Töö tüüp')
+    expect(captions).toHaveLength(1)
+    expect(captions[0]?.state).toBe('has value, 3 places')
+  })
+
+  test('a caption with a field next to it is left to the field', () => {
+    const { outline } = buildOutline(docWith('<div><div>Search</div><input value="Acme Ltd"></div>'))
+    expect(outline.entries.some((entry) => entry.role === 'caption')).toBe(false)
+    expect(JSON.stringify(outline)).not.toContain('Acme Ltd')
+  })
+
+  test('a heading or a link is not turned into a caption', () => {
+    const { outline } = buildOutline(docWith('<div><h2>Title</h2><div>text</div></div><div><a href="/x">Link</a><div>more</div></div>'))
+    expect(outline.entries.some((entry) => entry.role === 'caption')).toBe(false)
+  })
+})

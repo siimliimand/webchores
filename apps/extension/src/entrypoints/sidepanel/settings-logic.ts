@@ -135,6 +135,8 @@ export const AI_REQUEST_TYPES: readonly PanelToBackground['type'][] = [
   'builder-pick-stop',
   'builder-pick-choice',
   'builder-set-value',
+  'builder-edit-condition',
+  'builder-remove-last-step',
   'builder-grant-screenshot',
   'builder-standing-answers',
   'builder-retry-turn',

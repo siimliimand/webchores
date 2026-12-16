@@ -101,6 +101,7 @@ export type WithinResolution =
 
 const ROLE_PATTERN = /^role=([a-z]+)(?:\[name=([^\]]*)\])?$/
 const LABEL_PATTERN = /^label=(.+)$/s
+const BESIDE_PATTERN = /^beside=(.+)$/s
 const ATTR_PATTERN = /^attr:([A-Za-z_][A-Za-z0-9_-]*)=(.+)$/s
 const TEXT_PATTERN = /^text=(.+)$/s
 const CSS_PATTERN = /^css=(.+)$/s
@@ -417,6 +418,98 @@ function resolveLabel(locator: string, root: ParentNode, opts: LocatorOptions): 
   return out
 }
 
+/** A caption and the element that holds its value (`beside=` locators, and the page outline's `caption` entries). */
+export interface CaptionPair {
+  caption: Element
+  /** The caption's whole text, spaces collapsed. */
+  captionText: string
+  value: Element
+}
+
+/** Longest caption that counts; longer text is a sentence, not a caption. */
+export const CAPTION_MAX_LENGTH = 60
+
+const BLOCK_TAGS: ReadonlySet<string> = new Set([
+  'address', 'article', 'aside', 'blockquote', 'dd', 'div', 'dl', 'dt', 'fieldset', 'figure', 'footer', 'form',
+  'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'header', 'li', 'main', 'nav', 'ol', 'p', 'pre', 'section', 'table',
+  'tbody', 'td', 'tfoot', 'th', 'thead', 'tr', 'ul',
+])
+const NOT_CAPTION_TAGS: ReadonlySet<string> = new Set([
+  'html', 'body', 'head', 'title', 'meta', 'link', 'base', 'script', 'style', 'noscript', 'template', 'option', 'select', 'textarea', 'input', 'button', 'label',
+])
+
+function nextElementWithText(el: Element, opts: LocatorOptions): Element | null {
+  for (let next = el.nextElementSibling; next !== null; next = next.nextElementSibling) {
+    if (norm(next.textContent) !== '' && isElementVisible(next, opts)) return next
+  }
+  return null
+}
+
+/** The element that holds the value of a caption, or null when the caption has none. */
+function valueOfCaption(caption: Element, opts: LocatorOptions): Element | null {
+  const tag = caption.tagName.toLowerCase()
+  // 1. definition list and table row
+  if (tag === 'dt') {
+    for (let next = caption.nextElementSibling; next !== null; next = next.nextElementSibling) {
+      if (next.tagName.toLowerCase() === 'dd') return norm(next.textContent) !== '' && isElementVisible(next, opts) ? next : null
+      if (next.tagName.toLowerCase() === 'dt') return null
+    }
+    return null
+  }
+  if (tag === 'th') {
+    const cell = caption.nextElementSibling
+    return cell !== null && cell.tagName.toLowerCase() === 'td' && norm(cell.textContent) !== '' && isElementVisible(cell, opts)
+      ? cell
+      : null
+  }
+  // 2. the next sibling with text
+  const sibling = nextElementWithText(caption, opts)
+  if (sibling !== null) return sibling
+  // 3. the same for the parent, when the caption is all the parent's text
+  const parent = caption.parentElement
+  if (parent !== null && norm(parent.textContent) === norm(caption.textContent)) return nextElementWithText(parent, opts)
+  return null
+}
+
+/**
+ * Every visible caption on the page with its value. One function for the
+ * resolver and the outline: what the AI is shown is what a run finds.
+ */
+export function findCaptionPairs(root: ParentNode, opts: LocatorOptions = {}): CaptionPair[] {
+  const pairs: CaptionPair[] = []
+  // In document order: a value is not also the caption of the next field.
+  const values: Element[] = []
+  for (const el of deepQueryAll(root, '*')) {
+    if (values.some((value) => value === el || value.contains(el))) continue
+    if (NOT_CAPTION_TAGS.has(el.tagName.toLowerCase()) || el.closest('head') !== null) continue
+    // cheap size check before the whitespace-collapsing one
+    const raw = el.textContent ?? ''
+    if (raw.length > CAPTION_MAX_LENGTH * 4) continue
+    const text = norm(raw)
+    if (text === '' || text.length > CAPTION_MAX_LENGTH) continue
+    if (Array.from(el.children).some((child) => BLOCK_TAGS.has(child.tagName.toLowerCase()))) continue
+    if (!isElementVisible(el, opts)) continue
+    const value = valueOfCaption(el, opts)
+    if (value !== null && !value.contains(el) && !el.contains(value)) {
+      pairs.push({ caption: el, captionText: text, value })
+      values.push(value)
+    }
+  }
+  return pairs
+}
+
+function resolveBeside(locator: string, root: ParentNode, opts: LocatorOptions): Element[] {
+  const match = BESIDE_PATTERN.exec(locator)
+  if (match === null) return []
+  const wanted = norm(unquote(match[1] ?? '')).toLowerCase()
+  if (wanted === '') return []
+  const out: Element[] = []
+  for (const pair of findCaptionPairs(root, opts)) {
+    if (pair.captionText.toLowerCase() === wanted && !out.includes(pair.value)) out.push(pair.value)
+  }
+  return out
+}
+
 function resolveAttr(locator: string, root: ParentNode, opts: LocatorOptions): Element[] {
   const match = ATTR_PATTERN.exec(locator)
   if (match === null) return []
@@ -509,6 +602,8 @@ export function resolveLocatorCandidates(locator: string, root: ParentNode, opts
       return resolveRole(locator, root, opts)
     case 'label':
       return resolveLabel(locator, root, opts)
+    case 'beside':
+      return resolveBeside(locator, root, opts)
     case 'attr':
       return resolveAttr(locator, root, opts)
     case 'text':

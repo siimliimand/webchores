@@ -83,3 +83,24 @@ export function findSimilarItems(doc: Document, target: Element): SimilarItems |
   })
   return { locator: best.locator, count: best.elements.length, names }
 }
+
+/**
+ * The list one known item stands in, for a list whose own locator stopped
+ * answering (an id the site makes anew on every load). Only what names that
+ * very item counts — its address, its test attribute, its role and name: a
+ * place on the page could lead to another list.
+ */
+export function findListAgain(doc: Document, itemLocators: readonly string[]): SimilarItems | null {
+  const naming = [
+    ...itemLocators.filter((locator) => locator.startsWith('attr:')),
+    ...itemLocators.filter((locator) => /^role=[a-z]+\[name=/.test(locator)),
+  ]
+  for (const locator of naming) {
+    if (parseLocator(locator) === null) continue
+    const elements = resolveLocatorCandidates(locator, doc)
+    const item = elements.length === 1 ? elements[0] : undefined
+    const list = item !== undefined ? findSimilarItems(doc, item) : null
+    if (list !== null) return list
+  }
+  return null
+}

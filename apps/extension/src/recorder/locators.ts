@@ -263,6 +263,8 @@ function attrCandidates(doc: Document, target: Element): LocatorCandidate[] {
   for (const name of ordered) {
     const value = target.getAttribute(name)
     if (value === null || value === '' || !/^[A-Za-z_][A-Za-z0-9_-]*$/.test(name)) continue
+    // An identifying value the site makes anew on each load finds nothing the next time.
+    if ((name === 'id' || name === 'name' || name.startsWith('data-')) && isGeneratedId(value)) continue
     const locator = `attr:${name}=${value}`
     // The resolver unquotes the value; a value that itself starts AND ends
     // with `"` round-trips to something else — the count below says so honestly.

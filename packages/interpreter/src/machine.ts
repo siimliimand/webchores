@@ -132,8 +132,9 @@ import { assertWithinSites, checkUrlAllowed } from './boundary'
 import { bytesMatchMime, mimeMatchesDeclared } from './downloadChecks'
 import { prechecks } from './precheck'
 import { runTransform } from './transforms'
-import { type CollectedRows, type CompareItem, type LoopFrame, type RunOutput, type WatchCompareResult, canTransition, isTerminal, isWaiting, type CheckResult, type RunState, type WaitingReason } from './runState'
-import type { DownloadArmOptions, DownloadMethod, PageAdapter, PageCaptureKind, PageSession, PlainEvent, ReadResult, RowColumn, SignInSignal } from './adapter'
+import { ITEM_RETRY_PAUSES_MS, classifyItemFailure, emptyProgress, identitiesOf, rowMarksOf, tooManyFailures, trimRows } from './items'
+import { type AsideItem, type CollectedRows, type CompareItem, type ItemProgress, type LoopFrame, type RunOutput, type WatchCompareResult, canTransition, isTerminal, isWaiting, type CheckResult, type RunState, type WaitingReason } from './runState'
+import type { DownloadArmOptions, DownloadMethod, NextPageSpec, PageAdapter, PageCaptureKind, PageSession, PlainEvent, ReadResult, RowColumn, SignInSignal } from './adapter'
 
 /** Events the host delivers; each one steps the machine forward. */
 export type MachineEvent =
@@ -203,6 +204,11 @@ export const FAILURE_CODES = {
    * about it through the usual failure notice.
    */
   NO_MORE_ROWS: 'NO_MORE_ROWS',
+  /**
+   * Too many items of a long repeat failed (five in a row, or over a tenth
+   * of at least fifty): the job stops as failed and keeps its progress.
+   */
+  ITEMS_FAILING: 'ITEMS_FAILING',
 } as const
 
 /**
@@ -276,6 +282,14 @@ export type StepOutcome =
        * when the run ends `succeeded`.
        */
       collect?: CollectedRows
+      /**
+       * An optional `extract` read its value (`missing: false`) or found it
+       * missing: counted in the repeat's frame, so a field that is missing on
+       * every item is found out as a changed page.
+       */
+      optionalRead?: { stepId: string; missing: boolean }
+      /** The progress of a long repeat, as the loop step leaves it. */
+      progress?: ItemProgress
     }
   | {
       kind: 'pause'
@@ -326,7 +340,7 @@ export type StepOutcome =
        */
       pauseSchedule?: true
     }
-  | { kind: 'jump'; stepId: string; setVars?: Record<string, string>; loop?: LoopFrame | null }
+  | { kind: 'jump'; stepId: string; setVars?: Record<string, string>; loop?: LoopFrame | null; progress?: ItemProgress }
   | {
       /**
        * add-readiness-check (task 2.2, design decision 2): the item step
@@ -364,6 +378,10 @@ export interface StepContext {
   loopFrame: LoopFrame | undefined
   /** At most this many items of an `each` loop, when the host limits the run. */
   eachLimit?: number
+  /** What the repeat has done so far; absent on trials and replays (`eachLimit` set), which keep none. */
+  progress?: ItemProgress
+  /** How many rows each collect step holds now. */
+  rowCounts?: Record<string, number>
   /** True when another step ran since this one last did (or it never ran): a navigate step must load its page. */
   freshVisit: boolean
   /**
@@ -1056,6 +1074,15 @@ async function extractExecutor(ctx: StepContext): Promise<StepOutcome> {
   if (offSite !== null) return offSite
 
   const resolution = await resolveTarget(ctx, session)
+  if (!resolution.ok && step.optional === true) {
+    // An optional read: nothing on the page is an empty value, not a failure.
+    // Several answers still end the step; so does anything the page did to it.
+    const read = resolution.read
+    if (read !== undefined && read.matched === false && read.scope?.kind !== 'ambiguous') {
+      ctx.logger.note(`the optional value of step "${step.id}" was missing on this page; it reads as empty`)
+      return { kind: 'passed', setVars: { [step.set ?? step.id]: '' }, optionalRead: { stepId: step.id, missing: true } }
+    }
+  }
   if (!resolution.ok) {
     const compare = watchCompareFor(ctx.doc, step)
     const read = resolution.read
@@ -1104,7 +1131,11 @@ async function extractExecutor(ctx: StepContext): Promise<StepOutcome> {
     if (failed !== null) return failed
   }
   const varName = step.set ?? step.id
-  return { kind: 'passed', setVars: { [varName]: (resolution.read.text ?? '').trim() } }
+  return {
+    kind: 'passed',
+    setVars: { [varName]: (resolution.read.text ?? '').trim() },
+    ...(step.optional === true ? { optionalRead: { stepId: step.id, missing: false } } : {}),
+  }
 }
 
 registerExecutor('extract', extractExecutor)
@@ -1825,8 +1856,12 @@ async function collectExecutor(ctx: StepContext): Promise<StepOutcome> {
   // One row of named values per run.
   if (step.values !== undefined) {
     const record: Record<string, string> = {}
+    // `{{page_url}}`: the address of the open page, without `#…`; only a row can use it.
+    const uses = Object.values(step.values).some((template) => template.includes('page_url'))
+    const rowValues =
+      uses && ctx.session !== null ? { ...ctx.values, page_url: withoutFragment(await ctx.session.currentUrl()) } : ctx.values
     for (const [column, template] of Object.entries(step.values)) {
-      const value = interpolateOr(template, ctx.values)
+      const value = interpolateOr(template, rowValues)
       if (!value.ok) {
         return {
           kind: 'failed',
@@ -2040,7 +2075,10 @@ async function branchExecutor(ctx: StepContext): Promise<StepOutcome> {
   const right = interpolatedOperand(ctx, 'right', step.right)
   if (!right.ok) return right.outcome
 
-  const condition = evalCompare(left.value, right.value, step.op)
+  const condition =
+    step.ignoreCase === true
+      ? evalCompare(left.value.toLowerCase(), right.value.toLowerCase(), step.op)
+      : evalCompare(left.value, right.value, step.op)
   ctx.logger.note(`branch evaluated to ${condition ? 'then' : 'else'}`)
   if (condition) return { kind: 'jump', stepId: step.thenStep }
   if (step.elseStep !== undefined) return { kind: 'jump', stepId: step.elseStep }
@@ -2116,14 +2154,232 @@ const MORE_ITEMS_WAIT_MS = 2_000
  * is followed to its end. Past `maxIterations` (or the host's limit) the rest
  * is left out, with a warning in the log.
  */
+function withoutFragment(url: string): string {
+  const hash = url.indexOf('#')
+  return hash < 0 ? url : url.slice(0, hash)
+}
+
+/** Items that must have been done before a value missing on all of them is called a changed page. */
+const OPTIONAL_MISSING_MIN_ITEMS = 3
+
+/** The variables the repeated steps fill: cleared for each item, so an item never reads the one before. */
+function bodyVariables(ctx: StepContext, step: Extract<WorkflowStep, { type: 'loop' }>): string[] {
+  const names: string[] = []
+  for (const id of step.steps) {
+    const body = ctx.doc.steps.find((candidate) => candidate.id === id)
+    if (body?.type === 'extract') names.push(body.set ?? body.id)
+    else if (body?.type === 'transform') names.push(body.set)
+  }
+  return names
+}
+
+/**
+ * After the last item of a result page: open the next page and start again at
+ * its first item, or end the repeat. The next page is found only through a
+ * visible control; the head's `rel="next"` is never used.
+ */
+async function nextResultPage(
+  ctx: StepContext,
+  step: Extract<WorkflowStep, { type: 'loop' }>,
+  session: PageSession,
+  frame: LoopFrame | undefined,
+  itemsOnPage: number,
+): Promise<StepOutcome> {
+  const pages = step.pages
+  if (pages === undefined) return { kind: 'passed' }
+  const spec: NextPageSpec = { by: pages.by, target: pages.target }
+  const page = frame?.page ?? 1
+  const itemsDone = (frame?.itemsBefore ?? 0) + itemsOnPage
+  const mostPages = Math.min(pages.max ?? 2, ctx.eachLimit !== undefined ? 2 : 100)
+  const finish = (warning?: string): StepOutcome => {
+    ctx.logger.note(`did ${itemsDone} item${itemsDone === 1 ? '' : 's'} on ${page} result page${page === 1 ? '' : 's'}`)
+    if (warning !== undefined) ctx.logger.warn(warning)
+    return { kind: 'passed' }
+  }
+
+  const here = withoutFragment(await session.currentUrl())
+  const probe = await session.probeNextPage(spec, page)
+  // Only a pager with its own container can be seen to disappear; a next link
+  // cannot tell "last page" from "gone".
+  const pagerSeen = pages.by === 'number' && probe.pagerSeen
+  if (!probe.nextFound) {
+    if (pages.by === 'number' && !probe.pagerSeen && frame?.sawPager === true) {
+      return {
+        kind: 'failed',
+        code: FAILURE_CODES.LOCATOR_MISS,
+        pageChanged: 'not-found',
+        message: `Step "${step.id}" saw the pager on an earlier result page, but result page ${page} has none; the run stops instead of leaving pages out.`,
+      }
+    }
+    return finish()
+  }
+  if (page >= mostPages) return finish(`stopped after ${page} result pages, the most this run opens; the site has more`)
+
+  await session.openNextPage(spec, page)
+  const there = withoutFragment(await session.currentUrl())
+  const visited = frame?.visited ?? [here]
+  if (there === here || visited.includes(there)) {
+    return finish(`the next page leads to ${there === here ? 'the same address' : 'a result page that was already done'}; stopped after ${page} result page${page === 1 ? '' : 's'}`)
+  }
+  ctx.logger.note(`result page ${page + 1} opened`)
+  return {
+    kind: 'jump',
+    stepId: step.id,
+    loop: {
+      loopStepId: step.id,
+      iteration: 0,
+      bodyIds: [...step.steps],
+      bodyPos: 0,
+      items: [],
+      overVar: null,
+      page: page + 1,
+      itemsBefore: itemsDone,
+      visited: [...visited, there],
+      sawPager: frame?.sawPager === true || pagerSeen,
+      ...(frame?.optionalReads !== undefined ? { optionalReads: frame.optionalReads } : {}),
+    },
+  }
+}
+
+/** The loop's end: first the set-aside items get one more try, then what still failed is left out. */
+function endOfList(ctx: StepContext, step: Extract<WorkflowStep, { type: 'loop' }>, progress: ItemProgress | undefined): StepOutcome {
+  if (progress === undefined) return { kind: 'passed' }
+  if (progress.aside.some((item) => item.retried !== true) && progress.retrying !== true) {
+    ctx.logger.note(`${progress.aside.length} item${progress.aside.length === 1 ? '' : 's'} set aside; trying ${progress.aside.length === 1 ? 'it' : 'them'} once more`)
+    return { kind: 'jump', stepId: step.id, loop: null, progress: { ...progress, retrying: true } }
+  }
+  const leftOut = progress.leftOut.length + progress.aside.length
+  const finished: ItemProgress = { ...progress, leftOut: [...progress.leftOut, ...progress.aside], aside: [], retrying: false }
+  if (leftOut > 0) ctx.logger.warn(`${leftOut} item${leftOut === 1 ? ' was' : 's were'} left out: ${leftOut === 1 ? 'it' : 'they'} failed again when tried once more at the end`)
+  ctx.logger.note(`${progress.done.length} item${progress.done.length === 1 ? '' : 's'} done${progress.skipped > 0 ? `, ${progress.skipped} passed over as done earlier` : ''}`)
+  return { kind: 'passed', progress: finished }
+}
+
+/**
+ * The end-of-job pass: opens the result page a set-aside item was on, finds
+ * the item there by what it is, and does ALL its steps again, checks included.
+ * An item that is no longer there is left out.
+ */
+async function retryAsideExecutor(ctx: StepContext, step: Extract<WorkflowStep, { type: 'loop' }>, each: string[], progress: ItemProgress): Promise<StepOutcome> {
+  const next = progress.aside.find((item) => item.retried !== true)
+  if (next === undefined) return endOfList(ctx, step, { ...progress, retrying: true })
+  const leave = (item: AsideItem): StepOutcome => ({
+    kind: 'jump',
+    stepId: step.id,
+    loop: null,
+    progress: { ...progress, aside: progress.aside.filter((candidate) => candidate !== item), leftOut: [...progress.leftOut, { ...item, retried: true }] },
+  })
+  const allowed = checkUrlAllowed(next.pageUrl, ctx.doc.permissions.domains)
+  if (!allowed.allowed) return leave(next)
+  let opened: PageSession
+  try {
+    opened = await ctx.adapter.openPage(next.pageUrl, { load: true })
+  } catch {
+    return leave(next)
+  }
+  if (!assertWithinSites(await opened.currentUrl(), ctx.doc.permissions.domains).ok) return leave(next)
+  const read = await opened.readItemIdentities(each).catch(() => null)
+  const found = read !== null && read.matched ? identitiesOf(read) : []
+  const index = found.findIndex((candidate) => candidate.id === next.id)
+  if (index < 0) return leave(next)
+  const cleared: Record<string, string> = {}
+  for (const name of bodyVariables(ctx, step)) cleared[name] = ''
+  ctx.logger.note('trying a set-aside item once more')
+  return {
+    kind: 'jump',
+    stepId: step.steps[0] ?? '',
+    loop: {
+      loopStepId: step.id,
+      iteration: index,
+      bodyIds: [...step.steps],
+      bodyPos: 0,
+      items: Array.from({ length: found.length }, (_, position) => String(position + 1)),
+      overVar: null,
+      currentId: next.id,
+      ...(next.link !== undefined ? { currentLink: next.link } : {}),
+      retryOf: next.id,
+      rowMarks: ctx.rowCounts ?? {},
+      page: 1,
+      visited: [next.pageUrl],
+    },
+    setVars: { ...cleared, [`${step.id}_item`]: String(index + 1), [`${step.id}_page_url`]: withoutFragment(next.pageUrl) },
+    progress,
+  }
+}
+
 async function eachItemExecutor(ctx: StepContext, step: Extract<WorkflowStep, { type: 'loop' }>, each: string[], maxIterations: number): Promise<StepOutcome> {
   const session = ctx.session
   if (session === null) return noSessionOutcome(step.id, step.type)
   const offSite = await assertOnSite(ctx, session)
   if (offSite !== null) return offSite
 
-  const frame = ctx.loopFrame
-  const iteration = frame !== undefined && frame.loopStepId === step.id ? frame.iteration : 0
+  // Trials and replays keep no progress and take none over.
+  const tracked = ctx.eachLimit === undefined
+  let progress: ItemProgress | undefined = tracked ? (ctx.progress?.loopStepId === step.id ? ctx.progress : emptyProgress(step.id)) : undefined
+  if (progress?.retrying === true) return retryAsideExecutor(ctx, step, each, progress)
+
+  const frame = ctx.loopFrame !== undefined && ctx.loopFrame.loopStepId === step.id ? ctx.loopFrame : undefined
+
+  // A run that starts again with saved progress (after a restart, or taking a stopped job over): open the
+  // result page before the one where it stopped — items may have moved there — and skip what is done.
+  if (progress !== undefined && frame === undefined && progress.pageUrls.length > 1) {
+    const saved = progress.pageUrls
+    const index = Math.max(0, saved.length - 2)
+    const target = saved[index] ?? ''
+    const allowed = checkUrlAllowed(target, ctx.doc.permissions.domains)
+    let there: PageSession | null = null
+    if (allowed.allowed) {
+      try {
+        there = await ctx.adapter.openPage(target, { load: true })
+      } catch {
+        there = null
+      }
+    }
+    const shows = there !== null && (await there.read({ locators: each })).matched
+    if (there === null || !shows) {
+      ctx.logger.note('the saved result page no longer shows the list; starting on the first page')
+      progress = { ...progress, pageUrls: [] }
+    } else {
+      ctx.logger.note(`went on from result page ${index + 1}`)
+      return {
+        kind: 'jump',
+        stepId: step.id,
+        loop: {
+          loopStepId: step.id,
+          iteration: 0,
+          bodyIds: [...step.steps],
+          bodyPos: 0,
+          items: [],
+          overVar: null,
+          page: index + 1,
+          itemsBefore: 0,
+          visited: saved.slice(0, index + 1).map(withoutFragment),
+          sawPager: index > 0,
+        },
+        progress: { ...progress, pageUrls: saved.slice(0, index + 1) },
+      }
+    }
+  }
+
+  const iteration = frame !== undefined ? frame.iteration : 0
+  const page = frame?.page ?? 1
+  const itemsDone = (frame?.itemsBefore ?? 0) + iteration
+
+  // A value that was missing on EVERY item is the site renaming its field, not
+  // ads without one: a changed page, never a success with no rows.
+  if (itemsDone >= OPTIONAL_MISSING_MIN_ITEMS) {
+    for (const [stepId, seen] of Object.entries(frame?.optionalReads ?? {})) {
+      if (seen.present === 0 && seen.missing >= OPTIONAL_MISSING_MIN_ITEMS) {
+        return {
+          kind: 'failed',
+          code: FAILURE_CODES.LOCATOR_MISS,
+          pageChanged: 'not-found',
+          message: `Step "${stepId}" found no value on any of the ${seen.missing} items done so far; the site has probably changed, so the run stops instead of reporting success with no rows.`,
+        }
+      }
+    }
+  }
+
   const countItems = async (): Promise<{ count: number; locator: string }> => {
     const read = await session.read({ locators: each })
     return { count: read.matched ? (read.matchCount ?? 1) : 0, locator: read.matchedLocator ?? each[0] ?? '' }
@@ -2149,6 +2405,14 @@ async function eachItemExecutor(ctx: StepContext, step: Extract<WorkflowStep, { 
 
   if (list.count === 0) {
     const what = JSON.stringify(each[0] ?? '')
+    if (page > 1) {
+      return {
+        kind: 'failed',
+        code: FAILURE_CODES.LOCATOR_MISS,
+        pageChanged: 'not-found',
+        message: `Step "${step.id}" found no items for ${what} on result page ${page}; the run stops instead of leaving pages out.`,
+      }
+    }
     const answer = ctx.doc.cases?.nothingFound
     if (answer === 'succeed_empty') return nothingFoundOutcome(ctx, `Step "${step.id}" found no items for ${what};`)
     if (answer === 'ask') return casesPauseOutcome(nothingFoundAskQuestion(what))
@@ -2160,29 +2424,78 @@ async function eachItemExecutor(ctx: StepContext, step: Extract<WorkflowStep, { 
     }
   }
 
+  // Items done earlier are passed over by what they are, not where they stand.
+  let at = iteration
+  let identities: Array<{ id: string; link?: string }> | undefined
+  if (progress !== undefined) {
+    const read = await session.readItemIdentities(each).catch(() => null)
+    const found = read !== null && read.matched ? identitiesOf(read) : undefined
+    identities = found !== undefined && found.length === list.count ? found : undefined
+    if (identities !== undefined) {
+      const done = new Set(progress.done)
+      let passedOver = 0
+      while (at < list.count && identities[at] !== undefined && done.has((identities[at] as { id: string }).id)) {
+        at += 1
+        passedOver += 1
+      }
+      if (passedOver > 0) progress = { ...progress, skipped: progress.skipped + passedOver }
+    }
+  }
+
   const limit = Math.min(maxIterations, ctx.eachLimit ?? maxIterations)
-  if (iteration >= list.count) {
-    ctx.logger.note(`did ${iteration} item${iteration === 1 ? '' : 's'} of the list`)
-    return { kind: 'passed' }
+  if (at >= list.count) {
+    if (step.pages === undefined) {
+      ctx.logger.note(`did ${at} item${at === 1 ? '' : 's'} of the list`)
+      return endOfList(ctx, step, progress)
+    }
+    return withProgress(await nextResultPage(ctx, step, session, frame, at), progress, ctx, step)
   }
-  if (iteration >= limit) {
-    ctx.logger.warn(`stopped after ${iteration} item${iteration === 1 ? '' : 's'}, the most this run does; the list has ${list.count}`)
-    return { kind: 'passed' }
+  if (at >= limit) {
+    ctx.logger.warn(`stopped after ${at} item${at === 1 ? '' : 's'}${page > 1 ? ' on this result page' : ''}, the most this run does; the list has ${list.count}`)
+    if (step.pages === undefined) return endOfList(ctx, step, progress)
+    return withProgress(await nextResultPage(ctx, step, session, frame, at), progress, ctx, step)
   }
-  ctx.logger.note(`item ${iteration + 1} of ${list.count}`)
+  ctx.logger.note(`item ${at + 1} of ${list.count}${page > 1 ? ` on result page ${page}` : ''}`)
+  const pageUrl = withoutFragment(await session.currentUrl())
+  // Nothing an item read may reach the next one: the repeated steps' variables start empty.
+  const cleared: Record<string, string> = {}
+  for (const name of bodyVariables(ctx, step)) cleared[name] = ''
+  const keepPages = step.pages !== undefined || (frame?.page ?? 1) > 1
+  const visited = keepPages ? (frame?.visited ?? [pageUrl]) : [pageUrl]
+  const current = identities?.[at]
+  const again = frame?.abort === 'redo'
   return {
     kind: 'jump',
     stepId: step.steps[0] ?? '',
     loop: {
       loopStepId: step.id,
-      iteration,
+      iteration: at,
       bodyIds: [...step.steps],
       bodyPos: 0,
       items: Array.from({ length: list.count }, (_, index) => String(index + 1)),
       overVar: null,
+      ...(frame?.optionalReads !== undefined ? { optionalReads: frame.optionalReads } : {}),
+      ...(keepPages ? { page, itemsBefore: frame?.itemsBefore ?? 0, visited, sawPager: frame?.sawPager === true } : {}),
+      ...(progress !== undefined && current !== undefined
+        ? {
+            currentId: current.id,
+            ...(current.link !== undefined ? { currentLink: current.link } : {}),
+            attempt: again ? (frame?.attempt ?? 0) : 0,
+            rowMarks: ctx.rowCounts ?? {},
+          }
+        : {}),
     },
-    setVars: { [`${step.id}_item`]: String(iteration + 1) },
+    setVars: { ...cleared, [`${step.id}_item`]: String(at + 1), [`${step.id}_page_url`]: pageUrl },
+    ...(progress !== undefined ? { progress: { ...progress, pageUrls: visited.map(withoutFragment), retryAt: undefined } } : {}),
   }
+}
+
+/** Carries the progress through the page turn: the pages known, the passed-over items, and the end of the list. */
+function withProgress(outcome: StepOutcome, progress: ItemProgress | undefined, ctx: StepContext, step: Extract<WorkflowStep, { type: 'loop' }>): StepOutcome {
+  if (progress === undefined) return outcome
+  if (outcome.kind === 'passed') return endOfList(ctx, step, progress)
+  if (outcome.kind === 'jump') return { ...outcome, progress: { ...progress, pageUrls: outcome.loop?.visited ?? progress.pageUrls } }
+  return outcome
 }
 
 async function loopExecutor(ctx: StepContext): Promise<StepOutcome> {
@@ -2356,6 +2669,12 @@ export interface MachineOptions {
    * Approve button shut. Absent/false: the repair wait applies as usual.
    */
   diagnostic?: boolean
+  /**
+   * True while the computer has no connection. A pause for a page that did
+   * not load then waits for it to come back and counts no attempt. Injected
+   * by the host: the engine reads no browser state.
+   */
+  isOffline?: () => boolean
 }
 
 function assertTransition(from: RunState['status'], to: RunState['status'], what: string): void {
@@ -2659,12 +2978,117 @@ function withCurrentItem(step: WorkflowStep, values: Record<string, string>): Wo
  * `opts.continueAfterAsk` re-enters a step whose `several: "ask"` pause the
  * user answered (task 2.3).
  */
+/**
+ * A step failed inside one item of a long repeat. A short problem waits and
+ * tries the same item again (30 s, 2 min, 10 min; offline waits without
+ * counting); something not found or a failed check sets the item aside; the
+ * rest (and too many failures) end the run as before. Null: not for here.
+ */
+function handleItemFailure(
+  state: RunState,
+  doc: WorkflowDocument,
+  step: WorkflowStep,
+  outcome: Extract<StepOutcome, { kind: 'failed' }>,
+  now: () => Date,
+  isOffline: (() => boolean) | undefined,
+  origin: string | undefined,
+): RunState | null {
+  const frame = state.loop
+  const progress = state.progress
+  if (frame === undefined || frame.currentId === undefined || progress === undefined || state.eachLimit !== undefined) return null
+  if (!frame.bodyIds.includes(step.id)) return null
+  const kind = classifyItemFailure({ code: outcome.code, stepType: step.type, ...(outcome.pauseSchedule === true ? { pauseSchedule: true } : {}) })
+  if (kind === 'ends-run') return null
+  const loopIndex = stepIndexById(doc, frame.loopStepId)
+  if (loopIndex === undefined) return null
+  const lastId = frame.bodyIds[frame.bodyIds.length - 1] ?? ''
+  const lastIndex = stepIndexById(doc, lastId)
+  const lastStep = lastIndex === undefined ? undefined : doc.steps[lastIndex]
+  const isBack = step.id === lastId
+  const retrying = frame.retryOf !== undefined
+  const attempt = frame.attempt ?? 0
+  const rows = trimRows(state.collectPending, frame.rowMarks)
+  // Back to the list (when the steps end by going there), then on with the next item or this one again.
+  const leave = (mode: 'redo' | 'aside', next: { progress: ItemProgress; attempt: number }): RunState => {
+    if (lastStep?.type === 'navigate' && lastIndex !== undefined && !isBack) {
+      return { ...state, collectPending: rows, stepIndex: lastIndex, progress: next.progress, loop: { ...frame, bodyPos: frame.bodyIds.length - 1, abort: mode, attempt: next.attempt } }
+    }
+    return {
+      ...state,
+      collectPending: rows,
+      stepIndex: loopIndex,
+      progress: next.progress,
+      loop: { ...frame, iteration: mode === 'aside' ? frame.iteration + 1 : frame.iteration, bodyPos: 0, abort: mode, attempt: next.attempt },
+    }
+  }
+
+  if (kind === 'transient' && !retrying && attempt < ITEM_RETRY_PAUSES_MS.length) {
+    const offline = isOffline?.() === true
+    const pause = offline ? 60_000 : (ITEM_RETRY_PAUSES_MS[attempt] ?? 600_000)
+    const waiting: ItemProgress = {
+      ...progress,
+      retryAt: new Date(now().getTime() + pause).toISOString(),
+      ...(offline ? { waitingOnline: true as const } : { waitingOnline: undefined }),
+    }
+    const nextAttempt = offline ? attempt : attempt + 1
+    // The way back itself failed: it is the step tried again.
+    if (isBack) return { ...state, progress: waiting, loop: { ...frame, attempt: nextAttempt } }
+    return leave('redo', { progress: waiting, attempt: nextAttempt })
+  }
+  // The way back cannot be skipped: without it the list is not there for the next item.
+  if (isBack) return null
+
+  const item: AsideItem = {
+    id: frame.currentId,
+    ...(frame.currentLink !== undefined ? { link: frame.currentLink } : {}),
+    reason: outcome.message.slice(0, 300),
+    reasonKind: kind === 'transient' ? 'transient' : 'aside',
+    attempts: attempt,
+    pageUrl: progress.pageUrls[progress.pageUrls.length - 1] ?? '',
+    ...(retrying ? { retried: true as const } : {}),
+  }
+  if (retrying) {
+    const after: ItemProgress = { ...progress, aside: progress.aside.filter((candidate) => candidate.id !== item.id), leftOut: [...progress.leftOut, item], retryAt: undefined }
+    // Back to the loop step: the next set-aside item, or the end.
+    return { ...state, collectPending: rows, stepIndex: loopIndex, progress: after, loop: undefined }
+  }
+  const failedProgress: ItemProgress = {
+    ...progress,
+    aside: [...progress.aside, item],
+    tried: progress.tried + 1,
+    failed: progress.failed + 1,
+    failStreak: progress.failStreak + 1,
+    retryAt: undefined,
+    waitingOnline: undefined,
+  }
+  if (tooManyFailures(failedProgress)) {
+    // The items of that last row of failures are not "set aside": a continued or repaired job does them.
+    const streak = failedProgress.failStreak >= 5 ? failedProgress.failStreak : Math.min(failedProgress.failStreak, failedProgress.aside.length)
+    const stopped: ItemProgress = { ...failedProgress, aside: failedProgress.aside.slice(0, Math.max(0, failedProgress.aside.length - streak)) }
+    const stoppedState: RunState = { ...state, collectPending: rows, progress: stopped, loop: undefined }
+    const doneCount = stopped.done.length
+    if (kind === 'aside') {
+      return waitForPageChangedRepair(stoppedState, step.id, {
+        code: outcome.code,
+        message: `${streak} items in a row failed because "${step.id}" found nothing it needs; the site has probably changed. ${doneCount} items are done and the job can be continued after the repair.`,
+        pageChanged: outcome.pageChanged ?? 'not-found',
+      }, now, origin)
+    }
+    return failRun(stoppedState, {
+      code: FAILURE_CODES.ITEMS_FAILING,
+      stepId: step.id,
+      message: `${failedProgress.failed} of ${failedProgress.tried} items failed, ${streak} in a row (the page did not load or did not answer); ${doneCount} items are done and the job can be continued.`,
+    })
+  }
+  return leave('aside', { progress: failedProgress, attempt: 0 })
+}
+
 async function runCurrentStep(
   state: RunState,
   doc: WorkflowDocument,
   adapter: PageAdapter,
   now: () => Date,
-  opts?: { continueAfterAsk?: boolean; diagnostic?: boolean },
+  opts?: { continueAfterAsk?: boolean; diagnostic?: boolean; isOffline?: () => boolean },
 ): Promise<RunState> {
   const step = currentStep(doc, state)
   if (step === undefined) {
@@ -2702,6 +3126,8 @@ async function runCurrentStep(
     workflowId: state.workflowId,
     loopFrame: state.loop,
     ...(state.eachLimit !== undefined ? { eachLimit: state.eachLimit } : {}),
+    ...(state.progress !== undefined && state.eachLimit === undefined ? { progress: state.progress } : {}),
+    rowCounts: rowMarksOf(state.collectPending),
     freshVisit: state.log.length > 0 && state.log[state.log.length - 1]?.stepId !== step.id,
     ...(opts?.continueAfterAsk === true ? { continueAfterAsk: true } : {}),
   }
@@ -2767,6 +3193,8 @@ async function runCurrentStep(
     const frame = state.loop
     let nextLoop: LoopFrame | undefined = undefined
     let nextIndex = state.stepIndex + 1
+    let itemProgress = outcome.progress ?? state.progress
+    let restartCount = state.restartCount
     // A finished loop goes on AFTER its body: the steps right behind it have run.
     if (step.type === 'loop') {
       while (step.steps.includes(doc.steps[nextIndex]?.id ?? '')) nextIndex += 1
@@ -2782,9 +3210,43 @@ async function runCurrentStep(
       } else {
         const target = stepIndexById(doc, frame.loopStepId)
         if (target !== undefined) {
-          nextLoop = { ...frame, iteration: frame.iteration + 1, bodyPos: 0 }
+          // An item that is not given up on is done: it and its rows are kept together.
+          if (frame.currentId !== undefined && itemProgress !== undefined && state.eachLimit === undefined && frame.abort === undefined) {
+            const retried = frame.retryOf !== undefined
+            itemProgress = {
+              ...itemProgress,
+              done: [...itemProgress.done, frame.currentId],
+              aside: retried ? itemProgress.aside.filter((item) => item.id !== frame.retryOf) : itemProgress.aside,
+              tried: retried ? itemProgress.tried : itemProgress.tried + 1,
+              failStreak: 0,
+              lastFinishedAt: now().toISOString(),
+              retryAt: undefined,
+              waitingOnline: undefined,
+            }
+            restartCount = 0
+          }
+          nextLoop = {
+            ...frame,
+            iteration: frame.abort === 'redo' ? frame.iteration : frame.iteration + 1,
+            bodyPos: 0,
+            // What is kept now is what a restart must not take back.
+            ...(frame.currentId !== undefined && frame.abort === undefined ? { rowMarks: rowMarksOf(state.collectPending) } : {}),
+          }
           nextIndex = target
         }
+      }
+    }
+    if (outcome.optionalRead !== undefined && (nextLoop ?? frame) !== undefined) {
+      const carried = (nextLoop ?? frame) as LoopFrame
+      const seen = carried.optionalReads?.[outcome.optionalRead.stepId] ?? { present: 0, missing: 0 }
+      nextLoop = {
+        ...carried,
+        optionalReads: {
+          ...carried.optionalReads,
+          [outcome.optionalRead.stepId]: outcome.optionalRead.missing
+            ? { present: seen.present, missing: seen.missing + 1 }
+            : { present: seen.present + 1, missing: seen.missing },
+        },
       }
     }
     const vars = outcome.setVars !== undefined ? { ...state.vars, ...outcome.setVars } : state.vars
@@ -2797,6 +3259,8 @@ async function runCurrentStep(
       loop: nextLoop,
       jumpCount: 0,
       stepRetry: undefined,
+      restartCount,
+      ...(itemProgress !== undefined ? { progress: itemProgress } : {}),
       // The compare result rides the state until the run ends (design
       // decision 2): the host commits it only on the `succeeded` record.
       watchCommit: outcome.watchCommit ?? state.watchCommit,
@@ -2846,6 +3310,7 @@ async function runCurrentStep(
       loop,
       jumpCount: jumps,
       stepRetry: undefined,
+      ...(outcome.progress !== undefined ? { progress: outcome.progress } : {}),
       log: [...state.log, entry],
     }
   }
@@ -2890,6 +3355,11 @@ async function runCurrentStep(
   // on it — the minimal change that leaves non-diagnostic logs untouched.
   if (outcome.kind === 'failed' && outcome.pageChanged !== undefined) entry.outcome = 'page-changed'
   const failedState: RunState = { ...state, log: [...state.log, entry] }
+  // One item of a long repeat failing does not end the job (design decision 14).
+  if (outcome.kind === 'failed') {
+    const handled = handleItemFailure(failedState, doc, step, outcome, now, opts?.isOffline, await waitingOriginOf(ctx))
+    if (handled !== null) return handled
+  }
   // add-watch-workflows (design decision 5): a BROKEN PAGE ends the run
   // HERE — no retry (the page will not fix itself inside this run), no
   // `onFail` detour (a missing list must not raise a sign-in request or a
@@ -2918,6 +3388,7 @@ async function runCurrentStep(
     const attempts = (failedState.stepRetry?.stepId === step.id ? failedState.stepRetry.attempt : 0) + 1
     return runCurrentStep({ ...failedState, stepRetry: { stepId: step.id, attempt: attempts } }, doc, adapter, now, {
       diagnostic: opts?.diagnostic,
+      isOffline: opts?.isOffline,
     })
   }
   // add-repair-flow (task 1.2): retries are spent — a page-changed failure
@@ -3032,9 +3503,10 @@ export async function startRun(
     watchCommit: undefined,
     // Likewise the collected rows (add-workflow-memory): a restarted run
     // reads its pages again, so rows from the abandoned pass would double.
-    collectPending: undefined,
+    // A job that takes progress over keeps the rows its finished items found.
+    collectPending: state.progress !== undefined && state.eachLimit === undefined ? state.collectPending : undefined,
   }
-  return runCurrentStep(started, doc, opts.adapter, now, { diagnostic: opts.diagnostic })
+  return runCurrentStep(started, doc, opts.adapter, now, { diagnostic: opts.diagnostic, isOffline: opts.isOffline })
 }
 
 /**
@@ -3080,6 +3552,7 @@ export async function advance(
         return runCurrentStep({ ...state, status: 'running', waiting: undefined }, doc, adapter, now, {
           continueAfterAsk: state.waiting?.severalAsk === true,
           diagnostic: opts.diagnostic,
+          isOffline: opts.isOffline,
         })
       }
       // tab-gone / chrome-restart: restart from step 1, at most twice; the
@@ -3108,7 +3581,9 @@ export async function advance(
         // The fresh pass recomputes the compare result (add-watch-workflows);
         // a stale payload from the abandoned pass must not survive.
         watchCommit: undefined,
-        collectPending: undefined,
+        // A long repeat keeps what its finished items found; an unfinished item gives its rows back.
+        collectPending: state.progress !== undefined && state.eachLimit === undefined ? trimRows(state.collectPending, state.loop?.rowMarks) : undefined,
+        ...(state.progress !== undefined ? { progress: { ...state.progress, retryAt: undefined } } : {}),
       }
     }
     case 'resume': {
@@ -3121,13 +3596,14 @@ export async function advance(
       return runCurrentStep({ ...state, status: 'running', waiting: undefined }, doc, adapter, now, {
         continueAfterAsk: state.waiting?.severalAsk === true,
         diagnostic: opts.diagnostic,
+        isOffline: opts.isOffline,
       })
     }
     case 'step-completed': {
       if (state.status !== 'running') {
         throw new Error(`step-completed expects a running run, got "${state.status}".`)
       }
-      return runCurrentStep(state, doc, adapter, now, { diagnostic: opts.diagnostic })
+      return runCurrentStep(state, doc, adapter, now, { diagnostic: opts.diagnostic, isOffline: opts.isOffline })
     }
   }
 }

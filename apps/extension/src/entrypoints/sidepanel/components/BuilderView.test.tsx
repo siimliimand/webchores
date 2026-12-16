@@ -39,6 +39,9 @@ vi.mock('../api', () => ({
   builderPickStop: vi.fn(),
   builderPickChoice: vi.fn(),
   builderSetValue: vi.fn(),
+  builderEditCondition: vi.fn(),
+  builderRemoveLastStep: vi.fn(),
+  requestDownloadsAccess: vi.fn(async () => true),
   builderGrantScreenshot: vi.fn(),
   builderStandingAnswers: vi.fn(),
   builderGetUsage: vi.fn(),
@@ -532,6 +535,125 @@ describe('BuilderView questions + pick', () => {
 /* ------------------------------------------------------------------ */
 /* Limit + draft-ready                                                 */
 /* ------------------------------------------------------------------ */
+
+async function chooseOption(label: string, value: string): Promise<void> {
+  const select = container.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`)
+  expect(select, `select "${label}" should render`).not.toBeNull()
+  await act(async () => {
+    if (select !== null) {
+      select.value = value
+      select.dispatchEvent(new Event('change', { bubbles: true }))
+    }
+    await Promise.resolve()
+  })
+}
+
+async function showSession(status: BuilderSessionStatus): Promise<void> {
+  vi.mocked(api.builderGetState).mockResolvedValue(replyWith(status))
+  render(<BuilderView onDone={vi.fn()} onDraftReady={vi.fn()} />)
+  await act(async () => {
+    await Promise.resolve()
+    await Promise.resolve()
+  })
+}
+
+describe('BuilderView questions with options (add-builder-conditions-and-paging 8.2)', () => {
+  const asked = session({
+    status: 'questions',
+    questions: [
+      { id: 'q1', question: 'Include part-time ads?', options: ['Yes', 'No'] },
+      { id: 'q2', question: 'Which file name?' },
+    ],
+  })
+
+  test('a question with options is a select: "Choose…" first, the options, "Another answer…" last', async () => {
+    await showSession(asked)
+    const select = container.querySelector<HTMLSelectElement>('select[aria-label="Answer to: Include part-time ads?"]')
+    expect(Array.from(select?.options ?? []).map((option) => option.textContent)).toEqual(['Choose…', 'Yes', 'No', 'Another answer…'])
+    expect(select?.value).toBe('')
+    // A plain question keeps its text box.
+    expect(container.querySelector('textarea[aria-label="Answer to: Which file name?"]')).not.toBeNull()
+  })
+
+  test('sending stays off until a choice is made, then sends the chosen option', async () => {
+    vi.mocked(api.builderAnswerQuestions).mockResolvedValue(replyWith(session({ status: 'proposing' })))
+    await showSession(asked)
+    expect(buttonsWith('Send answers')[0]?.disabled).toBe(true)
+    await chooseOption('Answer to: Include part-time ads?', 'Yes')
+    expect(buttonsWith('Send answers')[0]?.disabled).toBe(false)
+    await clickButton('Send answers')
+    expect(api.builderAnswerQuestions).toHaveBeenCalledWith([
+      { id: 'q1', question: 'Include part-time ads?', answer: 'Yes' },
+      { id: 'q2', question: 'Which file name?', answer: '' },
+    ])
+  })
+
+  test('"Another answer…" opens a text box whose text is sent', async () => {
+    vi.mocked(api.builderAnswerQuestions).mockResolvedValue(replyWith(session({ status: 'proposing' })))
+    await showSession(asked)
+    expect(container.querySelector('textarea[aria-label="Another answer to: Include part-time ads?"]')).toBeNull()
+    await chooseOption('Answer to: Include part-time ads?', '__other__')
+    expect(buttonsWith('Send answers')[0]?.disabled).toBe(true)
+    await setInput('Another answer to: Include part-time ads?', 'Only evenings')
+    await clickButton('Send answers')
+    expect(api.builderAnswerQuestions).toHaveBeenCalledWith([
+      { id: 'q1', question: 'Include part-time ads?', answer: 'Only evenings' },
+      { id: 'q2', question: 'Which file name?', answer: '' },
+    ])
+  })
+})
+
+describe('BuilderView cards for a condition, a row and result pages (8.3)', () => {
+  const confirming = (proposal: NonNullable<BuilderSessionStatus['proposal']>, stepResult: Partial<NonNullable<BuilderSessionStatus['stepResult']>> = {}): BuilderSessionStatus =>
+    session({
+      status: 'confirm',
+      proposal,
+      stepResult: { step: 3, resultLine: 'x', checks: { expectedMet: true, locatorUnique: true, noOpenEffectQuestion: true }, checkNotes: [], ...stepResult },
+    })
+  const base = { step: 3, kind: 'extract', targetId: 'e4', entry: null, effect: 'auto' as const }
+
+  test('a condition shows its rule, the verdict on the item, and lets the user change the text', async () => {
+    vi.mocked(api.builderEditCondition).mockResolvedValue(replyWith(session({ status: 'next-step' })))
+    await showSession(confirming({ ...base, condition: { is: 'contains', text: 'osaline' } }, { conditionMatched: false }))
+    expect(container.textContent).toContain('Keep an item when the value contains “osaline”')
+    expect(container.querySelector('[data-condition-verdict]')?.textContent).toContain('does not match')
+    expect(buttonsWith('Use this text')[0]?.disabled).toBe(true)
+    expect(buttonsWith('Confirm — keep this step')).toHaveLength(1)
+    await setInput('Condition text', 'täis')
+    await clickButton('Use this text')
+    expect(api.builderEditCondition).toHaveBeenCalledWith('täis')
+  })
+
+  test('a row lists its columns and says nothing is written now', async () => {
+    await showSession(
+      confirming({ ...base, kind: 'collect', row: { columns: [{ name: 'URL', from: 'page_url' }, { name: 'Title', from: 'title' }], file: 'ads.csv' } }),
+    )
+    const card = container.querySelector('[data-row-card]')?.textContent ?? ''
+    expect(card).toContain('ads.csv')
+    expect(card).toContain('URL ← the address of the page')
+    expect(card).toContain('Title ← the value “title”')
+    expect(card).toContain('Nothing is written now')
+  })
+
+  test('result pages show the counts of page 1 and page 2', async () => {
+    await showSession(confirming({ ...base, kind: 'click', pages: { by: 'number', itemsOnNextPage: 20, itemsOnFirstPage: 20 } }))
+    expect(container.querySelector('[data-pages-card]')?.textContent).toContain('Page 2 opened and shows 20 items (page 1 has 20)')
+    expect(container.querySelector('[data-pages-card]')?.textContent).toContain('numbers of the pager')
+  })
+
+  test('"What next?" offers "Remove last step" once a step exists, and shows the nothing-added notice', async () => {
+    vi.mocked(api.builderRemoveLastStep).mockResolvedValue(replyWith(session({ status: 'next-step', steps: [] })))
+    await showSession(session({ status: 'next-step', steps: ['Open a page'], notice: 'Nothing was added to the workflow for this instruction.' }))
+    expect(container.querySelector('[data-next-step-notice]')?.textContent).toContain('Nothing was added')
+    await clickButton('Remove last step')
+    expect(api.builderRemoveLastStep).toHaveBeenCalledTimes(1)
+  })
+
+  test('with no step yet there is nothing to remove', async () => {
+    await showSession(session({ status: 'next-step', steps: [] }))
+    expect(buttonsWith('Remove last step')).toHaveLength(0)
+  })
+})
 
 describe('BuilderView limit + draft-ready', () => {
   test('limit-reached shows the honest text and KEEPS the draft with its review button', async () => {

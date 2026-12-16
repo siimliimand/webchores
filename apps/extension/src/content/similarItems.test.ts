@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, test } from 'vitest'
 import { resolveLocatorCandidates } from '@bwa/interpreter'
-import { findSimilarItems } from './similarItems'
+import { findListAgain, findSimilarItems } from './similarItems'
 
 function pick(html: string, selector: string) {
   document.body.innerHTML = html
@@ -42,5 +42,24 @@ describe('findSimilarItems', () => {
 
   test('an element that stands alone has no list', () => {
     expect(pick('<main><a id="only" href="/a">Only</a></main>', '#only')).toBeNull()
+  })
+})
+
+describe('findListAgain', () => {
+  const page = (load: string, jobs: number[]) =>
+    `<nav><ul><li><a href="/a">A</a></li><li><a href="/b">B</a></li></ul></nav><main><section id="jobs_list_${load}_Container">${jobs.map((n) => `<article><a id="jobad_${load}${n}_Url" href="/job-${n}">Job ${n}</a></article>`).join('')}</section></main>`
+  const recorded = ['role=link[name=Job 1]', 'attr:id=jobad_6b226d0af0c021_Url', 'attr:href=/job-1', 'css=#jobad_6b226d0af0c021_Url', 'pos=10,10']
+
+  test('finds the list from the item that was opened, whose own id has changed', () => {
+    document.body.innerHTML = page('6b2247b17ec5d', [3, 1, 2])
+    expect(resolveLocatorCandidates('css=#jobs_list_6b226d0af0c02_Container > article > a', document)).toHaveLength(0)
+    const list = findListAgain(document, recorded)
+    expect(list?.names).toEqual(['Job 3', 'Job 1', 'Job 2'])
+    expect(list?.locator).not.toContain('6b2247b17ec5d')
+  })
+
+  test('does not take another list when the item is not on the page', () => {
+    document.body.innerHTML = page('6b2247b17ec5d', [7, 8])
+    expect(findListAgain(document, [...recorded, 'css=li:nth-of-type(1) > a'])).toBeNull()
   })
 })

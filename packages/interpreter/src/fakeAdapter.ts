@@ -51,6 +51,7 @@
 
 import type {
   ArmToken,
+  ItemIdentityRead,
   DownloadHooks,
   DownloadMethod,
   DownloadOutcome,
@@ -59,6 +60,8 @@ import type {
   PageAdapterCapabilities,
   PageCaptureOutcome,
   PageCaptureRequest,
+  NextPageProbe,
+  NextPageSpec,
   PageSession,
   PlainEvent,
   ReadResult,
@@ -124,6 +127,8 @@ export interface FakeReaction {
   setField?: string
   /** A captcha appears afterwards. */
   showCaptcha?: boolean
+  /** After `goto`, the session shows the page script that matches the new address (result pages). */
+  switchPage?: boolean
 }
 
 export interface FakeElement {
@@ -134,6 +139,8 @@ export interface FakeElement {
   text?: string
   tag?: string
   fieldValue?: string
+  /** The element's link address; an element that goes somewhere (`onEvent.goto`) has that one by default. */
+  href?: string
   onEvent?: FakeReaction
   /**
    * The element is absent until this many ms after the session opened
@@ -181,6 +188,8 @@ export interface FakeElement {
    * `PageSession.dispatch`).
    */
   userActivated?: boolean
+  /** A disabled control (`disabled` / `aria-disabled="true"`): not a way to the next result page. */
+  disabled?: boolean
   /**
    * add-watch-workflows (task 2.1): a table row's cells by column-header
    * name — what `readRows` reports as `RowRead.fields` for TABLE sources,
@@ -297,12 +306,48 @@ class FakePageSession implements PageSession {
     // field value, which is what `fieldEquals` checks observe.
     if (event.kind === 'input') this.state.fieldValue = event.text
     if (event.kind === 'change') this.state.fieldValue = event.value
+    this.react(element)
+  }
+
+  private react(element: FakeElement): void {
     if (element.onEvent === undefined) return
     const reaction = element.onEvent
-    if (reaction.goto !== undefined) this.state.url = reaction.goto
+    if (reaction.goto !== undefined) {
+      this.state.url = reaction.goto
+      if (reaction.switchPage === true) {
+        this.state.script = this.adapter.scriptForUrl(reaction.goto)
+        this.state.scopedContainerId = undefined
+      }
+    }
     if (reaction.reveal !== undefined) this.state.revealed.push(reaction.reveal)
     if (reaction.setField !== undefined) this.state.fieldValue = reaction.setField
     if (reaction.showCaptcha === true) this.state.captcha = true
+  }
+
+  private nextPageControl(spec: NextPageSpec, currentPage: number): { pagerSeen: boolean; control: FakeElement | undefined } {
+    const present = this.presentElements()
+    const answering = (el: FakeElement): boolean => spec.target.some((locator) => el.locators?.includes(locator) === true)
+    if (spec.by === 'link') {
+      const control = present.find((el) => answering(el) && el.disabled !== true)
+      return { pagerSeen: control !== undefined, control }
+    }
+    const container = present.find(answering)
+    if (container === undefined || container.id === undefined) return { pagerSeen: container !== undefined, control: undefined }
+    const control = present.find((el) => el.inside === container.id && (el.text ?? '').trim() === String(currentPage + 1) && el.disabled !== true)
+    return { pagerSeen: true, control }
+  }
+
+  async probeNextPage(spec: NextPageSpec, currentPage: number): Promise<NextPageProbe> {
+    await this.adapter.gate('read', this.state.script)
+    const { pagerSeen, control } = this.nextPageControl(spec, currentPage)
+    return { pagerSeen, nextFound: control !== undefined }
+  }
+
+  async openNextPage(spec: NextPageSpec, currentPage: number): Promise<void> {
+    await this.adapter.gate('dispatch', this.state.script)
+    const { control } = this.nextPageControl(spec, currentPage)
+    if (control === undefined) throw new Error('FakePageSession: no next-page control to open')
+    this.react(control)
   }
 
   /**
@@ -388,6 +433,25 @@ class FakePageSession implements PageSession {
     const name =
       rawName !== undefined && rawName !== '' && MATCHED_NAME_ROLES.has(role) ? rawName.slice(0, MATCHED_NAME_MAX_LENGTH) : undefined
     return { role, ...(name !== undefined ? { name } : {}) }
+  }
+
+  async readItemIdentities(locators: string[]): Promise<ItemIdentityRead> {
+    await this.adapter.gate('read', this.state.script)
+    const present = this.presentElements()
+    for (let index = 0; index < locators.length; index++) {
+      const locator = locators[index]
+      if (locator === undefined) continue
+      const answering = present.filter((el) => this.answers(el, index, locator))
+      if (answering.length === 0) continue
+      return {
+        matched: true,
+        items: answering.map((el) => {
+          const link = el.href ?? el.onEvent?.goto
+          return { ...(link !== undefined ? { link } : {}), text: el.text ?? '' }
+        }),
+      }
+    }
+    return { matched: false, items: [] }
   }
 
   async read(target: { locators: string[]; within?: Within }): Promise<ReadResult> {
@@ -825,6 +889,10 @@ export class FakePageAdapter implements PageAdapter {
     return new Promise<void>((resolve) => {
       this.tickWaiters.push(resolve)
     })
+  }
+
+  scriptForUrl(url: string): FakePageScript {
+    return this.scriptFor(url)
   }
 
   private scriptFor(url: string): FakePageScript {

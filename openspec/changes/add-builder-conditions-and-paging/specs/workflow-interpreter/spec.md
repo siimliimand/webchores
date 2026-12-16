@@ -89,3 +89,24 @@ A test run or trial of a repeat with result pages MUST do at most three items on
 
 - **WHEN** the user starts a trial
 - **THEN** at most six ads are opened, some of them from page 2
+
+## MODIFIED Requirements
+
+### Requirement: Interrupted runs restart a bounded number of times
+
+A run interrupted by a Chrome restart, a closed automation tab or a lost page MUST be restarted from its first step at most twice without progress. A third interruption without progress MUST end the run as `failed-and-notified`. Every finished item of a repeat counts as progress and starts the count again.
+
+#### Scenario: User closes the automation window
+
+- **WHEN** the user closes the automation window during a run
+- **THEN** the run restarts from its first step in a new automation window
+
+#### Scenario: Crash loop ends
+
+- **WHEN** the same run is interrupted a third time without having finished an item in between
+- **THEN** it ends as `failed-and-notified` and is not restarted again
+
+#### Scenario: Long job over several days
+
+- **WHEN** the computer is switched off every evening and the job does 300 items each day
+- **THEN** the run is not ended because of the number of restarts

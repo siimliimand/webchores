@@ -287,6 +287,9 @@ function draftStep(step: RecordingStep, mapping: DraftMappingRecord, errors: str
     }
   }
 
+  // A saved row is not a page step: it has no expected result and no effect.
+  if (out.type === 'collect') return out
+
   // Acting steps (click/type/select/check/download) must declare their
   // effect (EFFECT_MISSING); everything the refusals rejected would have
   // been a write, so the draft's surviving actions are read.

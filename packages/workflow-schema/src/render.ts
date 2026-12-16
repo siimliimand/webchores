@@ -122,6 +122,8 @@ function describeLocator(locator: string): string {
     }
     case 'label':
       return `the field labelled "${value}"`
+    case 'beside':
+      return `the value next to "${value}"`
     case 'attr': {
       const eq = value.indexOf('=')
       return `the element with attribute ${value.slice(0, eq)}="${value.slice(eq + 1)}"`
@@ -261,6 +263,60 @@ function renderMemory(doc: WorkflowDocument): string[] {
   return sentences
 }
 
+type LoopStep = Extract<WorkflowStep, { type: 'loop' }>
+
+/**
+ * The conditions in the body of a repeat, in words: "Töö tüüp" contains
+ * "osaline". A condition is a `branch` over a variable that an earlier body
+ * step read; when that step names a caption, the caption is what the user sees.
+ */
+function bodyConditions(loop: LoopStep, doc: WorkflowDocument): string[] {
+  const body = loop.steps.map((id) => doc.steps.find((candidate) => candidate.id === id))
+  const out: string[] = []
+  for (const step of body) {
+    if (step === undefined || step.type !== 'branch') continue
+    const variable = /^\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}$/.exec(step.left.trim())?.[1]
+    const read = variable === undefined ? undefined : body.find((candidate) => candidate?.type === 'extract' && candidate.set === variable)
+    let what = quote(step.left, doc)
+    if (read?.type === 'extract') {
+      const caption = read.target.locators.map((locator) => /^beside=(.+)$/s.exec(locator)?.[1]).find((value) => value !== undefined)
+      what = caption !== undefined ? quote(caption, doc) : describeTarget(read.target, doc)
+    }
+    const verb = step.op === 'contains' ? 'contains' : step.op === '==' ? 'is' : step.op === '!=' ? 'is not' : step.op
+    // `thenStep` leading away from the rest of the body means "does not match".
+    const last = loop.steps[loop.steps.length - 1]
+    const negated = step.thenStep === last && step.elseStep !== undefined && step.elseStep !== last
+    const sign = negated ? (verb === 'contains' ? 'does not contain' : verb === 'is' ? 'is not' : verb === 'is not' ? 'is' : `not ${verb}`) : verb
+    out.push(`${what} ${sign} ${quote(step.right, doc)}${step.ignoreCase === true ? ' (ignoring upper and lower case)' : ''}`)
+  }
+  return out
+}
+
+/** A repeat over the items of a list, with its conditions, result pages and limits. */
+function renderEachLoop(step: LoopStep, doc: WorkflowDocument): string {
+  const ids = step.steps.map((id) => `"${id}"`).join(', ')
+  const perPage = step.maxIterations ?? 'an unspecified number of'
+  const conditions = bodyConditions(step, doc)
+  const parts = [`For each item of the list (${describeLocator(step.each?.[0] ?? '')}), do the steps ${ids}.`]
+  if (conditions.length > 0) {
+    parts.push(`Only items where ${conditions.join(' and ')} are used; the other items are skipped.`)
+  }
+  if (step.pages !== undefined) {
+    const how =
+      step.pages.by === 'link'
+        ? `the next-page link (${describeLocator(step.pages.target[0] ?? '')})`
+        : `the next number in the pager (${describeLocator(step.pages.target[0] ?? '')})`
+    const most = step.pages.max
+    parts.push(`Then go on to the next result page using ${how}, until there are no more pages${most === undefined ? '' : ` or ${most} pages`}.`)
+    const total = typeof step.maxIterations === 'number' && most !== undefined ? ` (at most ${step.maxIterations * most} items in all)` : ''
+    parts.push(`At most ${perPage} items on each page${total}.`)
+  } else {
+    parts.push(`At most ${perPage} items.`)
+  }
+  parts.push('An item that keeps failing is left out and listed at the end; if five fail in a row, or more than a tenth, the run stops and keeps its progress.')
+  return parts.join(' ')
+}
+
 function renderStep(step: WorkflowStep, doc: WorkflowDocument): string {
   const expect = 'expect' in step ? step.expect : undefined
   const target = 'target' in step ? step.target : undefined
@@ -280,7 +336,7 @@ function renderStep(step: WorkflowStep, doc: WorkflowDocument): string {
     case 'wait_for':
       return expectText === '' ? 'Wait for the page.' : `Wait until ${expectText}.`
     case 'extract':
-      return `Read ${describeTarget(target, doc)} and remember it.`
+      return `Read ${describeTarget(target, doc)} and remember it${step.optional === true ? '; if it is not on the page, it stays empty' : ''}.`
     case 'transform':
       return `Compute "${step.set}" from ${renderArgs(step.args, doc)} using ${step.fn}.`
     case 'assert':
@@ -288,12 +344,11 @@ function renderStep(step: WorkflowStep, doc: WorkflowDocument): string {
     case 'branch': {
       const otherwise =
         step.elseStep !== undefined ? `, otherwise continue at step "${step.elseStep}"` : ', otherwise continue'
-      return `If ${quote(step.left, doc)} ${step.op} ${quote(step.right, doc)}, continue at step "${step.thenStep}"${otherwise}.`
+      const caseNote = step.ignoreCase === true ? ' (ignoring upper and lower case)' : ''
+      return `If ${quote(step.left, doc)} ${step.op} ${quote(step.right, doc)}${caseNote}, continue at step "${step.thenStep}"${otherwise}.`
     }
     case 'loop': {
-      if (step.each !== undefined) {
-        return `For each item of the list (${describeLocator(step.each[0] ?? '')}), do the steps ${step.steps.map((id) => `"${id}"`).join(', ')}; at most ${step.maxIterations ?? 'an unspecified number of'} items.`
-      }
+      if (step.each !== undefined) return renderEachLoop(step, doc)
       const over = step.over !== undefined ? ` over ${step.over}` : ''
       const condition =
         step.while !== undefined

@@ -68,6 +68,17 @@ export const captureMetaSchema = z.strictObject({
   each: z.strictObject({ locator: z.string().min(1), count: z.number().int().min(1) }).optional(),
   /** Guided builder: this navigate step goes back to the list and ends the repeated steps. */
   endsEach: z.literal(true).optional(),
+  /**
+   * Guided builder: this extract step is a CONDITION on the shown item (the
+   * extension compared the value it read; `set` names it). The finished
+   * workflow turns it into an optional read plus a case-blind branch.
+   */
+  condition: z.strictObject({ is: z.enum(['contains', 'not_contains']), text: z.string().min(1), caption: z.string().optional() }).optional(),
+  /**
+   * Guided builder: this entry is the user's "do the same on the next result pages" for the repeat
+   * closed just before it. It is not a step of its own: the loop declares `pages` from it.
+   */
+  pages: z.strictObject({ by: z.enum(['link', 'number']), count: z.number().int().min(0) }).optional(),
   /** Masked screenshot reference when the user agreed and the structure was ambiguous (task 2.9). */
   screenshot: z.string().optional(),
 })

@@ -516,3 +516,33 @@ Revisit trigger: the token test (`add-guided-builder` 6.2) shows the extra turns
 4. **The idle tooltip is "Open WebChores"**, so it says what the click does. Run, sign-in and recording tooltips are unchanged.
 
 Revisit trigger: the icon needs a second action, or a part of the interface moves out of the side panel.
+
+## 040 — 2026-12-16 — decided (owner asked for it; the details are assumed) — Conditions, rows, result pages and continuing long jobs (amends 036 and 037)
+
+**Context:** A real session (filtered job ads, keep those whose "Töö tüüp" contains "osaline", save their addresses to a CSV, on all 41 result pages) could not be finished, and the builder claimed a file was saved when none was. The design is the OpenSpec change `add-builder-conditions-and-paging`.
+
+**Decision:**
+
+1. **A condition is `extract` plus `branch`, compared by the extension, never by the AI** (`beside=<caption>` finds a value by its caption; `extract.optional`; `branch.ignoreCase`). Conditions exist inside a repeat only.
+2. **A row is an explicit step** and may hold the page's address (`{{page_url}}`, valid in `collect.values` only).
+3. **Result pages belong to the repeat (amends 037, "one page of a list").** `loop.pages` goes to the next page by a next link or a pager number, at most 2 to 100 pages; the head's `rel="next"` is never used. The way back is `{{<loop id>_page_url}}`, not the list's fixed address. A repeat clears the body's variables at each item.
+4. **The user picks the file for rows (amends 036, "Downloads only").** Rows are appended to a file the user created or chose with Chrome's file dialog, never rewritten as a whole. When the file cannot be written the run still succeeds and the rows wait on the device; one click writes them. Downloads stays possible. Whether Chrome keeps access across restarts is measured first (task 1.1).
+5. **Failing items (amends 037).** One item that keeps failing is set aside and tried once more at the end; five in a row, or over 10 % once 50 were tried, stop the run with its progress kept. A run with left-out items is `succeeded` with a warning, not a new state.
+6. **Long jobs continue.** Progress (finished items by identity, rows, left-out items) is saved together with each finished item. After a Chrome restart or lost tab the same run continues by itself for up to 7 days; a failed or stopped job can be continued, started over, or its rows saved by hand; the next scheduled run takes over unfinished progress. Finished items are recognised by their link, not their position.
+7. **No false success.** A download step counts only when a file really started downloading; an instruction that added no step says so.
+
+**Measured (task 1.1, 2026-12-16, Chrome for Testing 158 on Linux, a small test extension, real side panel and file dialog).** The handle was kept in IndexedDB and used from the offscreen document.
+
+| Case | Result |
+| --- | --- |
+| (a) At once, new and existing file | Writes. Chrome showed no permission prompt of its own |
+| (b) Side panel closed, 3 s and 90 s | Writes |
+| (c) Service worker stopped, offscreen document still open | Writes |
+| No page of the extension open at all (panel and offscreen document closed) | Access is lost at once (after 1 s), also without a restart |
+| (d) After a Chrome restart | Access is lost: `queryPermission` says `prompt`, reading fails with `NotAllowedError`; the stored handle stays usable |
+| Getting access back | One click in the panel (`requestPermission`), again without a Chrome prompt. Without a click it is refused, in the panel and offscreen |
+| (e) "Allow on every visit" | Never offered, so access cannot be made to last over a restart |
+
+**What follows:** (b) and (c) pass, so design decision 7 stands with one rule added: the offscreen document is opened when a file is chosen or access is given back, before the panel can close, and is never closed while a workflow has a chosen file. After each Chrome restart the rows of a scheduled run wait for one click, so Downloads is recommended for scheduled workflows. Not measured: Windows, macOS, and Chrome's stable build.
+
+Revisit trigger: Chrome withdraws access to the chosen file at every restart (then recommend Downloads for scheduled workflows); a site that shows every item under one link; users who want to go on past a failing page of results.

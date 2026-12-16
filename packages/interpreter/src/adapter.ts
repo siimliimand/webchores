@@ -166,10 +166,48 @@ export interface ReadResult {
   matchedName?: string
 }
 
+/**
+ * How a repeat reaches its next result page (`loop.pages`): `link` — `target`
+ * is the next link or button; `number` — `target` is the pager's container and
+ * the control is the one whose whole text is the current page number plus one.
+ */
+export interface NextPageSpec {
+  by: 'link' | 'number'
+  target: string[]
+}
+
+/** What the page shows about its next result page. Never page content. */
+export interface NextPageProbe {
+  /** The pager's container is on the page (`number` form only; a `link` cannot tell). */
+  pagerSeen: boolean
+  /** A usable control for the next page exists: visible and not disabled / `aria-disabled`. */
+  nextFound: boolean
+}
+
+/**
+ * What tells one item of a list from another (add-builder-conditions-and-paging
+ * 9.1): its link address when it has one, else its text. Read for the whole
+ * page at once, in page order; never sent anywhere.
+ */
+export interface ItemIdentityRead {
+  matched: boolean
+  items: Array<{ link?: string; text: string }>
+}
+
 /** One open page the run acts in. The engine holds no DOM references. */
 export interface PageSession {
+  /** Every item the locators match, as what identifies it: one call for the whole page. */
+  readItemIdentities(locators: string[]): Promise<ItemIdentityRead>
   /** The page's current URL (after any redirect). */
   currentUrl(): Promise<string>
+  /**
+   * Look for the control that leads to the next result page, only through
+   * what is visible: the head's `rel="next"` is never used. `currentPage`
+   * counts from 1.
+   */
+  probeNextPage(spec: NextPageSpec, currentPage: number): Promise<NextPageProbe>
+  /** Click that control; like any click that navigates, the page has answered when this returns. */
+  openNextPage(spec: NextPageSpec, currentPage: number): Promise<void>
   /**
    * Dispatch a plain DOM event onto the element the locator matches. The
    * contract states no trusted-input channels: a site that ignores the event

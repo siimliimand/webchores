@@ -183,12 +183,15 @@ export const CODE_MEANINGS: Record<string, string> = {
   EFFECT_MISSING: 'every acting step (click, type, select, check, download) must declare its effect',
   EFFECT_WRITE: 'effect "write" is refused in version 1 — every acting step uses effect "read"',
   MONEY_WRITE_LOCKED: '(recordings only) a step that moved money is locked to effect "write"',
-  LOCATOR_UNKNOWN: 'locators must use the supported syntax: role=, label=, attr:<name>=, text=, css=, pos=',
+  LOCATOR_UNKNOWN: 'locators must use the supported syntax: role=, label=, beside=, attr:<name>=, text=, css=, pos=',
   LOCATOR_ORDER:
     'target.locators are an ordered fallback list: role first, then label, then attr, then text, then css, pos last — never out of order',
   LOOP_CAP_MISSING: 'every loop step must declare maxIterations (1..1000)',
   LOOP_EACH_INVALID:
     'a loop over the items of a page list names them in "each" (locators that match every item), without "over" or "while", and a step it repeats targets the current item with "nth={{<loop id>_item}}|<list locator>"',
+  LOOP_PAGES_INVALID:
+    'result pages ("pages") belong to a loop over a page list ("each"), declare the most pages ("max", 2 to 100), name the pager, and the last body step must open {{<loop id>_page_url}}, not a fixed address',
+  BRANCH_INVALID: 'a branch may ignore case ("ignoreCase") only with ==, != or contains',
   STEP_REF_UNKNOWN: 'branch thenStep/elseStep and loop steps entries must name step ids that exist',
   CASES_ITEM_INVALID: 'cases.item must name an existing download, extract or click step',
   DOMAIN_MISMATCH:

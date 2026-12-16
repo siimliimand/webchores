@@ -1,7 +1,8 @@
 import { describe, expect, test } from 'vitest'
+import { FakeClock, FakePageAdapter, advance, isTerminal, createRunState, startRun, type FakePageScript, type RunState } from '@bwa/interpreter'
 import { validateWorkflow, type RecordingStep, type WorkflowStep } from '@bwa/workflow-schema'
 import { createDraftFromRecording } from '../recorder/draft'
-import { sessionRecordingFrom, stepFromRanStep, type ConfirmedStepInput } from './log'
+import { rowLogStep, sessionRecordingFrom, stepFromRanStep, type ConfirmedStepInput } from './log'
 import { logStepIdOf, openRepeat, renameSteps, withRepeats } from './repeat'
 
 const LIST = 'https://shop.example/items'
@@ -83,4 +84,71 @@ test('renameSteps keeps the loop and its current item together', async () => {
   const renamed = renameSteps(steps, new Map([['repeat_s1', 'u1'], ['s1', 'u2']]))
   expect(byId(renamed, 'u1')).toMatchObject({ steps: ['u2', 's3', 's4'] })
   expect(byId(renamed, 'u2').target.locators).toEqual(['nth={{u1_item}}|css=ul > li > a'])
+})
+
+describe('conditions, rows and result pages', () => {
+  const caption = step({ step: 2, kind: 'extract', extractName: 'cond_1', locators: [{ locator: 'beside=Töö tüüp', matches: 1 }], condition: { is: 'contains', text: 'osaline' } })
+  const title = step({ step: 3, kind: 'extract', extractName: 'title', locators: [{ locator: 'css=main > h1', matches: 1 }] })
+  const row = rowLogStep({ step: 4, url: ITEM, columns: [{ name: 'URL', from: 'page_url' }, { name: 'Title', from: 'title' }], file: 'ads.csv' })
+  const goBack = step({ step: 5, kind: 'navigate', url: LIST, navigateUrl: LIST, endsEach: true })
+
+  test('a condition becomes an optional read and a branch that skips the other items', async () => {
+    const { steps } = await draft([open, caption, title, row, goBack])
+    expect(byId(steps, 's2')).toMatchObject({ type: 'extract', set: 'cond_1', optional: true, target: { locators: ['beside=Töö tüüp'] } })
+    expect(byId(steps, 'check_s2')).toMatchObject({ type: 'branch', left: '{{cond_1}}', op: 'contains', right: 'osaline', ignoreCase: true, thenStep: 's3', elseStep: 's5' })
+    expect(byId(steps, 'repeat_s1')).toMatchObject({ steps: ['s1', 's2', 'check_s2', 's3', 's4', 's5'] })
+  })
+
+  test('"does not contain" swaps the two ways', async () => {
+    const other = step({ step: 2, kind: 'extract', extractName: 'cond_1', locators: [{ locator: 'beside=Töö tüüp', matches: 1 }], condition: { is: 'not_contains', text: 'osaline' } })
+    const { steps } = await draft([open, other, title, row, goBack])
+    expect(byId(steps, 'check_s2')).toMatchObject({ thenStep: 's5', elseStep: 's3' })
+  })
+
+  test('a row of its own replaces the automatic one, keyed by the page address', async () => {
+    const { steps } = await draft([open, caption, title, row, goBack])
+    expect(steps.some((candidate) => candidate.id === 'rows_s1')).toBe(false)
+    expect(byId(steps, 's4')).toMatchObject({ type: 'collect', values: { URL: '{{page_url}}', Title: '{{title}}' }, mode: 'append', key: ['URL'], saveAs: 'ads.csv' })
+  })
+
+  test('result pages go on in the loop and the way back returns to the page it is on', async () => {
+    const pages = step({ step: 6, kind: 'click', url: LIST, locators: [{ locator: 'css=ul.pager', matches: 1 }] })
+    pages.capture.pages = { by: 'number', count: 12 }
+    const { steps } = await draft([open, caption, title, row, goBack, pages])
+    expect(steps.some((candidate) => candidate.id === 's6')).toBe(false)
+    expect(byId(steps, 'repeat_s1')).toMatchObject({ pages: { by: 'number', target: ['css=ul.pager'], max: 100 } })
+    expect(byId(steps, 's5')).toMatchObject({ type: 'navigate', url: '{{repeat_s1_page_url}}' })
+  })
+
+  test('the document runs on the fake adapter and saves the rows of the matching items only', async () => {
+    const list = 'https://shop.example/items'
+    const ad = (n: number): string => `https://shop.example/items/${n}`
+    const pages: FakePageScript[] = [
+      {
+        urlPrefix: `${list}`,
+        elements: [1, 2].map((n) => ({ locators: ['css=ul > li > a', `nth=${n}|css=ul > li > a`], text: `ad ${n}`, onEvent: { goto: ad(n), switchPage: true } })),
+      },
+      ...[ 'Osaline', 'Täistööaeg' ].map((kind, index): FakePageScript => ({
+        urlPrefix: ad(index + 1),
+        elements: [{ locators: ['beside=Töö tüüp'], text: kind }, { locators: ['css=main > h1'], text: `Title ${index + 1}` }],
+      })),
+    ]
+    const { steps } = await draft([open, caption, title, row, goBack])
+    const doc = { id: 'wf_1', schema: '1.0' as const, version: 1, name: 'Shop: items', kind: 'fetch' as const, permissions: { domains: ['shop.example'], writes: false as const }, inputs: {}, steps }
+    const clock = new FakeClock('2026-03-01T06:00:01.000Z')
+    const adapter = new FakePageAdapter({ clock, pages })
+    const now = () => clock.now()
+    let state: RunState = createRunState({
+      runId: 'run-1', workflowId: 'wf_1', trigger: 'scheduled', startedAtDueRef: '2026-03-01T06:00:00.000Z',
+      occurrence: { id: 'wf_1@x', dueTimeIso: '2026-03-01T06:00:00.000Z' }, resolvedInputs: {},
+    })
+    state = await startRun(doc, {}, state, { adapter, now, succeededKeys: new Set<string>() })
+    for (let guard = 0; guard < 500 && !isTerminal(state.status); guard++) {
+      state = await advance(state, doc, adapter, { type: 'step-completed' }, { now })
+    }
+    expect(state.status).toBe('succeeded')
+    const saved = (state.collectPending ?? []).flatMap((entry) => entry.rows)
+    expect(saved).toHaveLength(1)
+    expect(saved[0]).toMatchObject({ URL: ad(1), Title: 'Title 1' })
+  })
 })

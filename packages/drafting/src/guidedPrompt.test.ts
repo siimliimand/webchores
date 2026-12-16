@@ -1,8 +1,12 @@
 import { describe, expect, test } from 'vitest'
 import type { WorkflowDocument } from '@bwa/workflow-schema'
-import { EDIT_ANSWER_CONTRACT, GUIDED_ANSWER_CONTRACT } from './guided'
+import { EDIT_ANSWER_CONTRACT, GUIDED_ANSWER_CONTRACT, parseGuidedAnswer } from './guided'
 import {
+  buildConditionResultTurn,
   buildEditSessionStart,
+  buildNextPagesResultTurn,
+  buildProposalRefusedTurn,
+  buildRowResultTurn,
   buildGuidedSessionStart,
   buildNextInstructionTurn,
   buildOutlineTurn,
@@ -342,5 +346,64 @@ describe('buildEditSessionStart', () => {
   test('fixture: injected outline text stays inside the outline DATA block', () => {
     expect(appearsOnlyInside(turn.content, INJECTION, '--- OUTLINE DATA BEGIN ---', '--- OUTLINE DATA END ---')).toBe(true)
     expect(turn.content).toContain(EDIT_ANSWER_CONTRACT)
+  })
+})
+
+describe('conditions, rows and result pages in the session prompts (add-builder-conditions-and-paging 5.3)', () => {
+  // The cvkeskus job-ad session of 2026-12-16, with the personal data removed.
+  const outline = {
+    entries: [
+      { id: 'e1', role: 'link', name: 'Müügikonsultant', nearby: 'Tallinn' },
+      { id: 'e2', role: 'caption', name: 'Töö tüüp', nearby: '', state: 'has value' },
+      { id: 'e3', role: 'link', name: '2', nearby: 'Lehekülg' },
+      { id: 'e4', role: 'link', name: '41', nearby: 'Lehekülg' },
+    ],
+  }
+
+  test('the start prompt says when to use each form and never to claim a saved file', () => {
+    const text = buildGuidedSessionStart({ instruction: 'Open the first ad', outline }).content
+    expect(text).toContain('is a "condition" answer')
+    expect(text).toContain('is a "row" answer')
+    expect(text).toContain('is a "nextPages" answer')
+    expect(text).toContain('NEVER say a file was saved')
+    expect(text).toContain('carries its "options"')
+    expect(text).toContain('Every extract step carries a NAME')
+    expect(text).not.toMatch(/screenshot/i)
+    expect(text).toContain('"role": "caption"')
+  })
+
+  test('the condition result tells the AI whether it matched and never the value', () => {
+    const turn = buildConditionResultTurn({ matched: false, is: 'contains', text: 'osaline', confirmed: true })
+    expect(turn.content).toContain('did NOT match')
+    expect(turn.content).toContain('"osaline"')
+    expect(turn.content).not.toContain('täistööaeg')
+  })
+
+  test('the row result says that nothing was saved', () => {
+    const turn = buildRowResultTurn({ columns: ['URL'], file: 'cvkeskus.csv', confirmed: true })
+    expect(turn.content).toContain('Nothing was written during the session')
+  })
+
+  test('the result-pages turn says the repeat covers all pages and the session is on page one', () => {
+    const turn = buildNextPagesResultTurn({ confirmed: true, itemsOnNextPage: 30 })
+    expect(turn.content).toContain('30 items')
+    expect(turn.content).toContain('ALL result pages')
+  })
+
+  test('a refused proposal comes back with the reason and the contract', () => {
+    const turn = buildProposalRefusedTurn('the text "osaline" is in none of the user\'s words')
+    expect(turn.content).toContain('osaline')
+    expect(turn.content).toContain('GUIDED ANSWER FORMAT')
+  })
+
+  test('the whole session of the job parses, form by form', () => {
+    const answers = [
+      '```json\n{"say":"Opening the ad","action":{"kind":"click","target":"e1","each":true,"expect":{"text":"The ad opens"}}}\n```',
+      '```json\n{"say":"Reading the type","condition":{"target":"e2","is":"contains","text":"osaline"}}\n```',
+      '```json\n{"say":"Saving the address","row":{"columns":[{"name":"URL","from":"page_url"}],"file":"cvkeskus.csv"}}\n```',
+      '```json\n{"say":"Back to the list","back":true}\n```',
+      '```json\n{"say":"Next pages","nextPages":{"target":"e3"}}\n```',
+    ]
+    expect(answers.map((text) => parseGuidedAnswer(text).type)).toEqual(['proposal', 'condition', 'row', 'back', 'next-pages'])
   })
 })

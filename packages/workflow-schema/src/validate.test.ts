@@ -58,6 +58,29 @@ describe('acceptance', () => {
     if (!result.ok) throw new Error(JSON.stringify(result.errors))
   })
 
+  test('a caption locator ranks with label text', () => {
+    const doc = (locators: string[]) =>
+      baseDoc({
+        steps: [
+          { id: 's1', type: 'navigate', url: 'https://portal.supplier.example/', expect: {} },
+          { id: 's2', type: 'extract', target: { locators }, set: 'kind', expect: {} },
+        ],
+      })
+    expect(codesOf(doc(['css=#x', 'beside=Töö tüüp']))).toContain('LOCATOR_ORDER')
+    expect(validateWorkflow(doc(['beside=Töö tüüp', 'css=#x'])).ok).toBe(true)
+    expect(validateWorkflow(doc(['label=A', 'beside=B', 'label=C'])).ok).toBe(true)
+  })
+
+  test('a caption locator with an empty caption is an unknown locator', () => {
+    const doc = baseDoc({
+      steps: [
+        { id: 's1', type: 'navigate', url: 'https://portal.supplier.example/', expect: {} },
+        { id: 's2', type: 'extract', target: { locators: ['beside=  '] }, set: 'kind', expect: {} },
+      ],
+    })
+    expect(codesOf(doc)).toContain('LOCATOR_UNKNOWN')
+  })
+
   test('structural failures come back with generic ZOD_ codes', () => {
     const doc = baseDoc()
     delete doc.name

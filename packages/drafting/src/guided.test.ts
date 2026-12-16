@@ -48,7 +48,7 @@ describe('parseGuidedAnswer — proposals', () => {
 
   test('every runnable kind parses; an unknown kind is refused with the kinds listed', () => {
     for (const kind of GUIDED_STEP_KINDS) {
-      const parsed = parseGuidedAnswer(fenced({ say: '', action: { kind, target: 'e1' } }))
+      const parsed = parseGuidedAnswer(fenced({ say: '', action: { kind, target: 'e1', ...(kind === 'extract' ? { value: 'read_value' } : {}) } }))
       expect(parsed).toMatchObject({ type: 'proposal', action: { kind } })
     }
     const refused = parseGuidedAnswer(fenced({ say: '', action: { kind: 'hover', target: 'e1' } }))
@@ -231,21 +231,14 @@ describe('parseGuidedAnswer — outline and screenshot requests (design decision
     }
   })
 
-  test('a screenshot request parses with its reason', () => {
-    const parsed = parseGuidedAnswer(
-      fenced({ say: 'I cannot name the icon', screenshot: { reason: 'the control is icon-only with no accessible name' } }),
-    )
-    expect(parsed).toEqual({
-      type: 'screenshot-request',
-      say: 'I cannot name the icon',
-      reason: 'the control is icon-only with no accessible name',
-    })
-  })
-
-  test('a screenshot request without a reason is refused', () => {
-    for (const payload of [{ screenshot: {} }, { screenshot: { reason: '   ' } }, { screenshot: 'need it' }]) {
-      expect(parseGuidedAnswer(fenced(payload)).type).toBe('refused')
+  test('a screenshot request is refused: pictures cannot be sent, the AI is told to ask the user to point', () => {
+    for (const payload of [{ screenshot: { reason: 'icon-only control' } }, { screenshot: {} }, { screenshot: 'need it' }]) {
+      const parsed = parseGuidedAnswer(fenced(payload))
+      expect(parsed.type).toBe('refused')
+      if (parsed.type !== 'refused') return
+      expect(parsed.feedbackTurn.content).toContain('point at the element')
     }
+    expect(GUIDED_ANSWER_CONTRACT).not.toContain('"screenshot"')
   })
 
   test('an outline request plus an action is refused (still one thing per turn)', () => {
@@ -469,5 +462,69 @@ describe('parseGuidedAnswer — last (the instruction\'s final step)', () => {
     expect(GUIDED_ANSWER_CONTRACT).toContain('"last": true')
     expect(GUIDED_ANSWER_CONTRACT).toContain('the current instruction is finished')
     expect(GUIDED_ANSWER_CONTRACT).not.toContain('goal checks pass')
+  })
+})
+
+describe('parseGuidedAnswer — conditions, rows, result pages, options and names', () => {
+  const refusal = (payload: unknown): string => {
+    const parsed = parseGuidedAnswer(fenced(payload))
+    if (parsed.type !== 'refused') throw new Error(`expected a refusal, got ${parsed.type}`)
+    return parsed.reason
+  }
+
+  test('a condition parses; a bad operator, a missing text and a selector target are refused', () => {
+    expect(parseGuidedAnswer(fenced({ say: 'x', condition: { target: 'e12', is: 'contains', text: ' osaline ' } }))).toEqual({
+      type: 'condition',
+      say: 'x',
+      condition: { target: 'e12', is: 'contains', text: 'osaline' },
+    })
+    expect(parseGuidedAnswer(fenced({ condition: { target: 'e1', is: 'not_contains', text: 'täis' } })).type).toBe('condition')
+    expect(refusal({ condition: { target: 'e12', is: 'equals', text: 'a' } })).toContain('contains')
+    expect(refusal({ condition: { target: 'e12', is: 'contains', text: '  ' } })).toContain('text')
+    expect(refusal({ condition: { target: 'css=.type', is: 'contains', text: 'a' } })).toContain('outline id')
+  })
+
+  test('a row parses; no columns, a bad source, a folder in the file name and doubled names are refused', () => {
+    const row = { columns: [{ name: 'URL', from: 'page_url' }, { name: 'Title', from: 'title' }], file: 'cvkeskus.csv' }
+    expect(parseGuidedAnswer(fenced({ say: 'x', row }))).toEqual({ type: 'row', say: 'x', row })
+    expect(refusal({ row: { ...row, columns: [] } })).toContain('columns')
+    expect(refusal({ row: { ...row, columns: [{ name: 'URL', from: 'the address' }] } })).toContain('from')
+    expect(refusal({ row: { ...row, file: 'docs/ads.csv' } })).toContain('file name')
+    expect(refusal({ row: { ...row, columns: [{ name: 'URL', from: 'page_url' }, { name: 'url', from: 'title' }] } })).toContain('differ')
+  })
+
+  test('result pages parse and need an outline id', () => {
+    expect(parseGuidedAnswer(fenced({ say: 'x', nextPages: { target: 'e77' } }))).toEqual({ type: 'next-pages', say: 'x', nextPages: { target: 'e77' } })
+    expect(refusal({ nextPages: { target: 'next' } })).toContain('outline id')
+    expect(refusal({ nextPages: true })).toContain('nextPages')
+  })
+
+  test('questions may carry 2 to 6 distinct options; plain strings stay', () => {
+    const parsed = parseGuidedAnswer(fenced({ say: 'x', questions: [{ question: 'Kas sul on vahekaart avatud?', options: ['Jah', 'Ei'] }, 'Mis fail?'] }))
+    expect(parsed).toEqual({ type: 'questions', say: 'x', questions: ['Kas sul on vahekaart avatud?', 'Mis fail?'], options: [['Jah', 'Ei'], null] })
+    expect(parseGuidedAnswer(fenced({ questions: ['one?'] }))).toEqual({ type: 'questions', say: '', questions: ['one?'] })
+    expect(refusal({ questions: [{ question: 'q', options: ['only'] }] })).toContain('2 to 6')
+    expect(refusal({ questions: [{ question: 'q', options: ['a', 'a'] }] })).toContain('different')
+    expect(refusal({ questions: [{ question: 'q', options: ['a', 'x'.repeat(121)] }] })).toContain('120')
+    expect(refusal({ questions: [{ question: '', options: ['a', 'b'] }] })).toContain('options')
+  })
+
+  test('an extract step must carry its name; other steps may not carry a literal', () => {
+    expect(refusal({ action: { kind: 'extract', target: 'e1' } })).toContain('NAME')
+    expect(refusal({ action: { kind: 'extract', target: 'e1', value: 'two words' } })).toContain('NAME')
+    expect(parseGuidedAnswer(fenced({ action: { kind: 'extract', target: 'e1', value: 'job_type' } }))).toMatchObject({
+      type: 'proposal',
+      action: { kind: 'extract', value: 'job_type' },
+    })
+    expect(refusal({ action: { kind: 'click', target: 'e1', value: '2025-12' } })).toContain('never a literal')
+  })
+
+  test('the contract names each new form and no longer contradicts itself about value', () => {
+    for (const word of ['"condition"', '"row"', '"nextPages"', '"options"', 'REQUIRED']) expect(GUIDED_ANSWER_CONTRACT).toContain(word)
+    expect(GUIDED_ANSWER_CONTRACT).not.toContain('ONLY on type, select and check')
+  })
+
+  test('two claims in one turn are still refused', () => {
+    expect(refusal({ row: { columns: [{ name: 'URL', from: 'page_url' }], file: 'a.csv' }, nextPages: { target: 'e1' } })).toContain('exactly ONE claim')
   })
 })

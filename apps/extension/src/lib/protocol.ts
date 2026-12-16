@@ -423,6 +423,10 @@ export type PanelToBackground =
   | { type: 'builder-pick-choice'; choice: 'do-this' | 'context'; instruction: string; whenMoved?: 'go-back' | 'continue' }
   /** The value the user typed for a proposed step's input name (no captured value exists). */
   | { type: 'builder-set-value'; value: string }
+  /** The user's own text for the condition on the card (the card shows the verdict again). */
+  | { type: 'builder-edit-condition'; text: string }
+  /** 'next-step': takes the last confirmed step out of the workflow. */
+  | { type: 'builder-remove-last-step' }
   /** The screenshot request's answer (decision 4: the user consents first). */
   | { type: 'builder-grant-screenshot'; granted: boolean }
   /**
@@ -1136,6 +1140,12 @@ export interface BuilderProposalView {
   each?: { count: number; names: string[] }
   /** The step is one of several similar items and every item is allowed: the user may choose "all N items" (preselected when `each` is set). */
   similar?: { count: number; names: string[] }
+  /** The step is a condition on the shown item (a read the extension compares). */
+  condition?: { is: 'contains' | 'not_contains'; text: string }
+  /** The step goes on to the next result pages; page 2 was opened and counted. */
+  pages?: { by: 'link' | 'number'; itemsOnNextPage: number; itemsOnFirstPage: number }
+  /** The step saves one row for each item (nothing runs on the page). */
+  row?: { columns: Array<{ name: string; from: string }>; file: string }
 }
 
 /** The three automatic per-step checks + the one-line result (decision 3). */
@@ -1146,6 +1156,8 @@ export interface BuilderStepResultView {
   checkNotes: string[]
   /** True when the target's locators matched several elements (the overlay shows "N matches"). */
   ambiguous?: boolean
+  /** A condition's verdict on the shown item: true when it matches. */
+  conditionMatched?: boolean
 }
 
 /**
@@ -1267,7 +1279,7 @@ export interface BuilderSessionStatus {
   /** status 'confirm': the ran step's checks + one-line result. */
   stepResult: BuilderStepResultView | null
   /** status 'questions': the model's questions with panel-side ids. */
-  questions: Array<{ id: string; question: string }> | null
+  questions: Array<{ id: string; question: string; options?: string[] }> | null
   /** status 'screenshot': why the model asked (shown before the grant). */
   screenshotReason: string | null
   /** status 'pick': the picked element's outline entry (null outside the outline). */
@@ -1554,6 +1566,8 @@ export interface BackgroundToPanelMap {
   'builder-pick-stop': BuilderResultReply
   'builder-pick-choice': BuilderResultReply
   'builder-set-value': BuilderResultReply
+  'builder-edit-condition': BuilderResultReply
+  'builder-remove-last-step': BuilderResultReply
   'builder-grant-screenshot': BuilderResultReply
   'builder-standing-answers': BuilderResultReply
   'builder-send-request': BuilderResultReply
@@ -1609,6 +1623,13 @@ export type BackgroundToContent =
       /** Collect columns to read inside each row (add-workflow-memory task 3.4); absent for a Watch compare. */
       columns?: Array<{ name: string; field?: string; locators?: string[]; read?: 'text' | 'link' }>
     }
+  /**
+   * The next result page of a repeat (`loop.pages`): `probe` reports whether a
+   * usable control exists, `click` clicks it. Only visible controls count.
+   */
+  | { type: 'next-page'; runId: string; stepId: string; spec: { by: 'link' | 'number'; target: string[] }; currentPage: number; act: 'probe' | 'click' }
+  /** What tells the items of a list apart: each one's link, else its text (one call for the whole page). */
+  | { type: 'item-identities'; runId: string; stepId: string; locators: string[] }
   /** Captcha probe (task 3.10): true pauses the run for the user. */
   | { type: 'is-captcha-present'; runId: string; stepId: string }
   /** Page readiness probe used before/at run start and after restarts. */
@@ -1644,6 +1665,8 @@ export interface ContentToBackgroundMap {
     result: import('@bwa/interpreter').RowsReadResult
     frameUrl?: string
   }
+  'next-page': { type: 'next-page-result'; pagerSeen: boolean; nextFound: boolean; ok?: boolean; error?: string; frameUrl?: string }
+  'item-identities': { type: 'item-identities-result'; matched: boolean; items: Array<{ link?: string; text: string }>; frameUrl?: string }
   'is-captcha-present': {
     type: 'captcha-present-result'
     present: boolean
@@ -1774,6 +1797,15 @@ export type BuilderToContent =
    * unique (decision 5's several-matches state).
    */
   | { type: 'builder-highlight-locator'; sessionId: string; locator: string }
+  /** Find a list again whose own locator no longer answers, from the recorded locators of one of its items. */
+  | { type: 'builder-find-list'; sessionId: string; itemLocators: string[] }
+  /**
+   * Result pages: what the user pointed at is the next link (`link`) or any
+   * number of a pager (`number`, with the pager's container as the target).
+   */
+  | { type: 'builder-pager'; sessionId: string; id: string }
+  /** Look for (`probe`) or click (`open`) the control to the page after `currentPage` (counted from 1). */
+  | { type: 'builder-next-page'; sessionId: string; spec: { by: 'link' | 'number'; target: string[] }; currentPage: number; act: 'probe' | 'open' }
   /** Remove every builder visual in this frame. */
   | { type: 'builder-clear-highlight'; sessionId: string }
   /** Arm pick mode in this frame; the picked element arrives as `builder-picked`. */
@@ -1844,6 +1876,9 @@ export interface BuilderContentReplyMap {
     similar?: import('../content/similarItems').SimilarItems
   }
   'builder-highlight-locator': { type: 'builder-highlight-locator-result'; matched: boolean; matches: number }
+  'builder-find-list': { type: 'builder-find-list-result'; list?: { locator: string; count: number } }
+  'builder-pager': { type: 'builder-pager-result'; ok: boolean; by?: 'link' | 'number'; target?: string[]; reason?: string }
+  'builder-next-page': { type: 'builder-next-page-result'; pagerSeen: boolean; nextFound: boolean }
   'builder-clear-highlight': { type: 'builder-clear-highlight-result' }
   'builder-pick-start': {
     type: 'builder-pick-start-result'
@@ -1995,6 +2030,8 @@ const PANEL_MESSAGE_TYPES = [
   'builder-pick-stop',
   'builder-pick-choice',
   'builder-set-value',
+  'builder-edit-condition',
+  'builder-remove-last-step',
   'builder-grant-screenshot',
   'builder-standing-answers',
   'builder-send-request',
@@ -2012,6 +2049,9 @@ const BUILDER_TO_CONTENT_TYPES = [
   'builder-outline-region',
   'builder-highlight-proposal',
   'builder-highlight-locator',
+  'builder-find-list',
+  'builder-pager',
+  'builder-next-page',
   'builder-clear-highlight',
   'builder-pick-start',
   'builder-pick-stop',
@@ -2029,6 +2069,8 @@ const BACKGROUND_TO_CONTENT_TYPES = [
   'wait-for',
   'read-page',
   'read-rows',
+  'next-page',
+  'item-identities',
   'is-captcha-present',
   'page-ready',
 ] as const
@@ -2039,6 +2081,8 @@ const CONTENT_TO_BACKGROUND_TYPES = [
   'wait-for-result',
   'read-page-result',
   'read-rows-result',
+  'next-page-result',
+  'item-identities-result',
   'captcha-present-result',
   'page-ready-result',
   'content-error',

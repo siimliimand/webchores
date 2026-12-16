@@ -119,6 +119,8 @@ It becomes `collect` with `values`, `mode: append`, and `key` = the column from 
 
 **Picking.** `showSaveFilePicker` (new) or `showOpenFilePicker` (existing, then `requestPermission({ mode: 'readwrite' })`) from a button in the side panel. The handle goes to IndexedDB under workflow id and step id. During a session the key is the session's workflow id. Only the file's *name* can be known, so the panel shows the name and never a path.
 
+**Keeping access (measured, decision 040).** Chrome withdraws access as soon as no page of the extension is open, and at every restart. So the panel has the offscreen document opened as part of choosing a file and of giving access back, and nothing closes it while a workflow has a chosen file. After a restart `queryPermission` says `prompt`; only a click in the panel gets access back, and Chrome offers no lasting permission. The file choice says so for scheduled workflows and recommends Downloads there.
+
 **The document** keeps `saveAs: cvkeskus.csv` and does not know about the handle. This keeps the document portable, and a restored workflow falls back to Downloads.
 
 **Writing.** The offscreen document reads the file, checks the header, drops rows with known keys, and appends with `createWritable({ keepExistingData: true })`. Chrome writes to a copy and swaps it on `close`, so a crash leaves the old file. Formula protection and quoting reuse `host/csv.ts`.
@@ -155,13 +157,82 @@ New answer `{ "say": "…", "nextPages": { "target": "e77" } }`, valid only righ
 
 A run ends the repeat on the last page, so a step after it must not depend on the page. The AI is told so, and the cold replay shows it, since it goes over two pages.
 
+### 12. Progress of a long repeat
+
+**What is saved**, per workflow, in `chrome.storage.local`:
+
+| Part | Content |
+| --- | --- |
+| head | run id, workflow version, inputs, loop id, current page number and address, counts, time of the last finished item, why it stopped |
+| done | per result page: the identities of finished items |
+| aside | identity, link, reason, attempts |
+| rows | rows per `collect` step, as `collectPending` today |
+
+It is written when the loop step gets control back after an item, in **one** `setMany` together with the run state. That write is the only place where an item becomes done and its rows become kept, so a crash at any moment loses at most the item in progress. Rows move out of `RunState.collectPending` after each item, which also keeps the state small.
+
+`done` and `rows` are split into parts per result page, so finishing an item rewrites one small part and not the whole job.
+
+**Identity of an item:** the resolved address of its link without the `#…` part, else its normalised text; equal ones on one page get a counter. Identities are hashed, since only equality matters. `aside` keeps the real link for the panel.
+
+The interpreter stays pure: it gets the set of done identities through the step context and returns the finished identity in the outcome. The adapter gets one new call that reads the identities of all items on a page at once, so skipping a page costs one page load.
+
+*Alternative:* save only the page and position. Rejected: on a job site the list moves all the time, and a position would silently skip or double ads.
+
+### 13. Continuing
+
+`interrupted` still goes back to step 1, because filters, searches and sign-ins must be set up again. Steps before the repeat that saved a file or row are passed over: the log says so and their variables come from the saved state. When the loop step is reached:
+
+- **same run after an interruption, or "Continue":** open the saved page's predecessor, skip what is done, go on
+- **next scheduled run:** stay on page 1 and go through all pages, skipping what is done. About 40 extra page loads, but ads added since are found
+- **saved address shows no list:** like the scheduled run
+
+`restartCount` goes back to 0 with each finished item, so the limit of two still stops a run that never gets anywhere.
+
+| Stopped by | Then |
+| --- | --- |
+| service worker | same run, saved step (as today) |
+| Chrome restart, power cut, closed or lost tab | same run, by itself, up to 7 days after the last finished item |
+| failure | run ends; "Continue" or the next scheduled run starts a new run that takes over |
+| user's stop, kill switch | run ends; only "Continue" |
+| sign-in or captcha | waits as today, then the same run goes on |
+| repair accepted | the occurrence starts again and takes over |
+
+A failed run stays failed, because results are final and may already be delivered. The new run's record names the one it continues.
+
+While an unfinished run exists, a due occurrence of the same workflow stays queued, as `add-workflow-memory` already requires for workflows with rows. After the job ends, `latest` catch-up drops the older ones.
+
+Progress fits a new version when the steps are equal after removing `target` and `expect` locators and the version fields. The workflow's inputs are compared as resolved values.
+
+### 14. Failing items
+
+Only failures inside a repeated item are handled here. Failures of the steps before or after the repeat, and of going to the next page, use the attempts below and then end the run as today.
+
+| Kind | Handling |
+| --- | --- |
+| timeout, page not loaded, lost page | same item again after 30 s, 2 min, 10 min, then aside |
+| offline (`navigator.onLine` false, or the page load reports no connection) | wait for the `online` event, checked by an alarm every minute; no attempt is counted |
+| something not found, ambiguous, check failed | aside at once |
+| refused write step, site boundary, permission, full collection | ends the run as today |
+
+Pauses are alarms, not timers, and give up keep-awake. The run stays in the active slot with a `retryAt`; the watchdog does not count the pause.
+
+"Many": five in a row, or more than 10 % once 50 items were tried. The items of that last row are taken out of `aside` again, so a continued or repaired job does them.
+
+This changes today's behaviour for existing `each` workflows: one failing item no longer fails the run. The approval text of a repeat says so.
+
+A run with left-out items is `succeeded` with a warning and not a new terminal state: states are fixed across extension, backend and emails. The count goes with the result, so the email and the web app can show it.
+
+*Alternative:* ask the user at the first failing item. Rejected: these jobs run unattended.
+
 ## Baseline Coverage
 
 | Capability | Implemented by this change | Deferred |
 | --- | --- | --- |
 | `teaching-loop` | Drafts come from the conversation (conditions, rows, pages); goal checks include rows | Watch workflows in the builder; conditions outside a repeat |
 | `workflow-schema` | The step vocabulary stays fixed (no new step type); locators stay an ordered list | Combined conditions; nested repeats |
-| `workflow-interpreter` | Runs are resumable (page is in the saved state); no AI at run time; ambiguity fails | Lists that load on scroll; going on past a failing item |
+| `workflow-interpreter` | Runs are resumable (page and finished items are saved); no AI at run time; ambiguity is never guessed | Lists that load on scroll |
+| `run-observability` | Every run still ends in one of the existing terminal states; the step log names skipped and left-out items by number | A separate state for "partly done" |
+| `repair-and-autonomy` | A repaired occurrence starts again, now with its progress | — |
 | `workflow-memory` (from `add-workflow-memory`) | Rows with a known key are not added twice, now also against the file | A chosen file for `per_run` files |
 | `file-capture` | Formula-safe CSV; no disk reads except the chosen file | A chosen folder for downloads |
 | `privacy-compliance` | Masked outline with captions; no new install permission | — |
@@ -171,8 +242,13 @@ A run ends the repeat on the last page, so a step after it must not depend on th
 
 - **[Chrome asks for access to the file after every restart]** → task 1.1 measures it first. If so, scheduled runs will often leave rows waiting; the file choice then says this and recommends Downloads for scheduled workflows.
 - **[A run over 1,200 ads takes long: at about 4 seconds each, more than an hour]** → the approval screen states the most pages and items; the builder's prompt lets the AI suggest the site's own filter when the list has one. Skipping ads seen earlier is the obvious next change.
-- **[One broken ad fails the whole run and its rows are lost]** → accepted for now (decision 036: a failed run changes nothing). Revisit after the first real runs.
+- **[A left-out item goes unnoticed because the run says succeeded]** → the warning is in the result, the email and the panel, with links in the panel.
+- **[A site shows every item under the same link, or adds a changing part to links]** → equal identities get a counter; links that change on each load make every item look new, so items are done again but none is lost, and key columns still prevent doubled rows. The builder loads the list twice anyway when going back, and says so if no link is recognised again.
+- **[A continued job misses an ad that moved more than one page]** → possible only when more than a page of finished ads was removed. Starting over finds it.
+- **[A file offered by the site is downloaded twice when the item was interrupted right after it]** → the second copy gets its own name, as today.
+- **[Progress fills the extension's 10 MB]** → hashes and the 2 MB row limit keep 10,000 items under 3 MB; task 9.2 measures it.
 - **[State is saved after every step, and the log grows with thousands of entries]** → task 3.6 measures it with 1,000 items and shortens passed items' entries if needed.
+  *Measured (task 3.6, fake adapter, 1,000 items over 34 pages, 5 body steps each):* the run state reaches 1.18 MB with 6,035 log entries and 1,000 rows, under the 2 MB limit, so the log is not shortened. Task 9.2 moves finished items out of the run state, which makes this smaller still.
 - **[The site blocks or dislikes many page loads]** → the existing per-site run limits stay; pages are opened one at a time.
 - **[The small model picks the wrong answer form among more choices]** → every refusal names the right form; fixtures cover the cvkeskus session; the token test of `add-guided-builder` 6.2 is run again.
 - **[`beside=` reads the wrong neighbour on odd layouts]** → the card shows the value before the user confirms, and ambiguity fails.
@@ -181,7 +257,7 @@ A run ends the repeat on the last page, so a step after it must not depend on th
 ## Migration Plan
 
 1. Deploy the backend with the new shared schema. It accepts old and new documents.
-2. Release the extension. Documents do not change; `loop` frames saved by the old version read `page` as 1.
+2. Release the extension. Documents do not change; `loop` frames saved by the old version read `page` as 1, and runs without saved progress restart from step 1 as before.
 3. A session stored by the old version continues; its unnamed reads stay as they are.
 4. Rollback: the previous extension refuses to run workflows with the new fields and says they need an update. Rows and chosen files stay on the device.
-5. Archive after `add-guided-builder`, `add-user-led-builder-steps` and `add-workflow-memory`.
+5. Archive after `add-guided-builder`, `add-user-led-builder-steps`, `add-workflow-memory` and `add-core-runner`.

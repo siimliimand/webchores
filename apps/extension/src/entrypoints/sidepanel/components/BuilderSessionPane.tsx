@@ -52,6 +52,17 @@ import {
   builderPane,
   builderRouteLabel,
   builderWorking,
+  CONDITION_OTHERS_LINE,
+  QUESTION_CHOOSE_LABEL,
+  QUESTION_OTHER_LABEL,
+  QUESTION_OTHER_VALUE,
+  REMOVE_LAST_STEP_LABEL,
+  ROW_NOTHING_WRITTEN_LINE,
+  conditionRuleLine,
+  conditionVerdictLine,
+  pagesCardLine,
+  rowColumnLines,
+  specialCardOf,
   canDropInstruction,
   canApprove,
   canConfirm,
@@ -448,8 +459,21 @@ export function BuilderSessionPane({ controller, onDone, onDraftReady, plan = nu
                   Allow {proposal.leavesTo} and open it
                 </button>
               ) : (
-                <button type="button" className="btn btn--primary" onClick={() => void run(() => api.builderApproveStep())} disabled={busy}>
-                  Approve — run this step
+                <button
+                  type="button"
+                  className="btn btn--primary"
+                  onClick={() => {
+                    // A download step is only seen to work with Chrome's downloads access:
+                    // the prompt comes FIRST, inside the click.
+                    const access = proposal.kind === 'download' && session.needsDownloads === true ? api.requestDownloadsAccess() : Promise.resolve(true)
+                    void run(async () => {
+                      await access
+                      return api.builderApproveStep()
+                    })
+                  }}
+                  disabled={busy}
+                >
+                  {proposal.kind === 'download' ? 'Allow downloads and run this step' : 'Approve — run this step'}
                 </button>
               )}
             </div>
@@ -465,6 +489,7 @@ export function BuilderSessionPane({ controller, onDone, onDraftReady, plan = nu
           onConfirm={(each) => void run(() => api.builderConfirmStep(false, each))}
           onKeepAnyway={(each) => void run(() => api.builderConfirmStep(true, each))}
           onReject={(words) => void run(() => api.builderRejectStep(words))}
+          run={run}
         />
       )}
 
@@ -491,17 +516,15 @@ export function BuilderSessionPane({ controller, onDone, onDraftReady, plan = nu
             {(session.questions ?? []).map((question, index) => (
               <li key={question.id}>
                 <p>{question.question}</p>
-                <textarea
-                  className="field-input"
-                  rows={2}
-                  aria-label={`Answer to: ${question.question}`}
-                  placeholder="Your answer"
+                <QuestionField
+                  question={question.question}
+                  options={question.options}
                   value={answers[index] ?? ''}
-                  onChange={(event) =>
+                  onChange={(text) =>
                     setAnswers((prev) => {
                       const next = [...prev]
                       while (next.length <= index) next.push('')
-                      next[index] = event.target.value
+                      next[index] = text
                       return next
                     })
                   }
@@ -930,6 +953,13 @@ function NextStepPane({
           </div>
         </div>
       )}
+      {session.steps.length > 0 && (
+        <div className="actions">
+          <button type="button" className="btn btn--small" data-remove-last-step disabled={busy} onClick={() => void run(api.builderRemoveLastStep)}>
+            {REMOVE_LAST_STEP_LABEL}
+          </button>
+        </div>
+      )}
       {session.notice !== null && (
         <p className="notice notice--warn" role="alert" data-next-step-notice>
           {session.notice}
@@ -1043,19 +1073,117 @@ function RejectControl({ busy, onReject, dataReject }: { busy: boolean; onReject
 }
 
 /** The confirm pane: the check line first, THEN the decision (decision 3). */
+/**
+ * One answer. A question with options is a select with "Choose…" first and
+ * "Another answer…" last (which opens a text box); a plain question keeps
+ * its text box.
+ */
+function QuestionField({ question, options, value, onChange }: { question: string; options: string[] | undefined; value: string; onChange: (text: string) => void }) {
+  const [other, setOther] = useState(false)
+  const label = `Answer to: ${question}`
+  if (options === undefined || options.length === 0) {
+    return <textarea className="field-input" rows={2} aria-label={label} placeholder="Your answer" value={value} onChange={(event) => onChange(event.target.value)} />
+  }
+  const selected = other ? QUESTION_OTHER_VALUE : options.includes(value) ? value : ''
+  return (
+    <>
+      <select
+        className="field-input"
+        aria-label={label}
+        value={selected}
+        onChange={(event) => {
+          const choice = event.target.value
+          if (choice === QUESTION_OTHER_VALUE) {
+            setOther(true)
+            onChange('')
+          } else {
+            setOther(false)
+            onChange(choice)
+          }
+        }}
+      >
+        <option value="">{QUESTION_CHOOSE_LABEL}</option>
+        {options.map((option) => (
+          <option key={option} value={option}>
+            {option}
+          </option>
+        ))}
+        <option value={QUESTION_OTHER_VALUE}>{QUESTION_OTHER_LABEL}</option>
+      </select>
+      {other && (
+        <textarea className="field-input" rows={2} aria-label={`Another answer to: ${question}`} placeholder="Your answer" value={value} onChange={(event) => onChange(event.target.value)} />
+      )}
+    </>
+  )
+}
+
+/** The body of the confirm card for a condition, a row or result pages. */
+function SpecialCardBody({ session, kind, busy, run }: { session: BuilderSessionStatus; kind: 'condition' | 'row' | 'pages'; busy: boolean; run: (action: () => Promise<BuilderResultReply | null>) => Promise<void> }) {
+  const proposal = session.proposal
+  const [text, setText] = useState(proposal?.condition?.text ?? '')
+  if (proposal === null) return null
+  if (kind === 'condition' && proposal.condition !== undefined) {
+    const changed = text.trim() !== '' && text.trim() !== proposal.condition.text
+    return (
+      <div data-condition-card>
+        <p>{conditionRuleLine(proposal.condition)}</p>
+        <p className={session.stepResult?.conditionMatched === true ? 'notice notice--ok' : 'notice notice--warn'} data-condition-verdict>
+          {conditionVerdictLine(session.stepResult?.conditionMatched)}
+        </p>
+        <label>
+          The text the value should hold
+          <input type="text" className="field-input" aria-label="Condition text" value={text} onChange={(event) => setText(event.target.value)} />
+        </label>
+        <div className="actions">
+          <button type="button" className="btn" data-condition-apply disabled={busy || !changed} onClick={() => void run(() => api.builderEditCondition(text.trim()))}>
+            Use this text
+          </button>
+        </div>
+        <p className="muted">{CONDITION_OTHERS_LINE}</p>
+      </div>
+    )
+  }
+  if (kind === 'row' && proposal.row !== undefined) {
+    return (
+      <div data-row-card>
+        <p>
+          One row for each item, added to <strong>{proposal.row.file}</strong>:
+        </p>
+        <ul>
+          {rowColumnLines(proposal.row).map((line) => (
+            <li key={line}>{line}</li>
+          ))}
+        </ul>
+        <p className="muted">{ROW_NOTHING_WRITTEN_LINE}</p>
+      </div>
+    )
+  }
+  if (kind === 'pages' && proposal.pages !== undefined) {
+    return (
+      <p data-pages-card>
+        {pagesCardLine(proposal.pages)} {proposal.pages.by === 'number' ? 'It uses the numbers of the pager.' : 'It uses the “next” link.'}
+      </p>
+    )
+  }
+  return null
+}
+
 function ConfirmPane({
   session,
   busy,
   onConfirm,
   onKeepAnyway,
   onReject,
+  run,
 }: {
   session: BuilderSessionStatus
   busy: boolean
   onConfirm: (each: boolean | undefined) => void
   onKeepAnyway: (each: boolean | undefined) => void
   onReject: (words?: string) => void
+  run: (action: () => Promise<BuilderResultReply | null>) => Promise<void>
 }) {
+  const special = specialCardOf(session)
   const similar = similarChoiceView(session.proposal)
   // The AI's understanding of the instruction is the preselection.
   const [all, setAll] = useState(similar?.preselectedAll === true)
@@ -1066,8 +1194,9 @@ function ConfirmPane({
   const keepable = !confirmable && canKeepAnyway(session.stepResult)
   return (
     <div className="card builder-confirm" data-confirm-card data-confirmable={confirmable ? 'true' : 'false'}>
-      <h2 className="section-title">Step {session.stepResult.step} ran</h2>
-      <p className="builder-check-line">{check.resultLine}</p>
+      <h2 className="section-title">{special === null ? `Step ${session.stepResult.step} ran` : `Step ${session.stepResult.step}`}</h2>
+      {special === null && <p className="builder-check-line">{check.resultLine}</p>}
+      {special !== null && <SpecialCardBody session={session} kind={special} busy={busy} run={run} />}
       {similar !== null && session.proposal?.similar !== undefined && (
         <fieldset className="drafting-standing" data-similar-choice>
           <legend>This is one of several similar items.</legend>
@@ -1082,7 +1211,7 @@ function ConfirmPane({
           {all && <p className="notice">{similarAllLine(session.proposal.similar)}</p>}
         </fieldset>
       )}
-      <ul className="builder-checks">
+      <ul className="builder-checks" hidden={special !== null}>
         {check.chips.map((chip) => (
           <li key={chip.label} className={chip.passed ? 'builder-check builder-check--pass' : 'builder-check builder-check--fail'}>
             {chip.passed ? '✓' : '✗'} {chip.label}

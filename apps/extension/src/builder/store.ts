@@ -41,6 +41,8 @@ export type BuilderPersistedStatus = BuilderSessionStatus['status']
 export type BuilderGoalExpect =
   | { kind: 'download'; mime?: string }
   | { kind: 'extract'; names: readonly string[] }
+  /** One row of values is saved for each item (add-builder-conditions-and-paging). */
+  | { kind: 'row' }
   | { kind: 'none' }
 
 /**
@@ -72,6 +74,12 @@ export interface BuilderPendingProposal {
    * the choice (add-user-led-builder-steps design decision 5).
    */
   similar?: SimilarItems
+  /** The read is a condition on the shown item: the extension compares it, the AI never sees the value. */
+  condition?: { is: 'contains' | 'not_contains'; text: string }
+  /** The step is "on to the next result pages": opening page 2 showed `itemsOnNextPage` items. */
+  pages?: { by: 'link' | 'number'; target: string[]; itemsOnNextPage: number; itemsOnFirstPage: number }
+  /** The step saves one row per item (nothing runs on the page). */
+  row?: { columns: Array<{ name: string; from: string }>; file: string }
 }
 
 /**
@@ -100,6 +108,8 @@ export interface BuilderRanStep {
   extracted: Array<{ name: string; value: string }>
   /** True when the target's candidates matched several elements. */
   ambiguous: boolean
+  /** A condition's verdict on the shown item (never the value itself). */
+  conditionMatched?: boolean
   /** True once a tab this step opened was followed (or offered): never followed twice. */
   followedTab?: boolean
 }
@@ -172,7 +182,7 @@ export interface BuilderSessionState {
   /** The step that ran awaiting confirm/reject. */
   ranStep: BuilderRanStep | null
   /** The model's questions with panel-side ids. */
-  pendingQuestions: Array<{ id: string; question: string }> | null
+  pendingQuestions: Array<{ id: string; question: string; options?: string[] }> | null
   /** The pending screenshot request's reason. */
   screenshotReason: string | null
   /** The picked element awaiting the do-this/context choice. */
@@ -197,6 +207,10 @@ export interface BuilderSessionState {
   movedByHand?: { from: string; to: string } | null
   /** The status pick mode was started from ('next-step' returns there on stop). */
   pickFrom?: BuilderPersistedStatus | null
+  /** The number of confirmed steps when the open instruction began (the "nothing was added" notice compares). */
+  instructionStartSteps?: number
+  /** What the user wrote this session (instructions, answers), kept to check that a condition's text is theirs. */
+  userWords?: string[]
   /** A product notice for the panel (never sent to the AI). */
   notice?: string | null
   /** The stored draft hand-off. */

@@ -281,6 +281,86 @@ function cellsFor(row: Element, columns: readonly ColumnWire[]): { cells: Record
   return { cells, ambiguous }
 }
 
+/** How a repeat reaches its next result page (the interpreter's `NextPageSpec`, across the wire). */
+export interface NextPageWire {
+  by: 'link' | 'number'
+  target: string[]
+}
+
+function controlDisabled(el: Element): boolean {
+  if ((el as HTMLButtonElement).disabled === true) return true
+  for (let node: Element | null = el; node !== null && node !== el.ownerDocument.body; node = node.parentElement) {
+    if (node.getAttribute('aria-disabled') === 'true') return true
+  }
+  return false
+}
+
+/**
+ * The control that leads to the next result page, found only through what is
+ * visible (the head's `rel="next"` is never read). `link`: the first element
+ * the target locators resolve to. `number`: the target is the pager's
+ * container; the control is the visible link or button inside it whose whole
+ * text is the current page number plus one. A disabled control (`disabled`,
+ * `aria-disabled="true"` on it or around it) is no control.
+ */
+export function findNextPageControl(
+  doc: Document,
+  spec: NextPageWire,
+  currentPage: number,
+): { pagerSeen: boolean; control: Element | null } {
+  for (const locator of spec.target) {
+    const elements = resolveLocatorCandidates(locator, doc)
+    const first = elements[0]
+    if (first === undefined) continue
+    if (spec.by === 'link') return { pagerSeen: true, control: controlDisabled(first) ? null : first }
+    const wanted = String(currentPage + 1)
+    const candidates = deepQueryAll(first, 'a, button, [role="link"], [role="button"]')
+    const control = candidates.find((el) => (el.textContent ?? '').replace(/\s+/g, ' ').trim() === wanted && isElementVisible(el) && !controlDisabled(el))
+    return { pagerSeen: true, control: control ?? null }
+  }
+  return { pagerSeen: false, control: null }
+}
+
+/**
+ * What the user pointed at in a pager, worked out for a run. A control whose
+ * whole text is a number belongs to a numbered pager: `by: 'number'` and the
+ * container is the nearest ancestor that holds at least two numbered
+ * controls. Any other link or button ("Next", "›") is the `link` form and is
+ * its own target. Null when a numbered control sits in no such container.
+ */
+export function pagerOfControl(control: Element): { by: 'link' | 'number'; element: Element } | null {
+  const own = control.closest('a, button, [role="link"], [role="button"]') ?? control
+  const textOf = (el: Element): string => (el.textContent ?? '').replace(/\s+/g, ' ').trim()
+  if (!/^\d{1,3}$/.test(textOf(own))) return { by: 'link', element: own }
+  for (let node = own.parentElement; node !== null && node !== node.ownerDocument.body; node = node.parentElement) {
+    const numbered = deepQueryAll(node, 'a, button, [role="link"], [role="button"]').filter((el) => /^\d{1,3}$/.test(textOf(el)))
+    if (numbered.length >= 2) return { by: 'number', element: node }
+  }
+  return null
+}
+
+/**
+ * What tells the items of a list apart (add-builder-conditions-and-paging
+ * 9.1): the link of each (its own, or the first inside it), else its text.
+ * The first locator that answers decides, like every other read; only
+ * visible items count.
+ */
+export function readItemIdentitiesInDocument(doc: Document, locators: readonly string[]): { matched: boolean; items: Array<{ link?: string; text: string }> } {
+  for (const locator of locators) {
+    const found = resolveLocatorCandidates(locator, doc).filter((element) => isElementVisible(element))
+    if (found.length === 0) continue
+    return {
+      matched: true,
+      items: found.map((element) => {
+        const anchor = element.closest('a[href]') ?? element.querySelector('a[href]')
+        const link = anchor instanceof HTMLAnchorElement && anchor.href !== '' ? anchor.href : undefined
+        return { ...(link !== undefined ? { link } : {}), text: (element.textContent ?? '').replace(/\s+/g, ' ').trim().slice(0, 200) }
+      }),
+    }
+  }
+  return { matched: false, items: [] }
+}
+
 export function readRowsInDocument(
   doc: Document,
   locators: readonly string[],

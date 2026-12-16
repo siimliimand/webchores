@@ -425,6 +425,9 @@
             "target": {
               "$ref": "#/$defs/__schema6"
             },
+            "optional": {
+              "type": "boolean"
+            },
             "expect": {
               "$ref": "#/$defs/__schema3"
             },
@@ -542,6 +545,9 @@
             "right": {
               "type": "string"
             },
+            "ignoreCase": {
+              "type": "boolean"
+            },
             "thenStep": {
               "$ref": "#/$defs/__schema2"
             },
@@ -611,6 +617,35 @@
                 "$ref": "#/$defs/__schema8"
               }
             },
+            "pages": {
+              "type": "object",
+              "properties": {
+                "by": {
+                  "type": "string",
+                  "enum": [
+                    "link",
+                    "number"
+                  ]
+                },
+                "target": {
+                  "minItems": 1,
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/__schema9"
+                  }
+                },
+                "max": {
+                  "type": "integer",
+                  "minimum": 2,
+                  "maximum": 100
+                }
+              },
+              "required": [
+                "by",
+                "target"
+              ],
+              "additionalProperties": false
+            },
             "maxIterations": {
               "type": "integer",
               "minimum": 1,
@@ -651,7 +686,7 @@
               "$ref": "#/$defs/__schema6"
             },
             "saveAs": {
-              "$ref": "#/$defs/__schema9"
+              "$ref": "#/$defs/__schema10"
             },
             "expect": {
               "$ref": "#/$defs/__schema3"
@@ -688,7 +723,7 @@
               "$ref": "#/$defs/__schema6"
             },
             "saveAs": {
-              "$ref": "#/$defs/__schema9"
+              "$ref": "#/$defs/__schema10"
             },
             "expect": {
               "$ref": "#/$defs/__schema3"
@@ -721,7 +756,7 @@
               "minItems": 1,
               "type": "array",
               "items": {
-                "$ref": "#/$defs/__schema10"
+                "$ref": "#/$defs/__schema11"
               }
             },
             "report": {
@@ -772,14 +807,14 @@
               "minItems": 1,
               "type": "array",
               "items": {
-                "$ref": "#/$defs/__schema11"
+                "$ref": "#/$defs/__schema12"
               }
             },
             "key": {
               "minItems": 1,
               "type": "array",
               "items": {
-                "$ref": "#/$defs/__schema13"
+                "$ref": "#/$defs/__schema14"
               }
             },
             "mode": {
@@ -983,13 +1018,17 @@
       "minLength": 1
     },
     "__schema9": {
-      "type": "string"
-    },
-    "__schema10": {
       "type": "string",
       "minLength": 1
     },
+    "__schema10": {
+      "type": "string"
+    },
     "__schema11": {
+      "type": "string",
+      "minLength": 1
+    },
+    "__schema12": {
       "type": "object",
       "properties": {
         "name": {
@@ -1004,7 +1043,7 @@
           "minItems": 1,
           "type": "array",
           "items": {
-            "$ref": "#/$defs/__schema12"
+            "$ref": "#/$defs/__schema13"
           }
         },
         "read": {
@@ -1020,10 +1059,10 @@
       ],
       "additionalProperties": false
     },
-    "__schema12": {
+    "__schema13": {
       "type": "string"
     },
-    "__schema13": {
+    "__schema14": {
       "type": "string",
       "minLength": 1
     }

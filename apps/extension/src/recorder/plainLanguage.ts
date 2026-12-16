@@ -79,6 +79,8 @@ function describeLocator(locator: string): string | null {
     }
     case 'label':
       return `the field labelled "${value}"`
+    case 'beside':
+      return `the value next to "${value}"`
     case 'attr': {
       const eq = value.indexOf('=')
       return `the element with attribute ${value.slice(0, eq)}="${value.slice(eq + 1)}"`

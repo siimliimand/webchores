@@ -24,6 +24,8 @@ import {
   isDownloadCommand,
   isSavePageCommand,
   isSignInProbeCommand,
+  findNextPageControl,
+  readItemIdentitiesInDocument,
   readRowsInDocument,
   resolveDownloadTargetInDocument,
   resolveInDocument,
@@ -286,6 +288,33 @@ export function startInpage(runtime: InpageRuntime, doc: Document = document): (
           },
           ...(reply.ok ? { frameUrl: reply.frameUrl } : {}),
         })
+        return false
+      }
+      case 'item-identities': {
+        const read = readItemIdentitiesInDocument(doc, command.locators)
+        sendResponse({ type: 'item-identities-result', ...read, frameUrl: doc.URL })
+        return false
+      }
+      case 'next-page': {
+        const found = findNextPageControl(doc, command.spec, command.currentPage)
+        const base = { type: 'next-page-result' as const, pagerSeen: found.pagerSeen, nextFound: found.control !== null, frameUrl: doc.URL }
+        if (command.act === 'probe' || found.control === null) {
+          sendResponse(base)
+          return false
+        }
+        const { spec, currentPage } = command
+        void clickUntilAlive(
+          {
+            doc,
+            find: () => findNextPageControl(doc, spec, currentPage).control,
+            click: (target) => {
+              doc.dispatchEvent(new Event(OPEN_IN_TAB_EVENT))
+              applyEvent(target, { kind: 'click' })
+            },
+          },
+          found.control,
+        ).catch(() => {})
+        sendResponse({ ...base, ok: true })
         return false
       }
       case 'is-captcha-present': {

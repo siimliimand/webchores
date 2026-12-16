@@ -74,6 +74,8 @@ export const VALIDATION_CODES = {
   LOCATOR_ORDER: 'LOCATOR_ORDER',
   LOOP_CAP_MISSING: 'LOOP_CAP_MISSING',
   LOOP_EACH_INVALID: 'LOOP_EACH_INVALID',
+  LOOP_PAGES_INVALID: 'LOOP_PAGES_INVALID',
+  BRANCH_INVALID: 'BRANCH_INVALID',
   STEP_REF_UNKNOWN: 'STEP_REF_UNKNOWN',
   CASES_ITEM_INVALID: 'CASES_ITEM_INVALID',
   DOMAIN_MISMATCH: 'DOMAIN_MISMATCH',
@@ -210,7 +212,7 @@ function locatorIssues(doc: ValidationFragment): ValidationIssue[] {
           code: 'LOCATOR_UNKNOWN',
           path: `steps[${index}].target.locators[${locatorIndex}]`,
           stepId: step.id,
-          message: `Step "${step.id}" uses unknown locator "${locator}". Supported classes: role=, label=, attr:<name>=, text=, css=, pos=.`,
+          message: `Step "${step.id}" uses unknown locator "${locator}". Supported classes: role=, label=, beside=, attr:<name>=, text=, css=, pos=.`,
         })
         return
       }
@@ -279,6 +281,80 @@ function loopEachIssues(doc: WorkflowDocument): ValidationIssue[] {
     )
     if (!reachesItem) {
       fail(`Loop step "${step.id}" repeats for each item, but no step it repeats acts on the current one; give one a target of "nth={{${item}}}|<list locator>".`)
+    }
+  })
+  return issues
+}
+
+/** The address of the result page a repeat is on; the body returns to it instead of to a fixed address. */
+export const PAGE_URL_VARIABLE_SUFFIX = '_page_url'
+/** The page's own address in a row (`collect.values`); no input or variable may take the name. */
+export const PAGE_URL_PLACEHOLDER = 'page_url'
+
+/**
+ * LOOP_PAGES_INVALID: result pages only on a loop over a page list, with the
+ * most pages declared, and a body that returns to the CURRENT result page —
+ * a fixed address would send every item after the first page back to page 1.
+ */
+function loopPagesIssues(doc: WorkflowDocument): ValidationIssue[] {
+  const issues: ValidationIssue[] = []
+  doc.steps.forEach((step, index) => {
+    if (step.type !== 'loop' || step.pages === undefined) return
+    const fail = (path: string, message: string): void => {
+      issues.push({ code: 'LOOP_PAGES_INVALID', path: `steps[${index}]${path}`, stepId: step.id, message })
+    }
+    if (step.each === undefined) {
+      fail('.pages', `Loop step "${step.id}" declares result pages but does not repeat for each item of a page list; result pages need "each".`)
+    }
+    if (step.pages.max === undefined) {
+      fail('.pages.max', `Loop step "${step.id}" declares result pages without "max", the most pages it opens (2..100).`)
+    }
+    for (const locator of step.pages.target) {
+      if (parseLocator(locator) === null || parseItemLocator(locator) !== null) {
+        fail('.pages.target', `Loop step "${step.id}" names its pager with "${locator}", which is not a locator.`)
+      }
+    }
+    const lastId = step.steps[step.steps.length - 1]
+    const last = doc.steps.find((candidate) => candidate.id === lastId)
+    if (last?.type === 'navigate' && !extractPlaceholderNames(last.url).includes(`${step.id}${PAGE_URL_VARIABLE_SUFFIX}`)) {
+      issues.push({
+        code: 'LOOP_PAGES_INVALID',
+        path: `steps[${doc.steps.indexOf(last)}].url`,
+        stepId: last.id,
+        message: `Step "${last.id}" ends the body of loop "${step.id}" by opening a fixed address; with result pages it must open {{${step.id}${PAGE_URL_VARIABLE_SUFFIX}}}.`,
+      })
+    }
+  })
+  return issues
+}
+
+/** No step may fill a variable called `page_url`: the name belongs to the open page's address in a row. */
+function reservedVariableIssues(doc: WorkflowDocument): ValidationIssue[] {
+  const issues: ValidationIssue[] = []
+  doc.steps.forEach((step, index) => {
+    if ((step.type === 'extract' || step.type === 'transform') && step.set === PAGE_URL_PLACEHOLDER) {
+      issues.push({
+        code: 'PLACEHOLDER_UNKNOWN',
+        path: `steps[${index}].set`,
+        stepId: step.id,
+        message: `Step "${step.id}" sets a variable called "${PAGE_URL_PLACEHOLDER}", a reserved name: {{${PAGE_URL_PLACEHOLDER}}} is the address of the open page in a row.`,
+      })
+    }
+  })
+  return issues
+}
+
+/** BRANCH_INVALID: `ignoreCase` only where comparing text makes sense. */
+function branchIssues(doc: WorkflowDocument): ValidationIssue[] {
+  const issues: ValidationIssue[] = []
+  doc.steps.forEach((step, index) => {
+    if (step.type === 'branch' && step.ignoreCase === true && !['==', '!=', 'contains'].includes(step.op)) {
+      issues.push({
+        code: 'BRANCH_INVALID',
+        path: `steps[${index}].ignoreCase`,
+        stepId: step.id,
+        message: `Branch step "${step.id}" ignores case but compares with "${step.op}"; case is only ignored with ==, != and contains.`,
+      })
     }
   })
   return issues
@@ -435,6 +511,9 @@ function domainIssues(doc: WorkflowDocument): ValidationIssue[] {
 
   doc.steps.forEach((step, index) => {
     if (step.type !== 'navigate') return
+    // The way back to the current result page: the address is only known at run
+    // time, where the site boundary applies as for every navigate.
+    if (/^\{\{\s*[A-Za-z_][A-Za-z0-9_]*_page_url\s*\}\}$/.test(step.url.trim())) return
     const stripped = step.url.replace(/\{\{\s*[^{}]*\s*\}\}/g, '')
     let host = ''
     try {
@@ -488,6 +567,7 @@ function placeholderIssues(doc: WorkflowDocument): ValidationIssue[] {
       if (item !== null) scan(item.position, at(`.target.locators[${locatorIndex}]`), step.id, available)
     })
     if (step.type === 'loop' && (step.over !== undefined || step.each !== undefined)) available.add(`${step.id}_item`)
+    if (step.type === 'loop' && step.each !== undefined) available.add(`${step.id}${PAGE_URL_VARIABLE_SUFFIX}`)
     if (step.type === 'navigate') scan(step.url, at('.url'), step.id, available)
     if (step.type === 'type' || step.type === 'select' || step.type === 'check') {
       scan(step.value, at('.value'), step.id, available)
@@ -497,8 +577,10 @@ function placeholderIssues(doc: WorkflowDocument): ValidationIssue[] {
     }
     if (step.type === 'collect') {
       scan(step.saveAs, at('.saveAs'), step.id, available)
+      // `{{page_url}}` is the open page's address and is valid in a row only.
+      const inRow = new Set([...available, PAGE_URL_PLACEHOLDER])
       for (const [column, template] of Object.entries(step.values ?? {})) {
-        scan(template, at(`.values.${column}`), step.id, available)
+        scan(template, at(`.values.${column}`), step.id, inRow)
       }
     }
     if (step.type === 'output') {
@@ -590,6 +672,13 @@ function inputIssues(doc: ValidationFragment): ValidationIssue[] {
         code: 'INPUT_NAME_INVALID',
         path: `inputs.${name}`,
         message: `Input name "${name}" must be a placeholder-safe name (letters, digits, underscore).`,
+      })
+    }
+    if (name === PAGE_URL_PLACEHOLDER) {
+      issues.push({
+        code: 'INPUT_NAME_INVALID',
+        path: `inputs.${name}`,
+        message: `Input name "${name}" is reserved: {{${PAGE_URL_PLACEHOLDER}}} is the address of the open page in a row.`,
       })
     }
     if (input.default === 'previous_month' && input.type !== 'month') {
@@ -770,7 +859,7 @@ function collectIssues(doc: WorkflowDocument): ValidationIssue[] {
       column.locators?.forEach((locator, locatorIndex) => {
         const parsed = parseLocator(locator)
         if (parsed === null) {
-          fail(`${at}.locators[${locatorIndex}]`, `Column "${column.name}" of collect step "${step.id}" uses unknown locator "${locator}". Supported classes: role=, label=, attr:<name>=, text=, css=, pos=.`)
+          fail(`${at}.locators[${locatorIndex}]`, `Column "${column.name}" of collect step "${step.id}" uses unknown locator "${locator}". Supported classes: role=, label=, beside=, attr:<name>=, text=, css=, pos=.`)
         } else if (parsed.rank < previousRank) {
           fail(`${at}.locators[${locatorIndex}]`, `Column "${column.name}" of collect step "${step.id}" lists structural locator "${locator}" after a more semantic one; reorder them: role, then label, then attributes, then nearby text, then CSS path and position last.`)
         } else {
@@ -972,6 +1061,9 @@ function semanticIssues(doc: WorkflowDocument): ValidationIssue[] {
     ...locatorIssues(doc),
     ...loopCapIssues(doc),
     ...loopEachIssues(doc),
+    ...loopPagesIssues(doc),
+    ...branchIssues(doc),
+    ...reservedVariableIssues(doc),
     ...stepRefIssues(doc),
     ...attachIssues(doc),
     ...includeChangesIssues(doc),
@@ -1017,7 +1109,7 @@ function captureLocatorIssues(doc: RecordingDocument): ValidationIssue[] {
           code: 'LOCATOR_UNKNOWN',
           path: `steps[${index}].capture.locators[${locatorIndex}].locator`,
           stepId: step.id,
-          message: `Step "${step.id}" captured unknown locator "${candidate.locator}". Supported classes: role=, label=, attr:<name>=, text=, css=, pos=.`,
+          message: `Step "${step.id}" captured unknown locator "${candidate.locator}". Supported classes: role=, label=, beside=, attr:<name>=, text=, css=, pos=.`,
         })
         return
       }
