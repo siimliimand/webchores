@@ -71,6 +71,8 @@ export function rowLogStep(input: {
   url: string
   columns: ReadonlyArray<{ name: string; from: string }>
   file: string
+  /** A Google file the rows are added to: `file` then names the collection and no CSV is written. */
+  to?: 'google_sheet' | 'google_doc'
 }): RecordingStep {
   const values: Record<string, string> = {}
   for (const column of input.columns) values[column.name] = `{{${column.from}}}`
@@ -82,6 +84,7 @@ export function rowLogStep(input: {
     mode: 'append',
     ...(keyed !== undefined ? { key: [keyed.name] } : {}),
     saveAs: input.file,
+    ...(input.to !== undefined ? { to: input.to } : {}),
     capture: { url: input.url, mainFrame: true, locators: [{ locator: 'css=body', matches: 1 }], dataSent: false },
   }
 }

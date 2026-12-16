@@ -86,6 +86,7 @@ import {
 import { BuilderPointing } from './BuilderPointing'
 import { BuilderSteps } from './BuilderSteps'
 import { siteFromInput } from '../../../lib/siteInput'
+import { WHEN_ROWS_ARE_ADDED } from '../google-logic'
 import { sessionChangeNoteLine } from '../edit-logic'
 import { StandingChoice } from './BuilderStartControls'
 
@@ -1011,7 +1012,7 @@ function SpecialCardBody({ session, kind, busy, run }: { session: BuilderSession
     return (
       <div data-row-card>
         <p>
-          One row for each item, added to <strong>{proposal.row.file}</strong>:
+          One row for each item, added to {proposal.row.to === undefined ? <strong>{proposal.row.file}</strong> : <>a {proposal.row.to === 'google_sheet' ? 'Google Sheet' : 'Google Doc'} you choose (<strong>{proposal.row.file}</strong>)</>}:
         </p>
         <ul>
           {rowColumnLines(proposal.row).map((line) => (
@@ -1019,6 +1020,11 @@ function SpecialCardBody({ session, kind, busy, run }: { session: BuilderSession
           ))}
         </ul>
         <p className="muted">{ROW_NOTHING_WRITTEN_LINE}</p>
+        {proposal.row.to !== undefined && (
+          <p className="muted" data-google-row-note>
+            {WHEN_ROWS_ARE_ADDED}
+          </p>
+        )}
       </div>
     )
   }

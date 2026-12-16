@@ -105,7 +105,7 @@ export interface BuilderPendingProposal {
   /** The step is "on to the next result pages": opening page 2 showed `itemsOnNextPage` items. */
   pages?: { by: 'link' | 'number'; target: string[]; itemsOnNextPage: number; itemsOnFirstPage: number }
   /** The step saves one row per item (nothing runs on the page). */
-  row?: { columns: Array<{ name: string; from: string }>; file: string }
+  row?: { columns: Array<{ name: string; from: string }>; file: string; to?: 'google_sheet' | 'google_doc' }
   /** The user made this step by pointing: no AI request was sent, so the AI is told with the next instruction. */
   userMade?: boolean
   /**

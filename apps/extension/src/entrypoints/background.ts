@@ -61,6 +61,7 @@ import type { SaveFile } from '../host/memoryRun'
 import { createGoogleSender, parseGoogleSendAlarm } from '../google/sender'
 import { chromeGoogleAuth, type IdentityDep } from '../google/auth'
 import { acceptPick } from '../google/pick'
+import type { GoogleDeps } from '../google/client'
 import { readActiveRunSnapshot, readRunCorrelation } from '../adapter/runReaders'
 import { ensureOffscreenDocument } from '../offscreen/ensure'
 import { loadWorkflowRecord, importWorkflow, recordApproval, recordDecline, recordScheduleChange, resolveExportVersion, restoreVersion, setActiveVersion, setWorkflowTrigger, workflowOrigin, newestVersionOf, captureTestCasesFromRun, loadAutonomyStates, loadRatingForRun, loadRatings, loadRunFlags, retireTestCase, saveAutonomyState, saveRating, saveTestCase, setRunFlag, setVersionProvenance, loadLatestApprovedWorkflowDoc, renameWorkflow, STORAGE_KEYS, RATINGS_LIMIT, type RunRecord } from '../lib/stores'
@@ -2370,7 +2371,7 @@ function dispatchBuilderDecision(
     case 'builder-try-repeat':
       return builder.tryRepeat(raw.repeatId)
     case 'builder-add-row':
-      return builder.addRow(raw.file, raw.address)
+      return builder.addRow(raw.file, raw.address, raw.to)
     case 'builder-grant-screenshot':
       return builder.grantScreenshot(raw.granted)
     case 'builder-standing-answers':
@@ -2449,6 +2450,12 @@ function handleRuntimeMessage(host: Host, scheduler: Scheduler, delivery: Delive
     }
     return false // foreign traffic: ignore, no reply
   }
+}
+
+/** The fake Google server the e2e build stands in, when a spec installed one. Always undefined in other builds. */
+function testGoogle(): GoogleDeps | undefined {
+  if (typeof E2E_AUTO_GRANT === 'undefined' || !E2E_AUTO_GRANT) return undefined
+  return (globalThis as { __bwa_test_google?: GoogleDeps }).__bwa_test_google
 }
 
 function handleExternalMessage(host: Host, google?: (message: unknown, senderUrl: string | undefined) => Promise<{ ok: boolean; error?: string }>) {
@@ -2605,12 +2612,17 @@ export default defineBackground(() => {
 
   // Adding rows to a Google file (add-condition-paths-tabs-and-google-files 7.4): only in a
   // build with a Google client id. A run never asks the user: no access means the rows wait.
+  const realGoogleAuth = chromeGoogleAuth(browser.identity as unknown as IdentityDep, false)
   const googleSender =
     typeof GOOGLE_ENABLED !== 'undefined' && GOOGLE_ENABLED
       ? createGoogleSender({
           google: {
-            fetch: (input, init) => fetch(input, init),
-            auth: chromeGoogleAuth(browser.identity as unknown as IdentityDep, false),
+            // The e2e build can stand a fake Google server in (see the test surface below); every other build cannot.
+            fetch: (input, init) => (testGoogle()?.fetch ?? fetch)(input, init),
+            auth: {
+              token: () => (testGoogle()?.auth ?? realGoogleAuth).token(),
+              drop: (token) => (testGoogle()?.auth ?? realGoogleAuth).drop(token),
+            },
           },
           alarms: observedAlarms.alarms,
           now: () => new Date(),
@@ -2906,6 +2918,22 @@ export default defineBackground(() => {
       /** The guided builder's one-step run (the real background wiring) and its new-tab lookup. */
       builderRunStep: (tab: BuilderTabTarget, request: BuilderRunRequest): Promise<BuilderRunOutcome> => runBuilderStepInTab(tab, request),
       builderOpenedTabSince: (tab: BuilderTabTarget, sinceIso: string, waitMs: number) => openedTabSince(tab, sinceIso, waitMs),
+      /** A fake Google server with one Sheet, standing in for Google (add-condition-paths-tabs-and-google-files 7.7). */
+      installFakeGoogle: async (sheetId: string, header: string[]): Promise<void> => {
+        const { FakeGoogle, fakeAuth } = await import('../google/fakeGoogle')
+        const fake = new FakeGoogle()
+        fake.addSheet(sheetId, [header], 'Ads')
+        const g = globalThis as { __bwa_test_google?: GoogleDeps; __bwa_fake_google?: InstanceType<typeof FakeGoogle> }
+        g.__bwa_fake_google = fake
+        g.__bwa_test_google = { fetch: fake.fetch as typeof fetch, auth: fakeAuth(fake) }
+      },
+      fakeGoogleRows: (sheetId: string): unknown[][] => {
+        const fake = (globalThis as { __bwa_fake_google?: { sheet(id: string): { tabs: Array<{ rows: unknown[][] }> } } }).__bwa_fake_google
+        return fake?.sheet(sheetId).tabs[0]?.rows ?? []
+      },
+      fakeGoogleLoseNextAnswer: (): void => (globalThis as { __bwa_fake_google?: { loseNextAnswer(): void } }).__bwa_fake_google?.loseNextAnswer(),
+      /** The retry that an alarm would make. */
+      googleSendNow: async (workflowId: string, stepId: string): Promise<unknown> => googleSender?.sendStep(workflowId, stepId),
       sendGroupedEarlyCheckEmail: async (): Promise<string[]> => {
         const sites = await scheduler.sendGroupedEarlyCheckEmail()
         await host.recomputeBadge()

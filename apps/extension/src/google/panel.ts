@@ -1,0 +1,145 @@
+import type { WorkflowDocument } from '@bwa/workflow-schema'
+import { loadWorkflows } from '../lib/stores'
+import type { IdentityDep } from './auth'
+import { GOOGLE_SCOPE, chromeGoogleAuth } from './auth'
+import { loadGoogleChoice, saveGoogleChoice, clearGoogleChoice, type GoogleChoice } from './choice'
+import { revokeToken, type GoogleDeps } from './client'
+import { createDoc, createSheet, describeSheet } from './files'
+import { dropPendingPicks, startPick } from './pick'
+import { loadWaitingRows } from './waiting'
+
+/**
+ * What the panel does with Google (tasks 6.6 and 7.6 of add-condition-paths-tabs-and-google-files): connect only
+ * when the user asks, say which workflows use it, disconnect, and choose or create the file of a step. Everything
+ * is injected, so tests run it on the fake Google server.
+ */
+
+export interface GooglePanelDeps {
+  identity: IdentityDep
+  fetch: typeof fetch
+  extensionId: string
+  webOrigin: string
+  openTab(url: string): Promise<void>
+  now(): number
+}
+
+const asGoogle = (deps: GooglePanelDeps, interactive: boolean): GoogleDeps => ({ fetch: deps.fetch, auth: chromeGoogleAuth(deps.identity, interactive) })
+
+/** True when Chrome holds access for the extension; asks nothing of the person. */
+export async function isConnected(deps: GooglePanelDeps): Promise<boolean> {
+  try {
+    await chromeGoogleAuth(deps.identity, false).token()
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** Opens Google's own consent after the user's click. A closed or refused consent leaves everything as it was. */
+export async function connect(deps: GooglePanelDeps): Promise<{ ok: true } | { ok: false; error: string }> {
+  try {
+    await chromeGoogleAuth(deps.identity, true).token()
+    return { ok: true }
+  } catch {
+    return { ok: false, error: 'Google was not connected. Nothing was changed.' }
+  }
+}
+
+export interface GoogleStepInfo {
+  stepId: string
+  kind: 'google_sheet' | 'google_doc'
+  saveAs: string
+}
+
+/** The steps of a document that add rows to a Google file. */
+export function googleStepsOf(doc: WorkflowDocument): GoogleStepInfo[] {
+  return doc.steps.flatMap((step) => (step.type === 'collect' && (step.to === 'google_sheet' || step.to === 'google_doc') ? [{ stepId: step.id, kind: step.to, saveAs: step.saveAs }] : []))
+}
+
+export interface GoogleUse {
+  workflowId: string
+  name: string
+  steps: GoogleStepInfo[]
+}
+
+/** The workflows whose active version adds rows to a Google file. */
+export async function workflowsUsingGoogle(): Promise<GoogleUse[]> {
+  const store = await loadWorkflows()
+  const uses: GoogleUse[] = []
+  for (const record of Object.values(store)) {
+    const version = record.activeVersion ?? Math.max(...Object.keys(record.versions).map(Number))
+    const doc = record.versions[version]?.doc
+    const steps = doc === undefined ? [] : googleStepsOf(doc)
+    if (steps.length > 0) uses.push({ workflowId: record.id, name: record.name, steps })
+  }
+  return uses
+}
+
+/**
+ * Withdraws the extension's access at Google and drops what the device keeps for it: Chrome's cached token and
+ * the choices still waiting for the file page. The chosen files and the waiting rows stay.
+ */
+export async function disconnect(deps: GooglePanelDeps): Promise<{ revoked: boolean }> {
+  let revoked = true
+  try {
+    const token = await chromeGoogleAuth(deps.identity, false).token()
+    revoked = await revokeToken(deps.fetch, token)
+    await deps.identity.removeCachedAuthToken({ token })
+  } catch {
+    // No access to withdraw.
+  }
+  await dropPendingPicks()
+  return { revoked }
+}
+
+export interface StepDestination extends GoogleStepInfo {
+  choice?: GoogleChoice
+  waiting: number
+}
+
+/** Each Google step of a document with the file chosen for it on this device, and the rows waiting to be added. */
+export async function destinationsOf(workflowId: string, doc: WorkflowDocument): Promise<StepDestination[]> {
+  const out: StepDestination[] = []
+  for (const step of googleStepsOf(doc)) {
+    const choice = await loadGoogleChoice(workflowId, step.stepId)
+    const waiting = await loadWaitingRows(workflowId, step.stepId)
+    out.push({ ...step, ...(choice !== undefined ? { choice } : {}), waiting: waiting?.batches.reduce((sum, batch) => sum + batch.rows.length, 0) ?? 0 })
+  }
+  return out
+}
+
+/** Creates a new Sheet or Doc under the connected account and keeps it for the step. */
+export async function createFor(deps: GooglePanelDeps, workflowId: string, step: GoogleStepInfo, name: string): Promise<{ ok: true; choice: GoogleChoice } | { ok: false; error: string }> {
+  try {
+    const google = asGoogle(deps, true)
+    if (step.kind === 'google_sheet') {
+      const { fileId } = await createSheet(google, name)
+      const info = await describeSheet(google, fileId)
+      const first = info.tabs[0]
+      const choice: GoogleChoice = { kind: 'google_sheet', fileId, name, ...(first !== undefined ? { sheetId: first.sheetId, sheetTitle: first.title } : {}) }
+      await saveGoogleChoice(workflowId, step.stepId, choice)
+      return { ok: true, choice }
+    }
+    const { fileId } = await createDoc(google, name)
+    const choice: GoogleChoice = { kind: 'google_doc', fileId, name }
+    await saveGoogleChoice(workflowId, step.stepId, choice)
+    return { ok: true, choice }
+  } catch {
+    return { ok: false, error: 'The file could not be created. Connect Google again and try once more.' }
+  }
+}
+
+/** Opens the file page of our web app for the step; the answer comes back through the background. */
+export async function pickFor(deps: GooglePanelDeps, workflowId: string, step: GoogleStepInfo): Promise<void> {
+  const { url } = await startPick({ workflowId, stepId: step.stepId, kind: step.kind, now: deps.now(), webOrigin: deps.webOrigin, extensionId: deps.extensionId })
+  await deps.openTab(url)
+}
+
+/** Uses another sheet of the chosen Sheet. */
+export async function chooseSheet(workflowId: string, stepId: string, sheet: { sheetId: number; sheetTitle: string }): Promise<void> {
+  const choice = await loadGoogleChoice(workflowId, stepId)
+  if (choice === undefined || choice.kind !== 'google_sheet') return
+  await saveGoogleChoice(workflowId, stepId, { ...choice, ...sheet })
+}
+
+export { clearGoogleChoice, GOOGLE_SCOPE }

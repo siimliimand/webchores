@@ -42,6 +42,8 @@ import { EMPTY_MEMORY, type MemorySnapshot } from '../memory-logic'
 import { loadMemorySnapshot } from '../memory-store-access'
 import { untestedPathsFor, type ApprovalGate } from '../readiness-logic'
 import { loadWorkflowRecord } from '../../../lib/stores'
+import { destinationsOf } from '../../../google/panel'
+import { APPROVAL_GOOGLE_LINE, WHEN_ROWS_ARE_ADDED, choiceLine } from '../google-logic'
 import { planPrompt, UPGRADE_LINK_LABEL, type PlanPanelState } from '../plan-logic'
 import { approvalSchedulePlan } from '../settings-logic'
 import { ApprovalDiff, hasApprovalDiffContent } from './ApprovalDiff'
@@ -130,6 +132,20 @@ export function ApprovalScreen({ workflowId, version, doc, effectByStep, baselin
   const [memory, setMemory] = useState<MemorySnapshot>(EMPTY_MEMORY)
   // add-condition-paths-tabs-and-google-files (task 3.8): paths no test run has shown to work are named here.
   const [untestedPaths, setUntestedPaths] = useState<string[]>([])
+  // add-condition-paths-tabs-and-google-files (task 7.6): the Google file each saving step adds to, on this device.
+  const [googleLines, setGoogleLines] = useState<string[]>([])
+  useEffect(() => {
+    let cancelled = false
+    void destinationsOf(workflowId, doc).then(
+      (steps) => {
+        if (!cancelled) setGoogleLines(steps.map((step) => choiceLine(step, step.choice, step.waiting)))
+      },
+      () => undefined,
+    )
+    return () => {
+      cancelled = true
+    }
+  }, [workflowId, doc])
   useEffect(() => {
     let cancelled = false
     void loadWorkflowRecord(workflowId).then(
@@ -413,6 +429,15 @@ export function ApprovalScreen({ workflowId, version, doc, effectByStep, baselin
         </div>
       )}
 
+      {googleLines.length > 0 && (
+        <div className="notice notice--warn" data-google-approval>
+          <p>{APPROVAL_GOOGLE_LINE}</p>
+          {googleLines.map((line) => (
+            <p key={line}>{line}</p>
+          ))}
+          <p>{WHEN_ROWS_ARE_ADDED}</p>
+        </div>
+      )}
       {untestedPaths.length > 0 && (
         <p className="notice notice--warn" data-untested-paths>
           Not tested: {untestedPaths.map((name) => `“${name}”`).join(', ')}. No test run has taken {untestedPaths.length === 1 ? 'this path' : 'these paths'}, so {untestedPaths.length === 1 ? 'it' : 'they'} may still fail. You can approve anyway.

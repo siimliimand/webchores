@@ -881,8 +881,8 @@ export async function builderRemoveStep(stepId: string, answer: 'ask' | 'yes' | 
 }
 
 /** One row for each item of the open repeat (the address and the values read), made without an AI request. */
-export async function builderAddRow(file: string, address: boolean): Promise<BuilderResultReply | null> {
-  return replyOf<BuilderResultReply>(await send({ type: 'builder-add-row', file, address }), 'builder-result')
+export async function builderAddRow(file: string, address: boolean, to?: 'google_sheet' | 'google_doc'): Promise<BuilderResultReply | null> {
+  return replyOf<BuilderResultReply>(await send({ type: 'builder-add-row', file, address, ...(to !== undefined ? { to } : {}) }), 'builder-result')
 }
 
 /** Tries a repeat (the named one, else the open one) on other items: no downloads, no rows, no AI request. */

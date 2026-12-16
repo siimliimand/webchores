@@ -683,7 +683,7 @@ export interface BuilderSession {
   /** Tries a repeat's steps on other items (the named one, else the open one): no downloads, no rows, no new step, no AI request. */
   tryRepeat(repeatId?: string): Promise<BuilderOutcome>
   /** Waiting with an open repeat: one row for each item (the address and the values read), made without an AI request. */
-  addRow(file: string, address: boolean): Promise<BuilderOutcome>
+  addRow(file: string, address: boolean, to?: 'google_sheet' | 'google_doc'): Promise<BuilderOutcome>
   grantScreenshot(granted: boolean): Promise<BuilderOutcome>
   /** After a failed AI request (status 'error'): sends the same request again. */
   retryTurn(): Promise<BuilderOutcome>
@@ -2088,6 +2088,12 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
   }
 
   /** A file name inside Downloads: no folders, always `.csv`. */
+  /** The name of a collection that goes to a Google file: plain text, never an address or a path. */
+  function collectionName(file: string): string {
+    const clean = file.replace(/[^\p{L}\p{N} ._-]+/gu, ' ').replace(/\s+/g, ' ').trim().replace(/^\.+/, '')
+    return clean === '' ? 'items' : clean.slice(0, 60)
+  }
+
   function csvName(file: string): string {
     const base = file.split(/[\\/]/).pop() ?? ''
     const clean = base.replace(/[^\p{L}\p{N} ._-]+/gu, ' ').replace(/\s+/g, ' ').trim().replace(/^\.+/, '')
@@ -2099,8 +2105,8 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
    * One row for each item (design decision 6): nothing runs on the page and
    * nothing is written now; the card shows the columns for the user to confirm.
    */
-  async function proposeRow(session: BuilderSessionState, row: { columns: Array<{ name: string; from: string }>; file: string }): Promise<void> {
-    const file = csvName(row.file)
+  async function proposeRow(session: BuilderSessionState, row: { columns: Array<{ name: string; from: string }>; file: string; to?: 'google_sheet' | 'google_doc' }): Promise<void> {
+    const file = row.to === undefined ? csvName(row.file) : collectionName(row.file)
     const here = await pageUrl(session)
     const proposal: BuilderPendingProposal = {
       step: session.log.length + 1,
@@ -2109,7 +2115,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
       locators: [],
       effect: 'auto',
       userMade: true,
-      row: { columns: row.columns.map((column) => ({ name: column.name, from: column.from })), file },
+      row: { columns: row.columns.map((column) => ({ name: column.name, from: column.from })), file, ...(row.to !== undefined ? { to: row.to } : {}) },
     }
     session.pendingProposal = proposal
     session.ranStep = {
@@ -2120,7 +2126,10 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
       dataSent: false,
       checks: { expectedMet: true, locatorUnique: true, noOpenEffectQuestion: true },
       checkNotes: [],
-      resultLine: `One row (${row.columns.map((column) => column.name).join(', ')}) is added to “${file}” for each item when the workflow runs. Nothing is written now.`,
+      resultLine:
+        row.to === undefined
+          ? `One row (${row.columns.map((column) => column.name).join(', ')}) is added to “${file}” for each item when the workflow runs. Nothing is written now.`
+          : `One row (${row.columns.map((column) => column.name).join(', ')}) is added to a ${row.to === 'google_sheet' ? 'Google Sheet' : 'Google Doc'} you choose for each item, after a run has succeeded. Nothing is written now.`,
       checkResults: [],
       extracted: [],
       ambiguous: false,
@@ -3661,7 +3670,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
         const rowSpec = ran.proposal.row
         const step =
           rowSpec !== undefined
-            ? rowLogStep({ step: ran.proposal.step, url: ran.fromUrl ?? ran.url, columns: rowSpec.columns, file: rowSpec.file })
+            ? rowLogStep({ step: ran.proposal.step, url: ran.fromUrl ?? ran.url, columns: rowSpec.columns, file: rowSpec.file, ...(rowSpec.to !== undefined ? { to: rowSpec.to } : {}) })
             : stepFromRanStep({
           step: ran.proposal.step,
           kind: ran.proposal.action.kind,
@@ -4447,7 +4456,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
       })
     },
 
-    async addRow(file, address) {
+    async addRow(file, address, to) {
       return thisStep(async (session) => {
         if (!isWaiting(session)) return { ok: false, error: NOT_WAITING }
         const repeat = openRepeat(session.log)
@@ -4460,7 +4469,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
           if (step.type === 'extract' && step.set !== undefined && step.capture.condition === undefined) columns.push({ name: step.set, from: step.set })
         }
         if (columns.length === 0) return { ok: false, error: 'There is nothing to save: read a value in the repeat, or save the address.' }
-        const sentence = `Save a row for each item to “${csvName(file)}”.`
+        const sentence = to === undefined ? `Save a row for each item to “${csvName(file)}”.` : `Add a row for each item to a ${to === 'google_sheet' ? 'Google Sheet' : 'Google Doc'}.`
         await disarm(session)
         session.notice = null
         session.looseEnds = null
@@ -4468,7 +4477,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
         session.say = ''
         session.ownStep = true
         session.instruction = { kind: 'user', text: sentence }
-        await proposeRow(session, { columns, file })
+        await proposeRow(session, { columns, file, ...(to !== undefined ? { to } : {}) })
         return { ok: true, stop: true }
       })
     },

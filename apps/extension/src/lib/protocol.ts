@@ -440,7 +440,7 @@ export type PanelToBackground =
   /** Tries a repeat's steps on other items (no downloads, no rows, no AI request): the named one, else the open one. */
   | { type: 'builder-try-repeat'; repeatId?: string }
   /** 'next-step' with an open repeat: one row for each item, made by the extension (the address and/or the values read). */
-  | { type: 'builder-add-row'; file: string; address: boolean }
+  | { type: 'builder-add-row'; file: string; address: boolean; to?: 'google_sheet' | 'google_doc' }
   /** The screenshot request's answer (decision 4: the user consents first). */
   | { type: 'builder-grant-screenshot'; granted: boolean }
   /**
@@ -1172,7 +1172,7 @@ export interface BuilderProposalView {
   /** The step goes on to the next result pages; page 2 was opened and counted. */
   pages?: { by: 'link' | 'number'; itemsOnNextPage: number; itemsOnFirstPage: number }
   /** The step saves one row for each item (nothing runs on the page). */
-  row?: { columns: Array<{ name: string; from: string }>; file: string }
+  row?: { columns: Array<{ name: string; from: string }>; file: string; /** A Google file the rows are added to instead of a CSV file. */ to?: 'google_sheet' | 'google_doc' }
 }
 
 /** The ways a comparison of a condition reads (add-condition-paths-tabs-and-google-files). */

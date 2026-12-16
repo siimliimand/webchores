@@ -55,7 +55,7 @@ Phase 3 "AI teaching" for groups 2 to 5, then the narrow piece of phase 5 "Write
 - [x] 6.3 Accept the picked file only from that page with a valid nonce; verify with tests for a wrong page, an old, reused and missing nonce, and a wrong file type
 - [x] 6.4 Create a new Sheet or Doc, list a Sheet's sheets and read its first row; verify with tests against a fake Google server
 - [x] 6.5 Store the choice per workflow and step, keep it out of backup, export, results and logs, and delete it with the workflow; verify with the existing exclusion tests
-- [ ] 6.6 Settings: connection state, disconnect with the list of workflows that use it; verify with component tests and that access is withdrawn at Google
+- [x] 6.6 Settings: connection state, disconnect with the list of workflows that use it; verify with component tests and that access is withdrawn at Google
 
 ## 7. Google: adding rows
 
@@ -66,8 +66,8 @@ Needs tasks 7.3 and 7.4 of `add-builder-conditions-and-paging`.
 - [x] 7.3 Add to a Doc: lines, batch id, changed text in between; verify with tests for an empty document, a lost answer and an edit at the same moment
 - [x] 7.4 Wire it into the end of a run and into waiting rows, with retries by alarm; verify with one test per row of the table in design decision 14, a crash at each write, and "Stop everything"
 - [x] 7.5 Allow Google's write addresses in one module only; verify with a test that fails when another module uses them, and that test, trial and replay runs never call it
-- [ ] 7.6 Destination choice on the row card and the workflow's page, the note on when rows are added, and the separate line at approval; verify with component tests
-- [ ] 7.7 End-to-end test against a fake Google server: collect in `main`, go on in a second tab, add to a Sheet; verify the sheet after a successful run, a failed run and a lost answer
+- [x] 7.6 Destination choice on the row card and the workflow's page, the note on when rows are added, and the separate line at approval; verify with component tests
+- [x] 7.7 End-to-end test against a fake Google server: collect in `main`, go on in a second tab, add to a Sheet; verify the sheet after a successful run, a failed run and a lost answer
 
 ## 8. Texts and disclosure
 

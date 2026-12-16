@@ -22,6 +22,7 @@ export const SHEET_MIME = 'application/vnd.google-apps.spreadsheet'
 export const DOC_MIME = 'application/vnd.google-apps.document'
 
 const PICK_KEY_PREFIX = 'googlePick:'
+const PICK_INDEX_KEY = 'googlePicks'
 const FILE_ID = /^[A-Za-z0-9_-]{10,200}$/
 
 /** A choice the user started in the panel and that waits for the page's answer. */
@@ -56,12 +57,29 @@ function nonceValue(): string {
 export async function startPick(input: { workflowId: string; stepId: string; kind: PendingPick['kind']; now: number; webOrigin: string; extensionId: string }): Promise<{ nonce: string; url: string }> {
   const nonce = nonceValue()
   const pending: PendingPick = { nonce, workflowId: input.workflowId, stepId: input.stepId, kind: input.kind, startedAt: input.now }
-  await getStorageDriver().set(`${PICK_KEY_PREFIX}${nonce}`, pending)
+  const driver = getStorageDriver()
+  await driver.set(`${PICK_KEY_PREFIX}${nonce}`, pending)
+  // The list of waiting choices, so they can be dropped on a disconnect; choices past their time are dropped here.
+  const index = (await driver.get<string[]>(PICK_INDEX_KEY)) ?? []
+  const alive: string[] = []
+  for (const other of index) {
+    const waiting = await driver.get<PendingPick>(`${PICK_KEY_PREFIX}${other}`)
+    if (waiting !== undefined && input.now - waiting.startedAt <= PICK_WINDOW_MS) alive.push(other)
+    else await driver.remove(`${PICK_KEY_PREFIX}${other}`)
+  }
+  await driver.set(PICK_INDEX_KEY, [...alive, nonce])
   const url = new URL(GOOGLE_FILE_PATH, input.webOrigin)
   url.searchParams.set('ext', input.extensionId)
   url.searchParams.set('nonce', nonce)
   url.searchParams.set('kind', input.kind === 'google_sheet' ? 'sheet' : 'doc')
   return { nonce, url: url.toString() }
+}
+
+/** Drops every choice that still waits for the file page's answer. */
+export async function dropPendingPicks(): Promise<void> {
+  const driver = getStorageDriver()
+  for (const nonce of (await driver.get<string[]>(PICK_INDEX_KEY)) ?? []) await driver.remove(`${PICK_KEY_PREFIX}${nonce}`)
+  await driver.remove(PICK_INDEX_KEY)
 }
 
 export interface AcceptDeps {

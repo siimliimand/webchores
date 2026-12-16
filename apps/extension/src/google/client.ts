@@ -75,3 +75,15 @@ export function ensureOk(answer: GoogleAnswer, what: string): void {
   if (answer.status >= 200 && answer.status < 300) return
   throw new GoogleWriteError(failureForStatus(answer.status), `Google answered ${answer.status} when ${what}.`)
 }
+
+export const REVOKE_API = 'https://oauth2.googleapis.com/revoke'
+
+/** Withdraws the extension's access at Google. True when Google took it back (or had none to take). */
+export async function revokeToken(fetcher: typeof fetch, token: string): Promise<boolean> {
+  try {
+    const response = await fetcher(REVOKE_API, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: `token=${encodeURIComponent(token)}` })
+    return response.ok || response.status === 400
+  } catch {
+    return false
+  }
+}

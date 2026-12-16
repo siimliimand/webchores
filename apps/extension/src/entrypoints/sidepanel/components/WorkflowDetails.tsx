@@ -17,6 +17,7 @@ import { activeVersionOf, versionToReview, workflowState } from '../page-logic'
 import { autonomyLabel, type WorkflowRow } from '../view-model'
 import { FlagRunButton } from './FlagRunButton'
 import { Icon } from './Icon'
+import { GoogleDestinations } from './GoogleDestinations'
 import { MemorySection } from './MemorySection'
 import { Menu, MenuRow } from './Menu'
 import { PageHead } from './PageHead'
@@ -150,6 +151,7 @@ export function WorkflowDetails({
 
       {/* add-workflow-memory (task 5.2): remembered values and collections. */}
       {active !== null && <MemorySection workflowId={id} version={active} runUnfinished={row.runNow !== undefined} />}
+      {active !== null && <GoogleDestinations workflowId={id} version={active} />}
 
       <Menu title="When and how">
         <MenuRow

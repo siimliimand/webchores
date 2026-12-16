@@ -1998,6 +1998,30 @@ describe('conditions and rows for each item (add-builder-conditions-and-paging)'
     expect(after.log[1]?.capture.condition).toMatchObject({ join: 'all', comparisons: [{ is: 'contains', value: 'TÄISTÖÖAEG' }] })
   })
 
+  test('a row for a Google Sheet: the step names the kind only, the card says when rows are added, and the draft stays valid (7.6)', async () => {
+    const h = adHarness('Osaline')
+    await openFirstAd(h)
+    await point(h, 'e4')
+    await h.service.pickAction({ action: 'read', name: 'title' })
+    await waitForState((s) => s?.status === 'confirm' && s.pendingProposal?.action.kind === 'extract', 'the title')
+    await h.service.confirmStep()
+    expect((await h.service.addRow('Job ads', true, 'google_sheet')).ok).toBe(true)
+    await waitForState((s) => s?.status === 'confirm' && s.pendingProposal?.row !== undefined, 'the row card')
+    const status = await h.service.state()
+    expect(status?.proposal?.row).toMatchObject({ file: 'Job ads', to: 'google_sheet' })
+    expect(status?.stepResult?.resultLine).toContain('Google Sheet you choose')
+    await h.service.confirmStep()
+    const state = await waitForState((s) => s?.status === 'pick', 'the row is kept')
+    expect(state.log[2]).toMatchObject({ type: 'collect', saveAs: 'Job ads', to: 'google_sheet', mode: 'append' })
+    await finishBuilding(h)
+    await h.service.setStandingAnswers('stop', 'stop')
+    const doc = h.imports.at(-1)?.doc
+    expect(validateWorkflow(doc).ok).toBe(true)
+    const collect = doc?.steps.find((step) => step.type === 'collect')
+    expect(collect).toMatchObject({ to: 'google_sheet', saveAs: 'Job ads' })
+    expect(JSON.stringify(doc)).not.toMatch(/sheets\.googleapis|docs\.google|spreadsheets\//)
+  })
+
   test('removing the last step: gone from the log, the goal worked out again, the AI told once', async () => {
     const h = adHarness('Osaline')
     await openFirstAd(h)

@@ -42,6 +42,8 @@ import {
   trialItemLine,
   trialSummary,
 } from '../builder-logic'
+import { googleEnabled } from '../google-access'
+import { CONNECT_EXPLAINER, WHEN_ROWS_ARE_ADDED } from '../google-logic'
 import { Icon, type IconName } from './Icon'
 
 export type RunBuilderAction = (action: () => Promise<BuilderResultReply | null>) => Promise<void>
@@ -371,6 +373,7 @@ function OpenBlockActions({ block, session, busy, run }: { block: BuilderStepBlo
   const [rowOpen, setRowOpen] = useState(false)
   const [file, setFile] = useState('items.csv')
   const [address, setAddress] = useState(true)
+  const [to, setTo] = useState<'csv' | 'google_sheet' | 'google_doc'>('csv')
   const columns = rowColumnsOf(block)
   const canSaveRow = !savesRow(session.stepList)
   return (
@@ -392,21 +395,36 @@ function OpenBlockActions({ block, session, busy, run }: { block: BuilderStepBlo
       </div>
       {canSaveRow && rowOpen && (
         <div className="steps__row-form" data-add-row>
+          {googleEnabled() && (
+            <label>
+              Where the rows go
+              <select className="field-input" data-row-destination value={to} onChange={(event) => setTo(event.target.value as typeof to)}>
+                <option value="csv">A file in Downloads (CSV)</option>
+                <option value="google_sheet">A Google Sheet</option>
+                <option value="google_doc">A Google Doc</option>
+              </select>
+            </label>
+          )}
           <label>
-            File name
+            {to === 'csv' ? 'File name' : 'Name of these rows'}
             <input type="text" className="field-input" value={file} onChange={(event) => setFile(event.target.value)} />
           </label>
           <label className="radio-row">
             <input type="checkbox" checked={address} onChange={(event) => setAddress(event.target.checked)} />
             <span>The address of the page</span>
           </label>
+          {to !== 'csv' && (
+            <p className="muted" data-google-row-note>
+              {CONNECT_EXPLAINER} You choose the file on the workflow’s page after the workflow is made. {WHEN_ROWS_ARE_ADDED}
+            </p>
+          )}
           <p className="muted">
             {columns.length > 0
               ? `Also saved: ${columns.join(', ')}.`
               : 'Nothing is read in this repeat yet, so only the address can be saved. To save other values, point at them and read them first.'}
           </p>
           <div className="actions">
-            <button type="button" className="btn btn--primary btn--small" disabled={busy || file.trim() === '' || (!address && columns.length === 0)} onClick={() => void run(() => api.builderAddRow(file.trim(), address))}>
+            <button type="button" className="btn btn--primary btn--small" disabled={busy || file.trim() === '' || (!address && columns.length === 0)} onClick={() => void run(() => api.builderAddRow(file.trim(), address, to === 'csv' ? undefined : to))}>
               Add the row
             </button>
           </div>

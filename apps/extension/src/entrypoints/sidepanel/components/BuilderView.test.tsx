@@ -944,7 +944,32 @@ describe('BuilderView trying, removing and loose ends (add-point-first-building 
     await clickButton('Save a row for each item')
     expect(container.querySelector('[data-add-row]')?.textContent).toContain('Also saved: title.')
     await clickButton('Add the row')
-    expect(api.builderAddRow).toHaveBeenCalledWith('items.csv', true)
+    expect(api.builderAddRow).toHaveBeenCalledWith('items.csv', true, undefined)
+    // Without a Google client id there is no Google choice at all.
+    expect(container.querySelector('[data-row-destination]')).toBeNull()
+  })
+
+  test('with Google in the build the rows can go to a Sheet; the note says when they are added and that the file is chosen later', async () => {
+    vi.stubGlobal('GOOGLE_ENABLED', true)
+    try {
+      vi.mocked(api.builderAddRow).mockResolvedValue(replyWith(null))
+      await showSession(session({ status: 'pick', stepList: [block([stepView(1, 'Open the item', { kind: 'open' }), stepView(2, 'Read title', { value: 'title' })])] }))
+      await clickButton('Save a row for each item')
+      const select = container.querySelector<HTMLSelectElement>('[data-row-destination]')
+      expect(select).not.toBeNull()
+      await act(async () => {
+        if (select !== null) {
+          select.value = 'google_sheet'
+          select.dispatchEvent(new Event('change', { bubbles: true }))
+        }
+      })
+      expect(container.querySelector('[data-google-row-note]')?.textContent).toContain('only after a run has succeeded')
+      await setInput('Name of these rows', 'Job ads')
+      await clickButton('Add the row')
+      expect(api.builderAddRow).toHaveBeenCalledWith('Job ads', true, 'google_sheet')
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 })
 

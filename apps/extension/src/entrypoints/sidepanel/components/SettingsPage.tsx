@@ -2,6 +2,7 @@
 
 import type { DeliveryStatus } from '../../../lib/protocol'
 import { accountNeedsLook } from '../page-logic'
+import { GoogleSection } from './GoogleSection'
 import { Menu, MenuRow } from './Menu'
 
 export interface SettingsPageProps {
@@ -30,6 +31,7 @@ export function SettingsPage({ deliveryStatus, onOpenAccount, onOpenFiles, onOpe
           <MenuRow icon="record" label="Recordings" hint="What was recorded while you built your workflows" onClick={onOpenRecordings} />
         )}
       </Menu>
+      <GoogleSection />
       <Menu>
         <MenuRow icon="help" label="How WebChores works" hint="The short guide from your first visit" onClick={onOpenGuide} />
       </Menu>
