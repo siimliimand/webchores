@@ -167,3 +167,35 @@ describe('interruptions via tab removal (machine budget)', () => {
     expect(active?.restartCount).toBe(0) // untouched
   })
 })
+
+describe('a closed second tab (design decision 8 of add-condition-paths-tabs-and-google-files)', () => {
+  const url = () => `https://${portalDomain()}/prices`
+  const tab = (id: string, name: string, withUrl: boolean) => ({ id, type: 'tab', name, ...(withUrl ? { url: url() } : {}), expect: {} })
+
+  test('a tab no later step uses is only noted; the run goes on', async () => {
+    await h.activate(makeFetchDoc('wf_tab_unused', [tab('open', 'Prices', true), tab('home', 'main', false)]))
+    const started = await h.host.runOnDemand('wf_tab_unused')
+    const runId = started.ok ? started.runId : ''
+    await h.host.automation.openTab(`https://${portalDomain()}/statements`, runId)
+    const prices = await h.host.automation.openTab(url(), runId, 'Prices')
+    h.browser.closeTab(prices)
+    await h.host.handleTabRemoved(prices)
+    const active = await loadActiveRun()
+    expect(active?.restartCount).toBe(0)
+    expect(active?.log.at(-1)?.warnings?.join(' ')).toContain('"Prices" was closed')
+  })
+
+  test('a tab a later step goes back to interrupts the run', async () => {
+    await h.activate(makeFetchDoc('wf_tab_needed', [tab('open', 'Prices', true), tab('home', 'main', false), tab('again', 'Prices', false)]))
+    const started = await h.host.runOnDemand('wf_tab_needed')
+    const runId = started.ok ? started.runId : ''
+    await h.host.automation.openTab(`https://${portalDomain()}/statements`, runId)
+    const prices = await h.host.automation.openTab(url(), runId, 'Prices')
+    // The run is past "open" and "home": the next step goes back to Prices.
+    const now = await loadActiveRun()
+    if (now !== null) await setActiveRun({ ...now, stepIndex: 3, activeTab: 'main' })
+    h.browser.closeTab(prices)
+    await h.host.handleTabRemoved(prices)
+    expect((await loadActiveRun())?.restartCount).toBe(1)
+  })
+})

@@ -25,8 +25,8 @@ describe('config', () => {
 })
 
 describe('step vocabulary', () => {
-  test('exactly the 17 fixed v1 step types', () => {
-    expect(STEP_TYPES).toHaveLength(17)
+  test('exactly the 18 fixed v1 step types', () => {
+    expect(STEP_TYPES).toHaveLength(18)
     expect([...STEP_TYPES]).toEqual([
       'navigate',
       'click',
@@ -43,6 +43,7 @@ describe('step vocabulary', () => {
       'save_page',
       'compare',
       'collect',
+      'tab',
       'output',
       'ask_human',
     ])

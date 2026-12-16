@@ -58,8 +58,18 @@ function repeatSpans(log: ReadonlyArray<RecordingStep>): RepeatSpan[] {
   return spans
 }
 
-/** Every repeat of the log: the step that starts it, the steps it repeats (the start included), and whether it was ended. */
-export function repeatsOf(log: ReadonlyArray<RecordingStep>): Array<{ firstId: string; steps: RecordingStep[]; closed: boolean; inItem: boolean; each: { locator: string; count: number } }> {
+/** One repeat of the log: the step that starts it, the steps it repeats (the start included), and whether it was ended. */
+export interface Repeat {
+  firstId: string
+  steps: RecordingStep[]
+  closed: boolean
+  inItem: boolean
+  each: { locator: string; count: number }
+  /** The address of the list its items are on. */
+  listUrl: string
+}
+
+export function repeatsOf(log: ReadonlyArray<RecordingStep>): Repeat[] {
   const byId = new Map(log.map((step) => [step.id, step]))
   return repeatSpans(log).map((span) => ({
     firstId: span.first.id,
@@ -67,6 +77,7 @@ export function repeatsOf(log: ReadonlyArray<RecordingStep>): Array<{ firstId: s
     closed: span.closed,
     inItem: span.inItem,
     each: span.each,
+    listUrl: span.first.capture.url,
   }))
 }
 
@@ -79,9 +90,19 @@ export function closedRepeatAtEnd(log: ReadonlyArray<RecordingStep>): { listUrl:
 }
 
 /** The repeat the session is in the middle of, or null. */
-export function openRepeat(log: ReadonlyArray<RecordingStep>): { listUrl: string; each: { locator: string; count: number }; inItem: boolean } | null {
-  const last = repeatSpans(log).at(-1)
-  return last === undefined || last.closed ? null : { listUrl: last.first.capture.url, each: last.each, inItem: last.inItem }
+export function openRepeat(log: ReadonlyArray<RecordingStep>): Repeat | null {
+  const last = repeatsOf(log).at(-1)
+  return last === undefined || last.closed ? null : last
+}
+
+/** True when the repeat opens its items and does nothing there (a read or a download in the list itself is something). */
+export function onlyOpensItems(repeat: Repeat): boolean {
+  return !repeat.inItem && repeat.steps[0]?.type !== 'download' && repeat.steps.filter((step) => step.capture.endsEach !== true).length === 1
+}
+
+/** True when trying the repeat on other items shows something: a download is never tried, and one item has no others. */
+export function canBeTried(repeat: Repeat): boolean {
+  return repeat.each.count > 1 && repeat.steps.some((step) => step.type === 'extract' || step.type === 'click')
 }
 
 /** The log step a document step came from: the loop, the way back and the rows were made from the step that opens an item. */
@@ -259,6 +280,16 @@ export function renameSteps(steps: readonly WorkflowStep[], ids: ReadonlyMap<str
   return steps.map((step) => {
     let renamed: WorkflowStep = { ...step, id: idOf(step.id) }
     if (renamed.type === 'loop') renamed = { ...renamed, steps: renamed.steps.map(idOf) }
+    if (renamed.type === 'branch') {
+      renamed = {
+        ...renamed,
+        thenStep: idOf(renamed.thenStep),
+        ...(renamed.elseStep !== undefined ? { elseStep: idOf(renamed.elseStep) } : {}),
+        ...(renamed.paths !== undefined
+          ? { paths: { then: renamed.paths.then.map(idOf), ...(renamed.paths.else !== undefined ? { else: renamed.paths.else.map(idOf) } : {}) } }
+          : {}),
+      }
+    }
     if ('target' in renamed && renamed.target !== undefined) {
       const locators = renamed.target.locators.map((locator) =>
         locator.replace(/^nth=\{\{([A-Za-z0-9_]+)_item\}\}/, (_match, loopId: string) => `nth={{${idOf(loopId)}_item}}`),

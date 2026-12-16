@@ -130,10 +130,10 @@ export const onboardingCopy = {
 
   /**
    * add-guided-builder (the flow-teaching lines): a new user creates their
-   * first workflow through the GUIDED session — the recorder's capture is
-   * described as the in-session "let me show you" helper, and the inspect
+   * first workflow through the GUIDED session — every step
+   * starts with pointing at an element on the page, and the inspect
    * view as the developers' path. Every line is true of this build: the
-   * session proposes one step at a time and the user approves each one
+   * session makes one step at a time and the user confirms each one
    * (builder/session.ts), and the draft is cold-replay-tested before the
    * approval hand-off (draft-ready). Appended LAST on purpose: the
    * claims-audit rows (OB1…OBn) mirror this tree in declaration order.
@@ -141,9 +141,9 @@ export const onboardingCopy = {
   createFlow: {
     title: 'How you create a workflow',
     guided:
-      'You describe the job in your own words, and the guided session builds the workflow with you on the live page: it proposes one step at a time, you approve every step, and the finished draft is tested before you approve it.',
+      'You point at one element after another on the live page and choose what should happen with each. You confirm every step, and the finished draft is tested before you approve it.',
     showYou:
-      'If a step is hard to put into words, use "let me show you" in the session: point at the element on the page, and the builder continues from what you picked.',
+      'When no button fits the element, describe what should happen with it in your own words: the AI makes one step on that element.',
     inspect:
       'The inspect view shows a workflow\'s steps in full detail — it is there for developers. You do not need it to build your first workflow.',
   },

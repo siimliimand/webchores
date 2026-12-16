@@ -364,8 +364,7 @@ export type PanelToBackground =
    */
   | {
       type: 'builder-start'
-      /** The first thing that should happen (add-user-led-builder-steps). Without it the AI suggests the first step towards `goal`. */
-      instruction?: string
+      /** What the finished workflow should do (optional): background for the AI. Starting sends no AI request. */
       goal?: string
       name: string
       provider: 'hosted' | DraftingProviderId
@@ -387,19 +386,10 @@ export type PanelToBackground =
   | { type: 'builder-reject-step'; words?: string }
   /** The user CONFIRMED the step that ran and passed its checks. */
   | { type: 'builder-confirm-step'; keepAnyway?: boolean; each?: boolean }
-  /**
-   * 'next-step': the user's next instruction. `whenMoved` answers the
-   * moved-page notice: go back to where the last step ended, or continue here.
-   */
-  | { type: 'builder-next-step'; text: string; whenMoved?: 'go-back' | 'continue' }
-  /** 'next-step': the AI suggests the next step towards the goal (`goal` fills in a missing one). */
-  | { type: 'builder-suggest-step'; goal?: string; whenMoved?: 'go-back' | 'continue' }
   /** 'next-step': the user ends the building part ("That's everything"); the goal checks run on the device. */
   | { type: 'builder-finish'; anyway?: boolean }
   /** 'next-step' with an open repeat: go back to the list without an AI request. */
   | { type: 'builder-end-repeat' }
-  /** Drop the open instruction (confirmed steps stay) and wait for the next one. */
-  | { type: 'builder-drop-instruction' }
   /**
    * The effect question's answer (decision 2's data-sent hold): the step ran
    * and the page sent data — `changes` drops the step from the session log
@@ -408,18 +398,19 @@ export type PanelToBackground =
   | { type: 'builder-answer-effect'; answer: 'changes' | 'show-only' }
   /** The user's answers to the model's ≤3 questions (`id`s from the status). */
   | { type: 'builder-answer-questions'; answers: BuilderQuestionAnswer[] }
-  /** Arm pick mode in the session tab ("let me show you"). */
-  /** Points in the tab in front; `inSessionTab` goes back to the session's own tab. */
-  | { type: 'builder-pick-start'; inSessionTab?: boolean }
+  /**
+   * Point at the next element, in the tab in front (`inSessionTab`: in the
+   * session's own). Drops what waits for the user, the step on the card
+   * included. `whenMoved` answers the moved-page notice.
+   */
+  | { type: 'builder-pick-start'; inSessionTab?: boolean; whenMoved?: 'go-back' | 'continue' }
   /** Continue in the tab in front (status `tabMove`), on the site the user allowed. */
   | { type: 'builder-use-tab'; site: string }
-  /** Disarm pick mode without a pick (the panel's "Stop pointing"). */
+  /** Pause pointing: clicks reach the page again until the next `builder-pick-start`. */
   | { type: 'builder-pick-stop' }
-  /**
-   * The user picked an element (the frame reported it) and chose what it
-   * means: `do-this` = do the proposed step on this element, `context` =
-   * "this is what I meant". `instruction` carries the user's own words.
-   */
+  /** Mean the surroundings of the picked element, or go back to the smaller one. */
+  | { type: 'builder-pick-resize'; direction: 'larger' | 'smaller' }
+  /** "Only this one" or "All N similar": what the next click on the page means. */
   | { type: 'builder-pick-group'; mode: 'only' | 'all' }
   /** The answer to "which one do you mean?": the caption the words or the picked element meant. */
   | { type: 'builder-pick-caption'; caption: string }
@@ -427,18 +418,17 @@ export type PanelToBackground =
    * A step made from the picked element without an AI request (add-point-first-building 4.1):
    * `name` names a value that is read, `text` and `is` make a condition.
    */
-  | { type: 'builder-pick-action'; action: 'open' | 'download' | 'read' | 'read-rows' | 'condition'; name?: string; text?: string; is?: 'contains' | 'not_contains' }
-  | { type: 'builder-pick-choice'; choice: 'do-this' | 'context'; instruction: string; whenMoved?: 'go-back' | 'continue' }
+  | { type: 'builder-pick-action'; action: 'open' | 'download' | 'read' | 'read-rows' | 'condition' | 'next-pages'; name?: string; text?: string; is?: 'contains' | 'not_contains' }
+  /** What to do with the picked element, in the user's own words: the AI makes ONE step on it. */
+  | { type: 'builder-pick-choice'; instruction: string }
   /** The value the user typed for a proposed step's input name (no captured value exists). */
   | { type: 'builder-set-value'; value: string }
   /** The user's own text for the condition on the card (the card shows the verdict again). */
   | { type: 'builder-edit-condition'; text: string }
-  /** 'next-step': takes the last confirmed step out of the workflow. */
-  | { type: 'builder-remove-last-step' }
   /** 'next-step': takes one confirmed step out; a step that opens a page or starts a repeat takes the later ones too, after the user agrees. */
   | { type: 'builder-remove-step'; stepId: string; answer: 'ask' | 'yes' | 'no' }
-  /** 'next-step': tries the open repeat's steps on other items (no downloads, no rows, no AI request). */
-  | { type: 'builder-try-repeat' }
+  /** Tries a repeat's steps on other items (no downloads, no rows, no AI request): the named one, else the open one. */
+  | { type: 'builder-try-repeat'; repeatId?: string }
   /** 'next-step' with an open repeat: one row for each item, made by the extension (the address and/or the values read). */
   | { type: 'builder-add-row'; file: string; address: boolean }
   /** The screenshot request's answer (decision 4: the user consents first). */
@@ -461,7 +451,7 @@ export type PanelToBackground =
   | { type: 'builder-retry-turn' }
   /** status 'replay-failed': run the same draft again (no AI turn). */
   | { type: 'builder-retry-replay' }
-  /** status 'replay-failed': go back to the failing step and let the AI redo it (an attempt). */
+  /** status 'replay-failed': go back to just before the failing step and point at its element again (no AI request). */
   | { type: 'builder-fix-replay' }
   /* ---------------------------------------------------------------- */
   /* Workflow rename (add-guided-builder task 4.3: a DIRECT control —  */
@@ -1156,6 +1146,8 @@ export interface BuilderProposalView {
   inRow?: { count: number; presentIn: number }
   /** The step is one of several similar items and every item is allowed: the user may choose "all N items" (preselected when `each` is set). */
   similar?: { count: number; names: string[] }
+  /** The user made the step with a button: the AI has no part in it. */
+  userMade?: boolean
   /** The step is a condition on the shown item (a read the extension compares). */
   condition?: { is: 'contains' | 'not_contains'; text: string }
   /** The step goes on to the next result pages; page 2 was opened and counted. */
@@ -1174,6 +1166,51 @@ export interface BuilderStepResultView {
   ambiguous?: boolean
   /** A condition's verdict on the shown item: true when it matches. */
   conditionMatched?: boolean
+  /** What stood there when a condition did not match (its beginning). Shown here only; never sent to the AI. */
+  readText?: string
+}
+
+/** Something still open when the user says "That's everything". */
+export interface BuilderLooseEnd {
+  text: string
+  /** The repeat it is about, and what settles it. */
+  repeatId?: string
+  action?: 'end' | 'try'
+}
+
+/** One confirmed step as the step list shows it. */
+export interface BuilderStepView {
+  id: string
+  /** Its number in the list, from 1. */
+  number: number
+  kind: 'open' | 'click' | 'download' | 'read' | 'condition' | 'row' | 'type' | 'choose' | 'tick' | 'wait' | 'save'
+  /** What the step does, verb first, without the element's long name. */
+  title: string
+  /** The element's name, when the title does not say it. */
+  detail?: string
+  /** kind 'read': the name the value is kept under (a column of a saved row). */
+  value?: string
+}
+
+/** The steps done for each item of a list, shown together. */
+export interface BuilderStepBlock {
+  /** The id of the step that starts the repeat. */
+  repeatId: string
+  count: number
+  /** The repeat goes on to the next result pages. */
+  pages: boolean
+  /** Not ended yet: the next step is repeated too. */
+  open: boolean
+  tried: boolean
+  /** Trying it on other items makes sense (more than one item, and something to see). */
+  triable: boolean
+  /** Each item is opened; false when it is read inside the list itself. */
+  opensItems: boolean
+  steps: BuilderStepView[]
+  /** The entry that ended it (removing it goes on with the item). */
+  endStepId?: string
+  /** The entry that added the result pages. */
+  pagesStepId?: string
 }
 
 /**
@@ -1219,10 +1256,10 @@ export interface BuilderSessionStatus {
    * awaits grant/deny · 'value' a proposed step needs a value the user must
    * type · 'standing-questions' the done claim was accepted, the two
    * standing answers await confirmation · 'replay' the cold replay runs ·
-   * 'replay-failed' it failed: test again, or let the AI fix it ·
+   * 'replay-failed' it failed: test again, or point at the failing step again ·
    * 'draft-ready' the draft is stored and the replay is decided (approval
    * hand-off) · 'limit-reached' the attempt budget ran out (draft + report
-   * kept) · 'next-step' nothing is running: the panel asks "What next?"
+   * kept) · 'next-step' pointing is paused or could not start
    * and no AI request is sent while it waits · 'error' an honest failure (the session stays; the next user
    * action retries).
    */
@@ -1255,24 +1292,24 @@ export interface BuilderSessionStatus {
   startedAt: string
   /** Confirmed steps in the session log (rejected steps never enter it). */
   stepCount: number
-  attemptsUsed: number
-  attemptsRemaining: { session: number; day: number }
-  /** AI turns this session sent, and the session's turn cap (step turns are not attempts). */
+  /** AI turns this session sent, and the session's turn cap. */
   turnsUsed?: number
   turnsMax?: number
   /** The model's last plain words for the user (may be empty mid-loop). */
   say: string
   /** The instruction the AI is carrying out now (null while waiting or on an older session). */
   instruction: { kind: 'user' | 'suggest' | 'fix'; text: string } | null
-  /** The confirmed steps in plain words, in order ("What next?" lists them). */
-  steps: string[]
-  /** The ids of the confirmed steps, in the same order as `steps` (the panel removes by id). */
-  stepIds?: string[]
+  /** The confirmed steps as the workflow will run them, the steps for each item together. */
+  stepList: Array<BuilderStepView | BuilderStepBlock>
+  /** An edit session's change request, in the user's words. */
+  changeRequest?: string
+  /** status 'replay-failed': the steps "Show the failing step again" takes out. */
+  replayRemoves?: string[]
   /** Removing a step that opens a page or starts a repeat takes the later steps too: the panel asks first, naming them. */
   removeQuestion?: { stepId: string; steps: string[] } | null
-  /** "That's everything" found loose ends: named, with "Go back" and "Continue anyway". */
-  looseEnds?: string[] | null
-  /** The last trial of the open repeat on other items. */
+  /** "That's everything" found loose ends: named, each with what settles it. */
+  looseEnds?: BuilderLooseEnd[] | null
+  /** The last trial of a repeat on other items. */
   trial?: import('../builder/store').BuilderTrial | null
   /** A repeat for every item is open: how many items the page has now. */
   openRepeat: { count: number } | null
@@ -1298,7 +1335,7 @@ export interface BuilderSessionStatus {
   proposal: BuilderProposalView | null
   /** The built workflow saves files: finishing asks Chrome for the downloads permission. */
   needsDownloads?: boolean
-  /** "Let me show you" was used in another tab: offer to continue there (`site` empty when unreadable). */
+  /** The user points in another tab: offer to continue there (`site` empty when unreadable). */
   tabMove?: { site: string }
   /** status 'confirm': the ran step's checks + one-line result. */
   stepResult: BuilderStepResultView | null
@@ -1310,10 +1347,12 @@ export interface BuilderSessionStatus {
   picked: import('../content/outline').OutlineEntry | null
   /** The group the picked element belongs to and the user's choice (absent: it stands alone, or nothing is picked). */
   pickedGroup?: BuilderPickedGroupView | null
+  /** The picked element is the next link or a number of a pager, and a repeat was just ended: it can go through all result pages. */
+  pickedPager?: boolean
   /** The caption or column heading the picked element sits under (a suggested name for a value that is read). */
   pickedCaption?: string | null
   /** The words name another caption than the picked element's: which one is meant? Values are shown here only. */
-  captionQuestion?: { choice: 'do-this' | 'context'; instruction: string; whenMoved?: 'go-back' | 'continue'; options: Array<{ caption: string; value: string }> } | null
+  captionQuestion?: { instruction: string; options: Array<{ caption: string; value: string }> } | null
   /** status 'value': the input name awaiting the user's value. */
   pendingValueName: string | null
   /** status 'effect-question': the step the question is held for (plain words). */
@@ -1816,7 +1855,8 @@ export type BackgroundToExternal = BringWindowForwardReply | NotImplementedReply
  */
 export type BuilderToContent =
   /** Build a fresh outline; the frame KEEPS the id → element index and returns the masking ONCE. */
-  | { type: 'builder-outline'; sessionId: string }
+  /** `keep`: an id of the previous outline whose element is described again in the new one (`kept`). */
+  | { type: 'builder-outline'; sessionId: string; keep?: string }
   /** The `{"outline":"more","near":id}` follow-up from the already-built index. */
   | { type: 'builder-outline-more'; sessionId: string; near: string }
   /** The `{"outline":"region","landmark":name}` follow-up. */
@@ -1867,6 +1907,8 @@ export type BuilderToContent =
    * adds it to the group or, when the group holds it, removes it.
    */
   | { type: 'builder-pick-mode'; sessionId: string; mode: 'only' | 'all' }
+  /** Picks the element around the picked one, or the smaller one again. */
+  | { type: 'builder-pick-resize'; sessionId: string; direction: 'larger' | 'smaller' }
   /**
    * Execute ONE step in this frame (decision 1: the extension acts, as a
    * one-step run): resolve `locators`, apply the action, then evaluate
@@ -1903,6 +1945,8 @@ export type BuilderToContent =
 export interface BuilderContentReplyMap {
   'builder-outline': {
     type: 'builder-outline-result'
+    /** The kept element under its new id; null when it is gone. Present only when `keep` was asked for. */
+    kept?: import('../content/outline').OutlineEntry | null
     outline: import('../content/outline').PageOutline
     /** Device-side masking mappings — returned ONCE per outline build, never with the outline again. */
     masking: import('../content/outline').OutlineMasking[]
@@ -1946,6 +1990,7 @@ export interface BuilderContentReplyMap {
   }
   'builder-pick-stop': { type: 'builder-pick-stop-result' }
   'builder-pick-mode': { type: 'builder-pick-mode-result'; ok: boolean }
+  'builder-pick-resize': { type: 'builder-pick-resize-result'; ok: boolean }
   'builder-caption-entry': { type: 'builder-caption-entry-result'; ok: boolean; entry?: import('../content/outline').OutlineEntry }
   'builder-row': { type: 'builder-row-result' } & (
     | { ok: true; rows: { locator: string; count: number }; position: number; fields: string[]; presentIn: number }
@@ -1980,7 +2025,7 @@ export interface BuilderContentReplyMap {
   'builder-data-sent-since': { type: 'builder-data-sent-since-result'; sent: boolean }
   'builder-opened-urls-since': { type: 'builder-opened-urls-since-result'; urls: string[] }
   'builder-field-rects': { type: 'builder-field-rects-result'; rects: Array<{ x: number; y: number; width: number; height: number }> }
-  'builder-page-status': { type: 'builder-page-status-result'; url: string; ready: boolean }
+  'builder-page-status': { type: 'builder-page-status-result'; url: string; ready: boolean; picking: boolean }
 }
 
 export type BuilderContentReply = BuilderContentReplyMap[keyof BuilderContentReplyMap]
@@ -1997,6 +2042,17 @@ export interface BuilderPickedReport {
   entry: import('../content/outline').OutlineEntry | null
   /** The group the element belongs to, or null when it stands alone (add-point-first-building). */
   group?: BuilderGroupInfo | null
+}
+
+/** Esc while pointing: the page has its clicks again and the session pauses pointing. */
+export interface BuilderPickCancelledReport {
+  type: 'builder-pick-cancelled'
+  sessionId: string
+}
+
+/** The builder frame was installed in a tab's page (top frame only): a new document has no pick mode yet. */
+export interface BuilderFrameReadyReport {
+  type: 'builder-frame-ready'
 }
 
 /** What the panel shows of a picked group (add-point-first-building 3.4). */
@@ -2037,11 +2093,13 @@ export function isBuilderToContent(value: unknown): value is BuilderToContent {
 }
 
 /** Guard for the frame's replies + the spontaneous pick report. */
-export function isBuilderContentMessage(value: unknown): value is BuilderContentReply | BuilderPickedReport | BuilderGroupReport {
+export function isBuilderContentMessage(value: unknown): value is BuilderContentReply | BuilderPickedReport | BuilderGroupReport | BuilderPickCancelledReport | BuilderFrameReadyReport {
   return hasKnownType(value, [
     ...BUILDER_TO_CONTENT_TYPES.map((type) => `${type}-result`),
     'builder-picked',
     'builder-group',
+    'builder-pick-cancelled',
+    'builder-frame-ready',
   ])
 }
 
@@ -2123,23 +2181,20 @@ const PANEL_MESSAGE_TYPES = [
   'builder-approve-step',
   'builder-reject-step',
   'builder-confirm-step',
-  'builder-next-step',
-  'builder-suggest-step',
   'builder-finish',
   'builder-end-repeat',
-  'builder-drop-instruction',
   'builder-answer-effect',
   'builder-answer-questions',
   'builder-use-tab',
   'builder-pick-start',
   'builder-pick-stop',
+  'builder-pick-resize',
   'builder-pick-group',
   'builder-pick-caption',
   'builder-pick-action',
   'builder-pick-choice',
   'builder-set-value',
   'builder-edit-condition',
-  'builder-remove-last-step',
   'builder-remove-step',
   'builder-try-repeat',
   'builder-add-row',
@@ -2167,6 +2222,7 @@ const BUILDER_TO_CONTENT_TYPES = [
   'builder-pick-start',
   'builder-pick-stop',
   'builder-pick-mode',
+  'builder-pick-resize',
   'builder-captions',
   'builder-caption-entry',
   'builder-row',

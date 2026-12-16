@@ -15,13 +15,16 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
-import type { BuilderResultReply, BuilderSessionStatus } from '../../../lib/protocol'
+import type { BuilderResultReply, BuilderSessionStatus, BuilderStepBlock, BuilderStepView } from '../../../lib/protocol'
 import { BuilderView } from './BuilderView'
 import * as api from '../api'
 
 vi.mock('../api', () => ({
   builderGetState: vi.fn(),
   builderPickGroup: vi.fn(),
+  builderPickResize: vi.fn(),
+  builderAddRow: vi.fn(),
+  builderFixReplay: vi.fn(),
   builderPickAction: vi.fn(),
   builderPickCaption: vi.fn(),
   builderStart: vi.fn(),
@@ -31,11 +34,8 @@ vi.mock('../api', () => ({
   builderApproveStep: vi.fn(),
   builderRejectStep: vi.fn(),
   builderConfirmStep: vi.fn(),
-  builderNextStep: vi.fn(),
-  builderSuggestStep: vi.fn(),
   builderFinish: vi.fn(),
   builderEndRepeat: vi.fn(),
-  builderDropInstruction: vi.fn(),
   builderAnswerEffect: vi.fn(),
   builderAnswerQuestions: vi.fn(),
   builderPickStart: vi.fn(),
@@ -43,7 +43,6 @@ vi.mock('../api', () => ({
   builderPickChoice: vi.fn(),
   builderSetValue: vi.fn(),
   builderEditCondition: vi.fn(),
-  builderRemoveLastStep: vi.fn(),
   builderRemoveStep: vi.fn(),
   builderTryRepeat: vi.fn(),
   requestDownloadsAccess: vi.fn(async () => true),
@@ -100,7 +99,9 @@ async function clickButton(text: string): Promise<void> {
 async function setInput(label: string, value: string): Promise<void> {
   const input =
     container.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`) ??
-    container.querySelector<HTMLTextAreaElement>(`textarea[aria-label="${label}"]`)
+    container.querySelector<HTMLTextAreaElement>(`textarea[aria-label="${label}"]`) ??
+    Array.from(container.querySelectorAll('label')).find((item) => item.textContent?.includes(label))?.querySelector<HTMLInputElement | HTMLTextAreaElement>('input, textarea') ??
+    null
   expect(input, `input "${label}" should render`).not.toBeNull()
   await act(async () => {
     const proto = input instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype
@@ -131,8 +132,6 @@ const session = (overrides: Partial<BuilderSessionStatus> = {}): BuilderSessionS
   mode: 'build',
   startedAt: '2026-12-11T09:00:00.000Z',
   stepCount: 1,
-  attemptsUsed: 1,
-  attemptsRemaining: { session: 2, day: 9 },
   say: '',
   proposal: null,
   stepResult: null,
@@ -148,10 +147,23 @@ const session = (overrides: Partial<BuilderSessionStatus> = {}): BuilderSessionS
   error: null,
   moneyBlocked: null,
   instruction: null,
-  steps: [],
+  stepList: [],
   openRepeat: null,
   movedByHand: null,
   notice: null,
+  ...overrides,
+})
+
+const stepView = (number: number, title: string, overrides: Partial<BuilderStepView> = {}): BuilderStepView => ({ id: `s${number}`, number, kind: 'read', title, ...overrides })
+const block = (steps: BuilderStepView[], overrides: Partial<BuilderStepBlock> = {}): BuilderStepBlock => ({
+  repeatId: steps[0]?.id ?? 's1',
+  count: 20,
+  pages: false,
+  open: true,
+  tried: false,
+  triable: true,
+  opensItems: true,
+  steps,
   ...overrides,
 })
 
@@ -160,18 +172,18 @@ const session = (overrides: Partial<BuilderSessionStatus> = {}): BuilderSessionS
 /* ------------------------------------------------------------------ */
 
 describe('BuilderView start screen', () => {
-  test('idle state asks what should happen first, offers an optional goal and asks no standing questions', async () => {
+  test('idle state asks for a name, offers an optional goal and asks no standing questions', async () => {
     vi.mocked(api.builderGetState).mockResolvedValue(replyWith(null))
     render(<BuilderView onDone={vi.fn()} onDraftReady={vi.fn()} />)
     await act(async () => {
       await Promise.resolve()
       await Promise.resolve()
     })
-    expect(container.textContent).toContain('What should happen first?')
-    expect(container.querySelector('textarea[aria-label="What should happen first?"]')).not.toBeNull()
-    expect(container.querySelector('textarea[aria-label="What should the finished workflow do? (optional)"]')).not.toBeNull()
-    expect(container.querySelector('input[aria-label="Workflow name"]')).not.toBeNull()
-    expect(container.textContent).toContain('is sent to the AI')
+    expect(container.textContent).not.toContain('What should happen first?')
+    const labels = Array.from(container.querySelectorAll('label')).map((label) => label.textContent ?? '')
+    expect(labels.some((label) => label.includes('What should the finished workflow do? (optional)'))).toBe(true)
+    expect(labels.some((label) => label.includes('Workflow name'))).toBe(true)
+    expect(container.textContent).toContain('Starting sends nothing')
     expect(container.textContent).not.toContain('What should happen when nothing is found on the page?')
     expect(container.querySelector('input[name="builder-nothingFound"]')).toBeNull()
     expect(container.textContent).toContain('The session starts on the page open in the current tab')
@@ -251,7 +263,6 @@ describe('BuilderView start screen', () => {
       await Promise.resolve()
       await Promise.resolve()
     })
-    await setInput('What should happen first?', 'open Billing')
     await setInput('What should the finished workflow do? (optional)', 'download the invoice')
     await setInput('Workflow name', 'Invoice')
     await act(async () => {
@@ -264,14 +275,13 @@ describe('BuilderView start screen', () => {
     await clickButton('Start the session')
     expect(api.builderStart).toHaveBeenCalledTimes(1)
     expect(api.builderStart).toHaveBeenCalledWith({
-      instruction: 'open Billing',
       goal: 'download the invoice',
       name: 'Invoice',
       provider: 'anthropic',
     })
   })
 
-  test('a goal alone is enough to start; the empty first step is left out; neither keeps the button off', async () => {
+  test('a name is enough to start; without one the button is off', async () => {
     vi.mocked(api.builderGetState).mockResolvedValue(replyWith(null))
     vi.mocked(api.builderStart).mockResolvedValue(replyWith(session(), true))
     render(<BuilderView onDone={vi.fn()} onDraftReady={vi.fn()} />)
@@ -283,12 +293,11 @@ describe('BuilderView start screen', () => {
       container.querySelector<HTMLInputElement>('input[name="builder-route"][value="hosted"]')?.click()
       await Promise.resolve()
     })
-    await setInput('Workflow name', 'Invoice')
     expect(buttonsWith('Start the session')[0]?.disabled).toBe(true)
-    await setInput('What should the finished workflow do? (optional)', 'get the invoices')
+    await setInput('Workflow name', 'Invoice')
     expect(buttonsWith('Start the session')[0]?.disabled).toBe(false)
     await clickButton('Start the session')
-    expect(api.builderStart).toHaveBeenCalledWith({ goal: 'get the invoices', name: 'Invoice', provider: 'hosted' })
+    expect(api.builderStart).toHaveBeenCalledWith({ name: 'Invoice', provider: 'hosted' })
   })
 })
 
@@ -318,8 +327,7 @@ describe('BuilderView proposal (approval pane)', () => {
     expect(card?.textContent).toContain('(e12)')
     expect(buttonsWith('Approve — run this step')).toHaveLength(1)
     expect(container.textContent).toContain('I propose clicking Search.')
-    // The attempt counter rides the header.
-    expect(container.textContent).toContain('2 of 3 attempts left this session')
+    expect(container.textContent).not.toContain('attempts left')
   })
 
   test('Approve sends builder-approve-step', async () => {
@@ -404,7 +412,7 @@ describe('BuilderView confirm pane', () => {
     })
     const card = container.querySelector('[data-working]')
     expect(card?.getAttribute('role')).toBe('status')
-    expect(card?.textContent).toContain('The AI is working on the next step')
+    expect(card?.textContent).toContain('The AI is working on this step')
     expect(card?.textContent).toContain('don’t click on the page')
   })
 
@@ -436,9 +444,10 @@ describe('BuilderView confirm pane', () => {
     vi.mocked(api.builderConfirmStep).mockResolvedValue(replyWith(session({ status: 'confirm', stepResult: { step: 3, resultLine: 'The heading did not appear.', checks: { expectedMet: false, locatorUnique: true, noOpenEffectQuestion: true }, checkNotes: ['The heading “Monthly reports” is not on the page.'] } })))
     await clickButton('It worked — keep this step anyway')
     expect(api.builderConfirmStep).toHaveBeenCalledWith(true, undefined)
-    // Reject stays available, with the optional words field behind it.
-    await clickButton('Reject this step')
-    expect(container.querySelector('input[aria-label="Why is this step wrong (optional)"]')).not.toBeNull()
+    // Leaving it out needs no words: the user points again.
+    vi.mocked(api.builderRejectStep).mockResolvedValue(replyWith(session({ status: 'pick' })))
+    await clickButton('Not right')
+    expect(api.builderRejectStep).toHaveBeenCalledWith()
   })
 
   test('a target not found uniquely blocks the step: no keep-anyway', async () => {
@@ -461,7 +470,7 @@ describe('BuilderView confirm pane', () => {
       await Promise.resolve()
     })
     expect(container.querySelector('[data-keep-anyway]')).toBeNull()
-    expect(container.textContent).toContain('cannot be confirmed')
+    expect(container.textContent).toContain('cannot be kept')
   })
 
   test('reject with words sends builder-reject-step with them; the confirm send is pinned', async () => {
@@ -523,7 +532,7 @@ describe('BuilderView questions + pick', () => {
     ])
   })
 
-  test('pick mode offers Do this / This is what I meant with the picked element’s line', async () => {
+  test('a picked element is described in the user’s own words; without words nothing can be sent', async () => {
     vi.mocked(api.builderGetState).mockResolvedValue(replyWith(session({ status: 'pick', picked: entry })))
     vi.mocked(api.builderPickChoice).mockResolvedValue(replyWith(session({ status: 'proposing' })))
     render(<BuilderView onDone={vi.fn()} onDraftReady={vi.fn()} />)
@@ -532,8 +541,10 @@ describe('BuilderView questions + pick', () => {
       await Promise.resolve()
     })
     expect(container.querySelector('[data-picked-line]')?.textContent).toContain('Pointed at: button “Search”')
-    await clickButton('This is what I meant')
-    expect(api.builderPickChoice).toHaveBeenCalledWith('context', '')
+    expect(container.querySelector<HTMLButtonElement>('[data-describe]')?.disabled).toBe(true)
+    await setInput('What should happen with this element?', '  press it ')
+    await clickButton('Do this')
+    expect(api.builderPickChoice).toHaveBeenCalledWith('press it')
   })
 })
 
@@ -627,7 +638,7 @@ describe('BuilderView: suggested actions for the picked element (add-point-first
   })
 
   test('a condition is offered only inside a repeat', async () => {
-    await showPick({ id: 'e5', role: 'generic', name: 'täistööaeg', nearby: '' }, { openRepeat: { count: 30 } })
+    await showPick({ id: 'e5', role: 'generic', name: 'täistööaeg', nearby: '' }, { openRepeat: { count: 30 }, stepList: [block([stepView(1, 'Open the item', { kind: 'open' })])] })
     expect(labels()).toEqual(['Read the value', 'Go on only if it contains…'])
     await clickButton('Go on only if it contains…')
     await setInput('Text the value is compared with', 'osaline')
@@ -652,7 +663,7 @@ describe('BuilderView: suggested actions for the picked element (add-point-first
 
 describe('BuilderView: words against the picked element (add-point-first-building 5.1)', () => {
   test('shows both captions with their values, and an answer repeats the choice with the same words', async () => {
-    const question = { choice: 'do-this' as const, instruction: 'only if Töö tüüp contains osaline', options: [{ caption: 'Töö tüüp', value: 'täistööaeg' }, { caption: 'Töö aeg', value: 'Päevane vahetus' }] }
+    const question = { instruction: 'only if Töö tüüp contains osaline', options: [{ caption: 'Töö tüüp', value: 'täistööaeg' }, { caption: 'Töö aeg', value: 'Päevane vahetus' }] }
     vi.mocked(api.builderGetState).mockResolvedValue(replyWith(session({ status: 'pick', picked: entry, captionQuestion: question })))
     vi.mocked(api.builderPickCaption).mockResolvedValue(replyWith(session({ status: 'pick', picked: entry })))
     vi.mocked(api.builderPickChoice).mockResolvedValue(replyWith(session({ status: 'proposing' })))
@@ -665,7 +676,7 @@ describe('BuilderView: words against the picked element (add-point-first-buildin
     expect(texts).toEqual(['Töö tüüp: täistööaeg', 'Töö aeg: Päevane vahetus'])
     await clickButton('Töö tüüp: täistööaeg')
     expect(api.builderPickCaption).toHaveBeenCalledWith('Töö tüüp')
-    expect(api.builderPickChoice).toHaveBeenCalledWith('do-this', 'only if Töö tüüp contains osaline', undefined)
+    expect(api.builderPickChoice).toHaveBeenCalledWith('only if Töö tüüp contains osaline')
   })
 })
 
@@ -751,11 +762,14 @@ describe('BuilderView cards for a condition, a row and result pages (8.3)', () =
 
   test('a condition shows its rule, the verdict on the item, and lets the user change the text', async () => {
     vi.mocked(api.builderEditCondition).mockResolvedValue(replyWith(session({ status: 'next-step' })))
-    await showSession(confirming({ ...base, condition: { is: 'contains', text: 'osaline' } }, { conditionMatched: false }))
+    await showSession(confirming({ ...base, condition: { is: 'contains', text: 'osaline' } }, { conditionMatched: false, readText: 'täistööaeg' }))
     expect(container.textContent).toContain('Keep an item when the value contains “osaline”')
     expect(container.querySelector('[data-condition-verdict]')?.textContent).toContain('does not match')
     expect(buttonsWith('Use this text')[0]?.disabled).toBe(true)
-    expect(buttonsWith('Confirm — keep this step')).toHaveLength(1)
+    // The shown item would be left out: what stands there is shown, and pointing again comes first.
+    expect(container.querySelector('[data-condition-read]')?.textContent).toContain('“täistööaeg”')
+    expect(container.querySelector('[data-confirm-card] .btn--primary')?.textContent).toBe('Point somewhere else')
+    expect(buttonsWith('Keep it: this item should be left out')).toHaveLength(1)
     await setInput('Condition text', 'täis')
     await clickButton('Use this text')
     expect(api.builderEditCondition).toHaveBeenCalledWith('täis')
@@ -778,23 +792,24 @@ describe('BuilderView cards for a condition, a row and result pages (8.3)', () =
     expect(container.querySelector('[data-pages-card]')?.textContent).toContain('numbers of the pager')
   })
 
-  test('"What next?" offers "Remove last step" once a step exists, and shows the nothing-added notice', async () => {
-    vi.mocked(api.builderRemoveLastStep).mockResolvedValue(replyWith(session({ status: 'next-step', steps: [] })))
-    await showSession(session({ status: 'next-step', steps: ['Open a page'], notice: 'Nothing was added to the workflow for this instruction.' }))
-    expect(container.querySelector('[data-next-step-notice]')?.textContent).toContain('Nothing was added')
-    await clickButton('Remove last step')
-    expect(api.builderRemoveLastStep).toHaveBeenCalledTimes(1)
+  test('a condition that did not match can be kept, or pointed at again', async () => {
+    vi.mocked(api.builderPickStart).mockResolvedValue(replyWith(session({ status: 'confirm' })))
+    vi.mocked(api.builderConfirmStep).mockResolvedValue(replyWith(session({ status: 'pick' })))
+    const card = confirming({ ...base, condition: { is: 'contains', text: 'osaline' } }, { conditionMatched: false, readText: '' })
+    vi.mocked(api.builderPickStart).mockResolvedValue(replyWith(card))
+    await showSession(card)
+    expect(container.querySelector('[data-condition-read]')?.textContent).toContain('no text')
+    await clickButton('Point somewhere else')
+    expect(api.builderPickStart).toHaveBeenCalledWith()
+    await clickButton('Keep it: this item should be left out')
+    expect(api.builderConfirmStep).toHaveBeenCalledTimes(1)
   })
 
-  test('with no step yet there is nothing to remove', async () => {
-    await showSession(session({ status: 'next-step', steps: [] }))
-    expect(buttonsWith('Remove last step')).toHaveLength(0)
-  })
 })
 
 describe('BuilderView trying, removing and loose ends (add-point-first-building 7.2 to 7.4)', () => {
   test('with an open repeat the panel recommends trying; the results show per item, with the failed step', async () => {
-    const trial = {
+    const trial = { repeatId: 's1',
       hasCondition: true,
       ended: 'both-seen' as const,
       limit: 10,
@@ -804,11 +819,11 @@ describe('BuilderView trying, removing and loose ends (add-point-first-building 
         { item: 4, name: 'Row 4', values: [{ name: 'Töö tüüp', value: 'osaline' }], matched: true },
       ],
     }
-    vi.mocked(api.builderTryRepeat).mockResolvedValue(replyWith(session({ status: 'next-step', steps: ['Read'], openRepeat: { count: 20 }, trial })))
-    await showSession(session({ status: 'next-step', steps: ['Read'], openRepeat: { count: 20 }, trial: null }))
-    expect(container.querySelector('[data-try-recommendation]')?.textContent).toContain('before “Done with this item”')
+    vi.mocked(api.builderTryRepeat).mockResolvedValue(replyWith(session({ status: 'next-step', stepList: [block([stepView(1, 'Read')])], openRepeat: { count: 20 }, trial })))
+    await showSession(session({ status: 'next-step', stepList: [block([stepView(1, 'Read')])], openRepeat: { count: 20 }, trial: null }))
+    expect(container.querySelector('[data-open-repeat]')?.textContent).toContain('sends no AI request')
     await clickButton('Try on other items')
-    expect(api.builderTryRepeat).toHaveBeenCalledTimes(1)
+    expect(api.builderTryRepeat).toHaveBeenCalledWith('s1')
     const lines = [...container.querySelectorAll('[data-trial] li')].map((li) => li.textContent ?? '')
     expect(lines[0]).toBe('Row 2 (Töö tüüp: täistööaeg) — does not meet the condition')
     expect(lines[1]).toContain('“Read “Palk”” failed')
@@ -817,15 +832,15 @@ describe('BuilderView trying, removing and loose ends (add-point-first-building 
   })
 
   test('no match at all: the panel says so and still shows what was read', async () => {
-    const trial = { hasCondition: true, ended: 'limit' as const, limit: 10, items: [{ item: 2, name: 'Row 2', values: [{ name: 'Töö tüüp', value: 'täis' }], matched: false }] }
-    await showSession(session({ status: 'next-step', steps: ['Read'], openRepeat: { count: 20 }, trial }))
+    const trial = { repeatId: 's1', hasCondition: true, ended: 'limit' as const, limit: 10, items: [{ item: 2, name: 'Row 2', values: [{ name: 'Töö tüüp', value: 'täis' }], matched: false }] }
+    await showSession(session({ status: 'next-step', stepList: [block([stepView(1, 'Read')])], openRepeat: { count: 20 }, trial }))
     expect(container.querySelector('[data-trial] p')?.textContent).toContain('None of them meets the condition')
     expect(container.querySelector('[data-trial] li')?.textContent).toContain('täis')
   })
 
   test('every confirmed step has a remove button; a step that takes later ones asks first, naming them', async () => {
-    vi.mocked(api.builderRemoveStep).mockResolvedValue(replyWith(session({ status: 'next-step', steps: [] })))
-    await showSession(session({ status: 'next-step', steps: ['Open a page', 'Read “Palk”'], stepIds: ['s1', 's2'], removeQuestion: { stepId: 's1', steps: ['Read “Palk”'] } }))
+    vi.mocked(api.builderRemoveStep).mockResolvedValue(replyWith(session({ status: 'next-step', stepList: [] })))
+    await showSession(session({ status: 'next-step', stepList: [stepView(1, 'Open a page', { kind: 'open' }), stepView(2, 'Read “Palk”')], removeQuestion: { stepId: 's1', steps: ['Read “Palk”'] } }))
     expect(container.querySelectorAll('[data-remove-step]')).toHaveLength(2)
     expect(container.querySelector('[data-remove-question]')?.textContent).toContain('Read “Palk”')
     await clickButton('Remove them too')
@@ -833,15 +848,15 @@ describe('BuilderView trying, removing and loose ends (add-point-first-building 
   })
 
   test('"Keep them" answers no; a step\'s own button asks', async () => {
-    vi.mocked(api.builderRemoveStep).mockResolvedValue(replyWith(session({ status: 'next-step', steps: [] })))
-    await showSession(session({ status: 'next-step', steps: ['Open a page', 'Read “Palk”'], stepIds: ['s1', 's2'], removeQuestion: { stepId: 's1', steps: ['Read “Palk”'] } }))
+    vi.mocked(api.builderRemoveStep).mockResolvedValue(replyWith(session({ status: 'next-step', stepList: [] })))
+    await showSession(session({ status: 'next-step', stepList: [stepView(1, 'Open a page', { kind: 'open' }), stepView(2, 'Read “Palk”')], removeQuestion: { stepId: 's1', steps: ['Read “Palk”'] } }))
     await clickButton('Keep them')
     expect(api.builderRemoveStep).toHaveBeenCalledWith('s1', 'no')
   })
 
   test('a step\'s own remove button asks first', async () => {
-    vi.mocked(api.builderRemoveStep).mockResolvedValue(replyWith(session({ status: 'next-step', steps: [] })))
-    await showSession(session({ status: 'next-step', steps: ['Open a page', 'Read “Palk”'], stepIds: ['s1', 's2'] }))
+    vi.mocked(api.builderRemoveStep).mockResolvedValue(replyWith(session({ status: 'next-step', stepList: [] })))
+    await showSession(session({ status: 'next-step', stepList: [stepView(1, 'Open a page', { kind: 'open' }), stepView(2, 'Read “Palk”')] }))
     await act(async () => {
       ;(container.querySelectorAll('[data-remove-step]')[1] as HTMLButtonElement).click()
       await Promise.resolve()
@@ -851,17 +866,77 @@ describe('BuilderView trying, removing and loose ends (add-point-first-building 
 
   test('loose ends are named with "Go back" and "Continue anyway"', async () => {
     vi.mocked(api.builderFinish).mockResolvedValue(replyWith(session({ status: 'standing-questions' })))
-    await showSession(session({ status: 'next-step', steps: ['Read'], looseEnds: ['The value “Töö aeg” is read but not saved or used.'] }))
+    await showSession(session({ status: 'next-step', stepList: [stepView(1, 'Read')], looseEnds: [{ text: 'The value “Töö aeg” is read but not saved or used.' }] }))
     expect(container.querySelector('[data-loose-ends]')?.textContent).toContain('Töö aeg')
     await clickButton('Continue anyway')
     expect(api.builderFinish).toHaveBeenCalledWith(true)
   })
 
   test('"Go back" hides the loose ends and sends nothing', async () => {
-    await showSession(session({ status: 'next-step', steps: ['Read'], looseEnds: ['The repeat for every item is not ended yet.'] }))
+    await showSession(session({ status: 'next-step', stepList: [stepView(1, 'Read')], looseEnds: [{ text: 'The repeat for every item is not ended yet.', repeatId: 's1', action: 'end' }] }))
     await clickButton('Go back')
     expect(container.querySelector('[data-loose-ends]')).toBeNull()
     expect(api.builderFinish).not.toHaveBeenCalled()
+  })
+
+  test('a loose end is settled with its own button', async () => {
+    vi.mocked(api.builderTryRepeat).mockResolvedValue(replyWith(null))
+    vi.mocked(api.builderEndRepeat).mockResolvedValue(
+      replyWith(session({ status: 'next-step', stepList: [stepView(1, 'Read')], looseEnds: [{ text: 'It was not tried on another item.', repeatId: 's1', action: 'try' }] })),
+    )
+    await showSession(session({ status: 'next-step', stepList: [stepView(1, 'Read')], looseEnds: [{ text: 'The repeat is not ended yet.', repeatId: 's1', action: 'end' }] }))
+    await clickButton('Done with this item')
+    expect(api.builderEndRepeat).toHaveBeenCalledTimes(1)
+    await clickButton('Try on other items')
+    expect(api.builderTryRepeat).toHaveBeenCalledWith('s1')
+  })
+
+  test('the list numbers the steps, keeps the repeated ones in one block and marks where the next step goes', async () => {
+    await showSession(
+      session({
+        status: 'pick',
+        openRepeat: { count: 20 },
+        stepList: [stepView(1, 'Open “Jobs”', { kind: 'open' }), block([stepView(2, 'Open the item', { kind: 'open', detail: 'Kokk' }), stepView(3, 'Read title', { value: 'title' })])],
+      }),
+    )
+    const outer = container.querySelector('[data-step-list]')
+    expect([...(outer?.querySelectorAll('[data-step] .steps__number') ?? [])].map((item) => item.textContent)).toEqual(['1', '2', '3'])
+    const repeated = container.querySelector('[data-step-block]')
+    expect(repeated?.textContent).toContain('For each of 20 items')
+    expect(repeated?.querySelectorAll('[data-step]')).toHaveLength(2)
+    expect(repeated?.querySelector('[data-next-mark]')?.getAttribute('aria-current')).toBe('step')
+    expect(container.querySelector('[data-remove-step="s2"]')?.getAttribute('aria-label')).toBe('Remove: Step 2: Open the item (Kokk)')
+  })
+
+  test('an ended repeat says so, and can be reopened and tried', async () => {
+    vi.mocked(api.builderRemoveStep).mockResolvedValue(replyWith(null))
+    const ended = session({ status: 'pick', stepList: [block([stepView(1, 'Open the item', { kind: 'open' }), stepView(2, 'Read title')], { open: false, pages: true, pagesStepId: 's4', endStepId: 's3' })] })
+    vi.mocked(api.builderTryRepeat).mockResolvedValue(replyWith(ended))
+    await showSession(ended)
+    expect(container.querySelector('[data-step-block]')?.textContent).toContain('on all result pages')
+    expect(container.querySelector('[data-step-block]')?.textContent).toContain('Then back to the list')
+    expect(container.querySelector('[data-open-repeat]')).toBeNull()
+    expect(container.querySelector('[data-step-block] [data-next-mark]')).toBeNull()
+    await clickButton('Try on other items')
+    expect(api.builderTryRepeat).toHaveBeenCalledWith('s1')
+    await clickButton('Reopen the item')
+    expect(api.builderRemoveStep).toHaveBeenCalledWith('s3', 'ask')
+  })
+
+  test('while a step is open the list stays, without its buttons', async () => {
+    await showSession(session({ status: 'questions', questions: [{ id: 'q1', question: 'Which?' }], stepList: [block([stepView(1, 'Read title')])] }))
+    expect(container.querySelectorAll('[data-step]')).toHaveLength(1)
+    expect(container.querySelectorAll('[data-remove-step], [data-try-repeat], [data-end-repeat]')).toHaveLength(0)
+    expect(container.querySelector('[data-next-mark]')?.textContent).toContain('your answer')
+  })
+
+  test('"Save a row for each item" names what is saved, and needs something to save', async () => {
+    vi.mocked(api.builderAddRow).mockResolvedValue(replyWith(null))
+    await showSession(session({ status: 'pick', stepList: [block([stepView(1, 'Open the item', { kind: 'open' }), stepView(2, 'Read title', { value: 'title' })])] }))
+    await clickButton('Save a row for each item')
+    expect(container.querySelector('[data-add-row]')?.textContent).toContain('Also saved: title.')
+    await clickButton('Add the row')
+    expect(api.builderAddRow).toHaveBeenCalledWith('items.csv', true)
   })
 })
 
@@ -1232,7 +1307,7 @@ describe('BuilderView key test', () => {
 })
 
 /* ------------------------------------------------------------------ */
-/* "What next?" (add-user-led-builder-steps tasks 4.2 + 4.3)            */
+/* Pointing at the next element (add-pointing-led-steps)                */
 /* ------------------------------------------------------------------ */
 
 async function mountWith(status: BuilderSessionStatus): Promise<void> {
@@ -1245,117 +1320,88 @@ async function mountWith(status: BuilderSessionStatus): Promise<void> {
 }
 
 const waiting = (overrides: Partial<BuilderSessionStatus> = {}) =>
-  session({ status: 'next-step', steps: ['Open “Billing”', 'Click “Invoices”'], stepCount: 2, say: '', ...overrides })
+  session({ status: 'pick', stepList: [stepView(1, 'Open “Billing”', { kind: 'open' }), stepView(2, 'Click “Invoices”', { kind: 'click' })], stepCount: 2, ...overrides })
 
-describe('BuilderView "What next?" pane', () => {
+describe('BuilderView: pointing at the next element', () => {
   beforeEach(() => {
-    vi.mocked(api.builderNextStep).mockResolvedValue(replyWith(session()))
-    vi.mocked(api.builderSuggestStep).mockResolvedValue(replyWith(session()))
-    vi.mocked(api.builderFinish).mockResolvedValue(replyWith(waiting()))
-    vi.mocked(api.builderEndRepeat).mockResolvedValue(replyWith(waiting()))
-    vi.mocked(api.builderPickStart).mockResolvedValue(replyWith(session({ status: 'pick' })))
+    for (const call of [api.builderFinish, api.builderPickStart, api.builderPickStop, api.builderPickResize]) vi.mocked(call).mockResolvedValue(replyWith(null))
   })
 
-  test('lists the confirmed steps, the note that the text is sent to the AI, and sends nothing while it waits', async () => {
+  test('the session asks for an element, and nothing can be described without one', async () => {
+    await mountWith(session({ status: 'pick' }))
+    expect(container.querySelector('[data-pointing="on"] h2')?.textContent).toBe('Point at the first element')
+    expect(container.querySelector('[data-describe]')).toBeNull()
+    expect(container.querySelector('[data-finish]')).toBeNull() // nothing to finish yet
+    expect(container.textContent).not.toContain('Let AI suggest')
+    act(() => root.render(null))
     await mountWith(waiting())
-    expect(container.textContent).toContain('What next?')
-    const steps = Array.from(container.querySelectorAll('[data-confirmed-steps] li')).map((li) => li.textContent)
-    expect(steps).toEqual(['Open “Billing”', 'Click “Invoices”'])
-    expect(container.textContent).toContain('What you write here is sent to the AI')
-    for (const send of [api.builderNextStep, api.builderSuggestStep, api.builderFinish, api.builderEndRepeat, api.builderConfirmStep, api.builderStart]) {
-      expect(send).not.toHaveBeenCalled()
-    }
+    expect(container.querySelector('[data-pointing="on"] h2')?.textContent).toBe('Point at the next element')
+    for (const send of [api.builderPickStart, api.builderPickChoice, api.builderFinish]) expect(send).not.toHaveBeenCalled()
   })
 
-  test('"Do this" is off for an empty box and sends the typed text', async () => {
+  test('pointing can be paused and started again', async () => {
+    vi.mocked(api.builderPickStop).mockResolvedValue(replyWith(waiting({ status: 'next-step' })))
     await mountWith(waiting())
-    expect(buttonsWith('Do this')[0]?.disabled).toBe(true)
-    await setInput('What should happen next?', '  download the latest invoice ')
-    await clickButton('Do this')
-    expect(api.builderNextStep).toHaveBeenCalledWith('download the latest invoice', undefined)
+    await clickButton('Pause pointing')
+    expect(api.builderPickStop).toHaveBeenCalledTimes(1)
+    expect(container.querySelector('[data-pointing="paused"] h2')?.textContent).toBe('Pointing is paused')
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-resume-pointing]')?.click()
+      await Promise.resolve()
+    })
+    expect(api.builderPickStart).toHaveBeenCalledWith()
   })
 
-  test('"Let me show you" starts pointing', async () => {
-    await mountWith(waiting())
-    await clickButton('Let me show you')
+  test('the picked area can be made larger and smaller, and pointed at again', async () => {
+    const picked = waiting({ picked: entry })
+    for (const call of [api.builderPickResize, api.builderPickStart]) vi.mocked(call).mockResolvedValue(replyWith(picked))
+    await mountWith(picked)
+    await clickButton('Larger area')
+    await clickButton('Smaller area')
+    expect(vi.mocked(api.builderPickResize).mock.calls).toEqual([['larger'], ['smaller']])
+    await clickButton('Point again')
     expect(api.builderPickStart).toHaveBeenCalledTimes(1)
   })
 
-  test('"Let AI suggest" with a goal asks for a suggestion at once', async () => {
-    await mountWith(waiting())
-    await clickButton('Let AI suggest')
-    expect(api.builderSuggestStep).toHaveBeenCalledWith(undefined, undefined)
+  test('a pager after an ended repeat can be repeated for all result pages', async () => {
+    vi.mocked(api.builderPickAction).mockResolvedValue(replyWith(null))
+    await mountWith(waiting({ picked: { id: 'e9', role: 'link', name: '2', nearby: '' }, pickedPager: true }))
+    await clickButton('Repeat for all result pages')
+    expect(api.builderPickAction).toHaveBeenCalledWith('next-pages')
   })
 
-  test('"Let AI suggest" without a goal asks for it first', async () => {
-    await mountWith(waiting({ goal: '' }))
-    await clickButton('Let AI suggest')
-    expect(api.builderSuggestStep).not.toHaveBeenCalled()
-    expect(container.querySelector('[data-suggest-goal]')?.textContent).toContain('What should the finished workflow do?')
-    const suggest = buttonsWith('Let AI suggest')
-    expect(suggest.at(-1)?.disabled).toBe(true)
-    await act(async () => {
-      const input = container.querySelector<HTMLInputElement>('[data-suggest-goal] input')
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(input, 'get all invoices')
-      input?.dispatchEvent(new Event('input', { bubbles: true }))
-      await Promise.resolve()
-    })
-    await act(async () => {
-      buttonsWith('Let AI suggest').at(-1)?.click()
-      await Promise.resolve()
-    })
-    expect(api.builderSuggestStep).toHaveBeenCalledWith('get all invoices', undefined)
-  })
-
-  test('"That’s everything" sends the finish request and shows the refusal in plain words', async () => {
-    await mountWith(waiting({ notice: 'Not finished yet: the workflow does not save or read anything yet — add a step that downloads a file or reads a value.' }))
-    expect(container.querySelector('[data-next-step-notice]')?.textContent).toContain('does not save or read anything yet')
+  test('"That’s everything" sends the finish request and the refusal shows in plain words', async () => {
+    await mountWith(waiting({ notice: 'Not finished yet: the workflow does not save or read anything yet.' }))
+    expect(container.querySelector('[data-session-notice]')?.textContent).toContain('does not save or read anything yet')
     await clickButton('That’s everything')
     expect(api.builderFinish).toHaveBeenCalledTimes(1)
   })
 
-  test('an open repeat is named and "Done with this item" ends it', async () => {
-    await mountWith(waiting({ openRepeat: { count: 12 } }))
-    expect(container.querySelector('[data-open-repeat]')?.textContent).toContain('one of 12 items')
-    await clickButton('Done with this item')
-    expect(api.builderEndRepeat).toHaveBeenCalledTimes(1)
-  })
-
-  test('no repeat line without an open repeat', async () => {
-    await mountWith(waiting())
-    expect(container.querySelector('[data-open-repeat]')).toBeNull()
-    expect(buttonsWith('Done with this item')).toHaveLength(0)
-  })
-
-  test('a page moved by hand: the notice offers both ways and the typed text is kept for the answer', async () => {
-    const moved = waiting({ movedByHand: { from: 'https://portal.example/invoices', to: 'https://portal.example/settings' } })
-    vi.mocked(api.builderNextStep).mockResolvedValue(replyWith(moved))
+  test('a page that is not where the last step ended: both ways are offered, and nothing else', async () => {
+    const moved = waiting({ status: 'next-step', movedByHand: { from: 'https://portal.example/invoices', to: 'https://portal.example/settings' } })
+    vi.mocked(api.builderPickStart).mockResolvedValue(replyWith(moved))
     await mountWith(moved)
     expect(container.querySelector('[data-moved-notice]')?.textContent).toContain('would not repeat that move')
-    // The typed text survives the notice; "Do this" waits for the choice.
-    await setInput('What should happen next?', 'download it')
-    expect(buttonsWith('Do this')[0]?.disabled).toBe(true)
+    expect(container.querySelector('[data-resume-pointing]')).toBeNull()
     await clickButton('Go back to that page')
-    expect(api.builderNextStep).toHaveBeenCalledWith('download it', 'go-back')
-    await clickButton('Continue anyway')
-    expect(api.builderNextStep).toHaveBeenLastCalledWith('download it', 'continue')
+    await clickButton('Continue from here')
+    expect(vi.mocked(api.builderPickStart).mock.calls).toEqual([[false, 'go-back'], [false, 'continue']])
   })
 
-  test('a moved page after "Let AI suggest" is answered with the suggestion again, not the typed text', async () => {
-    const moved = waiting({ movedByHand: { from: 'a', to: 'b' } })
-    vi.mocked(api.builderSuggestStep).mockResolvedValue(replyWith(moved))
-    await mountWith(waiting())
-    await setInput('What should happen next?', 'something typed')
-    await clickButton('Let AI suggest')
-    expect(api.builderSuggestStep).toHaveBeenCalledTimes(1)
-    await clickButton('Continue anyway')
-    expect(api.builderSuggestStep).toHaveBeenLastCalledWith(undefined, 'continue')
-    expect(api.builderNextStep).not.toHaveBeenCalled()
+  test('a failed test run names the steps that are shown again', async () => {
+    vi.mocked(api.builderFixReplay).mockResolvedValue(replyWith(null))
+    await mountWith(session({ status: 'replay-failed', draft: { version: 1, replayPassed: false, replayError: 'not there' }, replayRemoves: ['Read title'] }))
+    expect(container.querySelector('[data-replay-removes]')?.textContent).toContain('Read title')
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-fix-replay]')?.click()
+      await Promise.resolve()
+    })
+    expect(api.builderFixReplay).toHaveBeenCalledTimes(1)
   })
 })
 
 /* ------------------------------------------------------------------ */
-/* The confirm card's choice + "Do something else" (task 4.4)           */
+/* The confirm card's choice + "Point at something else" (task 4.4)           */
 /* ------------------------------------------------------------------ */
 
 const proposalView = (overrides: Record<string, unknown> = {}) => ({
@@ -1378,7 +1424,7 @@ const confirming = (overrides: Partial<BuilderSessionStatus> = {}) =>
 describe('BuilderView confirm card: only this one or every item', () => {
   beforeEach(() => {
     vi.mocked(api.builderConfirmStep).mockResolvedValue(replyWith(session()))
-    vi.mocked(api.builderDropInstruction).mockResolvedValue(replyWith(waiting()))
+    vi.mocked(api.builderPickStart).mockResolvedValue(replyWith(waiting()))
   })
 
   test('both choices are offered with the count; only this one is preselected and sent', async () => {
@@ -1418,14 +1464,14 @@ describe('BuilderView confirm card: only this one or every item', () => {
     expect(api.builderConfirmStep).toHaveBeenCalledWith(false, undefined)
   })
 
-  test('"Do something else" drops the instruction in every status that allows it', async () => {
+  test('"Point at something else" drops the instruction in every status that allows it', async () => {
     for (const status of ['approval', 'confirm', 'questions', 'value', 'screenshot', 'error'] as const) {
       act(() => root.unmount())
       container.remove()
       container = document.createElement('div')
       document.body.appendChild(container)
       root = createRoot(container)
-      vi.mocked(api.builderDropInstruction).mockClear()
+      vi.mocked(api.builderPickStart).mockClear()
       await mountWith(
         confirming({
           status,
@@ -1437,21 +1483,21 @@ describe('BuilderView confirm card: only this one or every item', () => {
           error: status === 'error' ? 'It failed.' : null,
         }),
       )
-      await clickButton('Do something else')
-      expect(api.builderDropInstruction, status).toHaveBeenCalledTimes(1)
+      await clickButton('Point at something else')
+      expect(api.builderPickStart, status).toHaveBeenCalledTimes(1)
     }
   })
 
   test('it is not offered while the effect question is open, or without an open instruction', async () => {
     await mountWith(confirming({ status: 'effect-question', stepResult: null, effectQuestionStep: 'click on “Search”' }))
-    expect(buttonsWith('Do something else')).toHaveLength(0)
+    expect(buttonsWith('Point at something else')).toHaveLength(0)
     act(() => root.unmount())
     container.remove()
     container = document.createElement('div')
     document.body.appendChild(container)
     root = createRoot(container)
     await mountWith(confirming({ instruction: null }))
-    expect(buttonsWith('Do something else')).toHaveLength(0)
+    expect(buttonsWith('Point at something else')).toHaveLength(0)
   })
 })
 

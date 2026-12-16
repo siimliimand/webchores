@@ -3,7 +3,7 @@ import { FakeClock, FakePageAdapter, advance, isTerminal, createRunState, startR
 import { validateWorkflow, type RecordingStep, type WorkflowStep } from '@bwa/workflow-schema'
 import { createDraftFromRecording } from '../recorder/draft'
 import { rowLogStep, sessionRecordingFrom, stepFromRanStep, type ConfirmedStepInput } from './log'
-import { logStepIdOf, openRepeat, renameSteps, withItemStep, withRepeats } from './repeat'
+import { canBeTried, logStepIdOf, onlyOpensItems, openRepeat, renameSteps, repeatsOf, withItemStep, withRepeats } from './repeat'
 
 const LIST = 'https://shop.example/items'
 const ITEM = 'https://shop.example/items/17'
@@ -74,9 +74,17 @@ describe('withRepeats', () => {
 })
 
 test('openRepeat follows the log; made steps lead back to the step they came from', () => {
-  expect(openRepeat([open, read])).toEqual({ listUrl: LIST, each: EACH, inItem: false })
+  expect(openRepeat([open, read])).toEqual({ firstId: 's1', steps: [open, read], closed: false, listUrl: LIST, each: EACH, inItem: false })
   expect(openRepeat([open, read, back])).toBeNull()
   expect(['repeat_s1', 'back_s1', 'rows_s1', 's2'].map(logStepIdOf)).toEqual(['s1', 's1', 's1', 's2'])
+})
+
+test('a repeat that only opens its items does nothing yet; one with a read can be tried', () => {
+  const [opened] = repeatsOf([open])
+  const [reading] = repeatsOf([open, read, back])
+  expect(opened !== undefined && onlyOpensItems(opened)).toBe(true)
+  expect(reading !== undefined && onlyOpensItems(reading)).toBe(false)
+  expect(reading !== undefined && canBeTried(reading)).toBe(true)
 })
 
 test('renameSteps keeps the loop and its current item together', async () => {
@@ -232,4 +240,14 @@ describe('withRepeats — reading inside the rows of the list the page shows (ad
     expect(saved.map((row) => row['title'])).toEqual(Array.from({ length: 20 }, (_, index) => `P${index + 1}`))
     expect(adapter.openedUrls.filter((url) => url.startsWith(LIST))).toHaveLength(1)
   })
+})
+
+test('renameSteps renames the jumps and paths of a condition', () => {
+  const steps = [
+    { id: 'c', type: 'branch', left: 'a', op: '==', right: 'a', thenStep: 't', elseStep: 'e', paths: { then: ['t'], else: ['e'] } },
+    { id: 't', type: 'navigate', url: 'https://x.example', expect: {} },
+    { id: 'e', type: 'navigate', url: 'https://x.example', expect: {} },
+  ] as unknown as Parameters<typeof renameSteps>[0]
+  const [branch] = renameSteps(steps, new Map([['t', 'a1'], ['e', 'b1']]))
+  expect(branch).toMatchObject({ thenStep: 'a1', elseStep: 'b1', paths: { then: ['a1'], else: ['b1'] } })
 })

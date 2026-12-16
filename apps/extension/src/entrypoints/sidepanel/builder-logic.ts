@@ -16,9 +16,8 @@
 import { isTestedModel, type DraftingProviderId, type StandingAnswers } from '@bwa/drafting'
 import type { NothingFoundAction, SeveralAction } from '@bwa/workflow-schema'
 import type { OutlineEntry } from '../../content/outline'
-import type { BuilderPickedGroupView, BuilderProposalView, BuilderResultReply, BuilderSessionStatus, BuilderStepResultView, BuilderUsageRow } from '../../lib/protocol'
+import type { BuilderPickedGroupView, BuilderProposalView, BuilderResultReply, BuilderSessionStatus, BuilderStepBlock, BuilderStepResultView, BuilderStepView, BuilderUsageRow } from '../../lib/protocol'
 import {
-  attemptCounterText,
   NOTHING_FOUND_OPTIONS,
   SEVERAL_OPTIONS,
   UNTESTED_MODEL_WARNING,
@@ -38,7 +37,7 @@ export type BuilderPane =
   | 'working'
   /** The FIRST request awaits the user's Send (the privacy gate). */
   | 'first-request'
-  /** Nothing runs and nothing is sent: "What next?" (add-user-led-builder-steps). */
+  /** Nothing runs and nothing is sent: pointing is paused. */
   | 'next-step'
   /** A proposal awaits approve/reject BEFORE anything runs. */
   | 'approval'
@@ -58,7 +57,7 @@ export type BuilderPane =
   | 'standing-questions'
   /** The cold replay runs. */
   | 'replay'
-  /** The test run failed: test again, or let the AI fix it. */
+  /** The test run failed: test again, or show the failing step again. */
   | 'replay-failed'
   /** The draft is stored and the replay passed: the approval hand-off. */
   | 'draft-ready'
@@ -221,7 +220,8 @@ export function similarAllLine(similar: { count: number; names: string[] }): str
 /** The target's masked outline entry as the card shows it (never a selector). */
 export function outlineEntryLine(entry: OutlineEntry | null): string | null {
   if (entry === null) return null
-  const parts = [entry.role, entry.name !== '' ? `“${entry.name}”` : null].filter((part): part is string => part !== null)
+  // 'generic' is the outline's word for a plain piece of the page.
+  const parts = [entry.role === 'generic' ? 'text' : entry.role, entry.name !== '' ? `“${entry.name}”` : null].filter((part): part is string => part !== null)
   return parts.join(' ')
 }
 
@@ -317,21 +317,14 @@ export function toCheckView(stepResult: BuilderStepResultView | null): BuilderCh
 /* Attempt counter (task 4.1)                                          */
 /* ------------------------------------------------------------------ */
 
-/**
- * The session header's counter line: confirmed steps + the shared
- * "X of 3 attempts left this session · Y of 10 left today" wording
- * (drafting-logic's counter, reused verbatim so both views read alike).
- */
+/** The session header's counter line: the confirmed steps and the AI turns used (pointing uses none). */
 export function builderCounterLine(session: BuilderSessionStatus): string {
-  const turns =
-    session.turnsMax !== undefined ? `AI turns: ${session.turnsUsed ?? 0} of ${session.turnsMax}` : attemptCounterText(session.attemptsRemaining)
-  // The attempt budget only matters once a test run failed and is being fixed.
-  const fixes = session.attemptsUsed > 0 ? ` · fixing the test run: ${attemptCounterText(session.attemptsRemaining)}` : ''
-  return `Steps confirmed: ${session.stepCount} · ${turns}${fixes}`
+  const turns = session.turnsMax !== undefined ? ` · AI turns: ${session.turnsUsed ?? 0} of ${session.turnsMax}` : ''
+  return `Steps confirmed: ${session.stepCount}${turns}`
 }
 
 /* ------------------------------------------------------------------ */
-/* Pick mode ("let me show you")                                       */
+/* The picked element                                                   */
 /* ------------------------------------------------------------------ */
 
 /** The picked element's line, or null while nothing is picked yet. */
@@ -561,45 +554,105 @@ export const MODEL_UNTESTED_LINE = UNTESTED_MODEL_WARNING
 /* The start screen (task 4.1)                                         */
 /* ------------------------------------------------------------------ */
 
-/** The start form's validation — the session's own rules, mirrored up front. */
-export function validateBuilderStart(input: { instruction: string; goal: string; name: string }): { ok: true } | { ok: false; error: string } {
-  if (input.name.trim() === '') return { ok: false, error: 'Give the workflow a name first.' }
-  if (input.instruction.trim() === '' && input.goal.trim() === '') {
-    return { ok: false, error: 'Say what should happen first, or describe what the finished workflow should do.' }
-  }
-  return { ok: true }
+/** The start form's validation — the session's own rule, mirrored up front: only the name is needed. */
+export function validateBuilderStart(input: { name: string }): { ok: true } | { ok: false; error: string } {
+  return input.name.trim() === '' ? { ok: false, error: 'Give the workflow a name first.' } : { ok: true }
 }
 
 /* ------------------------------------------------------------------ */
-/* "What next?" (add-user-led-builder-steps)                            */
+/* Pointing at the next element (add-pointing-led-steps)               */
 /* ------------------------------------------------------------------ */
 
-export const NEXT_STEP_HEADING = 'What next?'
-export const NEXT_STEP_SENT_NOTE = 'What you write here is sent to the AI, so leave out anything private. Nothing is sent while you decide.'
-export const NEXT_STEP_DO_LABEL = 'Do this'
-export const NEXT_STEP_POINT_LABEL = 'Let me show you'
-export const NEXT_STEP_SUGGEST_LABEL = 'Let AI suggest'
-export const NEXT_STEP_FINISH_LABEL = 'That’s everything'
-export const NEXT_STEP_END_REPEAT_LABEL = 'Done with this item'
-export const NEXT_STEP_SUGGEST_GOAL_PROMPT = 'What should the finished workflow do? The AI needs this to suggest a step.'
-export const DROP_INSTRUCTION_LABEL = 'Do something else'
+export const POINT_FIRST_HEADING = 'Point at the first element'
+export const POINT_NEXT_HEADING = 'Point at the next element'
+export const POINT_PAUSED_HEADING = 'Pointing is paused'
+export const POINT_HINT = 'Click the element in the page that the next step is about. The page itself does not react to your clicks while you point.'
+export const POINT_PAUSED_HINT = 'The page works as usual now. What you click there does not become a step.'
+export const POINT_RESUME_LABEL = 'Point at the next element'
+export const POINT_PAUSE_LABEL = 'Pause pointing'
+export const POINT_OTHER_TAB_LABEL = 'Point in the tab I am looking at'
+export const POINT_ELSE_LABEL = 'Point at something else'
+export const LARGER_LABEL = 'Larger area'
+export const SMALLER_LABEL = 'Smaller area'
+export const DESCRIBE_LABEL = 'What should happen with this element?'
+export const DESCRIBE_SEND_LABEL = 'Do this'
+export const DESCRIBE_NOTE = 'What you write here is sent to the AI, so leave out anything private. The AI makes one step on this element.'
+export const FINISH_LABEL = 'That’s everything'
+export const END_REPEAT_LABEL = 'Done with this item'
 export const MOVED_GO_BACK_LABEL = 'Go back to that page'
-export const MOVED_CONTINUE_LABEL = 'Continue anyway'
+export const MOVED_CONTINUE_LABEL = 'Continue from here'
+export const FIX_REPLAY_LABEL = 'Show the failing step again'
 
-export const REMOVE_LAST_STEP_LABEL = 'Remove last step'
 export const REMOVE_STEP_LABEL = 'Remove'
+export const REOPEN_LABEL = 'Reopen the item'
 export const TRY_REPEAT_LABEL = 'Try on other items'
+export const TRY_AGAIN_LABEL = 'Try again'
 export const ADD_ROW_LABEL = 'Save a row for each item'
 /** Shown with an open repeat: trying costs nothing in the workflow and nothing is sent. */
-export const TRY_RECOMMENDATION = 'Try the steps on a few other items before “Done with this item”. Nothing is downloaded or saved, and no AI request is sent.'
+export const TRY_RECOMMENDATION = 'Trying downloads and saves nothing, and sends no AI request.'
 export const LOOSE_GO_BACK_LABEL = 'Go back'
 export const LOOSE_CONTINUE_LABEL = 'Continue anyway'
 export const REMOVE_YES_LABEL = 'Remove them too'
 export const REMOVE_NO_LABEL = 'Keep them'
 
+export function isStepBlock(entry: BuilderStepView | BuilderStepBlock): entry is BuilderStepBlock {
+  return 'steps' in entry
+}
+
+/** True while the session waits for the user's next element, pointing or paused: steps can be removed, tried and ended. */
+export function isWaitingForElement(session: BuilderSessionStatus): boolean {
+  return session.status === 'pick' || session.status === 'next-step'
+}
+
+/** The whole step in one line: the tooltip, and what a screen reader hears on its button. */
+export function stepFullLine(step: BuilderStepView): string {
+  return `Step ${step.number}: ${step.title}${step.detail !== undefined ? ` (${step.detail})` : ''}`
+}
+
+/** The head of a block: how many items its steps are done for. */
+export function blockHeadline(block: BuilderStepBlock): string {
+  return `For each of ${block.count} items${block.pages ? ' · on all result pages' : ''}`
+}
+
+/** What a saved row can hold: the names of the values this repeat reads. */
+export function rowColumnsOf(block: BuilderStepBlock): string[] {
+  return block.steps.flatMap((step) => (step.value !== undefined ? [step.value] : []))
+}
+
+/** True when a step saves rows already: one file is enough for a workflow. */
+export function savesRow(list: ReadonlyArray<BuilderStepView | BuilderStepBlock>): boolean {
+  return list.some((entry) => (isStepBlock(entry) ? entry.steps : [entry]).some((step) => step.kind === 'row'))
+}
+
+/** Where the mark for the next step stands, or null once building is over. */
+export function nextStepMark(session: BuilderSessionStatus): string | null {
+  switch (session.status) {
+    case 'pick':
+      return session.picked === null ? 'Point at the next element' : 'What should happen with the picked element?'
+    case 'next-step':
+      return session.movedByHand !== null ? 'Waiting for your choice' : 'Pointing is paused'
+    case 'confirm':
+      return 'Waiting for you to confirm this step'
+    case 'first-request':
+      return 'Waiting for you to send the request'
+    case 'approval':
+    case 'value':
+    case 'questions':
+    case 'effect-question':
+    case 'screenshot':
+      return 'Waiting for your answer'
+    case 'proposing':
+    case 'running':
+    case 'goal-set':
+      return 'Working on this step'
+    default:
+      return null
+  }
+}
+
 /** The question when a removed step takes later ones with it. */
 export function removeQuestionLine(question: { steps: string[] }): string {
-  return `This step opens a page or starts a repeat, so ${question.steps.length === 1 ? 'the step after it was' : `the ${question.steps.length} steps after it were`} made on a page that would no longer be reached. They go with it:`
+  return `This step opens a page or starts a repeat, so ${question.steps.length === 1 ? 'the step after it was' : `the ${question.steps.length} steps after it were`} made on a page that would no longer be reached. ${question.steps.length === 1 ? 'It goes' : 'They go'} with it:`
 }
 
 /** One tried item in plain words: its name, what was read, whether it met the condition, what failed. */
@@ -651,8 +704,16 @@ export function conditionRuleLine(condition: { is: 'contains' | 'not_contains'; 
 
 /** The verdict on the item on screen. */
 export function conditionVerdictLine(matched: boolean | undefined): string {
-  return matched === true ? '✓ The item on screen matches.' : '✗ The item on screen does not match.'
+  return matched === true ? '✓ The item on screen matches.' : 'The item on screen does not match, so the workflow would leave it out.'
 }
+
+/** What stood at the picked place when the condition did not match. */
+export function conditionReadLine(readText: string | undefined): string {
+  const text = (readText ?? '').trim()
+  return text === '' ? 'There was no text at the place you pointed at.' : `There it says: “${text}${text.length >= 200 ? '…' : ''}”`
+}
+export const CONDITION_POINT_AGAIN_LABEL = 'Point somewhere else'
+export const CONDITION_KEEP_LABEL = 'Keep it: this item should be left out'
 
 export const CONDITION_OTHERS_LINE = 'Items that do not match are skipped in the finished workflow. Here you keep going with this one.'
 export const ROW_NOTHING_WRITTEN_LINE = 'Nothing is written now. One row per item is added when the workflow runs.'
@@ -667,36 +728,21 @@ export function pagesCardLine(pages: { itemsOnNextPage: number; itemsOnFirstPage
   return `Page 2 opened and shows ${count(pages.itemsOnNextPage)} (page 1 has ${pages.itemsOnFirstPage}). The workflow goes through all result pages.`
 }
 
-/** The open repeat's line, or null when no repeat is open. */
-export function openRepeatLine(session: BuilderSessionStatus): string | null {
-  if (session.openRepeat === null) return null
-  return `You are doing this for one of ${session.openRepeat.count} items. The steps you add now are repeated for every item.`
-}
-
 /** The moved-page notice's words (null while the page is where the last step ended). */
 export function movedNotice(session: BuilderSessionStatus): string | null {
   if (session.movedByHand === null) return null
-  return 'You moved to another page by hand since the last step. The workflow would not repeat that move. Go back to the page where the last step ended, or continue from here.'
+  return 'The page is not where the last step ended, and the workflow would not repeat that move. Go back to that page, or continue from here.'
 }
 
-/** Statuses in which an open instruction can be dropped ("Do something else"). */
+/** Statuses in which the open step can be dropped by pointing at something else. */
 export function canDropInstruction(session: BuilderSessionStatus): boolean {
   if (session.instruction === null) return false
-  return ['approval', 'confirm', 'questions', 'value', 'screenshot', 'error'].includes(session.status)
+  return ['first-request', 'approval', 'confirm', 'questions', 'value', 'screenshot', 'error'].includes(session.status)
 }
 
 /** Why the AI is working, in plain words (null when nothing specific applies). */
 export function instructionLine(session: BuilderSessionStatus): string | null {
-  const instruction = session.instruction
-  if (instruction === null) return null
-  switch (instruction.kind) {
-    case 'user':
-      return `Carrying out: “${instruction.text}”`
-    case 'suggest':
-      return 'The AI is suggesting one step.'
-    case 'fix':
-      return 'The AI is fixing the failed test run.'
-  }
+  return session.instruction?.kind === 'user' ? `Carrying out: “${session.instruction.text}”` : null
 }
 
 /* ------------------------------------------------------------------ */
@@ -863,16 +909,16 @@ export function pickedGroupChoiceView(group: BuilderPickedGroupView | null | und
 
 /** An action the panel offers for the picked element (add-point-first-building 4.2). */
 export interface PickActionView {
-  kind: 'open' | 'download' | 'read' | 'read-rows' | 'condition'
+  kind: 'open' | 'download' | 'read' | 'read-rows' | 'condition' | 'next-pages'
   label: string
 }
 
 const FORM_FIELD_ROLES: ReadonlySet<string> = new Set(['textbox', 'searchbox', 'combobox', 'checkbox', 'radio', 'switch', 'slider', 'spinbutton', 'listbox', 'option'])
 
-/** Only the actions that fit the element: open and download for a link or button, read for an element with a text, a condition for such a read inside a repeat. */
-export function pickActionsFor(picked: { role: string; name: string } | null, openRepeat: boolean, lookAlikes = 0): PickActionView[] {
+/** Only the actions that fit the element: open and download for a link or button, read for an element with a text, a condition for such a read inside a repeat, all result pages for a pager after one. */
+export function pickActionsFor(picked: { role: string; name: string } | null, openRepeat: boolean, lookAlikes = 0, pager = false): PickActionView[] {
   if (picked === null || FORM_FIELD_ROLES.has(picked.role)) return []
-  const actions: PickActionView[] = []
+  const actions: PickActionView[] = pager ? [{ kind: 'next-pages', label: 'Repeat for all result pages' }] : []
   if (picked.role === 'link' || picked.role === 'button') {
     actions.push({ kind: 'open', label: 'Open' }, { kind: 'download', label: 'Download' })
   }

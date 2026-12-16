@@ -1086,3 +1086,28 @@ describe('the within scope plumbing', () => {
     expect(dispatch?.within).toBeUndefined()
   })
 })
+
+/* ------------------------------------------------------------------ */
+/* Named tabs (tasks 4.2 and 4.5 of add-condition-paths-tabs-and-google-files) */
+/* ------------------------------------------------------------------ */
+
+describe('openTab / switchTab', () => {
+  test('a second tab becomes the current one, a switch goes back without loading, and an unknown tab is null', async () => {
+    const h = makeHarness()
+    const first = h.adapter.openPage('https://portal.example/list')
+    h.runtime.notify(100, 0, 'https://portal.example/list')
+    const main = await first
+    const second = h.adapter.openTab('Prices', 'https://portal.example/prices')
+    h.runtime.notify(101, 0, 'https://portal.example/prices')
+    const prices = await second
+    expect(prices).not.toBe(main)
+    expect(await h.adapter.currentSession()).toBe(prices)
+
+    const back = await h.adapter.switchTab('main')
+    expect(back).toBe(main)
+    expect(await h.adapter.currentSession()).toBe(main)
+    expect(h.automation.opened).toHaveLength(2) // the switch opened nothing
+
+    expect(await h.adapter.switchTab('Nope')).toBeNull()
+  })
+})

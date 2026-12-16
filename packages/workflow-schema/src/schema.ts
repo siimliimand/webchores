@@ -32,6 +32,7 @@ export const STEP_TYPES = [
   'save_page',
   'compare',
   'collect',
+  'tab',
   'output',
   'ask_human',
 ] as const
@@ -101,6 +102,10 @@ export const SAVE_PAGE_KINDS = ['html', 'text'] as const
 export type SavePageKind = (typeof SAVE_PAGE_KINDS)[number]
 
 /** How a collection is saved (add-workflow-memory): one growing file, or a new file per run. Absent means `append`. */
+/** Where collected rows are added when not to a file in Downloads (add-condition-paths-tabs-and-google-files, design decision 12). */
+export const COLLECT_DESTINATIONS = ['google_sheet', 'google_doc'] as const
+export type CollectDestination = (typeof COLLECT_DESTINATIONS)[number]
+
 export const COLLECT_MODES = ['append', 'per_run'] as const
 export type CollectMode = (typeof COLLECT_MODES)[number]
 
@@ -551,6 +556,15 @@ const collectStepSchema = z.strictObject({
   onEmpty: z.enum(COLLECT_ON_EMPTY).optional(),
   saveAs: z.string().min(1),
   separator: z.enum(COLLECT_SEPARATORS).optional(),
+  /**
+   * Rows are added to a Google Sheet or Doc the user picked on this device
+   * instead of a CSV file. The file itself (id, name) is never part of the
+   * document: only the kind. `line` (a Doc only) is the template of one line,
+   * `numbers` names the columns saved as numbers (rules: `COLLECT_INVALID`).
+   */
+  to: z.enum(COLLECT_DESTINATIONS).optional(),
+  line: z.string().min(1).optional(),
+  numbers: z.array(z.string().min(1)).min(1).optional(),
   onFail: onFailSchema,
 })
 
@@ -578,6 +592,25 @@ const outputStepSchema = z.strictObject({
   includeChanges: z.boolean().optional(),
   subject: z.string().optional(),
   path: z.string().optional(),
+  onFail: onFailSchema,
+})
+
+/** The first tab of a run (design decision 7 of add-condition-paths-tabs-and-google-files). */
+export const MAIN_TAB = 'main'
+/** The most tabs one run holds, `main` included. */
+export const MAX_TABS = 5
+export const tabNamePattern = /^[\p{L}\p{N}][\p{L}\p{N} _-]{0,29}$/u
+
+/**
+ * Opens a named tab (with `url`, or loads it when the tab is open) or goes to a
+ * tab opened earlier (without). Rules a JSON Schema cannot express: `TAB_INVALID`.
+ */
+const tabStepSchema = z.strictObject({
+  id: stepIdSchema,
+  type: z.literal('tab'),
+  name: z.string().min(1).max(30),
+  url: z.string().min(1).optional(),
+  expect: expectSchema,
   onFail: onFailSchema,
 })
 
@@ -610,6 +643,7 @@ export const workflowStepSchemaMembers = [
   savePageStepSchema,
   compareStepSchema,
   collectStepSchema,
+  tabStepSchema,
   outputStepSchema,
   askHumanStepSchema,
 ] as const

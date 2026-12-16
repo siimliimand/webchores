@@ -44,6 +44,15 @@ const PATHS = {
       <path d="M4 20c1-4 4-6 8-6s7 2 8 6" />
     </>
   ),
+  open: <path d="M9 5H5v14h14v-4M13 4h7v7M20 4l-9 9" />,
+  pointer: <path d="m5 4 14 6-6 2.5L10 19z" />,
+  download: <path d="M12 4v11M7 11l5 5 5-5M5 20h14" />,
+  read: <path d="M5 6h14M5 10h14M5 14h9M5 18h6" />,
+  filter: <path d="M4 5h16l-6 8v6l-4-2v-4z" />,
+  table: <path d="M4 5h16v14H4zM4 10h16M4 14.5h16M10 10v9" />,
+  repeat: <path d="M5 11a6 6 0 0 1 6-5h8M16 3l3 3-3 3M19 13a6 6 0 0 1-6 5H5M8 21l-3-3 3-3" />,
+  undo: <path d="M9 14 4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3" />,
+  close: <path d="m6 6 12 12M18 6 6 18" />,
   file: <path d="M6 3h8l4 4v14H6zM14 3v4h4" />,
   record: (
     <>

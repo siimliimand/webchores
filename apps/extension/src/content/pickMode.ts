@@ -20,8 +20,9 @@
  *   `recorder/captureContent.ts`, minus the passiveness — here stopping the
  *   page is the point).
  * - The intercepted set is exactly `pointerdown`, `mousedown`, `click` and
- *   `keydown`, plus `mouseover` (hover tracking) and `wheel` (widen/narrow),
- *   which are ours for the same reason while pointing.
+ *   `keydown`, plus `mouseover` (hover tracking), which is ours for the same
+ *   reason while pointing. The wheel is NOT taken: pointing is on for the
+ *   whole session, so the page must still scroll (add-pointing-led-steps).
  *
  * Selection model (documented choice, task 2.4): hover is tracked with
  * **`mouseover`** (NOT `pointerover`): it bubbles (so a window-capture
@@ -30,8 +31,8 @@
  * PointerEvent is the modern alternative but jsdom does not implement it.
  * The element under the pointer is the selection; a click (intercepted)
  * selects the clicked element AND confirms it (a click inside a widened
- * selection confirms the widened element); Arrow Up / wheel-up widens to the parent
- * (composed — crosses open shadow roots), Arrow Down / wheel-down narrows
+ * selection confirms the widened element); Arrow Up widens to the parent
+ * (composed — crosses open shadow roots), Arrow Down narrows
  * back through a small stack of the elements widening walked over, Enter
  * confirms (`onPick(element)`), Esc cancels (`onCancel()` + full cleanup).
  *
@@ -84,9 +85,9 @@ export interface PickModeHandle {
    * calls — after it, events reach the page again untouched.
    */
   stop(): void
-  /** Widen the selection to the parent element (Arrow Up / wheel-up). No-op at the root. */
+  /** Widen the selection to the parent element (Arrow Up). No-op at the root. */
   widen(): void
-  /** Narrow back to the child widening walked over (Arrow Down / wheel-down). No-op with an empty stack. */
+  /** Narrow back to the child widening walked over (Arrow Down). No-op with an empty stack. */
   narrow(): void
   /** Confirm the selection (Enter): stops pick mode, then `onPick(selected)`. No-op without a selection. */
   confirm(): void
@@ -231,16 +232,6 @@ export function startPickMode(deps: PickModeDeps): PickModeHandle {
     if (target !== null && target !== selected) select(target)
   }
 
-  /** Wheel: up widens, down narrows (the pointer resting on a deep element). */
-  function onWheel(event: Event): void {
-    if (stopped) return
-    event.preventDefault()
-    event.stopImmediatePropagation()
-    const delta = (event as WheelEvent).deltaY
-    if (delta < 0) widen()
-    else if (delta > 0) narrow()
-  }
-
   /* -------------------------------------------------------------- */
   /* Registration / teardown                                         */
   /* -------------------------------------------------------------- */
@@ -254,8 +245,6 @@ export function startPickMode(deps: PickModeDeps): PickModeHandle {
   }
   view.addEventListener('mouseover', onHover, { capture: true })
   detachListeners.push(() => view.removeEventListener('mouseover', onHover, { capture: true }))
-  view.addEventListener('wheel', onWheel, { capture: true })
-  detachListeners.push(() => view.removeEventListener('wheel', onWheel, { capture: true }))
 
   function stop(): void {
     if (stopped) return

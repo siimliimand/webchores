@@ -198,8 +198,27 @@ function columnNames(step: CollectStep): string[] | null {
   return null
 }
 
+/**
+ * A collect step that adds to a Google file. Named separately from the steps
+ * that only read (spec: the plain-language view): the exception to "read-only".
+ */
+function renderGoogleCollect(step: CollectStep, doc: WorkflowDocument): string {
+  const names = columnNames(step)
+  const columns = names === null ? '' : ` (columns ${names.map((name) => `"${name}"`).join(', ')})`
+  const rows =
+    step.values !== undefined
+      ? `Make one row${columns} from ${Object.entries(step.values).map(([name, value]) => `${name}: ${quote(value, doc)}`).join(', ')}`
+      : `Read every row of the saved list "${renderValue(step.source ?? '', doc)}"${columns}`
+  const where =
+    step.to === 'google_sheet'
+      ? 'a Google Sheet that you pick on this computer'
+      : `a Google Doc that you pick on this computer${step.line === undefined ? '' : `, one line like ${quote(step.line, doc)} for each row`}`
+  return `ADDS TO A GOOGLE FILE: ${rows}, and when the run has succeeded add them to the end of ${where}. Nothing already in the file is changed or removed, and a repeated attempt adds nothing twice.`
+}
+
 /** The `collect` step in plain words: what rows, which columns, the key, the file and the end of the data. */
 function renderCollect(step: CollectStep, doc: WorkflowDocument): string {
+  if (step.to !== undefined) return renderGoogleCollect(step, doc)
   const file = (step.mode ?? 'append') === 'per_run' ? perRunFileExample(step.saveAs) : step.saveAs
   const names = columnNames(step)
   const columns = names === null ? '' : ` with the columns ${names.map((name) => `"${name}"`).join(', ')}`
@@ -251,6 +270,10 @@ function renderMemory(doc: WorkflowDocument): string[] {
   }
   for (const step of doc.steps) {
     if (step.type !== 'collect') continue
+    if (step.to !== undefined) {
+      sentences.push(`Adds its rows to a Google ${step.to === 'google_sheet' ? 'Sheet' : 'Doc'} you picked, only at the end of a successful run and only at the end of the file. No row or sign-in token passes our server.`)
+      continue
+    }
     if (step.mode === 'per_run') {
       sentences.push(
         `Each successful run saves its rows as a new file named like "${perRunFileExample(step.saveAs)}" in your Downloads folder; earlier files are never replaced and nothing is kept for the next run.`,
@@ -462,6 +485,10 @@ function renderStep(step: WorkflowStep, doc: WorkflowDocument): string {
         ? `Notify you by email${subject} — the changed lines pass through our server on their way to your email address.`
         : `Notify you by email${subject}.`
     }
+    case 'tab':
+      return step.url === undefined
+        ? `Go to the tab "${step.name}".`
+        : `Open ${renderValue(step.url, doc)} in the tab "${step.name}"${expectText === '' ? '' : ` and wait until ${expectText}`}.`
     case 'ask_human':
       return `Ask you: ${quote(step.question, doc)}.`
   }
@@ -654,6 +681,14 @@ function describeStepField(
       return after === 'semicolon' ? 'the file now separates cells with semicolons' : 'the file now separates cells with commas'
     case 'values':
       return 'the values it saves in each row changed'
+    case 'to':
+      return after === undefined
+        ? 'it no longer adds rows to a Google file; it saves them in your Downloads folder'
+        : `it now ADDS rows to a Google ${after === 'google_sheet' ? 'Sheet' : 'Doc'} you pick, at the end of a successful run; nothing already in the file is changed`
+    case 'line':
+      return 'the line it adds for each row changed'
+    case 'numbers':
+      return 'the columns it saves as numbers changed'
     case 'all':
     case 'any': {
       const word = field === 'all' ? 'all' : 'any'

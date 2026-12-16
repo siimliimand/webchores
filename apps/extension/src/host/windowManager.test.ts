@@ -127,3 +127,58 @@ describe('the tab registry', () => {
     expect(await wm.closeRunTab('run-unknown')).toBe(false)
   })
 })
+
+describe('named tabs (task 4.3 of add-condition-paths-tabs-and-google-files)', () => {
+  const URL_A = 'https://portal.supplier.example/a'
+
+  test('a second tab is registered by name, in the same window, and found by name', async () => {
+    const wm = manager()
+    const windowId = await wm.ensureAutomationWindow()
+    const main = await wm.openTab(URL_A, 'run-1')
+    const prices = await wm.openTab(URL_A, 'run-1', 'Prices')
+    expect(await driver.get('automationTabs')).toEqual([
+      { runId: 'run-1', tabId: main },
+      { runId: 'run-1', tabId: prices, name: 'Prices' },
+    ])
+    expect(browser.createdTabs.every((tab) => tab.windowId === windowId && tab.active === false)).toBe(true)
+    expect(await wm.tabIdForRun('run-1')).toBe(main)
+    expect(await wm.tabIdForRun('run-1', 'Prices')).toBe(prices)
+    expect(await wm.tabIdForRun('run-1', 'Nope')).toBeNull()
+  })
+
+  test('activating a tab never focuses the window', async () => {
+    const wm = manager()
+    await wm.openTab(URL_A, 'run-1')
+    const prices = await wm.openTab(URL_A, 'run-1', 'Prices')
+    expect(await wm.activateTab('run-1', 'Prices')).toBe(true)
+    expect(browser.tabUpdates).toEqual([{ tabId: prices, updateInfo: { active: true } }])
+    expect(browser.updates).toEqual([]) // no windows.update: not focused, not raised
+    expect(await wm.activateTab('run-1', 'Nope')).toBe(false)
+  })
+
+  test('a lost second tab makes the run not alive', async () => {
+    const wm = manager()
+    await wm.openTab(URL_A, 'run-1')
+    const prices = await wm.openTab(URL_A, 'run-1', 'Prices')
+    expect(await wm.tabAlive('run-1')).toBe(true)
+    browser.closeTab(prices)
+    expect(await wm.tabAlive('run-1')).toBe(false)
+  })
+
+  test('at most five tabs per run', async () => {
+    const wm = manager()
+    await wm.openTab(URL_A, 'run-1')
+    for (const name of ['B', 'C', 'D', 'E']) await wm.openTab(URL_A, 'run-1', name)
+    await expect(wm.openTab(URL_A, 'run-1', 'F')).rejects.toThrow(/at most 5/)
+  })
+
+  test('closing the run closes every tab and forgets them', async () => {
+    const wm = manager()
+    const main = await wm.openTab(URL_A, 'run-1')
+    const prices = await wm.openTab(URL_A, 'run-1', 'Prices')
+    expect(await wm.closeRunTab('run-1')).toBe(true)
+    expect(await driver.get('automationTabs')).toEqual([])
+    await expect(browser.tabsDep.get(main)).rejects.toThrow()
+    await expect(browser.tabsDep.get(prices)).rejects.toThrow()
+  })
+})

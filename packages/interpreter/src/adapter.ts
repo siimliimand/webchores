@@ -542,6 +542,18 @@ export interface PageAdapter {
   /** The run's current live page session, or null when none is open. */
   currentSession(): Promise<PageSession | null>
   /**
+   * Opens the named tab in the automation window, or loads `url` in it when it
+   * is open (design decision 7 of add-condition-paths-tabs-and-google-files),
+   * and makes it the run's active tab. The window is not brought to the front.
+   */
+  openTab(name: string, url: string, opts?: OpenPageOptions): Promise<PageSession>
+  /**
+   * Makes an open tab the run's active tab without loading anything; `null`
+   * when the run has no such tab (lost or never opened). Cheap when it is
+   * already the active one.
+   */
+  switchTab(name: string): Promise<PageSession | null>
+  /**
    * Open the run's own automation window (host-side window management; the
    * engine only triggers it at run start / restart).
    */

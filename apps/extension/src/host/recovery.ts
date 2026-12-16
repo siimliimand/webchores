@@ -29,6 +29,14 @@ export interface WorkerRecoveryOptions {
    * restart); every other path keeps the `tab-gone` default.
    */
   interruptionReason?: 'tab-gone' | 'chrome-restart'
+  /**
+   * Called as soon as the schedule rebuild has settled (success or failure),
+   * BEFORE run recovery. The device heartbeat hangs here: it reads the alarms
+   * Chrome holds, and a contact made while the rebuild is still re-arming the
+   * wiped alarms reports healthy schedules as missing (a false
+   * `missing-schedule-alarm` alert on every update/restart). Fire-and-forget.
+   */
+  onSchedulesRebuilt?: () => void
 }
 
 export interface WorkerRecoveryResult {
@@ -50,6 +58,11 @@ export async function runWorkerRecovery(deps: WorkerRecoveryDeps, options: Worke
     rebuilt = await deps.scheduler.rebuildSchedules()
   } catch (error) {
     console.error('[bwa] rebuildSchedules failed', error)
+  }
+  try {
+    options.onSchedulesRebuilt?.()
+  } catch (error) {
+    console.error('[bwa] onSchedulesRebuilt failed', error)
   }
   let resumed = 0
   try {

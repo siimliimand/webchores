@@ -26,7 +26,7 @@ import type { RecordingStep } from '@bwa/workflow-schema'
 import type { DraftingTurn, GuidedAction, PageOutline as WireOutline } from '@bwa/drafting'
 import type { OutlineEntry } from '../content/outline'
 import type { SimilarItems } from '../content/similarItems'
-import type { BuilderLastError, BuilderSessionStatus } from '../lib/protocol'
+import type { BuilderLastError, BuilderLooseEnd, BuilderSessionStatus } from '../lib/protocol'
 
 /**
  * Why the session holds (the state machine's external waits — everything the
@@ -64,6 +64,8 @@ export interface BuilderTrialItem {
 }
 
 export interface BuilderTrial {
+  /** The repeat that was tried (its first step's id). */
+  repeatId: string
   items: BuilderTrialItem[]
   /** Why trying ended. */
   ended: 'limit' | 'both-seen' | 'list-end' | 'stopped'
@@ -175,10 +177,8 @@ export interface BuilderSessionState {
   pendingNewTab?: { tabId: number; url: string }
   /** Tabs the session left for one a step opened, oldest first: going back returns to them and closes the later ones. */
   leftTabs?: Array<{ tabId: number; url: string }>
-  /** "Let me show you" was used in ANOTHER tab that needs site access first (`url` empty: address unreadable). */
+  /** The user points in ANOTHER tab that needs site access first (`url` empty: address unreadable). */
   tabMove?: { tabId: number; url: string }
-  /** The session moved to another tab and the model has not seen that page yet. */
-  movedTab?: boolean
   startUrl: string
   goal: string
   provider: 'hosted' | 'anthropic' | 'google'
@@ -213,12 +213,8 @@ export interface BuilderSessionState {
   log: RecordingStep[]
   /** The declared goal expectation the done gate checks (task 3.5). */
   goalExpect: BuilderGoalExpect
-  /** Replay-FIX attempts used (the 3-per-session / 10-per-day budget applies only to these). */
-  attemptsUsed: number
   /** Every AI turn this session sent (bounded by BUILDER_SESSION_MAX_TURNS). Absent on older persisted sessions. */
   turnsUsed?: number
-  /** True when the pending user turn is a failed replay's report — the one kind of send that is an ATTEMPT. */
-  pendingTurnIsAttempt?: boolean
   /** The model's last plain words. */
   say: string
   /** The pending proposal awaiting a decision. */
@@ -229,7 +225,7 @@ export interface BuilderSessionState {
   pendingQuestions: Array<{ id: string; question: string; options?: string[] }> | null
   /** The pending screenshot request's reason. */
   screenshotReason: string | null
-  /** The picked element awaiting the do-this/context choice. */
+  /** The picked element awaiting an action or a description. */
   picked: OutlineEntry | null
   /**
    * The group the picked element belongs to, as the user chose it while
@@ -240,8 +236,10 @@ export interface BuilderSessionState {
   pickedGroup?: PickedGroup | null
   /** The caption or column heading of the picked element (a suggested name for a read value). Device-only. */
   pickedCaption?: string | null
+  /** The picked element belongs to a pager right after a repeat was ended ("Repeat for all result pages"). */
+  pickedPager?: boolean
   /** Words and picked element disagree about the caption: the question waiting for the user's answer (device-only). */
-  captionQuestion?: { choice: 'do-this' | 'context'; instruction: string; whenMoved?: 'go-back' | 'continue'; own: string; options: Array<{ caption: string; value: string }> } | null
+  captionQuestion?: { instruction: string; own: string; options: Array<{ caption: string; value: string }> } | null
   /** The comparison of words with captions was made for this pick (it asks once). */
   captionAsked?: boolean
   /** The names of the items of the open repeat's list, in page order (device only; the trial shows them). */
@@ -254,8 +252,8 @@ export interface BuilderSessionState {
   triedRepeats?: string[]
   /** 'next-step': removing this step also removes the later ones; the panel asks first. */
   removeQuestion?: { stepId: string; steps: string[] } | null
-  /** "That's everything" found loose ends; the panel offers "Go back" and "Continue anyway". */
-  looseEnds?: string[] | null
+  /** "That's everything" found loose ends; each names what settles it. */
+  looseEnds?: BuilderLooseEnd[] | null
   /** The input name awaiting the user's value. */
   pendingValueName: string | null
   /** The effect question's step (plain words) while the data-sent hold is open. */
@@ -263,19 +261,27 @@ export interface BuilderSessionState {
   /** The standing answers: null until the user answers the final questions (edit sessions start with their workflow's). */
   standingAnswers: { nothingFound: 'succeed_empty' | 'stop' | 'ask'; several: 'stop' | 'ask' } | null
   /**
-   * The instruction the AI carries out now (add-user-led-builder-steps design
-   * decision 1). Absent on a session stored by the previous version: an open
-   * turn then continues as a user instruction.
+   * Made by the version that starts every step with pointing
+   * (add-pointing-led-steps). Absent on an older session: its open
+   * instruction has no element and is dropped when the session is loaded.
    */
+  pointFirst?: true
+  /** What the user wants done with the element they pointed at (the kinds 'suggest' and 'fix' exist only in older sessions). */
   instruction?: { kind: 'user' | 'suggest' | 'fix'; text: string } | null
+  /** The outline id of the element the open instruction is about: the AI's step must use it. */
+  instructionTarget?: string | null
+  /** Answers of the AI that could not be used in the open instruction: the second one ends it. */
+  refusals?: number
+  /** The step in progress was made by the user's own button: a failure is told to the user and never sent. */
+  ownStep?: boolean
+  /** The user paused pointing: the page keeps its clicks until they point again. */
+  pickPaused?: boolean
   /** Text the model has not seen yet (the last step's result, or "went back"); sent once, with the next turn. */
   heldTurn?: string | null
   /** The session tab's address where the last confirmed step ended (null/absent: unknown, the moved-page check is skipped). */
   restUrl?: string | null
-  /** 'next-step': the tab is not at `restUrl`; waiting for "go back" or "continue anyway". */
+  /** Waiting, and the tab is not at `restUrl`: waiting for "go back" or "continue anyway". */
   movedByHand?: { from: string; to: string } | null
-  /** The status pick mode was started from ('next-step' returns there on stop). */
-  pickFrom?: BuilderPersistedStatus | null
   /** The number of confirmed steps when the open instruction began (the "nothing was added" notice compares). */
   instructionStartSteps?: number
   /** What the user wrote this session (instructions, answers), kept to check that a condition's text is theirs. */
@@ -288,8 +294,6 @@ export interface BuilderSessionState {
   error: string | null
   /** The money block notice when the last proposal was refused outright. */
   moneyBlocked: string | null
-  /** Why the last step made by pointing could not be made (shown to the user, never sent). */
-  stepRefusal?: string | null
   /** True while a provider send is in flight (the restart-resume marker). */
   awaitingReply: boolean
   /** The last failed cold-replay report (kept with the draft at the limit — the 4.2 half). */

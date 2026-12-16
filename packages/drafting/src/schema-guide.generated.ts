@@ -40,7 +40,8 @@ STEP TYPES — each step is an object with id (string, unique) and type set to e
 - download: required target (object); optional effect ("read" | "write"), saveAs (string), expect (object), onFail ("request_sign_in" | "ask_human" | "stop")
 - save_page: optional kind ("html" | "text"), target (object), saveAs (string), expect (object), onFail ("request_sign_in" | "ask_human" | "stop")
 - compare: required source (string, at least 1 character); optional key (array of string, at least 1 character, at least 1 item), report ("new" | "new_and_removed"), allowEmpty (boolean), onFail ("request_sign_in" | "ask_human" | "stop")
-- collect: required saveAs (string, at least 1 character); optional source (string, at least 1 character), values (object mapping names to string), columns (array of object, at least 1 item), key (array of string, at least 1 character, at least 1 item), mode ("append" | "per_run"), onEmpty ("stop" | "accept"), separator ("comma" | "semicolon"), onFail ("request_sign_in" | "ask_human" | "stop")
+- collect: required saveAs (string, at least 1 character); optional source (string, at least 1 character), values (object mapping names to string), columns (array of object, at least 1 item), key (array of string, at least 1 character, at least 1 item), mode ("append" | "per_run"), onEmpty ("stop" | "accept"), separator ("comma" | "semicolon"), to ("google_sheet" | "google_doc"), line (string, at least 1 character), numbers (array of string, at least 1 character, at least 1 item), onFail ("request_sign_in" | "ask_human" | "stop")
+- tab: required name (string, at least 1 character, at most 30 characters); optional url (string, at least 1 character), expect (object), onFail ("request_sign_in" | "ask_human" | "stop")
 - output: required kind ("local_file" | "email_notice"); optional to (exactly "owner"), attach (string, at least 1 character), includeChanges (boolean), subject (string), path (string), onFail ("request_sign_in" | "ask_human" | "stop")
 - ask_human: required question (string, at least 1 character); optional onFail ("request_sign_in" | "ask_human" | "stop")
 
@@ -70,6 +71,7 @@ ENUMS — exact allowed values:
 - steps[].mode: "append" | "per_run"
 - steps[].onEmpty: "stop" | "accept"
 - steps[].separator: "comma" | "semicolon"
+- steps[].to: "google_sheet" | "google_doc"
 - steps[].kind: "local_file" | "email_notice"
 - onFailure.then: "pause_and_notify" | "stop"
 - cases.nothingFound: "succeed_empty" | "stop" | "ask"
@@ -103,6 +105,7 @@ RULES — the validator rejects the document when any of these fail:
 - TARGET_ITEM_INVALID: target.item names a loop over a list on the page that repeats the step, and is not combined with "within" or an "nth=" locator
 - BRANCH_INVALID: a branch may ignore case ("ignoreCase") only with ==, !=, contains or not_contains; a number comparison ("as": "number") uses ==, !=, >, <, >= or <= with a number on the right; "all" and "any" are never both in one branch
 - PATHS_INVALID: a branch "paths" ({"then": [ids], "else": [ids]}) lists the steps of its two paths directly behind the branch (first "then", then "else"), starts them with thenStep/elseStep, shares no step, never sits inside another path, stays inside its repeat, and a value only one path sets is used afterwards only in a saved row or a comparison
+- TAB_INVALID: tab names are plain and at most five tabs are used (main included); a tab step without an address goes to a tab opened earlier on every way; a repeat and the paths of a condition end in the tab they began in
 - STEP_REF_UNKNOWN: branch thenStep/elseStep and loop steps entries must name step ids that exist
 - CASES_ITEM_INVALID: cases.item must name an existing download, extract or click step
 - DOMAIN_MISMATCH: every navigate URL's host must be covered by permissions.domains (lowercase hostnames, no scheme, path or port)

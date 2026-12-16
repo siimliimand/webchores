@@ -13,7 +13,7 @@
  * (`runWorkerRecovery` from host/recovery.ts), driven over the real stores.
  */
 
-import { beforeEach, describe, expect, test } from 'vitest'
+import { beforeEach, describe, expect, test, vi } from 'vitest'
 import { loadActiveRun, loadRunQueue, loadRunHistory, loadSchedules, loadWaitingRuns } from '../lib/stores'
 import { makeDoc, makeHarness, portalDomain, type HostHarness } from './fakes'
 import { createScheduler } from './scheduler'
@@ -142,5 +142,27 @@ describe('extension update (onInstalled, reason "update"): alarms wiped, storage
     expect((await loadRunQueue())).toHaveLength(0)
     expect((await loadActiveRun())?.runId).toBe('run-rec-next')
     expect((await loadRunHistory()).find((record) => record.runId === activeRunId)?.state.status).toBe('succeeded')
+  })
+})
+
+describe('runWorkerRecovery onSchedulesRebuilt', () => {
+  test('fires after the rebuild settles and before run recovery, even when the rebuild fails', async () => {
+    const order: string[] = []
+    const scheduler = {
+      rebuildSchedules: async () => {
+        order.push('rebuild')
+        throw new Error('boom')
+      },
+    }
+    const host = {
+      recoverRuns: async () => {
+        order.push('recover')
+        return 0
+      },
+    }
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
+    await runWorkerRecovery({ scheduler, host }, { onSchedulesRebuilt: () => order.push('rebuilt') })
+    quiet.mockRestore()
+    expect(order).toEqual(['rebuild', 'rebuilt', 'recover'])
   })
 })

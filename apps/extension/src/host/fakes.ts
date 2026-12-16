@@ -145,7 +145,14 @@ export class FakeWindowsTabs {
     remove: async (tabId) => {
       this.tabs.delete(tabId)
     },
+    update: async (tabId, updateInfo) => {
+      if (!this.tabs.has(tabId)) throw new Error(`No tab with id: ${tabId}.`)
+      this.tabUpdates.push({ tabId, updateInfo: { ...updateInfo } })
+    },
   }
+
+  /** Every `tabs.update` call (task 4.3: activating a tab inside the window). */
+  readonly tabUpdates: Array<{ tabId: number; updateInfo: { active?: boolean } }> = []
 
   /** Test helper: the user/browser closed a tab (chrome removes it, then fires onRemoved). */
   closeTab(tabId: number): void {

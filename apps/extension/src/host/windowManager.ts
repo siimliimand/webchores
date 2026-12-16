@@ -35,19 +35,29 @@ export interface PersistedWindow {
 export interface RegisteredTab {
   runId: string
   tabId: number
+  /** The tab's name in the run; absent means `main` (older saved registries stay valid). */
+  name?: string
 }
+
+/** The most tabs one run holds (matches `MAX_TABS` of the workflow schema). */
+const MAX_RUN_TABS = 5
+const MAIN = 'main'
 
 export interface AutomationWindowManager {
   /** Create the singleton window (or rediscover the persisted one); returns its id. */
   ensureAutomationWindow(): Promise<number>
   /** Open a tab in the automation window and register it for the run; returns the tab id. */
-  openTab(url: string, runId: string): Promise<number>
+  openTab(url: string, runId: string, name?: string): Promise<number>
   /** True when the run's registered tab still exists AND its window does. */
   tabAlive(runId: string): Promise<boolean>
+  /** Makes a run's named tab the active one INSIDE the automation window; the window itself is never focused. */
+  activateTab(runId: string, name: string): Promise<boolean>
   /** Drop every registry entry for a terminal run. */
   forgetRun(runId: string): Promise<void>
   /** A tab closed: drop it from the registry and return its run (or null). */
   removeTab(tabId: number): Promise<string | null>
+  /** Like `removeTab`, but returns the whole entry, so the host knows WHICH tab of the run was closed. */
+  removeTabEntry(tabId: number): Promise<RegisteredTab | null>
   /** Focus + restore the automation window; false when it does not exist. */
   raiseWindow(): Promise<boolean>
   /** The run ids whose registered tab is this one (sign-in observation, task 6.4). */
@@ -57,7 +67,9 @@ export interface AutomationWindowManager {
    * (add-repair-flow task 3.3: the hand-over capture arms + focuses THE
    * run's tab — the reverse of `runIdsForTab`).
    */
-  tabIdForRun(runId: string): Promise<number | null>
+  tabIdForRun(runId: string, name?: string): Promise<number | null>
+  /** Every named tab the run has registered. */
+  tabsOfRun(runId: string): Promise<RegisteredTab[]>
   /**
    * Close a run's registered tab and forget the entry (task 6.4: a waiting
    * run whose late window expired). Needs `deps.tabs.remove`; without it the
@@ -128,30 +140,53 @@ export function createWindowManager(deps: WindowManagerDeps): AutomationWindowMa
     return created.id
   }
 
-  async function openTab(url: string, runId: string): Promise<number> {
+  async function openTab(url: string, runId: string, name: string = MAIN): Promise<number> {
     const windowId = await ensureAutomationWindow()
+    const existing = (await loadRegistry()).filter((entry) => entry.runId === runId)
+    if (name !== MAIN && existing.length >= MAX_RUN_TABS) {
+      throw new Error(`A run holds at most ${MAX_RUN_TABS} tabs; "${name}" would be one too many.`)
+    }
     const created = await deps.tabs.create({ windowId, url, active: false })
     await withRegistryLock(async () => {
       const registry = await loadRegistry()
-      registry.push({ runId, tabId: created.id })
+      registry.push({ runId, tabId: created.id, ...(name !== MAIN ? { name } : {}) })
       await saveRegistry(registry)
     })
     return created.id
   }
 
-  async function tabAlive(runId: string): Promise<boolean> {
-    const registry = await loadRegistry()
-    const entry = registry.find((candidate) => candidate.runId === runId)
-    if (entry === undefined) return false
+  async function activateTab(runId: string, name: string): Promise<boolean> {
+    const tabId = await tabIdForRun(runId, name)
+    if (tabId === null || deps.tabs.update === undefined) return false
     try {
-      const tab = await deps.tabs.get(entry.tabId)
-      // The tab may outlive its window (a closed window keeps no tabs, but a
-      // crashed window list can briefly answer): the window must exist too.
-      await deps.windows.get(tab.windowId)
+      // Active inside its window (hidden tabs are slowed down and may not draw); the window is not focused.
+      await deps.tabs.update(tabId, { active: true })
       return true
     } catch {
       return false
     }
+  }
+
+  async function tabsOfRun(runId: string): Promise<RegisteredTab[]> {
+    return (await loadRegistry()).filter((entry) => entry.runId === runId)
+  }
+
+  async function tabAlive(runId: string): Promise<boolean> {
+    const registry = await loadRegistry()
+    const entries = registry.filter((candidate) => candidate.runId === runId)
+    if (entries.length === 0) return false
+    // Every tab of the run counts: a lost second tab interrupts the run like a lost first one.
+    for (const entry of entries) {
+      try {
+        const tab = await deps.tabs.get(entry.tabId)
+        // The tab may outlive its window (a closed window keeps no tabs, but a
+        // crashed window list can briefly answer): the window must exist too.
+        await deps.windows.get(tab.windowId)
+      } catch {
+        return false
+      }
+    }
+    return true
   }
 
   async function forgetRun(runId: string): Promise<void> {
@@ -162,14 +197,18 @@ export function createWindowManager(deps: WindowManagerDeps): AutomationWindowMa
     })
   }
 
-  async function removeTab(tabId: number): Promise<string | null> {
+  async function removeTabEntry(tabId: number): Promise<RegisteredTab | null> {
     return withRegistryLock(async () => {
       const registry = await loadRegistry()
       const entry = registry.find((candidate) => candidate.tabId === tabId)
       if (entry === undefined) return null
       await saveRegistry(registry.filter((candidate) => candidate.tabId !== tabId))
-      return entry.runId
+      return entry
     })
+  }
+
+  async function removeTab(tabId: number): Promise<string | null> {
+    return (await removeTabEntry(tabId))?.runId ?? null
   }
 
   async function raiseWindow(): Promise<boolean> {
@@ -196,9 +235,9 @@ export function createWindowManager(deps: WindowManagerDeps): AutomationWindowMa
   }
 
   /** add-repair-flow (task 3.3): the run's registered tab, verified alive (null when not). */
-  async function tabIdForRun(runId: string): Promise<number | null> {
+  async function tabIdForRun(runId: string, name: string = MAIN): Promise<number | null> {
     const registry = await loadRegistry()
-    const entry = registry.find((candidate) => candidate.runId === runId)
+    const entry = registry.find((candidate) => candidate.runId === runId && (candidate.name ?? MAIN) === name)
     if (entry === undefined) return null
     try {
       const tab = await deps.tabs.get(entry.tabId)
@@ -231,5 +270,5 @@ export function createWindowManager(deps: WindowManagerDeps): AutomationWindowMa
     return true
   }
 
-  return { ensureAutomationWindow, openTab, tabAlive, forgetRun, removeTab, raiseWindow, runIdsForTab, tabIdForRun, closeRunTab }
+  return { ensureAutomationWindow, openTab, tabAlive, activateTab, tabsOfRun, forgetRun, removeTab, removeTabEntry, raiseWindow, runIdsForTab, tabIdForRun, closeRunTab }
 }

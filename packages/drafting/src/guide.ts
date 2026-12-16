@@ -195,6 +195,8 @@ export const CODE_MEANINGS: Record<string, string> = {
     'result pages ("pages") belong to a loop over a page list ("each"), declare the most pages ("max", 2 to 100), name the pager, and the last body step must open {{<loop id>_page_url}}, not a fixed address',
   BRANCH_INVALID:
     'a branch may ignore case ("ignoreCase") only with ==, !=, contains or not_contains; a number comparison ("as": "number") uses ==, !=, >, <, >= or <= with a number on the right; "all" and "any" are never both in one branch',
+  TAB_INVALID:
+    'tab names are plain and at most five tabs are used (main included); a tab step without an address goes to a tab opened earlier on every way; a repeat and the paths of a condition end in the tab they began in',
   PATHS_INVALID:
     'a branch "paths" ({"then": [ids], "else": [ids]}) lists the steps of its two paths directly behind the branch (first "then", then "else"), starts them with thenStep/elseStep, shares no step, never sits inside another path, stays inside its repeat, and a value only one path sets is used afterwards only in a saved row or a comparison',
   STEP_REF_UNKNOWN: 'branch thenStep/elseStep and loop steps entries must name step ids that exist',

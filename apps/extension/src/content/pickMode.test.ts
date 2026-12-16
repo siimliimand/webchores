@@ -209,7 +209,7 @@ describe('widen and narrow', () => {
     return { list, item, inner }
   }
 
-  test('Arrow Up / wheel-up widen to the parent, Arrow Down / wheel-down narrow back (the stack)', () => {
+  test('Arrow Up widens to the parent, Arrow Down narrows back (the stack)', () => {
     const { list, item, inner } = deepDom()
     const h = harness()
     cleanup.push(() => h.handle.stop())
@@ -229,11 +229,9 @@ describe('widen and narrow', () => {
     fireKey(document.body, 'ArrowDown')
     expect(h.handle.selected()).toBe(inner) // empty stack: no-op
 
-    // Wheel: up widens, down narrows.
+    // The wheel scrolls the page: it neither changes the selection nor is it held back.
     hover(inner)
-    fireWheel(document.body, -120)
-    expect(h.handle.selected()).toBe(item)
-    fireWheel(document.body, 120)
+    expect(fireWheel(document.body, -120)).toBe(true)
     expect(h.handle.selected()).toBe(inner)
   })
 

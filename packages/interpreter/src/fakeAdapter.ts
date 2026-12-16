@@ -244,6 +244,10 @@ export function matchesNothingPage(urlPrefix: string): FakePageScript {
 }
 
 interface LiveSessionState {
+  /** The run's tab this page lives in (`main` unless a `tab` step opened it). */
+  tab: string
+  /** How many times an address was loaded in it. */
+  loads: number
   requestedUrl: string
   url: string
   script: FakePageScript
@@ -850,7 +854,10 @@ export class FakePageAdapter implements PageAdapter {
     }
     const script = this.scriptFor(url)
     await this.gate('openPage', script)
+    this.active = 'main'
     const state: LiveSessionState = {
+      tab: 'main',
+      loads: 1,
       requestedUrl: url,
       url: script.redirectsTo ?? url,
       script,
@@ -866,9 +873,63 @@ export class FakePageAdapter implements PageAdapter {
   }
 
   async currentSession(): Promise<PageSession | null> {
-    const live = this.sessions.filter((s) => !s.closed)
+    const live = this.sessions.filter((s) => !s.closed && s.tab === this.active)
     const last = live[live.length - 1]
     return last === undefined ? null : new FakePageSession(this, last)
+  }
+
+  /** The tab the run works in now. */
+  active = 'main'
+
+  async openTab(name: string, url: string, opts?: OpenPageOptions): Promise<PageSession> {
+    void opts
+    this.openedUrls.push(url)
+    const script = this.scriptFor(url)
+    await this.gate('openPage', script)
+    const open = this.sessions.find((s) => !s.closed && s.tab === name)
+    this.active = name
+    if (open !== undefined) {
+      open.requestedUrl = url
+      open.url = script.redirectsTo ?? url
+      open.script = script
+      open.revealed = []
+      open.fieldValue = script.fieldValue
+      open.captcha = script.captcha ?? false
+      open.loads += 1
+      return new FakePageSession(this, open)
+    }
+    const state: LiveSessionState = {
+      tab: name,
+      loads: 1,
+      requestedUrl: url,
+      url: script.redirectsTo ?? url,
+      script,
+      revealed: [],
+      fieldValue: script.fieldValue,
+      captcha: script.captcha ?? false,
+      closed: false,
+      openedAtMs: this.clock.now().getTime(),
+      scopedContainerId: undefined,
+    }
+    this.sessions.push(state)
+    return new FakePageSession(this, state)
+  }
+
+  async switchTab(name: string): Promise<PageSession | null> {
+    const open = this.sessions.find((s) => !s.closed && s.tab === name)
+    if (open === undefined) return null
+    this.active = name
+    return new FakePageSession(this, open)
+  }
+
+  /** How many times an address was loaded in each open tab (a switch adds none). */
+  tabLoads(): Record<string, number> {
+    return Object.fromEntries(this.sessions.filter((s) => !s.closed).map((s) => [s.tab, s.loads]))
+  }
+
+  /** The user (or a crash) closed a tab. */
+  closeTab(name: string): void {
+    for (const session of this.sessions) if (session.tab === name) session.closed = true
   }
 
   async openAutomationWindow(): Promise<void> {

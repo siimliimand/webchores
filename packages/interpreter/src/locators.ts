@@ -492,6 +492,33 @@ function valueOfCaption(caption: Element, opts: LocatorOptions): Element | null 
   return null
 }
 
+/** The children that show text: icons and empty boxes are left out. */
+function childrenWithText(el: Element): Element[] {
+  return Array.from(el.children).filter((child) => !NOT_CAPTION_TAGS.has(child.tagName.toLowerCase()) && norm(child.textContent) !== '')
+}
+
+/** A wrapper around one field: a short caption and its value, and no text of its own. */
+function isFieldRow(el: Element): boolean {
+  const shown = childrenWithText(el)
+  if (shown.length !== 2) return false
+  const [caption] = shown
+  if (caption === undefined || norm(caption.textContent).length > CAPTION_MAX_LENGTH || childrenWithText(caption).length > 1) return false
+  return !Array.from(el.childNodes).some((node) => node.nodeType === 3 && norm(node.textContent) !== '')
+}
+
+/**
+ * A box of fields: two or more field rows inside it. The heading above such a
+ * box names the box, not one value. An address of several lines is one row.
+ */
+function holdsFieldsOfItsOwn(value: Element): boolean {
+  let rows = 0
+  for (const el of Array.from(value.querySelectorAll('*'))) {
+    if (isFieldRow(el)) rows += 1
+    if (rows === 2) return true
+  }
+  return false
+}
+
 /**
  * Every visible caption on the page with its value. One function for the
  * resolver and the outline: what the AI is shown is what a run finds.
@@ -509,11 +536,13 @@ export function findCaptionPairs(root: ParentNode, opts: LocatorOptions = {}): C
     const text = norm(raw)
     if (text === '' || text.length > CAPTION_MAX_LENGTH) continue
     if (Array.from(el.children).some((child) => BLOCK_TAGS.has(child.tagName.toLowerCase()))) continue
+    // A whole row ("Price" and "20 EUR") is no caption of the row below it.
+    if (isFieldRow(el)) continue
     if (!isElementVisible(el, opts)) continue
     const value = valueOfCaption(el, opts)
     // A list or table of its own fields is not the value of the heading above it: the heading would take
     // every term inside it with it, and "Töö tüüp" would no longer name its value.
-    if (value !== null && STRUCTURE_TAGS.has(value.tagName.toLowerCase())) continue
+    if (value !== null && (STRUCTURE_TAGS.has(value.tagName.toLowerCase()) || holdsFieldsOfItsOwn(value))) continue
     if (value !== null && !value.contains(el) && !el.contains(value)) {
       pairs.push({ caption: el, captionText: text, value })
       values.push(value)

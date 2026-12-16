@@ -4,9 +4,12 @@ import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
+import type { Page } from 'playwright'
+
+import { builderDriver } from '../support/builder.js'
 import { expect, seedOnboardingSeen, test } from '../support/fixtures.js'
 import { E2E_PORTAL_HOSTNAME } from '../support/harness.js'
-import { openSidePanel, panelRequest } from '../support/runner.js'
+import { openSidePanel } from '../support/runner.js'
 
 /**
  * Choosing the group by pointing (add-point-first-building 3.5) in a real
@@ -16,18 +19,6 @@ import { openSidePanel, panelRequest } from '../support/runner.js'
  * opens every item. The run must open exactly the chosen ads. Only the model's
  * answers are scripted.
  */
-
-interface Status {
-  status: string
-  pendingRequest: { text: string } | null
-  picked: { id: string; name: string } | null
-  pickedGroup: { count: number; chosen: boolean; choosable: boolean; lastClick?: string } | null
-  proposal: { each?: { count: number } } | null
-  openRepeat?: { count: number } | null
-  trial?: { items: Array<{ item: number; values: unknown[]; failed?: unknown }> } | null
-  error: string | null
-  draft: { replayPassed: boolean | null; replayError?: string } | null
-}
 
 const ADS = Array.from({ length: 30 }, (_, index) => `Ad ${index}`)
 const PROMO = 'Promoted ad'
@@ -72,32 +63,12 @@ test('the group chosen by pointing and correcting is the one the run opens', asy
   await expect(page.getByRole('link')).toHaveCount(32)
   const panel = await openSidePanel(context, runnerExtension.extensionId)
   await page.bringToFront()
-  const state = async (): Promise<Status> => (await panelRequest<{ session: Status }>(panel, { type: 'builder-get-state' })).session
-  const send = async (message: Record<string, unknown>): Promise<void> => {
-    const reply = await panelRequest(panel, message)
-    expect(reply, JSON.stringify(message) + ' -> ' + JSON.stringify(reply)).toMatchObject({ ok: true })
-  }
-  const settle = async (): Promise<string> => {
-    await expect.poll(async () => (await state()).status, { timeout: 60_000 }).not.toMatch(/first-request|proposing|running/)
-    return (await state()).status
-  }
-  const script = (...answers: object[]) =>
-    background.evaluate((values) => {
-      ;(globalThis as unknown as { __bwa_test_builderAnswers: string[] }).__bwa_test_builderAnswers = values
-    }, answers.map((answer) => '```json\n' + JSON.stringify(answer) + '\n```'))
+  const { state, send, script, point, describe, confirm, finish } = builderDriver(panel, background)
   const groupCount = async (): Promise<number | undefined> => (await state()).pickedGroup?.count
 
-  // The first answer is a question, so that the user can point.
-  await send({ type: 'builder-start', name: 'Ads', instruction: 'open every ad', goal: 'read every ad', provider: 'hosted' })
-  await expect.poll(async () => (await state()).status).toBe('first-request')
-  await script({ say: 'Which ones?', questions: ['Which ones?'] })
-  await send({ type: 'builder-send-request' })
-  expect(await settle()).toBe('questions')
-
-  // Pointing: one click on "Ad 1" shows the group of everything like it, the banner included.
-  await send({ type: 'builder-pick-start' })
-  const ad = page.locator('li.ad a').nth(1)
-  await ad.click()
+  // One click on "Ad 1" shows the group of everything like it, the banner included.
+  await send({ type: 'builder-start', name: 'Ads', goal: 'read every ad', provider: 'hosted' })
+  await point(page.locator('li.ad a').nth(1))
   await expect.poll(groupCount, { timeout: 15_000 }).toBe(32)
   expect((await state()).pickedGroup).toMatchObject({ chosen: false, choosable: true })
   expect(hits).toEqual([]) // the click never reached the page
@@ -115,23 +86,18 @@ test('the group chosen by pointing and correcting is the one the run opens', asy
   expect(hits).toEqual([])
 
   // Open every item: the step is for the group, whatever the AI says.
-  const pickedId = (await state()).picked?.id as string
-  expect(pickedId).toBeDefined()
-  await script({ say: '', action: { kind: 'click', target: pickedId, each: true, last: true, expect: { text: 'The ad', textVisible: 'Details' } } })
-  await send({ type: 'builder-pick-choice', choice: 'do-this', instruction: 'open every ad' })
-  expect(await settle()).toBe('confirm')
+  await script({ say: '', action: { kind: 'click', target: '@picked', each: true, expect: { text: 'The ad', textVisible: 'Details' } } })
+  expect(await describe('open every ad')).toBe('confirm')
   expect((await state()).proposal?.each?.count).toBe(31)
-  await send({ type: 'builder-confirm-step' })
-  expect(await state()).toMatchObject({ status: 'next-step', openRepeat: { count: 31 } })
+  await confirm()
+  expect(await state()).toMatchObject({ openRepeat: { count: 31 } })
 
   // Read the title of the opened ad, end the item and finish.
-  await script({ say: '', action: { kind: 'extract', target: '@id(heading|Ad 1)', value: 'title', last: true, expect: { text: 'The title' } } })
-  await send({ type: 'builder-next-step', text: 'read the title' })
-  if ((await settle()) === 'approval') {
-    await send({ type: 'builder-approve-step' })
-    await settle()
-  }
-  await send({ type: 'builder-confirm-step' })
+  const opened = context.pages().find((open) => /\/ad\/\d+$/.test(open.url())) as Page
+  await point(opened.getByRole('heading'))
+  await script({ say: '', action: { kind: 'extract', target: '@picked', value: 'title', expect: { text: 'The title' } } })
+  await describe('read the title')
+  await confirm()
   // Before ending the repeat: try it on other items (no download, no row, no request).
   await send({ type: 'builder-try-repeat' })
   const tried = await state()
@@ -139,13 +105,9 @@ test('the group chosen by pointing and correcting is the one the run opens', asy
   expect(tried.trial?.items.every((item) => item.failed === undefined && item.values.length === 1), JSON.stringify(tried.trial)).toBe(true)
   expect(tried.openRepeat).toMatchObject({ count: 31 })
   await send({ type: 'builder-end-repeat' })
-  await send({ type: 'builder-finish' })
-  expect(await settle(), (await state()).error ?? '').toBe('standing-questions')
 
   // The test run opens three ads; the approved run opens exactly the 31 chosen ones.
-  await panelRequest(panel, { type: 'builder-standing-answers', nothingFound: 'stop', several: 'stop' })
-  await expect.poll(async () => (await state()).status, { timeout: 100_000 }).toMatch(/draft-ready|replay-failed|error/)
-  const end = await state()
+  const end = await finish()
   expect(end, JSON.stringify({ error: end.error, draft: end.draft })).toMatchObject({ status: 'draft-ready', draft: { replayPassed: true } })
 
   const review = await openSidePanel(context, runnerExtension.extensionId)

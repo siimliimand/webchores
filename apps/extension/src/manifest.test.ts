@@ -104,10 +104,24 @@ describe(`built ${STORE_THIN ? "chrome-mv3-store" : "chrome-mv3"} manifest`, () 
     );
   });
 
-  test("downloads is the only optional permission", () => {
-    expect(permissionList(manifest.optional_permissions, "optional_permissions")).toEqual([
-      "downloads",
-    ]);
+  // `identity` is optional and exists ONLY in a build with a Google client id
+  // (BWA_GOOGLE_CLIENT_ID, never the store-thin build): add-condition-paths-tabs-and-google-files 6.1.
+  const GOOGLE_BUILD = !STORE_THIN && (process.env.BWA_GOOGLE_CLIENT_ID ?? "").trim() !== "";
+
+  test("downloads is the only optional permission (plus identity in a build with a Google client id)", () => {
+    expect(permissionList(manifest.optional_permissions, "optional_permissions")).toEqual(
+      GOOGLE_BUILD ? ["downloads", "identity"] : ["downloads"],
+    );
+  });
+
+  test("the oauth2 key and its single scope exist only in a build with a Google client id", () => {
+    const oauth2 = (manifest as unknown as { oauth2?: { client_id?: string; scopes?: string[] } }).oauth2;
+    if (!GOOGLE_BUILD) {
+      expect(oauth2).toBeUndefined();
+      return;
+    }
+    expect(oauth2?.client_id).toBe((process.env.BWA_GOOGLE_CLIENT_ID ?? "").trim());
+    expect(oauth2?.scopes).toEqual(["https://www.googleapis.com/auth/drive.file"]);
   });
 
   /**

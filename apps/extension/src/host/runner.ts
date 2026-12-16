@@ -34,7 +34,9 @@ import {
 import {
   defaultTimeoutMs,
   lateWindowEnd,
+  MAIN_TAB,
   resolveInputs,
+  tabNeededLater,
   type WorkflowDocument,
   type WorkflowStep,
 } from '@bwa/workflow-schema'
@@ -521,6 +523,12 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
         ...(doc?.onFailure?.then === 'pause_and_notify' ? { pauseSchedule: true as const } : {}),
       }
       await recordOutcome(clearResumedOnce(next), doc)
+    }
+    // The rows are committed; now add them to the Google file. A failure here never changes the run's result: the rows wait.
+    if (settled.commit?.googleWaiting !== undefined && deps.googleSend !== undefined) {
+      for (const { stepId } of settled.commit.googleWaiting) {
+        await deps.googleSend(next.workflowId, stepId).catch((error: unknown) => console.warn('[bwa] adding rows to the Google file failed', error))
+      }
     }
     if (next.pauseSchedule === true) {
       const paused = await pauseWorkflowScheduleNow(next.workflowId, deps.alarms, deps.now())
@@ -1600,6 +1608,12 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
       // Task 9.13/B2: the recovery's interruption reason is threaded through
       // — browser startup recovers with `chrome-restart`, other paths keep
       // `tab-gone` — so the failure report names what actually happened.
+      // Several tabs: before a restart ALL tabs of the attempt are closed, so
+      // "open the tab" never finds an old one (design decision 8).
+      const before = await loadActiveRun()
+      if (before !== null && !isWaiting(before.status) && !isTerminal(before.status) && !(await automation.tabAlive(before.runId))) {
+        if ((await automation.tabsOfRun(before.runId)).length > 1) await automation.closeRunTab(before.runId)
+      }
       const resumed = await recoverRunsFlow(internals, {
         interruptionReason: opts?.interruptionReason ?? 'tab-gone',
       })
@@ -1686,10 +1700,22 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
     },
 
     async handleTabRemoved(tabId: number): Promise<void> {
-      const runId = await automation.removeTab(tabId)
-      if (runId === null) return
+      const entry = await automation.removeTabEntry(tabId)
+      if (entry === null) return
       const active = await loadActiveRun()
-      if (active === null || active.runId !== runId) return
+      if (active === null || active.runId !== entry.runId) return
+      // A second tab that no later step uses only gets a note (design decision 8);
+      // the first tab, or one a later step can still reach, interrupts the run.
+      const name = entry.name ?? MAIN_TAB
+      if (name !== MAIN_TAB) {
+        const doc = await loadRunDoc(active)
+        if (doc !== undefined && !tabNeededLater(doc, active.stepIndex, active.activeTab, name, active.loop?.bodyIds)) {
+          await advanceActive({ type: 'tab-closed', name })
+          return
+        }
+      }
+      // A restart starts over in `main`: close the other tabs of this attempt first.
+      if ((await automation.tabsOfRun(entry.runId)).length > 0) await automation.closeRunTab(entry.runId)
       await advanceActive({ type: 'interrupted', reason: 'tab-gone' })
     },
 

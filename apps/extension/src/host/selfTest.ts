@@ -124,10 +124,11 @@ function substituteValues(raw: string, recordedValues: Record<string, string>): 
 /**
  * The recorded baseline for one recording (task 3.2): one entry per
  * recorded step, in capture order, with the recorded input values
- * substituted into the captured page URLs.
+ * substituted into the captured page URLs. The click on the next result page is
+ * left out: in the workflow it is part of the repeat, not a step with a log entry.
  */
 export function recordedBaselineFrom(recording: Pick<RecordingDocument, 'steps'>, recordedValues: Record<string, string>): SelfTestStepBaseline[] {
-  return recording.steps.map((step) => {
+  return recording.steps.filter((step) => step.capture.pages === undefined).map((step) => {
     const baseline: SelfTestStepBaseline = {
       stepId: step.id,
       stepLabel: recordedStepLabel(step),
@@ -164,6 +165,8 @@ export interface SelfTestObservation {
   url?: string
   /** True when a click ran since that page was opened: it may have led elsewhere, so `url` is only a lower bound. */
   clickedSince?: boolean
+  /** True when the step never ran because a condition that did run went past it on every item tested. */
+  passedOver?: boolean
   /** The step's run-log entry (declared checks + status). */
   log?: StepLogEntry
   /** The downloaded file's metadata, when the hooks kept it for the run. */
@@ -177,12 +180,25 @@ export type SelfTestObservations = Record<string, SelfTestObservation | undefine
 
 /** A resolved navigate step (its URL interpolated with the run's values), or null when unresolvable. */
 function resolvedNavigateUrl(step: WorkflowStep, values: Record<string, string>): string | null {
-  if (step.type !== 'navigate') return null
+  // A `tab` step with an address loads it in its tab, like a navigate (add-condition-paths-tabs-and-google-files 4.6).
+  const address = step.type === 'navigate' ? step.url : step.type === 'tab' ? step.url : undefined
+  if (address === undefined) return null
   try {
-    return interpolate(step.url, values)
+    return interpolate(address, values)
   } catch {
     return null
   }
+}
+
+/** The steps a condition can go past: those between it and the farther of its two ways. */
+function stepsAfterConditions(doc: WorkflowDocument, ran: ReadonlyMap<string, unknown>): Set<string> {
+  const passable = new Set<string>()
+  doc.steps.forEach((step, at) => {
+    if (step.type !== 'branch' || !ran.has(step.id)) return
+    const ends = [step.thenStep, step.elseStep].map((id) => doc.steps.findIndex((candidate) => candidate.id === id))
+    for (const skipped of doc.steps.slice(at + 1, Math.max(...ends))) passable.add(skipped.id)
+  })
+  return passable
 }
 
 /**
@@ -204,21 +220,28 @@ export function collectSelfTestObservations(doc: WorkflowDocument, run: Pick<Run
   const fileByStep = new Map<string, StoredAttachmentRef>()
   for (const ref of files) fileByStep.set(ref.stepId, ref)
 
+  const passable = stepsAfterConditions(doc, logByStep)
   const observations: SelfTestObservations = {}
+  // Each tab keeps its own page: a step runs on the page of the tab the run is in.
+  const urlOfTab = new Map<string, string>()
+  let activeTab = 'main'
   let lastUrl: string | null = null
   let clickedSince = false
   for (const step of doc.steps) {
     const resolved = resolvedNavigateUrl(step, values)
+    if (step.type === 'tab') activeTab = step.name
     if (resolved !== null) {
-      lastUrl = resolved
+      urlOfTab.set(activeTab, resolved)
       clickedSince = false
     }
+    lastUrl = urlOfTab.get(activeTab) ?? null
     const observation: SelfTestObservation = {}
     if (lastUrl !== null) observation.url = lastUrl
     if (clickedSince) observation.clickedSince = true
     if (step.type === 'click') clickedSince = true
     const entry = logByStep.get(step.id)
     if (entry !== undefined) observation.log = entry
+    else if (passable.has(step.id)) observation.passedOver = true
     const file = fileByStep.get(step.id)
     if (file !== undefined) observation.file = { filename: file.filename, mime: file.mime, sizeBytes: file.sizeBytes }
     if (step.type === 'extract') {
@@ -273,6 +296,14 @@ export function evaluateSelfTest(params: SelfTestEvaluation): SelfTestReport {
   for (const step of params.baseline) {
     const observation = params.observations[step.stepId]
     const checks: SelfTestCheck[] = []
+
+    // A test run does only a few items. When none of them matches the condition,
+    // the steps after it have nothing to run on: said, and not a failure.
+    if (observation?.passedOver === true) {
+      checks.push({ check: 'expects', status: 'skipped', detail: 'none of the items in this test run matched the condition before this step' })
+      steps.push({ stepId: step.stepId, stepLabel: step.stepLabel, checks })
+      continue
+    }
 
     // (a) Same host, same path.
     if (step.expectedUrl === undefined) {

@@ -50,6 +50,24 @@ export function captionsAround(doc: Document, element: Element): { own?: { capti
 }
 
 /**
+ * The caption that finds this value again on another item, or null: the
+ * element is the caption's whole value, and no other field has that caption.
+ * Only a clear field counts (a list term, a table heading, or a wrapper with
+ * just the two): a badge above a title is not the name of that title.
+ */
+export function captionOfValue(doc: Document, element: Element): string | null {
+  const text = clean(element.textContent, Infinity)
+  const pairs = findCaptionPairs(doc)
+  const own = pairs.find((pair) => pair.value === element || (pair.value.contains(element) && clean(pair.value.textContent, Infinity) === text))
+  if (own === undefined || text === '' || element.closest('h1, h2, h3, h4, h5, h6') !== null) return null
+  const wrapper = own.caption.parentElement
+  const isField = /^(DT|TH)$/.test(own.caption.tagName) || (wrapper !== null && wrapper === own.value.parentElement && [...wrapper.children].filter((child) => clean(child.textContent, 1) !== '').length === 2)
+  if (!isField) return null
+  const name = own.captionText.toLowerCase()
+  return pairs.filter((pair) => pair.captionText.toLowerCase() === name).length === 1 ? own.captionText : null
+}
+
+/**
  * Which caption do the user's words name that is not the picked element's own?
  * Asked only when the words contain, as whole words, exactly one other caption
  * and not the picked element's own (design decision 5). Inflected forms are not

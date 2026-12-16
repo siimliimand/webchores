@@ -1,0 +1,245 @@
+/**
+ * The confirmed steps as the workflow will run them (add-pointing-led-steps
+ * design decision 9): numbered, the steps done for each item together in one
+ * block, and a mark where the next step goes. Shown above every card of the
+ * session; steps can be removed and repeats ended or tried only while the
+ * session waits for the next element.
+ */
+
+import { useState } from 'react'
+import type { BuilderResultReply, BuilderSessionStatus, BuilderStepBlock, BuilderStepView } from '../../../lib/protocol'
+import * as api from '../api'
+import {
+  ADD_ROW_LABEL,
+  END_REPEAT_LABEL,
+  REMOVE_NO_LABEL,
+  REMOVE_STEP_LABEL,
+  REMOVE_YES_LABEL,
+  REOPEN_LABEL,
+  TRY_AGAIN_LABEL,
+  TRY_RECOMMENDATION,
+  TRY_REPEAT_LABEL,
+  blockHeadline,
+  isStepBlock,
+  isWaitingForElement,
+  nextStepMark,
+  removeQuestionLine,
+  rowColumnsOf,
+  savesRow,
+  stepFullLine,
+  trialItemLine,
+  trialSummary,
+} from '../builder-logic'
+import { Icon, type IconName } from './Icon'
+
+export type RunBuilderAction = (action: () => Promise<BuilderResultReply | null>) => Promise<void>
+
+const STEP_ICONS: Record<BuilderStepView['kind'], IconName> = {
+  open: 'open',
+  click: 'pointer',
+  download: 'download',
+  read: 'read',
+  condition: 'filter',
+  row: 'table',
+  type: 'rename',
+  choose: 'workflows',
+  tick: 'check',
+  wait: 'clock',
+  save: 'file',
+}
+
+export function BuilderSteps({ session, busy, run }: { session: BuilderSessionStatus; busy: boolean; run: RunBuilderAction }) {
+  const waiting = isWaitingForElement(session)
+  const mark = nextStepMark(session)
+  const list = session.stepList
+  if (list.length === 0 && mark === null) return null
+  const inBlock = list.some((entry) => isStepBlock(entry) && entry.open)
+  const remove = (stepId: string): void => void run(() => api.builderRemoveStep(stepId, 'ask'))
+  const next = mark === null ? null : <NextMark text={mark} />
+  return (
+    <section className="build-steps" aria-label="Steps" data-step-list>
+      <h2 className="section-title">Steps</h2>
+      <ol className="steps__list">
+        {list.map((entry) =>
+          isStepBlock(entry) ? (
+            <Block key={entry.repeatId} block={entry} session={session} waiting={waiting} busy={busy} run={run} onRemove={remove} next={entry.open ? next : null} />
+          ) : (
+            <StepRow key={entry.id} step={entry} {...(waiting ? { onRemove: remove } : {})} busy={busy} />
+          ),
+        )}
+        {!inBlock && next}
+      </ol>
+      {session.removeQuestion != null && (
+        <div className="notice notice--warn" role="group" aria-label="Remove steps" data-remove-question>
+          <p>{removeQuestionLine(session.removeQuestion)}</p>
+          <ul>
+            {session.removeQuestion.steps.map((line, index) => (
+              <li key={index}>{line}</li>
+            ))}
+          </ul>
+          <div className="actions">
+            <button type="button" className="btn btn--primary" disabled={busy} onClick={() => void run(() => api.builderRemoveStep(session.removeQuestion?.stepId ?? '', 'yes'))}>
+              {REMOVE_YES_LABEL}
+            </button>
+            <button type="button" className="btn" disabled={busy} onClick={() => void run(() => api.builderRemoveStep(session.removeQuestion?.stepId ?? '', 'no'))}>
+              {REMOVE_NO_LABEL}
+            </button>
+          </div>
+        </div>
+      )}
+    </section>
+  )
+}
+
+function NextMark({ text }: { text: string }) {
+  return (
+    <li className="steps__row steps__row--next" aria-current="step" data-next-mark>
+      <span className="steps__dot" aria-hidden="true" />
+      <span className="steps__title">{text}</span>
+    </li>
+  )
+}
+
+function StepRow({ step, busy, onRemove }: { step: BuilderStepView; busy: boolean; onRemove?: (stepId: string) => void }) {
+  const full = stepFullLine(step)
+  return (
+    <li className="steps__row" data-step={step.id} title={step.detail !== undefined ? `${step.title}: ${step.detail}` : step.title}>
+      <span className="steps__number">{step.number}</span>
+      <Icon name={STEP_ICONS[step.kind]} />
+      <span className="steps__text">
+        <span className="steps__title">{step.title}</span>
+        {step.detail !== undefined && <span className="steps__detail">{step.detail}</span>}
+      </span>
+      {onRemove !== undefined && <RemoveButton label={`${REMOVE_STEP_LABEL}: ${full}`} busy={busy} onClick={() => onRemove(step.id)} id={step.id} />}
+    </li>
+  )
+}
+
+function RemoveButton({ label, busy, onClick, id }: { label: string; busy: boolean; onClick: () => void; id: string }) {
+  return (
+    <button type="button" className="steps__remove" aria-label={label} title={REMOVE_STEP_LABEL} data-remove-step={id} disabled={busy} onClick={onClick}>
+      <Icon name="close" />
+    </button>
+  )
+}
+
+function Block({
+  block,
+  session,
+  waiting,
+  busy,
+  run,
+  onRemove,
+  next,
+}: {
+  block: BuilderStepBlock
+  session: BuilderSessionStatus
+  waiting: boolean
+  busy: boolean
+  run: RunBuilderAction
+  onRemove: (stepId: string) => void
+  next: React.ReactNode
+}) {
+  const trial = session.trial != null && session.trial.repeatId === block.repeatId ? session.trial : null
+  const endStepId = block.endStepId
+  const pagesStepId = block.pagesStepId
+  return (
+    <li className="steps__block" data-step-block={block.repeatId} data-open={block.open ? 'true' : 'false'}>
+      <p className="steps__head">
+        <Icon name="repeat" />
+        <span>{blockHeadline(block)}</span>
+        {waiting && pagesStepId !== undefined && <RemoveButton label={`${REMOVE_STEP_LABEL}: all result pages`} busy={busy} onClick={() => onRemove(pagesStepId)} id={pagesStepId} />}
+      </p>
+      <ol className="steps__list" aria-label={blockHeadline(block)}>
+        {block.steps.map((step) => (
+          <StepRow key={step.id} step={step} busy={busy} {...(waiting ? { onRemove } : {})} />
+        ))}
+        {next}
+      </ol>
+      {!block.open && (block.opensItems || endStepId !== undefined) && (
+        <p className="steps__end">
+          <Icon name="undo" />
+          <span>{block.opensItems ? 'Then back to the list' : 'Then on after the list'}</span>
+          {waiting && endStepId !== undefined && (
+            <button type="button" className="btn btn--small" data-remove-step={endStepId} disabled={busy} onClick={() => onRemove(endStepId)}>
+              {block.opensItems ? REOPEN_LABEL : 'Add more steps'}
+            </button>
+          )}
+        </p>
+      )}
+      {block.triable && (block.tried || (waiting && !block.open)) && (
+        <p className="steps__end" data-tried={block.tried ? 'true' : 'false'}>
+          <Icon name={block.tried ? 'check' : 'help'} />
+          <span>{block.tried ? 'Tried on other items' : 'Not tried on other items'}</span>
+          {waiting && (!block.open || block.tried) && (
+            <button type="button" className="btn btn--small" data-try-repeat disabled={busy} onClick={() => void run(() => api.builderTryRepeat(block.repeatId))}>
+              {block.tried ? TRY_AGAIN_LABEL : TRY_REPEAT_LABEL}
+            </button>
+          )}
+        </p>
+      )}
+      {trial !== null && (
+        <div className="steps__trial" data-trial>
+          <p>{trialSummary(trial)}</p>
+          <ul>
+            {trial.items.map((item) => (
+              <li key={item.item}>{trialItemLine(item)}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {waiting && block.open && <OpenBlockActions block={block} session={session} busy={busy} run={run} />}
+    </li>
+  )
+}
+
+/** What the user does with an open repeat that is about no element: try it, save a row, end it. */
+function OpenBlockActions({ block, session, busy, run }: { block: BuilderStepBlock; session: BuilderSessionStatus; busy: boolean; run: RunBuilderAction }) {
+  const [rowOpen, setRowOpen] = useState(false)
+  const [file, setFile] = useState('items.csv')
+  const [address, setAddress] = useState(true)
+  const columns = rowColumnsOf(block)
+  const canSaveRow = !savesRow(session.stepList)
+  return (
+    <div className="steps__actions" data-open-repeat>
+      <div className="actions">
+        {canSaveRow && (
+          <button type="button" className="btn btn--small" aria-expanded={rowOpen} data-add-row-toggle disabled={busy} onClick={() => setRowOpen((open) => !open)}>
+            {ADD_ROW_LABEL}
+          </button>
+        )}
+        {block.triable && !block.tried && (
+          <button type="button" className="btn btn--small" data-try-repeat disabled={busy} onClick={() => void run(() => api.builderTryRepeat(block.repeatId))}>
+            {TRY_REPEAT_LABEL}
+          </button>
+        )}
+        <button type="button" className="btn btn--small" data-end-repeat disabled={busy} onClick={() => void run(api.builderEndRepeat)}>
+          {END_REPEAT_LABEL}
+        </button>
+      </div>
+      {canSaveRow && rowOpen && (
+        <div className="steps__row-form" data-add-row>
+          <label>
+            File name
+            <input type="text" className="field-input" value={file} onChange={(event) => setFile(event.target.value)} />
+          </label>
+          <label className="radio-row">
+            <input type="checkbox" checked={address} onChange={(event) => setAddress(event.target.checked)} />
+            <span>The address of the page</span>
+          </label>
+          <p className="muted">
+            {columns.length > 0
+              ? `Also saved: ${columns.join(', ')}.`
+              : 'Nothing is read in this repeat yet, so only the address can be saved. To save other values, point at them and read them first.'}
+          </p>
+          <div className="actions">
+            <button type="button" className="btn btn--primary btn--small" disabled={busy || file.trim() === '' || (!address && columns.length === 0)} onClick={() => void run(() => api.builderAddRow(file.trim(), address))}>
+              Add the row
+            </button>
+          </div>
+        </div>
+      )}
+      {block.triable && !block.tried && <p className="muted">{TRY_RECOMMENDATION}</p>}
+    </div>
+  )
+}

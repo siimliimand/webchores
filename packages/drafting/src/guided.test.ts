@@ -459,8 +459,8 @@ describe('parseGuidedAnswer — last (the instruction\'s final step)', () => {
   })
 
   test('the contract says what "last" and "done" mean', () => {
-    expect(GUIDED_ANSWER_CONTRACT).toContain('"last": true')
-    expect(GUIDED_ANSWER_CONTRACT).toContain('the current instruction is finished')
+    expect(GUIDED_ANSWER_CONTRACT).toContain('ONE step for each instruction')
+    expect(GUIDED_ANSWER_CONTRACT).toContain('When no step is needed')
     expect(GUIDED_ANSWER_CONTRACT).not.toContain('goal checks pass')
   })
 })
@@ -520,7 +520,7 @@ describe('parseGuidedAnswer — conditions, rows, result pages, options and name
   })
 
   test('the contract names each new form and no longer contradicts itself about value', () => {
-    for (const word of ['"condition"', '"row"', '"nextPages"', '"options"', 'REQUIRED']) expect(GUIDED_ANSWER_CONTRACT).toContain(word)
+    for (const word of ['"condition"', '"options"', 'REQUIRED']) expect(GUIDED_ANSWER_CONTRACT).toContain(word)
     expect(GUIDED_ANSWER_CONTRACT).not.toContain('ONLY on type, select and check')
   })
 

@@ -19,6 +19,7 @@ import type { WorkflowDocument } from '@bwa/workflow-schema'
 import type { SavedFile } from '../adapter/downloadsSaver'
 import type { QueueEntry } from '../lib/stores'
 import { writeCsv } from './csv'
+import { loadWaitingRows, makeBatches, type WaitingRows } from '../google/waiting'
 import {
   loadCollection,
   loadWorkflowMemory,
@@ -103,6 +104,8 @@ export async function resolveStartValues(entry: QueueEntry, doc: WorkflowDocumen
 export interface MemoryEndDeps {
   now(): Date
   saveFile?: SaveFile
+  /** A fresh id for a batch of rows going to a Google file (default: a random UUID). */
+  newBatchId?: () => string
 }
 
 export interface MemoryEnd {
@@ -171,6 +174,7 @@ export async function prepareMemoryEnd(state: RunState, doc: WorkflowDocument | 
 
   let next = state
   const collections: MemoryCommit['collections'] = []
+  const googleWaiting: NonNullable<MemoryCommit['googleWaiting']> = []
   const at = deps.now().toISOString()
 
   for (const entry of pending) {
@@ -184,6 +188,29 @@ export async function prepareMemoryEnd(state: RunState, doc: WorkflowDocument | 
           ? `The collection of step "${entry.stepId}" is full: it would hold ${merged.rows} rows and the limit is 10,000. Nothing was removed. Save the file and clear the collection on the workflow's page, then run again.`
           : `The collection of step "${entry.stepId}" is full: it would take ${(merged.bytes / 1024 / 1024).toFixed(1)} MB and the limit is 2 MB. Nothing was removed. Save the file and clear the collection on the workflow's page, then run again.`
       return { state: failed(state, doc, entry.stepId, MEMORY_FAILURE.COLLECTION_FULL, message, true) }
+    }
+    const googleStep = doc.steps.find((step): step is Extract<typeof step, { type: 'collect' }> => step.type === 'collect' && step.id === entry.stepId && step.to !== undefined)
+    if (googleStep?.to !== undefined) {
+      // Rows for a Google file are not written now: they are committed with the run
+      // and added afterwards in batches (design decision 13). Nothing is lost on a crash.
+      const before = stored?.rows.length ?? 0
+      const fresh = merged.collection.rows.slice(before).map((row) => Object.fromEntries(merged.collection.columns.map((column, at) => [column, row[at] ?? ''])))
+      if (fresh.length > 0) {
+        const earlier = await loadWaitingRows(state.workflowId, entry.stepId)
+        const record: WaitingRows = {
+          ...(earlier ?? { attempts: 0, batches: [] }),
+          kind: googleStep.to,
+          marker: `webchores:${state.workflowId}:${entry.stepId}`,
+          columns: merged.collection.columns,
+          numbers: googleStep.numbers ?? [],
+          ...(googleStep.line !== undefined ? { line: googleStep.line } : {}),
+          batches: [...(earlier?.batches ?? []), ...makeBatches(fresh, deps.newBatchId ?? (() => crypto.randomUUID()))],
+        }
+        googleWaiting.push({ stepId: entry.stepId, waiting: record })
+      }
+      next = withCountNote(next, entry.stepId, `collect added ${merged.added} row(s) for the Google file and skipped ${merged.skipped} already there`)
+      collections.push({ stepId: entry.stepId, collection: merged.collection })
+      continue
     }
     if (merged.collection.rows.length > 0) {
       const name = perRun ? perRunFileName(entry.file, deps.now()) : entry.file
@@ -218,7 +245,7 @@ export async function prepareMemoryEnd(state: RunState, doc: WorkflowDocument | 
     }
   }
   if (Object.keys(values).length === 0 && collections.length === 0) return { state: next }
-  return { state: next, commit: { workflowId: state.workflowId, values, collections, at } }
+  return { state: next, commit: { workflowId: state.workflowId, values, collections, ...(googleWaiting.length > 0 ? { googleWaiting } : {}), at } }
 }
 
 /** The rows a collection holds, for the panel and the file (re-exported for callers). */

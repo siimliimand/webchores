@@ -14,7 +14,7 @@ describe('SUPPORTED_STEP_TYPES_V1', () => {
     expect(SUPPORTED_STEP_TYPES_V1).toContain('compare')
     expect(SUPPORTED_STEP_TYPES_V1).toContain('navigate')
     expect(SUPPORTED_STEP_TYPES_V1).toContain('extract')
-    expect(SUPPORTED_STEP_TYPES_V1).toHaveLength(17)
+    expect(SUPPORTED_STEP_TYPES_V1).toHaveLength(18)
   })
 })
 

@@ -370,6 +370,8 @@ export interface RunState {
   status: RunStatus
   /** Index of the NEXT step to execute; re-running it is safe (v1 is read-only). */
   stepIndex: number
+  /** The tab the run works in; absent means `main` (an older saved state goes on there). */
+  activeTab?: string
   /** Variables set by `transform` steps so far. */
   vars: Record<string, string>
   resolvedInputs: Record<string, string>

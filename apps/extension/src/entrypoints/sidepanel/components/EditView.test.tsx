@@ -34,12 +34,9 @@ vi.mock('../api', () => {
     builderApproveStep: vi.fn(),
     builderRejectStep: vi.fn(),
     builderConfirmStep: vi.fn(),
-    builderNextStep: vi.fn(),
-    builderSuggestStep: vi.fn(),
-    builderFinish: vi.fn(),
+        builderFinish: vi.fn(),
     builderEndRepeat: vi.fn(),
-    builderDropInstruction: vi.fn(),
-    builderAnswerEffect: vi.fn(),
+      builderAnswerEffect: vi.fn(),
     builderAnswerQuestions: vi.fn(),
     builderPickStart: vi.fn(),
     builderPickStop: vi.fn(),
@@ -168,8 +165,6 @@ const editSession = (overrides: Partial<BuilderSessionStatus> = {}): BuilderSess
   mode: 'edit',
   startedAt: '2026-12-11T10:00:00.000Z',
   stepCount: 0,
-  attemptsUsed: 0,
-  attemptsRemaining: { session: 3, day: 10 },
   say: '',
   proposal: null,
   stepResult: null,
@@ -185,7 +180,7 @@ const editSession = (overrides: Partial<BuilderSessionStatus> = {}): BuilderSess
   error: null,
   moneyBlocked: null,
   instruction: null,
-  steps: [],
+  stepList: [],
   openRepeat: null,
   movedByHand: null,
   notice: null,
@@ -326,12 +321,16 @@ describe('EditView edit-mode start (the contract)', () => {
   })
 })
 
-describe('EditView after a continuation (the shared "What next?" pane)', () => {
+describe('EditView after a continuation (the shared pointing card)', () => {
   const resumed = (overrides: Partial<BuilderSessionStatus> = {}) =>
     editSession({
-      status: 'next-step',
+      status: 'pick',
       goal: 'download the PDF instead of the CSV',
-      steps: ['Open “Statements”', 'Download “Statement”'],
+      stepList: [
+        { id: 's1', number: 1, kind: 'open', title: 'Open “Statements”' },
+        { id: 's2', number: 2, kind: 'download', title: 'Download “Statement”' },
+      ],
+      changeRequest: 'download the PDF instead of the CSV',
       stepCount: 2,
       standingAnswers: null,
       ...overrides,
@@ -347,13 +346,12 @@ describe('EditView after a continuation (the shared "What next?" pane)', () => {
     })
   }
 
-  test('the continuation ends with "That’s everything", and the pane has no build-only pointing', async () => {
+  test('the continuation ends with "That’s everything", and the user points at what should change', async () => {
     vi.mocked(api.builderFinish).mockResolvedValue(replyWith(resumed({ status: 'standing-questions', standingAnswers: { nothingFound: 'ask', several: 'ask' } })))
     await mountResumed(resumed())
-    expect(container.querySelector('[data-next-step]')).not.toBeNull()
-    expect(container.textContent).toContain('What next?')
-    expect(Array.from(container.querySelectorAll('[data-confirmed-steps] li')).map((li) => li.textContent)).toEqual(['Open “Statements”', 'Download “Statement”'])
-    expect(buttonsWith('Let me show you')).toHaveLength(0)
+    expect(container.querySelector('[data-pointing="on"]')).not.toBeNull()
+    expect(container.querySelector('[data-change-request]')?.textContent).toContain('download the PDF instead of the CSV')
+    expect(Array.from(container.querySelectorAll('[data-step] .steps__title')).map((li) => li.textContent)).toEqual(['Open “Statements”', 'Download “Statement”'])
     expect(api.builderFinish).not.toHaveBeenCalled()
     await clickButton('That’s everything')
     expect(api.builderFinish).toHaveBeenCalledTimes(1)
@@ -366,9 +364,9 @@ describe('EditView after a continuation (the shared "What next?" pane)', () => {
   })
 
   test('the open instruction can be dropped while the edit waits for an answer', async () => {
-    vi.mocked(api.builderDropInstruction).mockResolvedValue(replyWith(resumed()))
+    vi.mocked(api.builderPickStart).mockResolvedValue(replyWith(resumed()))
     await mountResumed(resumed({ status: 'questions', instruction: { kind: 'user', text: 'download the PDF instead of the CSV' }, questions: [{ id: 'q1', question: 'Which month?' }] }))
-    await clickButton('Do something else')
-    expect(api.builderDropInstruction).toHaveBeenCalledTimes(1)
+    await clickButton('Point at something else')
+    expect(api.builderPickStart).toHaveBeenCalledTimes(1)
   })
 })

@@ -6,6 +6,7 @@ import path from 'node:path'
 
 import type { Page } from 'playwright'
 
+import { builderDriver, type BuilderStatus as Status } from '../support/builder.js'
 import { expect, seedOnboardingSeen, test as base } from '../support/fixtures.js'
 import { E2E_OTHER_SITE_HOSTNAME, E2E_PORTAL_HOSTNAME, launchWithExtension, portalUrl, resolveRunnerExtensionPath, type ExtensionSession, type Portal } from '../support/harness.js'
 import { openPanelPage, openSidePanel, panelRequest } from '../support/runner.js'
@@ -57,18 +58,6 @@ async function onExtensionsPage(extension: ExtensionSession, script: string): Pr
 
 interface RunOutcome {
   openedTab?: { tabId: number; url: string }
-}
-
-interface Status {
-  status: string
-  pendingRequest: { text: string } | null
-  proposal: { leavesTo?: string; siteUnknown?: boolean; siteHint?: string } | null
-  stepResult: { checks: { expectedMet: boolean } } | null
-  picked: { name: string } | null
-  tabMove?: { site: string }
-  error: string | null
-  draft: { replayPassed: boolean | null; replayError?: string } | null
-  stepCount?: number
 }
 
 const controls = (other: string): string => `(() => {
@@ -134,28 +123,21 @@ test.describe('guided builder — the whole session moves to the new tab', () =>
     await page.bringToFront()
     const state = async (): Promise<Status> => (await panelRequest<{ session: Status }>(panel, { type: 'builder-get-state' })).session
     const started = await panelRequest<{ ok: boolean; error?: string }>(panel, {
-      type: 'builder-start', name: 'Invoice', instruction: 'open the invoice', goal: 'download the invoice', provider: 'hosted',
+      type: 'builder-start', name: 'Invoice', goal: 'download the invoice', provider: 'hosted',
     })
     expect(started.ok, started.error).toBe(true)
-    await expect.poll(async () => (await state()).status).toBe('first-request')
-    return { panel, state }
+    await expect.poll(async () => (await state()).status).toBe('pick')
+    return { page, panel, state }
   }
 
-  /** Scripts the click on the named control (its outline id read from the real request) and sends the request. */
-  async function proposeClick(extension: ExtensionSession, panel: Page, state: () => Promise<Status>, name: string): Promise<void> {
-    const text = (await state()).pendingRequest?.text ?? ''
-    const id = new RegExp(`"id": "(e\\d+)",\\s+"role": "button",\\s+"name": "${name}"`).exec(text)?.[1]
-    expect(id, text.slice(-3000)).toBeDefined()
-    const answer = '```json\n' + JSON.stringify({ say: 'Open it', action: { kind: 'click', target: id, expect: { text: 'The invoice', urlIncludes: 'pay-e2e.test' } } }) + '\n```'
-    await extension.background.evaluate((value) => {
-      ;(globalThis as unknown as { __bwa_test_builderAnswers: string[] }).__bwa_test_builderAnswers = [value]
-    }, answer)
-    await panelRequest(panel, { type: 'builder-send-request' })
-    await expect.poll(async () => (await state()).status, { timeout: 45_000 }).not.toMatch(/first-request|proposing|running/)
-    if ((await state()).status === 'approval' && (await state()).proposal?.siteUnknown !== true && (await state()).proposal?.leavesTo === undefined) {
-      await panelRequest(panel, { type: 'builder-approve-step' })
-      await expect.poll(async () => (await state()).status, { timeout: 45_000 }).not.toBe('running')
-    }
+  /** Points at the named control and describes the click on it. */
+  async function proposeClick(extension: ExtensionSession, page: Page, panel: Page, name: string): Promise<void> {
+    const driver = builderDriver(panel, extension.background)
+    await driver.point(page.getByRole('button', { name }))
+    await driver.script({ say: 'Open it', action: { kind: 'click', target: '@picked', expect: { text: 'The invoice', urlIncludes: 'pay-e2e.test' } } })
+    await driver.describe('open the invoice')
+    const now = await driver.state()
+    if (now.status === 'approval' && now.proposal?.siteUnknown !== true && now.proposal?.leavesTo === undefined) await driver.approveIfAsked()
   }
 
   async function grantOtherSite(extension: ExtensionSession): Promise<void> {
@@ -164,10 +146,10 @@ test.describe('guided builder — the whole session moves to the new tab', () =>
 
   test('a blank-first tab: the panel asks for the site, then the session and pointing work there', async ({ sessionExtension, portal }) => {
     test.setTimeout(120_000)
-    const { panel, state } = await startSession(sessionExtension, portal)
+    const { page, panel, state } = await startSession(sessionExtension, portal)
     await panel.getByRole('button', { name: 'New workflow' }).click()
     const opened = sessionExtension.context.waitForEvent('page', { predicate: (candidate) => candidate !== panel })
-    await proposeClick(sessionExtension, panel, state, 'View invoice')
+    await proposeClick(sessionExtension, page, panel, 'View invoice')
     const invoice = await opened
     expect(await state()).toMatchObject({ status: 'approval', proposal: { siteUnknown: true, siteHint: 'pay-e2e.test' } })
     await expect(panel.getByRole('button', { name: 'Allow pay-e2e.test and continue there' })).toBeVisible()
@@ -179,27 +161,21 @@ test.describe('guided builder — the whole session moves to the new tab', () =>
     await expect.poll(async () => (await state()).status).toBe('confirm')
     expect((await state()).stepResult?.checks.expectedMet).toBe(true)
 
-    // "Let me show you" points in the invoice tab, not the first one.
-    await invoice.bringToFront()
-    expect(await panelRequest(panel, { type: 'builder-pick-start' })).toMatchObject({ ok: true, session: { status: 'pick' } })
+    // After the step the session points in the invoice tab, not the first one.
+    await panelRequest(panel, { type: 'builder-confirm-step' })
+    await expect.poll(async () => (await state()).status, { timeout: 15_000 }).toBe('pick')
     await invoice.getByRole('heading', { name: 'Notices' }).click()
     await expect.poll(async () => (await state()).picked?.name).toBe('Notices')
   })
 
-  test('"Let me show you" in another tab offers that tab instead of jumping back', async ({ sessionExtension, portal }) => {
+  test('pointing while another tab is in front offers that tab instead of jumping back', async ({ sessionExtension, portal }) => {
     test.setTimeout(120_000)
     const { panel, state } = await startSession(sessionExtension, portal)
-    await sessionExtension.background.evaluate(() => {
-      ;(globalThis as unknown as { __bwa_test_builderAnswers: string[] }).__bwa_test_builderAnswers = []
-    })
-    await panelRequest(panel, { type: 'builder-send-request' })
-    await expect.poll(async () => (await state()).status).toBe('questions')
     const invoice = await sessionExtension.context.newPage()
     await invoice.goto(`${otherSite(portal)}/notices`)
     await invoice.bringToFront()
     await panelRequest(panel, { type: 'builder-pick-start' })
     expect((await state()).tabMove).toEqual({ site: '' })
-    expect((await state()).status).toBe('questions')
     await grantOtherSite(sessionExtension)
     expect(await panelRequest(panel, { type: 'builder-use-tab', site: 'pay-e2e.test' })).toMatchObject({ ok: true, session: { status: 'pick' } })
     await invoice.getByRole('heading', { name: 'Notices' }).click()
@@ -255,56 +231,41 @@ test.describe('guided builder — the whole session moves to the new tab', () =>
     await page.goto(start)
     const panel = await openSidePanel(context, sessionExtension.extensionId)
     await page.bringToFront()
-    const state = async (): Promise<Status> => (await panelRequest<{ session: Status }>(panel, { type: 'builder-get-state' })).session
-    const send = async (message: Record<string, unknown>): Promise<void> => {
-      expect(await panelRequest(panel, message), JSON.stringify(message)).toMatchObject({ ok: true })
-    }
-    const settle = async (): Promise<string> => {
-      await expect.poll(async () => (await state()).status, { timeout: 60_000 }).not.toMatch(/first-request|proposing|running/)
-      return (await state()).status
-    }
-    const script = (...answers: object[]) => background.evaluate((values) => {
-      ;(globalThis as unknown as { __bwa_test_builderAnswers: string[] }).__bwa_test_builderAnswers = values
-    }, answers.map((answer) => '```json\n' + JSON.stringify(answer) + '\n```'))
-    const idOf = async (name: string): Promise<string> => {
-      const text = (await state()).pendingRequest?.text ?? ''
-      const id = [...text.matchAll(new RegExp(`"id": "(e\\d+)",\\s+"role": "button",\\s+"name": "${name}"`, 'g'))][0]?.[1] // the first of several
-      expect(id, text.slice(-1500)).toBeDefined()
-      return id as string
-    }
+    const { state, send, settle, script, point, describe } = builderDriver(panel, background)
 
-    await send({ type: 'builder-start', name: 'Invoice', instruction: 'open the invoice and download it', goal: 'download the invoice', provider: 'hosted' })
-    await expect.poll(async () => (await state()).status).toBe('first-request')
-    await script({ say: '', action: { kind: 'click', target: await idOf('View invoice'), last: true, expect: { text: 'The invoice', urlIncludes: 'pay-e2e.test' } } })
-    await send({ type: 'builder-send-request' })
-    if ((await settle()) === 'approval' && (await state()).proposal?.siteUnknown !== true) {
+    await send({ type: 'builder-start', name: 'Invoice', goal: 'download the invoice', provider: 'hosted' })
+    const openInvoice = async (billing: Page): Promise<void> => {
+      await point(billing.getByRole('button', { name: 'View invoice' }).first())
+      await script({ say: '', action: { kind: 'click', target: '@picked', expect: { text: 'The invoice', urlIncludes: 'pay-e2e.test' } } })
+      expect(await describe('open the invoice')).toBe('approval')
+      if ((await state()).proposal?.siteUnknown === true) return
       // A user at the computer has just used the page, so its popup opens;
       // the saved run below gets no such click.
-      await page.getByRole('heading', { name: 'Credits' }).click()
-      await page.waitForSelector('html[data-ready]')
+      await billing.waitForSelector('html[data-ready]')
+      await billing.getByRole('heading', { name: 'Credits' }).click()
       await send({ type: 'builder-approve-step' })
       await settle()
     }
+    await openInvoice(page)
     expect((await state()).proposal?.siteUnknown, JSON.stringify({ ...(await state()), pendingRequest: null, tabs: context.pages().map((p) => p.url()) })).toBe(true)
     await grantOtherSite(sessionExtension)
     await send({ type: 'builder-approve-step', site: 'pay-e2e.test' })
     await send({ type: 'builder-confirm-step' })
-    expect(await state()).toMatchObject({ status: 'next-step', instruction: null })
 
     const download = async (): Promise<void> => {
-    await script({ say: '', action: { kind: 'download', target: '@id(button|Download invoice)', last: true, expect: { text: 'The file' } } })
-    await send({ type: 'builder-next-step', text: 'download the invoice' })
-    if ((await settle()) === 'approval') {
-      await send({ type: 'builder-approve-step' })
-      await settle()
-    }
-    expect((await state()).status).toBe('effect-question')
-    await send({ type: 'builder-answer-effect', answer: 'show-only' })
-    await send({ type: 'builder-confirm-step' })
-    // The last step ends the instruction; "That's everything" asks the two questions.
-    expect(await state(), (await state()).error ?? '').toMatchObject({ status: 'next-step' })
-    await send({ type: 'builder-finish', anyway: true })
-    expect(await settle(), (await state()).error ?? '').toBe('standing-questions')
+      const invoice = context.pages().filter((open) => open.url().includes('/invoice')).at(-1) as Page
+      await point(invoice.getByRole('button', { name: 'Download invoice' }))
+      await script({ say: '', action: { kind: 'download', target: '@picked', expect: { text: 'The file' } } })
+      if ((await describe('download the invoice')) === 'approval') {
+        await send({ type: 'builder-approve-step' })
+        await settle()
+      }
+      expect((await state()).status).toBe('effect-question')
+      await send({ type: 'builder-answer-effect', answer: 'show-only' })
+      await send({ type: 'builder-confirm-step' })
+      // "That's everything" asks the two questions.
+      await send({ type: 'builder-finish', anyway: true })
+      expect(await settle(), (await state()).error ?? '').toBe('standing-questions')
     }
     await download()
 
@@ -323,20 +284,16 @@ test.describe('guided builder — the whole session moves to the new tab', () =>
     for (const open of context.pages()) if (open.url().includes('/invoice')) await open.close()
     broken = false
 
-    // "Let the AI fix it": back on the start page, the failing click is
-    // redone in a new tab and REPLACES the old one.
-    await script({ say: '', action: { kind: 'click', target: '@id(button|View invoice)', last: true, expect: { text: 'The invoice', urlIncludes: 'pay-e2e.test' } } })
+    // "Show the failing step again": back on the start page, the failing click
+    // is shown again in a new tab and REPLACES the old one. No AI request.
+    expect(failed.replayRemoves?.length).toBeGreaterThan(0)
+    const turns = failed.turnsUsed
     await send({ type: 'builder-fix-replay' })
-    expect(await settle(), (await state()).error ?? '').toBe('approval')
-    expect(await state()).toMatchObject({ stepCount: 0, instruction: { kind: 'fix' } })
+    expect(await state()).toMatchObject({ status: 'pick', stepCount: 0, turnsUsed: turns })
     const again = context.pages().filter((open) => open.url() === start).at(-1) as Page
-    await again.waitForSelector('html[data-ready]')
-    await again.getByRole('heading', { name: 'Credits' }).click()
-    await send({ type: 'builder-approve-step' })
-    await settle()
+    await openInvoice(again)
     expect((await state()).status, (await state()).error ?? '').toBe('confirm')
     await send({ type: 'builder-confirm-step' })
-    expect(await state()).toMatchObject({ status: 'next-step', instruction: null })
     await download()
 
     const linksBefore = links
@@ -405,7 +362,7 @@ test.describe('guided builder — the whole session moves to the new tab', () =>
     // Approved: the next visit is an empty start form.
     await builder.reload()
     await open.click()
-    await expect(builder.getByRole('heading', { name: 'What should happen first?' })).toBeVisible()
+    await expect(builder.getByRole('heading', { name: 'Build a workflow' })).toBeVisible()
     expect(await state()).toBeNull()
     server.closeAllConnections()
     server.close()

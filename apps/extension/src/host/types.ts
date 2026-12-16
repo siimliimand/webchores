@@ -74,6 +74,8 @@ export interface TabsDep {
    * tab itself stays open (reported in the run's expiry record).
    */
   remove?(tabId: number): Promise<void>
+  /** Makes a tab the active one of its window (task 4.3 of add-condition-paths-tabs-and-google-files). Optional like `remove`. */
+  update?(tabId: number, updateInfo: { active?: boolean }): Promise<unknown>
 }
 
 /**
@@ -156,6 +158,12 @@ export interface HostDeps {
    * collect; a run that must save a file without it fails naming the file.
    */
   saveFile?: import('./memoryRun').SaveFile
+  /**
+   * Adds the rows a succeeded run committed to its Google file (task 7.4 of
+   * add-condition-paths-tabs-and-google-files). Absent in a build without the
+   * Google client id; the rows then simply wait. Never called for trials, replays or self-tests.
+   */
+  googleSend?: (workflowId: string, stepId: string) => Promise<unknown>
 }
 
 /** Why `maybeStartNext` was invoked (the reason rides along for logs). */

@@ -869,19 +869,6 @@ export async function builderConfirmStep(keepAnyway = false, each?: boolean): Pr
   )
 }
 
-/** "What next?": the user's next instruction (`whenMoved` answers the moved-page notice). */
-export async function builderNextStep(text: string, whenMoved?: 'go-back' | 'continue'): Promise<BuilderResultReply | null> {
-  return replyOf<BuilderResultReply>(await send({ type: 'builder-next-step', text, ...(whenMoved !== undefined ? { whenMoved } : {}) }), 'builder-result')
-}
-
-/** "Let AI suggest": one step towards the goal (`goal` fills in a missing one). */
-export async function builderSuggestStep(goal?: string, whenMoved?: 'go-back' | 'continue'): Promise<BuilderResultReply | null> {
-  return replyOf<BuilderResultReply>(
-    await send({ type: 'builder-suggest-step', ...(goal !== undefined ? { goal } : {}), ...(whenMoved !== undefined ? { whenMoved } : {}) }),
-    'builder-result',
-  )
-}
-
 /** "That's everything": the goal checks run on the device, no AI request. */
 export async function builderFinish(anyway = false): Promise<BuilderResultReply | null> {
   return replyOf<BuilderResultReply>(await send({ type: 'builder-finish', ...(anyway ? { anyway: true } : {}) }), 'builder-result')
@@ -897,19 +884,14 @@ export async function builderAddRow(file: string, address: boolean): Promise<Bui
   return replyOf<BuilderResultReply>(await send({ type: 'builder-add-row', file, address }), 'builder-result')
 }
 
-/** Tries the open repeat on other items: no downloads, no rows, no AI request. */
-export async function builderTryRepeat(): Promise<BuilderResultReply | null> {
-  return replyOf<BuilderResultReply>(await send({ type: 'builder-try-repeat' }), 'builder-result')
+/** Tries a repeat (the named one, else the open one) on other items: no downloads, no rows, no AI request. */
+export async function builderTryRepeat(repeatId?: string): Promise<BuilderResultReply | null> {
+  return replyOf<BuilderResultReply>(await send({ type: 'builder-try-repeat', ...(repeatId !== undefined ? { repeatId } : {}) }), 'builder-result')
 }
 
 /** "Done with this item": back to the list, no AI request. */
 export async function builderEndRepeat(): Promise<BuilderResultReply | null> {
   return replyOf<BuilderResultReply>(await send({ type: 'builder-end-repeat' }), 'builder-result')
-}
-
-/** "Do something else": drop the open instruction; confirmed steps stay. */
-export async function builderDropInstruction(): Promise<BuilderResultReply | null> {
-  return replyOf<BuilderResultReply>(await send({ type: 'builder-drop-instruction' }), 'builder-result')
 }
 
 /** The effect question's answer after a step made the page send data. */
@@ -922,9 +904,12 @@ export async function builderAnswerQuestions(answers: BuilderQuestionAnswer[]): 
   return replyOf<BuilderResultReply>(await send({ type: 'builder-answer-questions', answers }), 'builder-result')
 }
 
-/** Arm pick mode in the tab in front ("let me show you"), or back in the session's own tab. */
-export async function builderPickStart(inSessionTab = false): Promise<BuilderResultReply | null> {
-  return replyOf<BuilderResultReply>(await send({ type: 'builder-pick-start', ...(inSessionTab ? { inSessionTab: true } : {}) }), 'builder-result')
+/** Points at the next element in the tab in front, or back in the session's own tab; drops what waited on the card. */
+export async function builderPickStart(inSessionTab = false, whenMoved?: 'go-back' | 'continue'): Promise<BuilderResultReply | null> {
+  return replyOf<BuilderResultReply>(
+    await send({ type: 'builder-pick-start', ...(inSessionTab ? { inSessionTab: true } : {}), ...(whenMoved !== undefined ? { whenMoved } : {}) }),
+    'builder-result',
+  )
 }
 
 /** Continue the session in the tab in front, on the site the user just allowed. */
@@ -932,12 +917,17 @@ export async function builderUseTab(site: string): Promise<BuilderResultReply | 
   return replyOf<BuilderResultReply>(await send({ type: 'builder-use-tab', site }), 'builder-result')
 }
 
-/** Disarm pick mode without a pick. */
+/** Pauses pointing: clicks reach the page until pointing starts again. */
 export async function builderPickStop(): Promise<BuilderResultReply | null> {
   return replyOf<BuilderResultReply>(await send({ type: 'builder-pick-stop' }), 'builder-result')
 }
 
-/** What a picked element means, in the user's own words. */
+/** Means the element around the picked one, or the smaller one again. */
+export async function builderPickResize(direction: 'larger' | 'smaller'): Promise<BuilderResultReply | null> {
+  return replyOf<BuilderResultReply>(await send({ type: 'builder-pick-resize', direction }), 'builder-result')
+}
+
+/** "Only this one" or "All N similar". */
 export async function builderPickGroup(mode: 'only' | 'all'): Promise<BuilderResultReply | null> {
   return replyOf<BuilderResultReply>(await send({ type: 'builder-pick-group', mode }), 'builder-result')
 }
@@ -946,12 +936,13 @@ export async function builderPickCaption(caption: string): Promise<BuilderResult
   return replyOf<BuilderResultReply>(await send({ type: 'builder-pick-caption', caption }), 'builder-result')
 }
 
-export async function builderPickAction(action: 'open' | 'download' | 'read' | 'read-rows' | 'condition', extra: { name?: string; text?: string; is?: 'contains' | 'not_contains' } = {}): Promise<BuilderResultReply | null> {
+export async function builderPickAction(action: 'open' | 'download' | 'read' | 'read-rows' | 'condition' | 'next-pages', extra: { name?: string; text?: string; is?: 'contains' | 'not_contains' } = {}): Promise<BuilderResultReply | null> {
   return replyOf<BuilderResultReply>(await send({ type: 'builder-pick-action', action, ...extra }), 'builder-result')
 }
 
-export async function builderPickChoice(choice: 'do-this' | 'context', instruction: string, whenMoved?: 'go-back' | 'continue'): Promise<BuilderResultReply | null> {
-  return replyOf<BuilderResultReply>(await send({ type: 'builder-pick-choice', choice, instruction, ...(whenMoved !== undefined ? { whenMoved } : {}) }), 'builder-result')
+/** What to do with the picked element, in the user's own words: one step. */
+export async function builderPickChoice(instruction: string): Promise<BuilderResultReply | null> {
+  return replyOf<BuilderResultReply>(await send({ type: 'builder-pick-choice', instruction }), 'builder-result')
 }
 
 /** The value the user typed for a proposed step's input name. */
@@ -962,11 +953,6 @@ export async function builderSetValue(value: string): Promise<BuilderResultReply
 /** The user's own text for the condition on the card. */
 export async function builderEditCondition(text: string): Promise<BuilderResultReply | null> {
   return replyOf<BuilderResultReply>(await send({ type: 'builder-edit-condition', text }), 'builder-result')
-}
-
-/** Takes the last confirmed step out of the workflow. */
-export async function builderRemoveLastStep(): Promise<BuilderResultReply | null> {
-  return replyOf<BuilderResultReply>(await send({ type: 'builder-remove-last-step' }), 'builder-result')
 }
 
 /** The screenshot request's answer (the user consents first). */
@@ -984,7 +970,7 @@ export async function builderRetryReplay(): Promise<BuilderResultReply | null> {
   return replyOf<BuilderResultReply>(await send({ type: 'builder-retry-replay' }), 'builder-result')
 }
 
-/** After a failed test run: back to the failing step, for the AI to redo. */
+/** After a failed test run: back to just before the failing step, to point at it again (no AI request). */
 export async function builderFixReplay(): Promise<BuilderResultReply | null> {
   return replyOf<BuilderResultReply>(await send({ type: 'builder-fix-replay' }), 'builder-result')
 }

@@ -91,7 +91,7 @@ export interface TabsMessagingDep {
   get(tabId: number): Promise<{ id: number }>
   remove(tabId: number): Promise<void>
   /** Loads an address in an open tab. Optional: without it a kept tab is taken up as it is. */
-  update?(tabId: number, update: { url: string }): Promise<unknown>
+  update?(tabId: number, update: { url?: string; active?: boolean }): Promise<unknown>
   sendMessage(tabId: number, message: unknown, options?: { frameId?: number }): Promise<unknown>
 }
 
@@ -121,7 +121,9 @@ export interface ChromePageAdapterDeps {
   alarms?: ObservedAlarms
   /** Host-side window/tab management (lazy thunks — the host outlives construction order). */
   automation: {
-    openTab(url: string, runId: string): Promise<number>
+    openTab(url: string, runId: string, name?: string): Promise<number>
+    /** Makes the run's named tab the active one inside the automation window. Best effort. */
+    activateTab?(runId: string, name: string): Promise<boolean>
     forgetRun(runId: string): Promise<void>
     ensureAutomationWindow(): Promise<number>
     /** Bring the automation window forward (the window-state fallback). */
@@ -218,6 +220,8 @@ interface RegisteredFrame {
 }
 
 interface OpenSession {
+  /** The tab's name in the run; `main` for the first. */
+  name: string
   runId: string
   tabId: number
   requestedUrl: string
@@ -894,6 +898,8 @@ export function createChromePageAdapter(deps: ChromePageAdapterDeps): ChromePage
   /* ---------------- the adapter port ---------------- */
 
   const sessions: OpenSession[] = []
+  /** The tab the run works in (`currentSession` follows it). */
+  let activeName = 'main'
 
   /** The download hooks (task group 7): wired by the background AFTER construction (`attachDownloads`). */
   const downloadHooksRef: { value: DownloadHooks | null } = { value: null }
@@ -954,7 +960,9 @@ export function createChromePageAdapter(deps: ChromePageAdapterDeps): ChromePage
   }
 
   async function latestLiveSession(): Promise<OpenSession | undefined> {
+    // Downloads, captures and every other step work in the tab the run works in now.
     for (const entry of [...sessions].reverse()) {
+      if (entry.name !== activeName) continue
       if (await tabAlive(entry.tabId)) return entry
     }
     return undefined
@@ -1020,13 +1028,49 @@ export function createChromePageAdapter(deps: ChromePageAdapterDeps): ChromePage
 
       await waitForPageReady(tabId)
       const session = new ChromePageSession(runId, tabId, url)
-      sessions.push({ runId, tabId, requestedUrl: url, session })
+      sessions.push({ name: 'main', runId, tabId, requestedUrl: url, session })
+      activeName = 'main'
       return session
     },
 
     async currentSession(): Promise<PageSession | null> {
       for (const entry of [...sessions].reverse()) {
+        if (entry.name !== activeName) continue
         if (await tabAlive(entry.tabId)) return entry.session
+      }
+      return null
+    },
+
+    async openTab(name: string, url: string, opts?: OpenPageOptions): Promise<PageSession> {
+      const corr = await deps.readRunCorrelation()
+      const runId = corr?.runId ?? ''
+      await settlePendingRegistration(runId)
+      for (const entry of [...sessions].reverse()) {
+        if (entry.name !== name || entry.runId !== runId || !(await tabAlive(entry.tabId))) continue
+        // The tab is open: load the address in it, and bring it to the front of the window.
+        entry.requestedUrl = url
+        if (opts?.load !== false) await loadInTab(entry, url)
+        activeName = name
+        await deps.automation.activateTab?.(runId, name)
+        return entry.session
+      }
+      const tabId = await deps.automation.openTab(url, runId, name)
+      await waitForPageReady(tabId)
+      const session = new ChromePageSession(runId, tabId, url)
+      sessions.push({ name, runId, tabId, requestedUrl: url, session })
+      activeName = name
+      await deps.automation.activateTab?.(runId, name)
+      return session
+    },
+
+    async switchTab(name: string): Promise<PageSession | null> {
+      const corr = await deps.readRunCorrelation()
+      const runId = corr?.runId ?? ''
+      for (const entry of [...sessions].reverse()) {
+        if (entry.name !== name || entry.runId !== runId || !(await tabAlive(entry.tabId))) continue
+        if (activeName !== name) await deps.automation.activateTab?.(runId, name)
+        activeName = name
+        return entry.session
       }
       return null
     },

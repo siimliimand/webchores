@@ -893,6 +893,24 @@
                 "semicolon"
               ]
             },
+            "to": {
+              "type": "string",
+              "enum": [
+                "google_sheet",
+                "google_doc"
+              ]
+            },
+            "line": {
+              "type": "string",
+              "minLength": 1
+            },
+            "numbers": {
+              "minItems": 1,
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/__schema16"
+              }
+            },
             "onFail": {
               "$ref": "#/$defs/__schema4"
             }
@@ -901,6 +919,39 @@
             "id",
             "type",
             "saveAs"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/__schema2"
+            },
+            "type": {
+              "type": "string",
+              "const": "tab"
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 30
+            },
+            "url": {
+              "type": "string",
+              "minLength": 1
+            },
+            "expect": {
+              "$ref": "#/$defs/__schema3"
+            },
+            "onFail": {
+              "$ref": "#/$defs/__schema4"
+            }
+          },
+          "required": [
+            "id",
+            "type",
+            "name"
           ],
           "additionalProperties": false
         },
@@ -1162,6 +1213,10 @@
       "type": "string"
     },
     "__schema15": {
+      "type": "string",
+      "minLength": 1
+    },
+    "__schema16": {
       "type": "string",
       "minLength": 1
     }

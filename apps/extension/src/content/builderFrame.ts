@@ -32,7 +32,7 @@
 /// <reference lib="dom.iterable" />
 
 import { resolveLocatorCandidates, resolveWithin, type WaitCheck } from '@bwa/interpreter'
-import type { BuilderContentReply, BuilderGroupInfo, BuilderGroupReport, BuilderPickedReport, BuilderToContent } from '../lib/protocol'
+import type { BuilderContentReply, BuilderGroupInfo, BuilderGroupReport, BuilderPickCancelledReport, BuilderPickedReport, BuilderToContent } from '../lib/protocol'
 import { buildOutline, entryForPick, buildOutlineMore, buildOutlineRegion, type OutlineBuild, type PageOutline } from './outline'
 import { createOverlay, type Overlay } from './overlay'
 import { startPickMode, type PickModeHandle } from './pickMode'
@@ -40,7 +40,7 @@ import { applyEvent, findNextPageControl, pagerOfControl, waitForInDocument } fr
 import { isDataSendWithin, openedUrlsSince, parseDataSentMessage, parseOpenedUrlMessage, type DataSentFeedEvent, type OpenedUrlEvent } from '../recorder/dataSent'
 import { computeLocatorCandidates } from '../recorder/locators'
 import { findGroup, findListAgain, type Group } from './similarItems'
-import { captionsAround } from './captions'
+import { captionOfValue, captionsAround } from './captions'
 import { rowAround } from './rows'
 
 /** The step-execution request the `builder-run-step` command carries. */
@@ -59,7 +59,7 @@ export interface BuilderFrameDeps {
   /** The document this frame controls (default: the global `document`). */
   doc?: Document
   /** The spontaneous channel to the background (the pick report). */
-  postBackground?(message: BuilderPickedReport | BuilderGroupReport): void
+  postBackground?(message: BuilderPickedReport | BuilderGroupReport | BuilderPickCancelledReport): void
   /** Milliseconds one step's `expect` wait may take (default 15s, the schema default). */
   defaultExpectTimeoutMs?: number
   /** Injectable overlay factory (tests); default `createOverlay`. */
@@ -153,6 +153,8 @@ export function createBuilderFrame(deps: BuilderFrameDeps = {}): BuilderFrameCon
   }
   let pointed: Pointed | null = null
   let pickMode: 'only' | 'all' = 'only'
+  /** The smaller elements "Larger area" went past, the last one first ("Smaller area" goes back through them). */
+  let smaller: Element[] = []
 
   const infoOf = (group: Group | null): BuilderGroupInfo | null => (group === null ? null : { locator: group.locator, count: group.count, names: group.names })
 
@@ -183,7 +185,44 @@ export function createBuilderFrame(deps: BuilderFrameDeps = {}): BuilderFrameCon
     return { element: outlineBuild.index.resolve(entry.id) ?? element, entry }
   }
 
+  /**
+   * The picked element's surroundings, or back again: the panel's way to mean
+   * the whole box instead of one line in it. Steps to the next parent that is
+   * another element for the outline; false when there is none.
+   */
+  function resizePick(direction: 'larger' | 'smaller'): boolean {
+    if (pick === null || pointed === null) return false
+    const from = pointed.picked
+    if (direction === 'smaller') {
+      const back = smaller.shift()
+      if (back === undefined) return false
+      pickOne(back)
+      return true
+    }
+    let parent = from.parentElement
+    while (parent !== null && parent !== doc.body && parent !== doc.documentElement) {
+      const target = canonicalOf(parent)
+      if (target !== null && target.element !== from && target.element.contains(from)) {
+        const walked = [from, ...smaller]
+        pickOne(target.element)
+        smaller = walked
+        return true
+      }
+      parent = parent.parentElement
+    }
+    return false
+  }
+
+  /** Picks exactly this element, as a click on it would. */
+  function pickOne(element: Element): void {
+    const rest = smaller
+    pickMode = 'only'
+    onPointed(pickSessionId ?? '', element)
+    smaller = rest
+  }
+
   function onPointed(sessionId: string, clicked: Element): void {
+    smaller = []
     const target = canonicalOf(clicked)
     // Only a password field (or no outline at all): keep pointing.
     if (target === null) return
@@ -227,7 +266,9 @@ export function createBuilderFrame(deps: BuilderFrameDeps = {}): BuilderFrameCon
       },
       onCancel: () => {
         pick = null
+        pointed = null
         overlayOf().clear()
+        deps.postBackground?.({ type: 'builder-pick-cancelled', sessionId: pickSessionId ?? sessionId })
       },
     })
   }
@@ -374,11 +415,14 @@ export function createBuilderFrame(deps: BuilderFrameDeps = {}): BuilderFrameCon
   async function handleCommand(command: BuilderToContent): Promise<BuilderContentReply> {
     switch (command.type) {
       case 'builder-outline': {
+        // The picked element keeps its place in the new outline, under a new id.
+        const keep = command.keep !== undefined ? (outlineBuild?.index.resolve(command.keep) ?? null) : null
         const built = buildOutline(doc)
         outlineBuild = built
         overlayOf().clear()
         return {
           type: 'builder-outline-result',
+          ...(command.keep !== undefined ? { kept: keep !== null ? entryForPick(built, keep) : null } : {}),
           outline: built.outline,
           masking: built.masking,
           url: currentUrl(),
@@ -418,6 +462,9 @@ export function createBuilderFrame(deps: BuilderFrameDeps = {}): BuilderFrameCon
           captionLocator !== null
             ? [{ locator: captionLocator, matches: resolveLocatorCandidates(captionLocator, scope).length, within: undefined as string | undefined }]
             : computeLocatorCandidates(scope, element)
+        // A value that is read: its caption finds it on the other items, its text and position may not.
+        const readCaption = captionLocator === null && command.kind === 'extract' ? captionOfValue(scope, element) : null
+        if (readCaption !== null) candidates.unshift({ locator: `beside=${readCaption}`, matches: 1, within: undefined })
         // A navigate runs from the target link's address (the nearest
         // anchor's absolute href; other targets carry none).
         const anchor = element.closest('a[href]')
@@ -520,6 +567,8 @@ export function createBuilderFrame(deps: BuilderFrameDeps = {}): BuilderFrameCon
         pickMode = command.mode
         return { type: 'builder-pick-mode-result', ok: pick !== null }
       }
+      case 'builder-pick-resize':
+        return { type: 'builder-pick-resize-result', ok: resizePick(command.direction) }
       case 'builder-run-step':
         return runStep(command)
       case 'builder-check-expect': {
@@ -538,7 +587,7 @@ export function createBuilderFrame(deps: BuilderFrameDeps = {}): BuilderFrameCon
       case 'builder-page-status': {
         const view = doc.defaultView
         const ready = view !== null && (view.document.readyState === 'complete' || view.document.readyState === 'interactive')
-        return { type: 'builder-page-status-result', url: currentUrl(), ready }
+        return { type: 'builder-page-status-result', url: currentUrl(), ready, picking: pick !== null }
       }
       default:
         // Exhaustiveness guard: an unknown builder command never answers.

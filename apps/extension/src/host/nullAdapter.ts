@@ -32,6 +32,12 @@ export function createNullAdapter(): PageAdapter {
     async currentSession() {
       refuse('currentSession')
     },
+    async openTab() {
+      refuse('openTab')
+    },
+    async switchTab() {
+      refuse('switchTab')
+    },
     async openAutomationWindow() {
       refuse('openAutomationWindow')
     },

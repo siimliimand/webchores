@@ -20,6 +20,8 @@
 
 import type { CollectedRows } from '@bwa/interpreter'
 import { getStorageDriver } from '../lib/storage'
+import { googleWaitingKey, type WaitingRows } from '../google/waiting'
+import { googleFileKey } from '../google/choice'
 
 /** Storage key holding every workflow's remembered values (not the rows). */
 export const MEMORY_STORAGE_KEY = 'workflowMemory'
@@ -50,6 +52,8 @@ export interface WorkflowMemoryEntry {
   values: Record<string, StoredValue>
   /** Ids of the steps that have a stored collection (so deletion can find the keys). */
   collections: string[]
+  /** Ids of the steps that sent rows to a Google file (their waiting rows and chosen file go with the workflow). */
+  googleSteps?: string[]
 }
 
 export type WorkflowMemoryMap = Record<string, WorkflowMemoryEntry>
@@ -197,6 +201,8 @@ export interface MemoryCommit {
   values: Record<string, { value: string; type: string }>
   /** The merged collections to store, by step id. */
   collections: Array<{ stepId: string; collection: StoredCollection }>
+  /** Rows that wait to be added to a Google file, by step id (the whole record, batches included). */
+  googleWaiting?: Array<{ stepId: string; waiting: WaitingRows }>
   /** The commit moment (ISO) — the terminal record's recordedAt. */
   at: string
 }
@@ -218,7 +224,12 @@ export function memoryWriteSet(map: WorkflowMemoryMap, commit: MemoryCommit): Re
     if (!collections.includes(stepId)) collections.push(stepId)
     writes[collectionStorageKey(commit.workflowId, stepId)] = collection
   }
-  writes[MEMORY_STORAGE_KEY] = { ...map, [commit.workflowId]: { values, collections } }
+  const googleSteps = [...(entry.googleSteps ?? [])]
+  for (const { stepId, waiting } of commit.googleWaiting ?? []) {
+    if (!googleSteps.includes(stepId)) googleSteps.push(stepId)
+    writes[googleWaitingKey(commit.workflowId, stepId)] = waiting
+  }
+  writes[MEMORY_STORAGE_KEY] = { ...map, [commit.workflowId]: { values, collections, ...(googleSteps.length > 0 ? { googleSteps } : {}) } }
   return writes
 }
 
@@ -232,6 +243,10 @@ export async function clearWorkflowMemory(workflowId: string): Promise<void> {
   const entry = map[workflowId]
   if (entry === undefined) return
   for (const stepId of entry.collections) await driver.remove(collectionStorageKey(workflowId, stepId))
+  for (const stepId of entry.googleSteps ?? []) {
+    await driver.remove(googleWaitingKey(workflowId, stepId))
+    await driver.remove(googleFileKey(workflowId, stepId))
+  }
   delete map[workflowId]
   await driver.set(MEMORY_STORAGE_KEY, map)
 }

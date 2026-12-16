@@ -22,8 +22,8 @@
  * link for plan-required), the "show what is sent" disclosure (the REAL
  * pending request text when the session exposes it, else the masked
  * pieces), and the "Request and cost" debug disclosure (task 6.1: totals +
- * the last request's outline size). The pick ENTRY hides in edit mode;
- * every other control is loop machinery both modes share.
+ * the last request's outline size). The steps stand above the card
+ * (BuilderSteps); the card of a waiting session is BuilderPointing.
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react'
@@ -32,19 +32,13 @@ import { NOTHING_FOUND_OPTIONS, SEVERAL_OPTIONS } from '../drafting-logic'
 import { UPGRADE_LINK_LABEL, type PlanPanelState } from '../plan-logic'
 import * as api from '../api'
 import {
-  DROP_INSTRUCTION_LABEL,
+  CONDITION_KEEP_LABEL,
+  CONDITION_POINT_AGAIN_LABEL,
+  conditionReadLine,
   FIRST_REQUEST_HEADING,
+  FIX_REPLAY_LABEL,
+  POINT_ELSE_LABEL,
   FIRST_REQUEST_NOTE,
-  MOVED_CONTINUE_LABEL,
-  MOVED_GO_BACK_LABEL,
-  NEXT_STEP_DO_LABEL,
-  NEXT_STEP_END_REPEAT_LABEL,
-  NEXT_STEP_FINISH_LABEL,
-  NEXT_STEP_HEADING,
-  NEXT_STEP_POINT_LABEL,
-  NEXT_STEP_SENT_NOTE,
-  NEXT_STEP_SUGGEST_GOAL_PROMPT,
-  NEXT_STEP_SUGGEST_LABEL,
   OWN_KEY_OFFER_LINE,
   SENT_TEXT_NOTE,
   builderCounterLine,
@@ -56,18 +50,6 @@ import {
   QUESTION_CHOOSE_LABEL,
   QUESTION_OTHER_LABEL,
   QUESTION_OTHER_VALUE,
-  REMOVE_LAST_STEP_LABEL,
-  REMOVE_STEP_LABEL,
-  TRY_REPEAT_LABEL,
-  ADD_ROW_LABEL,
-  TRY_RECOMMENDATION,
-  LOOSE_GO_BACK_LABEL,
-  LOOSE_CONTINUE_LABEL,
-  REMOVE_YES_LABEL,
-  REMOVE_NO_LABEL,
-  removeQuestionLine,
-  trialItemLine,
-  trialSummary,
   ROW_NOTHING_WRITTEN_LINE,
   conditionRuleLine,
   conditionVerdictLine,
@@ -82,11 +64,8 @@ import {
   draftReadyLine,
   instructionLine,
   isEditMode,
-  movedNotice,
-  openRepeatLine,
   outlineEntryLine,
   pendingRequestText,
-  pickedLine,
   proposalEachLine,
   proposalEffectLine,
   proposalExpectLine,
@@ -95,10 +74,6 @@ import {
   narrowStandingAnswers,
   replayLine,
   sentDataLines,
-  pickActionsFor,
-  type PickActionView,
-  pickedGroupChoiceView,
-  suggestedValueName,
   similarAllLine,
   similarChoiceView,
   toCheckView,
@@ -106,6 +81,8 @@ import {
   usageTotalsLine,
   USAGE_SCOPE_NOTE,
 } from '../builder-logic'
+import { BuilderPointing } from './BuilderPointing'
+import { BuilderSteps } from './BuilderSteps'
 import { siteFromInput } from '../../../lib/siteInput'
 import { sessionChangeNoteLine } from '../edit-logic'
 import { StandingChoice } from './BuilderStartControls'
@@ -314,7 +291,6 @@ export interface BuilderSessionPaneProps {
 export function BuilderSessionPane({ controller, onDone, onDraftReady, plan = null }: BuilderSessionPaneProps) {
   const { session, notice, busy, run, cancelSession } = controller
   const [answers, setAnswers] = useState<string[]>([])
-  const [pickInstruction, setPickInstruction] = useState('')
   const [valueInput, setValueInput] = useState('')
 
   // Debug usage (task 6.1): fetched when the disclosure first opens. GAP:
@@ -376,7 +352,7 @@ export function BuilderSessionPane({ controller, onDone, onDraftReady, plan = nu
         {session.goal !== '' ? `“${session.goal}” · ` : ''}
         {builderRouteLabel(session.provider)}
       </p>
-      {instructionLine(session) !== null && pane !== 'next-step' && (
+      {instructionLine(session) !== null && (
         <p className="builder-instruction muted" data-instruction-line>
           {instructionLine(session)}
         </p>
@@ -393,6 +369,13 @@ export function BuilderSessionPane({ controller, onDone, onDraftReady, plan = nu
         </p>
       )}
       {topNotice}
+      {session.notice !== null && (
+        <p className="notice notice--warn" role="alert" data-session-notice>
+          {session.notice}
+        </p>
+      )}
+
+      <BuilderSteps session={session} busy={busy} run={run} />
 
       {session.tabMove !== undefined && (
         <div className="card builder-proposal" data-tab-move>
@@ -431,10 +414,6 @@ export function BuilderSessionPane({ controller, onDone, onDraftReady, plan = nu
           </div>
         </div>
       )}
-
-      {/* "What next?" (add-user-led-builder-steps): nothing runs and nothing
-          is sent while the session waits here. */}
-      {pane === 'next-step' && <NextStepPane session={session} busy={busy} editMode={editMode} run={run} />}
 
       {/* The proposal card (decision 2): the Approve button exists ONLY for
           a needs-approval proposal — an auto proposal never waits here.
@@ -493,7 +472,15 @@ export function BuilderSessionPane({ controller, onDone, onDraftReady, plan = nu
               )}
             </div>
           )}
-          <RejectControl busy={busy} dataReject="pre-run" onReject={(words) => void run(() => api.builderRejectStep(words))} />
+          {proposal.userMade === true ? (
+            <div className="actions">
+              <button type="button" className="btn" data-reject="pre-run" disabled={busy} onClick={() => void run(() => api.builderRejectStep())}>
+                Don’t run it
+              </button>
+            </div>
+          ) : (
+            <RejectControl busy={busy} onReject={(words) => void run(() => api.builderRejectStep(words))} />
+          )}
         </div>
       )}
 
@@ -503,7 +490,8 @@ export function BuilderSessionPane({ controller, onDone, onDraftReady, plan = nu
           busy={busy}
           onConfirm={(each) => void run(() => api.builderConfirmStep(false, each))}
           onKeepAnyway={(each) => void run(() => api.builderConfirmStep(true, each))}
-          onReject={(words) => void run(() => api.builderRejectStep(words))}
+          onReject={() => void run(() => api.builderRejectStep())}
+          onPointAgain={() => void run(() => api.builderPickStart())}
           run={run}
         />
       )}
@@ -566,60 +554,8 @@ export function BuilderSessionPane({ controller, onDone, onDraftReady, plan = nu
         </div>
       )}
 
-      {/* "Let me show you": the entry sits under every BUILD pane (edit
-          sessions keep the loop's own controls — the build-specific pick
-          arming hides there); the pick pane itself offers the choice after
-          a pick (decision 5). */}
-      {pane === 'pick' ? (
-        <div className="card builder-pick">
-          <h2 className="section-title">Point at the element</h2>
-          <p className="muted">
-            Click an element in the page to point at it, then say what it means. To pick the larger area around an element, scroll up over it before clicking.
-          </p>
-          {session.picked !== null && (
-            <p className="builder-picked" data-picked-line>
-              {pickedLine(session.picked)}
-            </p>
-          )}
-          <CaptionQuestion session={session} busy={busy} run={run} />
-          <PickedGroupChoice session={session} busy={busy} run={run} />
-          <PickedActions session={session} busy={busy} run={run} />
-          <input
-            type="text"
-            className="field-input"
-            aria-label="Instruction for the picked element (optional)"
-            placeholder="Your own words (optional), e.g. “this row’s download button”"
-            value={pickInstruction}
-            onChange={(event) => setPickInstruction(event.target.value)}
-          />
-          <div className="actions">
-            <button type="button" className="btn btn--primary" disabled={busy || session.picked === null} onClick={() => void run(() => api.builderPickChoice('do-this', pickInstruction))}>
-              Do this here
-            </button>
-            <button type="button" className="btn" disabled={busy || session.picked === null} onClick={() => void run(() => api.builderPickChoice('context', pickInstruction))}>
-              This is what I meant
-            </button>
-            {session.picked !== null && (
-              <button type="button" className="btn" onClick={() => void run(() => api.builderPickStart())} disabled={busy}>
-                Point again
-              </button>
-            )}
-            <button type="button" className="btn btn--hold" onClick={() => void run(api.builderPickStop)} disabled={busy}>
-              Stop pointing
-            </button>
-          </div>
-        </div>
-      ) : (
-        pane !== 'first-request' &&
-        pane !== 'next-step' &&
-        !editMode && (
-          <div className="actions builder-pick-entry">
-            <button type="button" className="btn btn--small" onClick={() => void run(() => api.builderPickStart())} disabled={busy}>
-              Let me show you (point at the page)
-            </button>
-          </div>
-        )
-      )}
+      {/* Waiting for the user's next element: the only way to a new step. */}
+      {(pane === 'pick' || pane === 'next-step') && <BuilderPointing key={session.picked?.id ?? 'none'} session={session} busy={busy} run={run} />}
 
       {pane === 'screenshot' && (
         <div className="card builder-screenshot" role="alert">
@@ -697,11 +633,21 @@ export function BuilderSessionPane({ controller, onDone, onDraftReady, plan = nu
             >
               Test again
             </button>
-            <button type="button" className="btn" disabled={busy} onClick={() => void run(() => api.builderFixReplay())}>
-              Let the AI fix it
+            <button type="button" className="btn" data-fix-replay disabled={busy} onClick={() => void run(() => api.builderFixReplay())}>
+              {FIX_REPLAY_LABEL}
             </button>
           </div>
-          <p className="muted">“Let the AI fix it” opens the start page, goes back to the step that failed and builds from there again.</p>
+          <p className="muted">“{FIX_REPLAY_LABEL}” opens the start page, runs the steps before the failing one again, and asks you to point from there. No AI request is sent.</p>
+          {(session.replayRemoves ?? []).length > 0 && (
+            <div data-replay-removes>
+              <p>These steps are taken out, and you show them again:</p>
+              <ul>
+                {(session.replayRemoves ?? []).map((line, index) => (
+                  <li key={index}>{line}</li>
+                ))}
+              </ul>
+            </div>
+          )}
         </div>
       )}
 
@@ -753,9 +699,9 @@ export function BuilderSessionPane({ controller, onDone, onDraftReady, plan = nu
       )}
 
       {canDropInstruction(session) && (
-        <div className="actions" data-drop-instruction>
-          <button type="button" className="btn" disabled={busy} onClick={() => void run(api.builderDropInstruction)}>
-            {DROP_INSTRUCTION_LABEL}
+        <div className="actions">
+          <button type="button" className="btn" data-point-else disabled={busy} onClick={() => void run(() => api.builderPickStart())}>
+            {POINT_ELSE_LABEL}
           </button>
         </div>
       )}
@@ -914,232 +860,21 @@ function StandingPane({
   )
 }
 
-/**
- * "What next?": the confirmed steps, the open repeat, the moved-page notice,
- * the text box ("Do this"), "Let me show you", "Let AI suggest" (asks for a
- * missing goal first) and "That's everything". The typed text stays while a
- * notice asks about a moved page.
- */
-function NextStepPane({
-  session,
-  busy,
-  editMode,
-  run,
-}: {
-  session: BuilderSessionStatus
-  busy: boolean
-  editMode: boolean
-  run: (action: () => Promise<BuilderResultReply | null>) => Promise<void>
-}) {
-  const [text, setText] = useState('')
-  const [goalText, setGoalText] = useState('')
-  const [askGoal, setAskGoal] = useState(false)
-  // Which action the moved-page notice is about (the typed text is kept either way).
-  const [pending, setPending] = useState<'text' | 'suggest'>('text')
-  // "Go back" on the loose-ends notice hides it until the list changes.
-  const [looseHidden, setLooseHidden] = useState('')
-  const [rowFile, setRowFile] = useState('items.csv')
-  const [rowAddress, setRowAddress] = useState(true)
-  const looseKey = (session.looseEnds ?? []).join('|')
-  const moved = movedNotice(session)
-  const repeatLine = openRepeatLine(session)
-  const hasGoal = session.goal.trim() !== ''
-  // The answer to the moved-page notice resends what was typed (or the suggestion).
-  const send = (whenMoved?: 'go-back' | 'continue'): void => {
-    setPending('text')
-    void run(() => api.builderNextStep(text.trim(), whenMoved))
-  }
-  const suggest = (whenMoved?: 'go-back' | 'continue'): void => {
-    setPending('suggest')
-    void run(() => api.builderSuggestStep(hasGoal ? undefined : goalText.trim(), whenMoved))
-  }
-  const pendingSuggest = pending === 'suggest'
-  return (
-    <div className="card builder-next-step" data-next-step>
-      <h2 className="section-title">{NEXT_STEP_HEADING}</h2>
-      {session.steps.length > 0 ? (
-        <ol className="builder-steps" data-confirmed-steps>
-          {session.steps.map((line, index) => {
-            const stepId = session.stepIds?.[index]
-            return (
-              <li key={index}>
-                {line}
-                {stepId !== undefined && (
-                  <button type="button" className="btn btn--small btn--link" data-remove-step={stepId} aria-label={`${REMOVE_STEP_LABEL}: ${line}`} disabled={busy} onClick={() => void run(() => api.builderRemoveStep(stepId, 'ask'))}>
-                    {REMOVE_STEP_LABEL}
-                  </button>
-                )}
-              </li>
-            )
-          })}
-        </ol>
-      ) : (
-        <p className="muted">No step is confirmed yet.</p>
-      )}
-      {session.removeQuestion != null && (
-        <div className="notice notice--warn" role="group" aria-label="Remove steps" data-remove-question>
-          <p>{removeQuestionLine(session.removeQuestion)}</p>
-          <ul>
-            {session.removeQuestion.steps.map((line, index) => (
-              <li key={index}>{line}</li>
-            ))}
-          </ul>
-          <div className="actions">
-            <button type="button" className="btn btn--primary" disabled={busy} onClick={() => void run(() => api.builderRemoveStep(session.removeQuestion?.stepId ?? '', 'yes'))}>
-              {REMOVE_YES_LABEL}
-            </button>
-            <button type="button" className="btn" disabled={busy} onClick={() => void run(() => api.builderRemoveStep(session.removeQuestion?.stepId ?? '', 'no'))}>
-              {REMOVE_NO_LABEL}
-            </button>
-          </div>
-        </div>
-      )}
-      {repeatLine !== null && (
-        <div data-open-repeat>
-          <p className="notice">{repeatLine}</p>
-          <p className="muted" data-try-recommendation>
-            {TRY_RECOMMENDATION}
-          </p>
-          <div className="actions">
-            <button type="button" className="btn" data-try-repeat disabled={busy} onClick={() => void run(api.builderTryRepeat)}>
-              {TRY_REPEAT_LABEL}
-            </button>
-            <button type="button" className="btn" disabled={busy} onClick={() => void run(api.builderEndRepeat)}>
-              {NEXT_STEP_END_REPEAT_LABEL}
-            </button>
-          </div>
-          {!session.steps.some((line) => line.startsWith('Save a row')) && (
-            <div className="actions" data-add-row>
-              <input type="text" className="field-input" aria-label="File name" value={rowFile} onChange={(event) => setRowFile(event.target.value)} />
-              <label>
-                <input type="checkbox" checked={rowAddress} onChange={(event) => setRowAddress(event.target.checked)} /> The address
-              </label>
-              <button type="button" className="btn btn--small" disabled={busy || rowFile.trim() === ''} onClick={() => void run(() => api.builderAddRow(rowFile.trim(), rowAddress))}>
-                {ADD_ROW_LABEL}
-              </button>
-            </div>
-          )}
-          {session.trial != null && (
-            <div data-trial>
-              <p>{trialSummary(session.trial)}</p>
-              <ul>
-                {session.trial.items.map((item) => (
-                  <li key={item.item}>{trialItemLine(item)}</li>
-                ))}
-              </ul>
-            </div>
-          )}
-        </div>
-      )}
-      {session.steps.length > 0 && (
-        <div className="actions">
-          <button type="button" className="btn btn--small" data-remove-last-step disabled={busy} onClick={() => void run(api.builderRemoveLastStep)}>
-            {REMOVE_LAST_STEP_LABEL}
-          </button>
-        </div>
-      )}
-      {session.notice !== null && (
-        <p className="notice notice--warn" role="alert" data-next-step-notice>
-          {session.notice}
-        </p>
-      )}
-      {moved !== null && (
-        <div className="notice notice--warn" role="alert" data-moved-notice>
-          <p>{moved}</p>
-          <div className="actions">
-            <button type="button" className="btn btn--primary" disabled={busy} onClick={() => (pendingSuggest ? suggest('go-back') : send('go-back'))}>
-              {MOVED_GO_BACK_LABEL}
-            </button>
-            <button type="button" className="btn" disabled={busy} onClick={() => (pendingSuggest ? suggest('continue') : send('continue'))}>
-              {MOVED_CONTINUE_LABEL}
-            </button>
-          </div>
-        </div>
-      )}
-      <textarea
-        className="field-input"
-        rows={3}
-        aria-label="What should happen next?"
-        placeholder="e.g. open Billing and download the latest invoice"
-        value={text}
-        onChange={(event) => setText(event.target.value)}
-      />
-      <p className="muted">{NEXT_STEP_SENT_NOTE}</p>
-      <div className="actions">
-        <button type="button" className="btn btn--primary" data-do-this disabled={busy || text.trim() === '' || moved !== null} onClick={() => send()}>
-          {NEXT_STEP_DO_LABEL}
-        </button>
-        {!editMode && (
-          <button type="button" className="btn" disabled={busy} onClick={() => void run(() => api.builderPickStart())}>
-            {NEXT_STEP_POINT_LABEL}
-          </button>
-        )}
-        <button
-          type="button"
-          className="btn"
-          data-suggest
-          disabled={busy || moved !== null}
-          onClick={() => {
-            if (hasGoal) suggest()
-            else setAskGoal(true)
-          }}
-        >
-          {NEXT_STEP_SUGGEST_LABEL}
-        </button>
-        <button type="button" className="btn btn--primary" data-finish disabled={busy} onClick={() => void run(api.builderFinish)}>
-          {NEXT_STEP_FINISH_LABEL}
-        </button>
-      </div>
-      {session.looseEnds != null && session.looseEnds.length > 0 && looseHidden !== looseKey && (
-        <div className="notice notice--warn" role="group" aria-label="Loose ends" data-loose-ends>
-          <p>Before you finish:</p>
-          <ul>
-            {session.looseEnds.map((line, index) => (
-              <li key={index}>{line}</li>
-            ))}
-          </ul>
-          <div className="actions">
-            <button type="button" className="btn btn--primary" disabled={busy} onClick={() => setLooseHidden(looseKey)}>
-              {LOOSE_GO_BACK_LABEL}
-            </button>
-            <button type="button" className="btn" data-finish-anyway disabled={busy} onClick={() => void run(() => api.builderFinish(true))}>
-              {LOOSE_CONTINUE_LABEL}
-            </button>
-          </div>
-        </div>
-      )}
-      {askGoal && !hasGoal && (
-        <div data-suggest-goal>
-          <label>
-            {NEXT_STEP_SUGGEST_GOAL_PROMPT}
-            <input type="text" className="field-input" value={goalText} onChange={(event) => setGoalText(event.target.value)} />
-          </label>
-          <div className="actions">
-            <button type="button" className="btn btn--primary" disabled={busy || goalText.trim() === ''} onClick={() => suggest()}>
-              {NEXT_STEP_SUGGEST_LABEL}
-            </button>
-          </div>
-        </div>
-      )}
-    </div>
-  )
-}
-
 /** The reject control (shared): the optional words field behind a click. */
-function RejectControl({ busy, onReject, dataReject }: { busy: boolean; onReject: (words?: string) => void; dataReject: string }) {
+function RejectControl({ busy, onReject }: { busy: boolean; onReject: (words?: string) => void }) {
   const [rejectOpen, setRejectOpen] = useState(false)
   const [rejectWords, setRejectWords] = useState('')
   if (!rejectOpen) {
     return (
       <div className="actions">
-        <button type="button" className="btn" data-reject={dataReject} onClick={() => setRejectOpen(true)} disabled={busy}>
+        <button type="button" className="btn" data-reject="pre-run" onClick={() => setRejectOpen(true)} disabled={busy}>
           Reject this step
         </button>
       </div>
     )
   }
   return (
-    <div className="builder-reject" data-reject-open={dataReject}>
+    <div className="builder-reject" data-reject-open="pre-run">
       <input
         type="text"
         className="field-input"
@@ -1214,170 +949,6 @@ function QuestionField({ question, options, value, onChange }: { question: strin
 }
 
 /** The body of the confirm card for a condition, a row or result pages. */
-/**
- * The choice while pointing (add-point-first-building 3.4): the element alone
- * or every similar one, with their number; when the element stands alone, a
- * way to point at a second example. The page shows the outlines.
- */
-function PickedGroupChoice({
-  session,
-  busy,
-  run,
-}: {
-  session: BuilderSessionStatus
-  busy: boolean
-  run: (action: () => Promise<BuilderResultReply | null>) => Promise<void>
-}) {
-  if (session.picked === null) return null
-  const view = pickedGroupChoiceView(session.pickedGroup)
-  if (view === null) {
-    return (
-      <div className="builder-group" data-group-choice>
-        <p className="muted" role="status">
-          No similar elements were found. If you meant a list, point at one more like this one.
-        </p>
-        <div className="actions">
-          <button type="button" className="btn btn--small" disabled={busy} onClick={() => void run(() => api.builderPickGroup('all'))}>
-            Select more like this
-          </button>
-        </div>
-        {session.notice !== null && <p className="notice" role="status">{session.notice}</p>}
-      </div>
-    )
-  }
-  return (
-    <fieldset className="drafting-standing builder-group" data-group-choice>
-      <legend>This element has others like it on the page.</legend>
-      <label className="radio-row">
-        <input type="radio" name="builder-group" checked={!view.chosen} disabled={busy} onChange={() => void run(() => api.builderPickGroup('only'))} />
-        <span>{view.onlyLabel}</span>
-      </label>
-      <label className="radio-row">
-        <input type="radio" name="builder-group" checked={view.chosen} disabled={busy || !view.choosable} onChange={() => void run(() => api.builderPickGroup('all'))} />
-        <span>{view.allLabel}</span>
-      </label>
-      {view.chosen && (
-        <p className="muted" role="status">
-          Click an element in the page to add it, or one in the group to take it out.
-        </p>
-      )}
-      {view.blockedNote !== null && <p className="notice">{view.blockedNote}</p>}
-      {view.clickNote !== null && (
-        <p className="notice" role="status" data-group-click-note>
-          {view.clickNote}
-        </p>
-      )}
-    </fieldset>
-  )
-}
-
-/**
- * What fits the picked element (add-point-first-building 4.2): the step is made
- * on the device and goes through the same approval and checks as the AI's.
- */
-function PickedActions({
-  session,
-  busy,
-  run,
-}: {
-  session: BuilderSessionStatus
-  busy: boolean
-  run: (action: () => Promise<BuilderResultReply | null>) => Promise<void>
-}) {
-  const [mode, setMode] = useState<'read' | 'read-rows' | 'condition' | null>(null)
-  const [name, setName] = useState('')
-  const [text, setText] = useState('')
-  const [is, setIs] = useState<'contains' | 'not_contains'>('contains')
-  const picked = session.picked
-  const actions = pickActionsFor(picked, session.openRepeat !== null, session.pickedGroup?.count ?? 0)
-  const suggested = suggestedValueName(session.pickedCaption)
-  useEffect(() => {
-    setMode(null)
-    setName(suggested)
-    setText('')
-  }, [picked?.id, suggested])
-  if (picked === null) return null
-  if (actions.length === 0) {
-    return (
-      <p className="muted" data-pick-actions>
-        Nothing can be done with this one by itself. Describe what to do below.
-      </p>
-    )
-  }
-  const choose = (kind: PickActionView['kind']): void => {
-    if (kind === 'read' || kind === 'read-rows' || kind === 'condition') setMode(kind)
-    else void run(() => api.builderPickAction(kind))
-  }
-  return (
-    <div className="builder-actions" data-pick-actions>
-      <p className="muted">Or let the extension do it, with no AI request:</p>
-      <div className="actions">
-        {actions.map((action) => (
-          <button key={action.kind} type="button" className="btn btn--small" disabled={busy} aria-pressed={mode === action.kind} onClick={() => choose(action.kind)}>
-            {action.label}
-          </button>
-        ))}
-      </div>
-      {(mode === 'read' || mode === 'read-rows') && (
-        <div className="actions">
-          <input type="text" className="field-input" aria-label="Name of the value" placeholder="Name, e.g. price" value={name} onChange={(event) => setName(event.target.value)} />
-          <button type="button" className="btn btn--primary btn--small" disabled={busy || name.trim() === ''} onClick={() => void run(() => api.builderPickAction(mode, { name }))}>
-            Read it
-          </button>
-        </div>
-      )}
-      {mode === 'condition' && (
-        <div className="actions">
-          <select className="field-input" aria-label="Condition" value={is} onChange={(event) => setIs(event.target.value === 'not_contains' ? 'not_contains' : 'contains')}>
-            <option value="contains">contains</option>
-            <option value="not_contains">does not contain</option>
-          </select>
-          <input type="text" className="field-input" aria-label="Text the value is compared with" value={text} onChange={(event) => setText(event.target.value)} />
-          <button type="button" className="btn btn--primary btn--small" disabled={busy || text.trim() === ''} onClick={() => void run(() => api.builderPickAction('condition', { text, is }))}>
-            Add the condition
-          </button>
-        </div>
-      )}
-    </div>
-  )
-}
-
-/**
- * Words and picked element disagree (add-point-first-building 5.1): the words
- * name one caption, the element sits under another. The values are shown here
- * only; they are not sent anywhere.
- */
-function CaptionQuestion({
-  session,
-  busy,
-  run,
-}: {
-  session: BuilderSessionStatus
-  busy: boolean
-  run: (action: () => Promise<BuilderResultReply | null>) => Promise<void>
-}) {
-  const question = session.captionQuestion
-  if (question === undefined || question === null) return null
-  const answer = async (caption: string): Promise<BuilderResultReply | null> => {
-    const reply = await api.builderPickCaption(caption)
-    return reply?.ok === true ? api.builderPickChoice(question.choice, question.instruction, question.whenMoved) : reply
-  }
-  return (
-    <div className="card builder-caption-question" role="group" aria-label="Which one do you mean?" data-caption-question>
-      <p>
-        <strong>Which one do you mean?</strong> Your words and the element you pointed at do not name the same field.
-      </p>
-      <div className="actions">
-        {question.options.map((option) => (
-          <button key={option.caption} type="button" className="btn" disabled={busy} onClick={() => void run(() => answer(option.caption))}>
-            {option.caption}: {option.value}
-          </button>
-        ))}
-      </div>
-    </div>
-  )
-}
-
 function SpecialCardBody({ session, kind, busy, run }: { session: BuilderSessionStatus; kind: 'condition' | 'row' | 'pages'; busy: boolean; run: (action: () => Promise<BuilderResultReply | null>) => Promise<void> }) {
   const proposal = session.proposal
   const [text, setText] = useState(proposal?.condition?.text ?? '')
@@ -1390,6 +961,7 @@ function SpecialCardBody({ session, kind, busy, run }: { session: BuilderSession
         <p className={session.stepResult?.conditionMatched === true ? 'notice notice--ok' : 'notice notice--warn'} data-condition-verdict>
           {conditionVerdictLine(session.stepResult?.conditionMatched)}
         </p>
+        {session.stepResult?.conditionMatched === false && <p data-condition-read>{conditionReadLine(session.stepResult.readText)}</p>}
         <label>
           The text the value should hold
           <input type="text" className="field-input" aria-label="Condition text" value={text} onChange={(event) => setText(event.target.value)} />
@@ -1434,13 +1006,16 @@ function ConfirmPane({
   onConfirm,
   onKeepAnyway,
   onReject,
+  onPointAgain,
   run,
 }: {
   session: BuilderSessionStatus
   busy: boolean
   onConfirm: (each: boolean | undefined) => void
   onKeepAnyway: (each: boolean | undefined) => void
-  onReject: (words?: string) => void
+  onReject: () => void
+  /** Drops this step and points again. */
+  onPointAgain: () => void
   run: (action: () => Promise<BuilderResultReply | null>) => Promise<void>
 }) {
   const special = specialCardOf(session)
@@ -1452,6 +1027,8 @@ function ConfirmPane({
   if (check === null || session.stepResult === null) return null
   const confirmable = canConfirm(session.stepResult)
   const keepable = !confirmable && canKeepAnyway(session.stepResult)
+  // The shown item would be left out: often the wrong place was read, so pointing again comes first.
+  const missed = special === 'condition' && session.stepResult.conditionMatched === false
   return (
     <div className="card builder-confirm" data-confirm-card data-confirmable={confirmable ? 'true' : 'false'}>
       <h2 className="section-title">{special === null ? `Step ${session.stepResult.step} ran` : `Step ${session.stepResult.step}`}</h2>
@@ -1491,12 +1068,17 @@ function ConfirmPane({
         <p className="muted">The automatic check did not find the expected result. If the page shows what you wanted, keep the step anyway — the AI learns its expectation was wrong.</p>
       )}
       {!confirmable && !keepable && (
-        <p className="muted">A check failed — this step cannot be confirmed. Reject it (with words, if you like) and the AI tries again.</p>
+        <p className="muted">A check failed, so this step cannot be kept. Point at the element again.</p>
       )}
       <div className="actions">
+        {missed && (
+          <button type="button" className="btn btn--primary" data-point-elsewhere onClick={onPointAgain} disabled={busy}>
+            {CONDITION_POINT_AGAIN_LABEL}
+          </button>
+        )}
         {confirmable && (
-          <button type="button" className="btn btn--primary" onClick={() => onConfirm(eachChoice)} disabled={busy}>
-            Confirm — keep this step
+          <button type="button" className={missed ? 'btn' : 'btn btn--primary'} data-confirm-step onClick={() => onConfirm(eachChoice)} disabled={busy}>
+            {missed ? CONDITION_KEEP_LABEL : 'Confirm — keep this step'}
           </button>
         )}
         {keepable && (
@@ -1505,7 +1087,13 @@ function ConfirmPane({
           </button>
         )}
       </div>
-      <RejectControl busy={busy} dataReject="post-run" onReject={onReject} />
+      {!missed && (
+        <div className="actions">
+          <button type="button" className="btn" data-reject="post-run" onClick={onReject} disabled={busy}>
+            Not right — leave it out
+          </button>
+        </div>
+      )}
     </div>
   )
 }
@@ -1527,7 +1115,7 @@ function WorkingCard({ running }: { running: boolean }) {
     <div className="card builder-working" role="status" aria-live="polite" data-working>
       <span className="builder-working__spinner" aria-hidden="true" />
       <div>
-        <p className="builder-working__title">{running ? 'Running the step on the page…' : 'The AI is working on the next step…'}</p>
+        <p className="builder-working__title">{running ? 'Running the step on the page…' : 'The AI is working on this step…'}</p>
         <p className="builder-working__note">
           Please wait — don’t click on the page or close this panel.{seconds >= 3 ? ` (${seconds} s)` : ''}
         </p>

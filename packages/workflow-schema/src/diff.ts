@@ -331,6 +331,8 @@ export function diffWorkflows(a: WorkflowDocument, b: WorkflowDocument): Workflo
   // order, steps in document order, then trigger, catch-up, inputs, failure,
   // cases).
   const riskBand = (change: WorkflowChange): number => {
+    // Adding to a Google file is the one exception to "read-only": it leads (add-condition-paths-tabs-and-google-files).
+    if (addsToGoogle(change)) return -1
     if (change.kind === 'site-added') return 0
     if (change.kind === 'step-changed' && change.fields.some((field) => field.field === 'effect')) {
       return 1
@@ -349,9 +351,16 @@ export function diffWorkflows(a: WorkflowDocument, b: WorkflowDocument): Workflo
   return [...changes].sort((x, y) => riskBand(x) - riskBand(y))
 }
 
-/** Site additions and effect changes get the warning style (design decision 3). */
+/** A change that starts or newly adds rows to a Google file. */
+function addsToGoogle(change: WorkflowChange): boolean {
+  if (change.kind === 'step-added') return change.step.type === 'collect' && change.step.to !== undefined
+  return change.kind === 'step-changed' && change.fields.some((field) => field.field === 'to' && field.after !== undefined && field.before === undefined)
+}
+
+/** Site additions, effect changes and additions to a Google file get the warning style (design decision 3). */
 export function isWarningChange(change: WorkflowChange): boolean {
   return (
+    addsToGoogle(change) ||
     change.kind === 'site-added' ||
     (change.kind === 'step-changed' && change.fields.some((field) => field.field === 'effect'))
   )

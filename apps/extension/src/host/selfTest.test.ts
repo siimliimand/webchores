@@ -217,6 +217,39 @@ function evaluate({ baseline, observations, runStatus = 'succeeded', runFailure 
   })
 }
 
+describe('repeats with conditions and result pages', () => {
+  const steps = (ran: string[]) => {
+    const doc = makeDraft()
+    doc.steps = [
+      { id: 'read', type: 'extract', target: { locators: ['css=dd'] }, set: 'kind' },
+      { id: 'check_read', type: 'branch', left: '{{kind}}', op: 'contains', right: 'part', thenStep: 'row', elseStep: 'back' },
+      { id: 'row', type: 'extract', target: { locators: ['css=h1'] }, set: 'title' },
+      { id: 'back', type: 'navigate', url: `https://${HOST}/list` },
+    ] as never
+    const observations = collectSelfTestObservations(doc, { resolvedInputs: {}, vars: {}, log: ran.map((id) => logEntry(id)) } as never)
+    const baseline = ['read', 'row', 'back'].map((stepId) => ({ stepId, stepLabel: stepId }))
+    return evaluate({ baseline, observations })
+  }
+
+  test('steps after a condition no tested item matched are said to be skipped, not failed', () => {
+    const report = steps(['read', 'check_read', 'back'])
+    expect(report.passed).toBe(true)
+    expect(report.steps[1]?.checks).toEqual([{ check: 'expects', status: 'skipped', detail: expect.stringContaining('none of the items') }])
+  })
+
+  test('a step outside the condition, or with a condition that never ran, still fails', () => {
+    expect(steps(['read', 'check_read']).firstFailure?.stepId).toBe('back')
+    expect(steps(['read', 'back']).firstFailure?.stepId).toBe('row')
+  })
+
+  test('the click on the next result page is part of the repeat, not a step to look for', () => {
+    const recording = makeRecording()
+    const last = recording.steps[1] as RecordingDocument['steps'][number]
+    last.capture.pages = { by: 'link', count: 5 }
+    expect(recordedBaselineFrom(recording, {}).map((step) => step.stepId)).toEqual(['nav'])
+  })
+})
+
 describe('evaluateSelfTest', () => {
   test('a faithful replay passes, with one report per recorded step', () => {
     const report = evaluate()
@@ -561,5 +594,23 @@ describe('queue entry shape', () => {
     })
     expect('selfTest' in entry).toBe(false)
     expect({ ...entry, selfTest: { version: 1 } }.selfTest).toEqual({ version: 1 })
+  })
+})
+
+describe('collectSelfTestObservations with tabs (task 4.6)', () => {
+  test('a step in the second tab sees that tab\'s page, and main keeps its own', () => {
+    const doc = {
+      id: 'w', schema: '1.0', version: 1, name: 'n', kind: 'fetch', permissions: { domains: ['x.example'], writes: false }, inputs: {},
+      steps: [
+        { id: 'a', type: 'navigate', url: 'https://x.example/list', expect: {} },
+        { id: 'b', type: 'tab', name: 'Prices', url: 'https://x.example/prices', expect: {} },
+        { id: 'c', type: 'extract', set: 'p', target: { locators: ['css=.p'] }, expect: {} },
+        { id: 'd', type: 'tab', name: 'main', expect: {} },
+        { id: 'e', type: 'extract', set: 'q', target: { locators: ['css=.q'] }, expect: {} },
+      ],
+    } as never
+    const seen = collectSelfTestObservations(doc, { resolvedInputs: {}, vars: {}, log: [] })
+    expect(seen['c']?.url).toBe('https://x.example/prices')
+    expect(seen['e']?.url).toBe('https://x.example/list')
   })
 })

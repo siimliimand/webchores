@@ -58,6 +58,8 @@ import { addApprovedInpageOrigins, reensureInpageRegistration, type ScriptingReg
 import { createChromeDownloadHooks, type DownloadsApiSlice } from '../adapter/downloadsHooks'
 import { saveCapturedFile, type DownloadsSaverDeps } from '../adapter/downloadsSaver'
 import type { SaveFile } from '../host/memoryRun'
+import { createGoogleSender, parseGoogleSendAlarm } from '../google/sender'
+import { chromeGoogleAuth, type IdentityDep } from '../google/auth'
 import { readActiveRunSnapshot, readRunCorrelation } from '../adapter/runReaders'
 import { ensureOffscreenDocument } from '../offscreen/ensure'
 import { loadWorkflowRecord, importWorkflow, recordApproval, recordDecline, recordScheduleChange, resolveExportVersion, restoreVersion, setActiveVersion, setWorkflowTrigger, workflowOrigin, newestVersionOf, captureTestCasesFromRun, loadAutonomyStates, loadRatingForRun, loadRatings, loadRunFlags, retireTestCase, saveAutonomyState, saveRating, saveTestCase, setRunFlag, setVersionProvenance, loadLatestApprovedWorkflowDoc, renameWorkflow, STORAGE_KEYS, RATINGS_LIMIT, type RunRecord } from '../lib/stores'
@@ -149,7 +151,7 @@ import {
   type BuilderSession,
   type BuilderTabTarget,
 } from '../builder/session'
-import { canAttempt, recordAttempt, attemptsRemaining } from '../drafting/attempts'
+import { attemptsRemaining } from '../drafting/attempts'
 import { createAnthropicProvider } from '../drafting/anthropic'
 import { createGoogleProvider } from '../drafting/google'
 import { defaultHostedProvider } from '../drafting/hosted'
@@ -173,6 +175,7 @@ declare const E2E_AUTO_GRANT: boolean
  * the recorder-only module graph (recorder/session, recorder/draft, …).
  */
 declare const STORE_THIN: boolean
+declare const GOOGLE_ENABLED: boolean
 
 /* ------------------------------------------------------------------ */
 /* Chrome-backed dependency implementations                            */
@@ -2202,7 +2205,6 @@ async function routePanelMessage(
       // the guided EDIT session (design decision 8); the old build shape
       // passes through unchanged.
       const result = await builder.start({
-        ...(raw.instruction !== undefined ? { instruction: raw.instruction } : {}),
         ...(raw.goal !== undefined ? { goal: raw.goal } : {}),
         name: raw.name,
         provider: raw.provider,
@@ -2236,23 +2238,20 @@ async function routePanelMessage(
     }
     case 'builder-approve-step':
     case 'builder-confirm-step':
-    case 'builder-next-step':
-    case 'builder-suggest-step':
     case 'builder-finish':
     case 'builder-end-repeat':
-    case 'builder-drop-instruction':
     case 'builder-answer-effect':
     case 'builder-answer-questions':
     case 'builder-pick-start':
     case 'builder-use-tab':
     case 'builder-pick-stop':
+    case 'builder-pick-resize':
     case 'builder-pick-group':
     case 'builder-pick-caption':
     case 'builder-pick-action':
     case 'builder-pick-choice':
     case 'builder-set-value':
     case 'builder-edit-condition':
-    case 'builder-remove-last-step':
     case 'builder-remove-step':
     case 'builder-try-repeat':
     case 'builder-add-row':
@@ -2322,26 +2321,22 @@ function dispatchBuilderDecision(
       return builder.approveStep(raw.site)
     case 'builder-confirm-step':
       return builder.confirmStep(raw.keepAnyway === true, raw.each)
-    case 'builder-next-step':
-      return builder.nextStep(raw.text, raw.whenMoved)
-    case 'builder-suggest-step':
-      return builder.suggestStep(raw.goal, raw.whenMoved)
     case 'builder-finish':
       return builder.finish(raw.anyway === true)
     case 'builder-end-repeat':
       return builder.endRepeat()
-    case 'builder-drop-instruction':
-      return builder.dropInstruction()
     case 'builder-answer-effect':
       return builder.answerEffect(raw.answer)
     case 'builder-answer-questions':
       return builder.answerQuestions(raw.answers)
     case 'builder-pick-start':
-      return builder.pickStart(raw.inSessionTab === true)
+      return builder.pickStart(raw.inSessionTab === true, raw.whenMoved)
     case 'builder-use-tab':
       return builder.useTab(raw.site)
     case 'builder-pick-stop':
       return builder.pickStop()
+    case 'builder-pick-resize':
+      return builder.pickResize(raw.direction)
     case 'builder-pick-group':
       return builder.pickGroup(raw.mode)
     case 'builder-pick-caption':
@@ -2349,17 +2344,15 @@ function dispatchBuilderDecision(
     case 'builder-pick-action':
       return builder.pickAction({ action: raw.action, ...(raw.name !== undefined ? { name: raw.name } : {}), ...(raw.text !== undefined ? { text: raw.text } : {}), ...(raw.is !== undefined ? { is: raw.is } : {}) })
     case 'builder-pick-choice':
-      return builder.pickChoice(raw.choice, raw.instruction, raw.whenMoved)
+      return builder.pickChoice(raw.instruction)
     case 'builder-set-value':
       return builder.setValue(raw.value)
     case 'builder-edit-condition':
       return builder.editCondition(raw.text)
-    case 'builder-remove-last-step':
-      return builder.removeLastStep()
     case 'builder-remove-step':
       return builder.removeStep(raw.stepId, raw.answer)
     case 'builder-try-repeat':
-      return builder.tryRepeat()
+      return builder.tryRepeat(raw.repeatId)
     case 'builder-add-row':
       return builder.addRow(raw.file, raw.address)
     case 'builder-grant-screenshot':
@@ -2425,6 +2418,19 @@ function handleRuntimeMessage(host: Host, scheduler: Scheduler, delivery: Delive
       }
       return false
     }
+    // Esc while pointing: the session pauses, as with the panel's button.
+    if (!STORE_THIN && raw !== null && isBuilderContentMessage(raw) && raw.type === 'builder-pick-cancelled') {
+      if (builder !== null) void builder.handlePickCancelled(raw.sessionId).catch(logHookFailure('builderPickCancelled'))
+      return false
+    }
+    // A new page in some tab: a session that waits there arms pointing in it.
+    if (!STORE_THIN && raw !== null && isBuilderContentMessage(raw) && raw.type === 'builder-frame-ready') {
+      const from = sender as { tab?: { id?: number } | null; frameId?: number }
+      if (builder !== null && from.tab?.id !== undefined && from.frameId === 0) {
+        void builder.handleFrameReady(from.tab.id).catch(logHookFailure('builderFrameReady'))
+      }
+      return false
+    }
     return false // foreign traffic: ignore, no reply
   }
 }
@@ -2482,7 +2488,8 @@ export default defineBackground(() => {
     runtime: browser.runtime,
     alarms: observedAlarms,
     automation: {
-      openTab: (url, runId) => host.automation.openTab(url, runId),
+      openTab: (url, runId, name) => host.automation.openTab(url, runId, name),
+      activateTab: (runId, name) => host.automation.activateTab(runId, name),
       forgetRun: (runId) => host.automation.forgetRun(runId),
       ensureAutomationWindow: () => host.automation.ensureAutomationWindow(),
       raiseWindow: () => host.raiseWindow(),
@@ -2571,9 +2578,24 @@ export default defineBackground(() => {
     return saveCapturedFile(saverDeps, name, bytes, mime, options)
   }
 
+  // Adding rows to a Google file (add-condition-paths-tabs-and-google-files 7.4): only in a
+  // build with a Google client id. A run never asks the user: no access means the rows wait.
+  const googleSender =
+    typeof GOOGLE_ENABLED !== 'undefined' && GOOGLE_ENABLED
+      ? createGoogleSender({
+          google: {
+            fetch: (input, init) => fetch(input, init),
+            auth: chromeGoogleAuth(browser.identity as unknown as IdentityDep, false),
+          },
+          alarms: observedAlarms.alarms,
+          now: () => new Date(),
+        })
+      : undefined
+
   const host = createHost({
     adapter: pageAdapter,
     saveFile: saveMemoryFile,
+    ...(googleSender !== undefined ? { googleSend: (workflowId: string, stepId: string) => googleSender.sendStep(workflowId, stepId) } : {}),
     now: () => new Date(),
     alarms: observedAlarms.alarms,
     permissions,
@@ -2666,7 +2688,11 @@ export default defineBackground(() => {
         pauseRepairExhausted: (workflowId) => pauseForRepairExhausted(workflowId, alarms, new Date()),
         onSchedulesChanged: () => schedulesSync.onSchedulesChanged(),
         handover: {
-          tabForRun: async (runId) => await host.automation.tabIdForRun(runId),
+          // The tab the run works in (a second tab when its steps are there), so the user is shown the right page.
+          tabForRun: async (runId) => {
+            const run = (await loadActiveRun())?.runId === runId ? await loadActiveRun() : (await loadWaitingRuns()).find((candidate) => candidate.runId === runId)
+            return await host.automation.tabIdForRun(runId, run?.activeTab)
+          },
           raiseWindow: () => host.raiseWindow(),
           focusTab: async (tabId) => {
             await browser.tabs.update(tabId, { active: true })
@@ -2787,8 +2813,12 @@ export default defineBackground(() => {
                 send: async (turns) => {
                   // A scripted answer may name an element by what it is, `@id(role|name)`:
                   // the id is read from the latest outline in the request, as the model would.
+                  // `@picked` is the element the user pointed at.
                   const text = turns.at(-1)?.content ?? ''
-                  return (scripted.shift() ?? '```json\n{ "say": "", "questions": ["What next?"] }\n```').replace(/@id\(([^|)]+)\|([^)]+)\)/g, (_match, role: string, name: string) => {
+                  let picked = /PICKED ELEMENT DATA BEGIN[\s\S]*?"id": "(e\d+)"/.exec(text)?.[1] ?? 'e0'
+                  // As a real model, which may only use ids of the outline it was given.
+                  if (!(text.split('--- OUTLINE DATA BEGIN ---')[1] ?? '').includes(`"id": "${picked}"`)) picked = 'e0'
+                  return (scripted.shift() ?? '```json\n{ "say": "", "questions": ["What next?"] }\n```').replaceAll('@picked', picked).replace(/@id\(([^|)]+)\|([^)]+)\)/g, (_match, role: string, name: string) => {
                     const found = [...text.matchAll(new RegExp(`"id": "(e\\d+)",\\s+"role": "${role}",\\s+"name": "${name}"`, 'g'))][0]?.[1]
                     return found ?? 'e0'
                   })
@@ -2809,9 +2839,6 @@ export default defineBackground(() => {
             ? createAnthropicProvider({ getApiKey: async () => key.apiKey, model: key.model })
             : createGoogleProvider({ getApiKey: async () => key.apiKey, model: key.model })
         },
-        canAttempt: (workflowId, sessionAttempts, now) => canAttempt(workflowId, sessionAttempts, now),
-        recordAttempt: (workflowId, now) => recordAttempt(workflowId, now),
-        attemptsRemaining: (workflowId, sessionAttempts, now) => attemptsRemaining(workflowId, sessionAttempts, now),
         saveMappingEntry: (workflowId, name, entry) => saveMappingEntry(workflowId, name, entry),
         loadMappingEntries: (workflowId) => loadMappingEntries(workflowId),
         saveRecording: (recording) => saveRecording(recording),
@@ -2896,35 +2923,41 @@ export default defineBackground(() => {
   // registered in-page script is re-asserted too (persistAcrossSessions
   // makes this a no-op in the common case). Task 9.13: the schedule/backup
   // sync loops re-arm their cadences and retry the persisted dirty flags.
+  // The heartbeat starts AFTER the schedule rebuild (recovery's
+  // `onSchedulesRebuilt`): it reports every schedule without an armed alarm,
+  // and on update/restart the alarms were just wiped — contacting while the
+  // rebuild re-arms them sent a false `missing-schedule-alarm` alert.
+  const startHeartbeat = (): void => {
+    void heartbeat.onWorkerStart().catch(logHookFailure('heartbeat'))
+  }
+
   browser.runtime.onStartup.addListener(() => {
     console.info('[bwa] browser startup: rebuilding schedules, recovering runs')
-    void runWorkerRecovery({ scheduler, host }, { interruptionReason: 'chrome-restart' }).catch(logHookFailure('workerRecovery'))
+    void runWorkerRecovery({ scheduler, host }, { interruptionReason: 'chrome-restart', onSchedulesRebuilt: startHeartbeat }).catch(logHookFailure('workerRecovery'))
     void ensureStartupInpageRegistration().catch(logHookFailure('inpageRegistration'))
     if (recorder !== null) void recorder.reattach().catch(logHookFailure('recorderSession'))
     if (builder !== null) void builder.reattach().catch(logHookFailure('builderSession'))
     void delivery.onWorkerStart().catch(logHookFailure('delivery'))
     void schedulesSync.onWorkerStart().catch(logHookFailure('schedules-sync'))
     void backupSync.onWorkerStart().catch(logHookFailure('backup-sync'))
-    void heartbeat.onWorkerStart().catch(logHookFailure('heartbeat'))
     void refreshUninstallUrl().catch(logHookFailure('uninstallUrl'))
   })
 
   browser.runtime.onInstalled.addListener((details) => {
     console.info(`[bwa] installed/updated (${details.reason}): rebuilding schedules, recovering runs`)
-    void runWorkerRecovery({ scheduler, host }).catch(logHookFailure('workerRecovery'))
+    void runWorkerRecovery({ scheduler, host }, { onSchedulesRebuilt: startHeartbeat }).catch(logHookFailure('workerRecovery'))
     void ensureStartupInpageRegistration().catch(logHookFailure('inpageRegistration'))
     if (recorder !== null) void recorder.reattach().catch(logHookFailure('recorderSession'))
     if (builder !== null) void builder.reattach().catch(logHookFailure('builderSession'))
     void delivery.onWorkerStart().catch(logHookFailure('delivery'))
     void schedulesSync.onWorkerStart().catch(logHookFailure('schedules-sync'))
     void backupSync.onWorkerStart().catch(logHookFailure('backup-sync'))
-    void heartbeat.onWorkerStart().catch(logHookFailure('heartbeat'))
     void refreshUninstallUrl().catch(logHookFailure('uninstallUrl'))
   })
 
   // Top level: the service worker itself restarted (SW death is invisible to
   // the lifecycle hooks) — recover from the persisted state.
-  void runWorkerRecovery({ scheduler, host }).catch(logHookFailure('workerRecovery'))
+  void runWorkerRecovery({ scheduler, host }, { onSchedulesRebuilt: startHeartbeat }).catch(logHookFailure('workerRecovery'))
   void ensureStartupInpageRegistration().catch(logHookFailure('inpageRegistration'))
   if (recorder !== null) void recorder.reattach().catch(logHookFailure('recorderSession'))
   if (builder !== null) void builder.reattach().catch(logHookFailure('builderSession'))
@@ -2990,6 +3023,10 @@ export default defineBackground(() => {
     // periodic contact alarm carries each armed schedule's next due instant.
     if (alarm.name === HEARTBEAT_ALARM) {
       void heartbeat.handleHeartbeatAlarm(alarm.name).catch(logHookFailure('onAlarm(heartbeat)'))
+      return
+    }
+    if (parseGoogleSendAlarm(alarm.name) !== null) {
+      if (googleSender !== undefined) void googleSender.handleAlarm(alarm.name).catch(logHookFailure('onAlarm(google-send)'))
       return
     }
     if (parseStepAlarmName(alarm.name) === null) return

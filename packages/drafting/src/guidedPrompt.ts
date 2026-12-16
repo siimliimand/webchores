@@ -95,15 +95,14 @@ const STANDING_QUESTIONS_LINE =
  */
 const FORM_RULES: string[] = [
   '7. A condition ("only the ads where Töö tüüp contains osaline") is a "condition" answer, never an extract followed by your own judgement of the value. You are told only whether the shown item matched, never the value. Use it only inside a repeat, and only with a text the USER wrote.',
-  '8. "Save the address / title / … of each ad to a file" is a "row" answer. Columns come from "page_url" and from values that confirmed extract steps read. The file is chosen by the user in the panel and written when the workflow runs, so NEVER say a file was saved, created or downloaded unless a confirmed download step really started a download.',
-  '9. "Do the same on the next pages" is a "nextPages" answer, only after the steps for one item are closed with "back" and the user asks for more pages. Name the next link or a number of the pager.',
-  '10. A question with known answers (yes/no above all) carries its "options", in the language of the question. Do not offer two ways forward inside the text of one question without also giving them as options.',
-  '11. When the user\'s words name one field ("Töö tüüp") but the element they pointed at is another (a caption or a value under "Töö aeg"), do not choose: ask which one is meant, with both captions as the question\'s "options". The user\'s pointing is evidence, not a command that overrides their words.',
+  '8. NEVER say a file was saved, created or downloaded unless a confirmed download step really started a download.',
+  '9. A question with known answers (yes/no above all) carries its "options", in the language of the question. Do not offer two ways forward inside the text of one question without also giving them as options.',
+  '10. When the user\'s words name one field ("Töö tüüp") but the element they pointed at is another (a caption or a value under "Töö aeg"), do not choose: ask which one is meant, with both captions as the question\'s "options". The user\'s pointing is evidence, not a command that overrides their words.',
 ]
 
 /** Said in every turn that opens an instruction: the model does that and nothing more. */
 const LIMIT_LINE =
-  'Do only what the current instruction asks — nothing beyond it, even if the goal suggests more. The user confirms every step and ends the session; you never do.'
+  'Do only what the current instruction asks of this one element, as ONE step — nothing beyond it, even if the goal suggests more. The user confirms every step, points at the next element and ends the session; you never do.'
 
 /**
  * The one-line reminder that closes follow-up turns (the full contract lives
@@ -111,12 +110,21 @@ const LIMIT_LINE =
  * per-step token cost the change is trying to bound).
  */
 const CONTINUE_LINE =
-  'Continue the current instruction: propose the next step (one action, with "last": true when it finishes the instruction), ask up to three questions, or say "done" when the instruction is finished.'
+  'Answer with ONE step on the element the user pointed at, ask up to three questions, or say "done" when no step is needed.'
 
-/** The first instruction and/or the goal in the user's own words, the masked outline as DATA. */
+/** Closes every text about something that is over: it travels with the user's next instruction. */
+const RESTED_LINE = 'Nothing is asked of you about this: the user decides what comes next.'
+
+/** The first description in the user's own words, the element it is about, and the masked outline as DATA. */
 export interface GuidedSessionStartInput {
-  /** The user's first instruction (plain text). Empty or absent: the model suggests the first step towards the goal. */
-  instruction?: string
+  /** What the user wrote about the element they pointed at. */
+  instruction: string
+  /** The element the user pointed at; its id is in `outline`. */
+  picked: OutlineEntry
+  /** The group the picked element belongs to, as the user chose it while pointing. */
+  group?: PickedGroupChoice
+  /** What happened before the first request (steps the user made by pointing). */
+  held?: string
   /** The overall goal, in the user's own words. Optional: background only. */
   goal?: string
   /** The current page outline — already MASKED by the caller. */
@@ -145,26 +153,23 @@ function outlineBlock(outline: PageOutline): string[] {
 }
 
 /**
- * Builds the first user turn of a build session: the first instruction (or,
- * with only a goal, the request to suggest the first step), the optional goal
- * as background, the answer contract, the step rules (including the masking
- * rule) and the page outline quoted as DATA.
+ * Builds the first AI request of a build session: what happened so far, the
+ * user's words and the element they pointed at, the optional goal as
+ * background, the answer contract, the step rules (including the masking
+ * rule) and the page outline quoted as DATA. Steps made by pointing alone
+ * need no request, so this may come after several confirmed steps.
  */
 export function buildGuidedSessionStart(input: GuidedSessionStartInput): DraftingTurn {
-  const instruction = input.instruction?.trim() ?? ''
   const lines: string[] = []
   lines.push(
-    'You build a workflow with the user, ONE step at a time, on the live page shown in the outline below. The USER leads: they give you one instruction at a time and you carry out that instruction with confirmed steps. Each turn you either propose ONE step, ask up to three questions, or say the instruction is done — always as ONE JSON object.',
+    'You help the user build a workflow, ONE step at a time, on the live page shown in the outline below. The USER leads: for each step they point at one element and say what to do with it. Each turn you either propose ONE step on that element, ask up to three questions, or say that no step is needed — always as ONE JSON object.',
   )
   lines.push('')
-  if (instruction !== '') {
-    lines.push("=== THE USER'S INSTRUCTION (their own words) ===")
-    lines.push(instruction)
-    lines.push(LIMIT_LINE)
-  } else {
-    lines.push('=== YOUR TASK ===')
-    lines.push('The user gave no instruction yet. Suggest the FIRST step towards the overall goal below: propose ONE step. After it is confirmed, the user decides what comes next.')
-  }
+  if (input.held !== undefined && input.held.trim() !== '') lines.push('=== WHAT HAPPENED SO FAR ===', input.held.trim(), '')
+  lines.push("=== THE USER'S INSTRUCTION (their own words) ===")
+  lines.push(input.instruction)
+  lines.push(LIMIT_LINE)
+  lines.push(...pickedLines(input.picked, input.group))
   lines.push('')
   lines.push(...goalLines(input.goal))
   lines.push('=== HOW TO ANSWER ===')
@@ -172,7 +177,7 @@ export function buildGuidedSessionStart(input: GuidedSessionStartInput): Draftin
   lines.push('')
   lines.push('=== STEP RULES ===')
   lines.push(
-    '1. Propose ONE step per turn. "target" is an outline id from the LATEST outline you were given (ids change when the outline refreshes) — never a CSS selector or locator.',
+    '1. Propose ONE step, on the element the user pointed at: "target" is its outline id — never another id, a CSS selector or a locator.',
   )
   lines.push(
     '2. Every step that acts on or checks the page carries "expect" with the expected result in plain words (plus the structured fields when you can).',
@@ -181,10 +186,10 @@ export function buildGuidedSessionStart(input: GuidedSessionStartInput): Draftin
     '3. A changing value is an input name or a {{placeholder}} naming it — NEVER a literal value; the workflow stays masked.',
   )
   lines.push(
-    '4. Never decide the session is finished: only the user ends it. Say "done" only when the current instruction is finished or was already true on the page.',
+    '4. Never decide the session is finished: only the user ends it. Say "done" only when no step is needed on this element.',
   )
   lines.push(
-    '5. When the outline is not enough, ask for more of it ({ "outline": "more", "near": "<outline id>" } or { "outline": "region", "landmark": "<landmark name>" }), or ask the user to point at the element. Pictures cannot be sent to you.',
+    '5. When the outline is not enough, ask for more of it ({ "outline": "more", "near": "<outline id>" } or { "outline": "region", "landmark": "<landmark name>" }), or ask the user to point at another element. Pictures cannot be sent to you.',
   )
   lines.push(
     '6. Every extract step carries a NAME in "value", used once in the session. A value that is read without a name is lost.',
@@ -205,8 +210,8 @@ export interface NextInstructionInput {
   instruction: string
   /** A fresh outline of the page as it is now — already MASKED by the caller. */
   outline: PageOutline
-  /** The element the user pointed at ("let me show you"); its id is in `outline`. */
-  picked?: OutlineEntry
+  /** The element the user pointed at; its id is in `outline`. */
+  picked: OutlineEntry
   /** The group the picked element belongs to, as the user chose it while pointing. */
   group?: PickedGroupChoice
 }
@@ -230,6 +235,15 @@ function groupLines(group: PickedGroupChoice | undefined): string[] {
     : [`The picked element is one of ${group.count} similar ones and the user chose ONLY THIS ONE. Do not use "each".`]
 }
 
+/** The element every instruction is about: the one action goes on it. */
+function pickedLines(picked: OutlineEntry, group: PickedGroupChoice | undefined): string[] {
+  return [
+    'The user pointed at the element below. Propose the ONE action on it — use its outline id as "target" — or ask a question if the instruction is unclear.',
+    ...groupLines(group),
+    ...pickedBlock(picked),
+  ]
+}
+
 /**
  * ONE user turn for the user's next instruction: the held result of the last
  * step (so roles keep alternating), the instruction, then a fresh outline.
@@ -243,44 +257,12 @@ export function buildNextInstructionTurn(input: NextInstructionInput): DraftingT
   lines.push("=== THE USER'S NEXT INSTRUCTION (their own words) ===")
   lines.push(input.instruction)
   lines.push(LIMIT_LINE)
-  if (input.picked !== undefined) {
-    lines.push('The user also pointed at an element on the page. Propose the ONE action on it — use its outline id as "target" — or ask a question if the instruction is unclear.')
-    lines.push(...groupLines(input.group))
-    lines.push(...pickedBlock(input.picked))
-  }
+  lines.push(...pickedLines(input.picked, input.group))
   lines.push('')
-  lines.push('The page may have changed since your last outline: use only ids from the outline below.')
+  lines.push('The page may have changed since your last outline: use only ids from the outline below. The picked element is in it.')
   lines.push(...outlineBlock(input.outline))
   lines.push('')
   lines.push(CONTINUE_LINE)
-  return { role: 'user', content: lines.join('\n') }
-}
-
-/** The inputs of a suggest turn ("Let AI suggest"). */
-export interface SuggestInput {
-  held?: string
-  /** The overall goal, in the user's own words. */
-  goal: string
-  outline: PageOutline
-}
-
-/**
- * ONE user turn asking for the next step towards the goal. The model
- * proposes ONE step; if the goal already looks reached it says "done" and the
- * user decides what happens.
- */
-export function buildSuggestTurn(input: SuggestInput): DraftingTurn {
-  const lines: string[] = []
-  if (input.held !== undefined && input.held.trim() !== '') {
-    lines.push(input.held.trim())
-    lines.push('')
-  }
-  lines.push('The user asks YOU to suggest the next step towards the overall goal.')
-  lines.push(...goalLines(input.goal).slice(0, -1))
-  lines.push('Propose ONE step towards the goal. If the goal already looks reached, say "done" with a short note. After one confirmed step the user decides what comes next.')
-  lines.push('')
-  lines.push('The page may have changed since your last outline: use only ids from the outline below.')
-  lines.push(...outlineBlock(input.outline))
   return { role: 'user', content: lines.join('\n') }
 }
 
@@ -323,12 +305,6 @@ export interface StepResultInput {
   /** The user's decision: confirmed, or rejected with the user's words. */
   /** `keptAnyway`: the user kept the step although the expected-result check failed. */
   user: { kind: 'confirmed'; keptAnyway?: boolean } | { kind: 'rejected'; words: string }
-  /**
-   * True when this confirmed step finished the user's instruction: the result
-   * is then HELD and goes out with the user's next instruction, so it must not
-   * tell the model to continue.
-   */
-  instructionFinished?: boolean
 }
 
 /** The step proposal rendered as one readable line for the result turn. */
@@ -365,30 +341,26 @@ export function buildStepResultTurn(input: StepResultInput): DraftingTurn {
     lines.push('The user CONFIRMED the step.')
   } else {
     lines.push(
-      `The user REJECTED the step. Their words: "${input.user.words}" — do not repeat this step; propose a different step (one action) or ask a question.`,
+      `The user REJECTED the step. Their words: "${input.user.words}" — it is not part of the workflow; do not repeat this step.`,
     )
   }
   lines.push('')
-  lines.push(
-    input.instructionFinished === true
-      ? "That step finished the user's instruction. Nothing is asked of you now: the user decides what comes next."
-      : CONTINUE_LINE,
-  )
+  lines.push(RESTED_LINE)
   return { role: 'user', content: lines.join('\n') }
 }
 
 /**
- * The user turn after `"back": true`: the session is on the earlier page
+ * The text after the user ended a repeat or went back: the session is on the earlier page
  * again. `repeated` names the items when this ended a "for each item" part.
  */
-export function buildWentBackTurn(input: { repeated?: { count: number }; finished?: boolean } = {}): DraftingTurn {
+export function buildWentBackTurn(input: { repeated?: { count: number } } = {}): DraftingTurn {
   const lines = ['The session went back to the page it came from, and going back is now a step of the workflow.']
   if (input.repeated !== undefined) {
     lines.push(
-      `The steps you did for the one item are now repeated for each item of the list (${input.repeated.count} on the page today). Do NOT do another item. Say "done" when the instruction needs nothing else.`,
+      `The steps you did for the one item are now repeated for each item of the list (${input.repeated.count} on the page today). Steps after this are done once.`,
     )
   }
-  lines.push('', input.finished === true ? 'The user ended that part themselves. Nothing is asked of you now.' : CONTINUE_LINE)
+  lines.push('', RESTED_LINE)
   return { role: 'user', content: lines.join('\n') }
 }
 
@@ -400,12 +372,12 @@ export function buildWentBackTurn(input: { repeated?: { count: number }; finishe
 export function buildConditionResultTurn(input: { matched: boolean; is: 'contains' | 'not_contains'; text: string; confirmed: boolean }): DraftingTurn {
   const word = input.is === 'contains' ? 'contains' : 'does not contain'
   const lines = [
-    `The extension evaluated your condition ("the value ${word} ${JSON.stringify(input.text)}"). The shown item ${input.matched ? 'MATCHED' : 'did NOT match'}. You are not told the value itself.`,
+    `The extension evaluated the condition ("the value ${word} ${JSON.stringify(input.text)}"). The shown item ${input.matched ? 'MATCHED' : 'did NOT match'}. You are not told the value itself.`,
     input.confirmed
       ? 'The user CONFIRMED the condition: the steps after it now run only for matching items. Do not do the steps for items that do not match.'
-      : 'The user did NOT confirm the condition. Propose something else or ask a question.',
+      : 'The user did NOT confirm the condition: it is not part of the workflow.',
     '',
-    CONTINUE_LINE,
+    RESTED_LINE,
   ]
   return { role: 'user', content: lines.join('\n') }
 }
@@ -415,9 +387,9 @@ export function buildRowResultTurn(input: { columns: readonly string[]; file: st
   const lines = [
     input.confirmed
       ? `The user CONFIRMED saving one row (${input.columns.join(', ')}) for each item to "${input.file}". Nothing was written during the session: the file is written when the workflow runs. Do not say anything was saved.`
-      : 'The user did NOT confirm the row. Propose something else or ask a question.',
+      : 'The user did NOT confirm the row: it is not part of the workflow.',
     '',
-    CONTINUE_LINE,
+    RESTED_LINE,
   ]
   return { role: 'user', content: lines.join('\n') }
 }
@@ -429,7 +401,7 @@ export function buildNextPagesResultTurn(input: { confirmed: boolean; itemsOnNex
       ? `The user CONFIRMED going on to the next result pages (${input.itemsOnNextPage ?? 0} items were found on the second page). The repeat now covers ALL result pages and the session is back on the first page. Steps after the repeat must not depend on the page.`
       : 'The user did NOT confirm result pages; the repeat covers the first page only.',
     '',
-    CONTINUE_LINE,
+    RESTED_LINE,
   ]
   return { role: 'user', content: lines.join('\n') }
 }
@@ -488,24 +460,6 @@ function pickedBlock(picked: OutlineEntry): string[] {
     ),
     '--- PICKED ELEMENT DATA END ---',
   ]
-}
-
-/**
- * Builds the user turn after the user picked an element ("let me show you"):
- * the picked element as outline DATA and the user's instruction in their own
- * words. The model must propose the ONE action on the picked id.
- */
-export function buildPickedElementTurn(picked: OutlineEntry, instruction: string, group?: PickedGroupChoice): DraftingTurn {
-  const lines: string[] = []
-  lines.push('The user picked an element on the page ("let me show you").')
-  lines.push(`The user's instruction: "${instruction}"`)
-  lines.push(
-    'Propose the ONE action on this element — use its outline id as "target" — or ask a question if the instruction is unclear.',
-  )
-  lines.push(...groupLines(group))
-  lines.push('')
-  lines.push(...pickedBlock(picked))
-  return { role: 'user', content: lines.join('\n') }
 }
 
 /** The outcome of a screenshot request: granted with the masked description, or declined. */

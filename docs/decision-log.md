@@ -580,3 +580,45 @@ Revisit trigger: the soak test (task 8.3) shows people still need the AI for mos
 **Unchanged:** decision 041 otherwise; what the AI is sent.
 
 Revisit trigger: trying on the live page confuses people who then continue on the first item (reopening it fails on some sites); people want the final test run to do the trial, in which case the temporary-document design returns.
+
+## 043 — 2026-12-16 — decided (owner asked for it; the details are assumed) — Every step starts with pointing, and the AI makes one step at a time (amends 038 and 041)
+
+**Context:** The owner's cvkeskus.ee workflow of 2026-12-16 could not be finished. The AI ended the repeat before anything was done on the opened ad, removing "Back to the list" did not open the ad again, a row used values of an earlier repeat, and an ended repeat could not be tried although the panel asked for it. Pointing existed, but was optional and missing from the first step. The design is the OpenSpec change `add-pointing-led-steps`.
+
+**Decision:**
+
+1. **Pointing is the only way to begin a step (amends 041, where it was a choice).** Starting a session asks for a name and an AI route and points at once. After each confirmed step it points again by itself. The user can pause it.
+2. **One description, one element, one step (amends 038, "one instruction may take several steps").** An answer about another element is refused. After two unusable answers the instruction ends and the user chooses again.
+3. **The AI does not steer.** Going back, saving rows, result pages and ending a repeat are the user's buttons only.
+4. **Nothing is sent before the first description.** A workflow made with the buttons alone needs no AI request. The preview of the first request moves to that moment.
+5. **The step list shows the workflow as it will run:** numbered steps, the steps for each item in one block, one remove button each.
+6. **Repeats have no dead ends.** An ended repeat can be tried and opened again; a repeat in which nothing was done cannot be ended; a row uses only values read in its own repeat; a condition the shown item does not meet is a warning.
+7. **The test run allows for its own limits.** It does three items per page. Steps after a condition none of them meets are reported as skipped, not failed.
+
+**Removed, and why:** the first instruction, the free text without an element and "Let AI suggest" (they let the AI choose the element, the main cause of wrong steps); the AI's repair of a failed test run and its attempt limit (showing the failing step again is certain and costs nothing); choosing a larger area with the mouse wheel (it would block scrolling now that pointing is always on; buttons replace it).
+
+**Unchanged:** the workflow schema, the interpreter, the backend, approval of steps that may send data, the AI turn cap and the ledger (027).
+
+Revisit trigger: things that cannot be pointed at (hover menus) stop real jobs; long form-like jobs take too many clicks.
+
+## 044 — 2026-12-16 — decided (owner asked for the fix) — The startup heartbeat waits for the schedule rebuild
+
+Browser start, extension update and service-worker revival wipe Chrome's alarms. The worker started the schedule rebuild and the heartbeat at the same time, so the heartbeat often looked before the alarms were back and reported healthy schedules as missing, which sent a `missing-schedule-alarm` alert for each. Now `runWorkerRecovery` calls `onSchedulesRebuilt` once the rebuild has settled, and the heartbeat starts from there. A schedule the rebuild could not re-arm is still reported. This amends the "loud on every beat before the heal" note in `heartbeat.ts` for the startup path only: alarms lost and restored in the same start are no longer reported.
+
+## 045 — 2026-12-16 — decided (owner asked for it; the details are assumed) — Conditions with two paths, several tabs, and rows added to a Google file (amends 028, 036, 040 and the read-only rule of version 1)
+
+**Context:** The owner's jobs need decisions and more than one place: compare a value, do one thing or another, collect data, put it into a Google file and go on in another tab. The design is the OpenSpec change `add-condition-paths-tabs-and-google-files`.
+
+**Decision:**
+
+1. **Conditions (amends 040, "conditions inside a repeat only").** A condition has up to ten comparisons joined by "all" or "any", compares numbers as numbers (`as: 'number'`, with the page's decimal sign), and may have two paths ("If yes", "Otherwise") that go on together. Conditions also work outside a repeat. No branch with paths inside a path, no mixing of "all" and "any".
+2. **Tabs (amends 028, "one tab per run").** A `tab` step opens, names and switches between at most five tabs; `main` is the first. Each tab stays as it was left. Every tab opens in the automation window, which is never brought to the front. A clicked new-tab link still opens in the same tab (028 stays for the active tab).
+3. **Google files (amends 036, "Downloads only", and 040.4, and the read-only rule).** `collect` may add rows to a Google Sheet, or lines to a Google Doc, that the user picked or had created. This is the **first exception to "read-only"** and it is narrow: rows are only added at the end, nothing in the file is changed or removed, a repeated attempt adds nothing twice, and the rows are sent once the run has succeeded. Every step on a website stays read-only; `permissions.writes` stays `false`.
+4. **No Google token or row reaches our server.** Access is `chrome.identity.getAuthToken` with the scope `drive.file` only (optional permission `identity`); the file is picked on our page `/google-file`; the file's id stays on the device and never in the workflow document. One module may use Google's write addresses and a test enforces it.
+5. **Release in three parts:** conditions, tabs, Google. The Google part waits for Google's verification and the claims audit; the store thin build ships without it.
+
+**Why:** Pasting into an open Sheet needs trusted key presses (`debugger` permission, ruled out) and cannot be checked; Google's interface adds rows atomically, checks the header and works with the file closed.
+
+**Spikes still open (results are recorded below when done):** 1.1 a file picked on our page is usable by the extension's own client (if not, design decision 11 is revised before group 7); 1.2 two tabs in a background window stay responsive after 30 switches.
+
+Revisit trigger: the picked file cannot be used by the extension's client; Google's verification is refused; background tabs stop drawing; people need nesting of conditions or dates.

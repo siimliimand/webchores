@@ -228,6 +228,51 @@ describe('pick mode', () => {
     expect((reports.at(-1) as { entry: { name: string } | null }).entry?.name).toBe('Go')
   })
 
+  test('"Larger area" picks the element around, "Smaller area" goes back; each reports like a pick', async () => {
+    stage('<main><div id="card"><p id="name">Oak table</p><p>120 EUR</p></div></main>')
+    const controller = frame()
+    await buildOutlineInFrame(controller)
+    await controller.handleCommand({ type: 'builder-pick-start', sessionId: 's1' })
+    expect(await controller.handleCommand({ type: 'builder-pick-resize', sessionId: 's1', direction: 'larger' })).toMatchObject({ ok: false })
+    ;(document.getElementById('name') as Element).dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(await controller.handleCommand({ type: 'builder-pick-resize', sessionId: 's1', direction: 'smaller' })).toMatchObject({ ok: false })
+    const name = (): string | undefined => (reports.at(-1) as { entry: { name: string } | null }).entry?.name
+    expect(name()).toContain('Oak table')
+    expect(await controller.handleCommand({ type: 'builder-pick-resize', sessionId: 's1', direction: 'larger' })).toMatchObject({ ok: true })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(name()).toContain('120 EUR')
+    expect(await controller.handleCommand({ type: 'builder-pick-resize', sessionId: 's1', direction: 'smaller' })).toMatchObject({ ok: true })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(name()).not.toContain('120 EUR')
+  })
+
+  test('Esc ends pointing and tells the session; the page status says whether pointing is on', async () => {
+    stage('<button id="go">Go</button>')
+    const controller = frame()
+    await buildOutlineInFrame(controller)
+    await controller.handleCommand({ type: 'builder-pick-start', sessionId: 's1' })
+    expect(await controller.handleCommand({ type: 'builder-page-status', sessionId: 's1' })).toMatchObject({ picking: true })
+    document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true, composed: true }))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(reports.at(-1)).toEqual({ type: 'builder-pick-cancelled', sessionId: 's1' })
+    expect(await controller.handleCommand({ type: 'builder-page-status', sessionId: 's1' })).toMatchObject({ picking: false })
+  })
+
+  test('a rebuilt outline keeps the picked element, also one outside it; a removed one is null', async () => {
+    stage('<div id="off">Total 42 EUR</div><button id="go">Go</button>')
+    const controller = frame()
+    await buildOutlineInFrame(controller)
+    await controller.handleCommand({ type: 'builder-pick-start', sessionId: 's1' })
+    ;(document.getElementById('off') as Element).dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    const id = (reports.at(-1) as { entry: { id: string } }).entry.id
+    const again = (await controller.handleCommand({ type: 'builder-outline', sessionId: 's1', keep: id })) as { kept: { id: string; name: string } | null }
+    expect(again.kept?.name).toContain('Total 42 EUR')
+    document.getElementById('off')?.remove()
+    expect(await controller.handleCommand({ type: 'builder-outline', sessionId: 's1', keep: again.kept?.id ?? '' })).toMatchObject({ kept: null })
+  })
+
   test('pick-stop removes the interception (events reach the page again)', async () => {
     stage('<button id="go">Go</button>')
     const controller = frame()
@@ -435,6 +480,7 @@ const COMMAND_TYPES: AllCommands[] = [
   'builder-clear-highlight',
   'builder-pick-start',
   'builder-pick-stop',
+  'builder-pick-resize',
   'builder-run-step',
   'builder-check-expect',
   'builder-data-sent-since',

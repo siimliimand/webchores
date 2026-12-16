@@ -97,7 +97,7 @@ export type CaptureMeta = z.infer<typeof captureMetaSchema>
  * and the extended members listed explicitly — the array stays the single
  * source of truth; only the extension is spelled out here.
  */
-const [navigate, click, typeStep, select, check, waitFor, extract, transform, assert, branch, loop, download, savePage, compare, collect, output, askHuman] =
+const [navigate, click, typeStep, select, check, waitFor, extract, transform, assert, branch, loop, download, savePage, compare, collect, tab, output, askHuman] =
   workflowStepSchemaMembers
 
 export const recordingStepSchema = z.discriminatedUnion('type', [
@@ -116,6 +116,7 @@ export const recordingStepSchema = z.discriminatedUnion('type', [
   savePage.extend({ capture: captureMetaSchema }),
   compare.extend({ capture: captureMetaSchema }),
   collect.extend({ capture: captureMetaSchema }),
+  tab.extend({ capture: captureMetaSchema }),
   output.extend({ capture: captureMetaSchema }),
   askHuman.extend({ capture: captureMetaSchema }),
 ])

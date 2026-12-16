@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, test } from 'vitest'
-import { captionsAround, namedOtherCaption } from './captions'
+import { captionOfValue, captionsAround, namedOtherCaption } from './captions'
 
 const OTHERS = [
   { caption: 'Töö tüüp', value: 'täistööaeg' },
@@ -8,6 +8,23 @@ const OTHERS = [
   { caption: 'Id', value: '42' },
   { caption: 'Töö', value: 'x' },
 ]
+
+describe('captionOfValue', () => {
+  const at = (html: string, selector: string): string | null => {
+    document.body.innerHTML = html
+    return captionOfValue(document, document.querySelector(selector) as Element)
+  }
+  test('a value in its own field is found by its caption, also when a part of it was picked that is all of it', () => {
+    expect(at('<div><div>Brutopalk</div><div id="v"><b>2000 €</b></div></div>', '#v')).toBe('Brutopalk')
+    expect(at('<div><div>Brutopalk</div><div><b id="v">2000 €</b></div></div>', '#v')).toBe('Brutopalk')
+    expect(at('<div><div>Brutopalk</div><div><b id="v">2000</b> €/kuus</div></div>', '#v')).toBeNull()
+  })
+  test('a badge above a title, a title, and a caption that stands twice name nothing', () => {
+    expect(at('<main><span>VIP</span><div id="v">Oak table</div><p>More</p></main>', '#v')).toBeNull()
+    expect(at('<div><div>New</div><h1 id="v">Oak table</h1></div>', '#v')).toBeNull()
+    expect(at('<p><span>Palk</span><span id="v">1</span></p><p><span>Palk</span><span>2</span></p>', '#v')).toBeNull()
+  })
+})
 
 describe('namedOtherCaption (design decision 5)', () => {
   test('"Töö tüüp" in the words while the element sits under "Töö aeg" asks, with the named caption', () => {

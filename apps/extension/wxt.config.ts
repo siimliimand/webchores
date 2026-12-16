@@ -87,6 +87,14 @@ const E2E_AUTO_GRANT = process.env.E2E_AUTO_GRANT === '1'
 const STORE_THIN = process.env.STORE_THIN === '1'
 
 /**
+ * The Google client id (task 6.1 of add-condition-paths-tabs-and-google-files,
+ * design decision 10): a build setting, one client per extension id. Without it,
+ * or in the store-thin build, there is NO `identity` permission, NO `oauth2` key
+ * and the panel shows no Google choice.
+ */
+const GOOGLE_CLIENT_ID = STORE_THIN ? '' : (process.env.BWA_GOOGLE_CLIENT_ID ?? '').trim()
+
+/**
  * The fixture domain the e2e workflows declare. Kept in sync BY COMMENT with
  * `E2E_PORTAL_HOSTNAME` in e2e/support/harness.ts (the harness maps it to
  * 127.0.0.1 inside the test browser via --host-resolver-rules; not imported
@@ -169,6 +177,7 @@ export default defineConfig({
       OFFSCREEN_HOST: OFFSCREEN_HOST ? 'true' : 'false',
       E2E_AUTO_GRANT: E2E_AUTO_GRANT ? 'true' : 'false',
       STORE_THIN: STORE_THIN ? 'true' : 'false',
+      GOOGLE_ENABLED: GOOGLE_CLIENT_ID !== '' ? 'true' : 'false',
       __BWA_DEFAULT_BACKEND_URL__: JSON.stringify(BWA_DEFAULT_BACKEND_URL),
     },
   }),
@@ -185,7 +194,11 @@ export default defineConfig({
     // (see above). The DEFAULT build's required set is EXACTLY the six
     // permissions, pinned by src/manifest.test.ts.
     permissions: E2E_AUTO_GRANT ? [...REQUIRED_PERMISSIONS, 'downloads'] : [...REQUIRED_PERMISSIONS],
-    optional_permissions: ['downloads'],
+    // `identity` only with a Google client id: asked for when the user first connects Google.
+    optional_permissions: GOOGLE_CLIENT_ID !== '' ? ['downloads', 'identity'] : ['downloads'],
+    ...(GOOGLE_CLIENT_ID !== ''
+      ? { oauth2: { client_id: GOOGLE_CLIENT_ID, scopes: ['https://www.googleapis.com/auth/drive.file'] } }
+      : {}),
     optional_host_permissions: ['http://*/*', 'https://*/*'],
     // E2E build only: the fixture domain as an install-time grant so the
     // dynamically registered in-page script actually injects (see above), plus

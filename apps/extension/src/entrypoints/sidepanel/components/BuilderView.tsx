@@ -6,8 +6,8 @@
  * BuilderStartControls) so the EDIT view composes the same pieces — one
  * session shape, one renderer.
  *
- * The start screen: goal + optional workflow name + route (hosted or the
- * user's own key) + the two standing answers. The session starts on the
+ * The start screen: the workflow's name + an optional goal + the route
+ * (hosted or the user's own key). Starting sends no AI request. The session starts on the
  * ACTIVE tab (teaching-loop spec "Session started on the start page"), so
  * the screen says so before the click. Every status after start renders in
  * the shared pane — including the first-request privacy gate and the
@@ -44,7 +44,6 @@ export function BuilderView({ onDone, onDraftReady, plan = null }: BuilderViewPr
   const { keys, reload: reloadKeys } = useDraftingKeys()
 
   // Start screen state.
-  const [instruction, setInstruction] = useState('')
   const [goal, setGoal] = useState('')
   const [name, setName] = useState('')
   const [route, setRoute] = useState<BuilderRouteChoice | null>(null)
@@ -58,14 +57,13 @@ export function BuilderView({ onDone, onDraftReady, plan = null }: BuilderViewPr
 
   const startSession = async (): Promise<void> => {
     if (route === null) return
-    const valid = validateBuilderStart({ instruction, goal, name })
+    const valid = validateBuilderStart({ name })
     if (!valid.ok) {
       setNotice({ kind: 'error', text: valid.error })
       return
     }
     await run(() =>
       api.builderStart({
-        ...(instruction.trim() !== '' ? { instruction: instruction.trim() } : {}),
         ...(goal.trim() !== '' ? { goal: goal.trim() } : {}),
         name: name.trim(),
         provider: route,
@@ -171,38 +169,26 @@ export function BuilderView({ onDone, onDraftReady, plan = null }: BuilderViewPr
       </button>
       <h1 className="approval-title">Build a workflow</h1>
       <p className="muted">
-        You lead, one instruction at a time. The AI carries out each one on this page, you confirm every step, and when you say that is everything the steps
-        become a workflow you review and approve.
+        You show the job on this page, one element at a time: point at it, choose what to do with it, and confirm the step. When you say that is everything, the
+        steps become a workflow you review and approve.
       </p>
       {topNotice}
 
-      <h2 className="section-title">What should happen first?</h2>
-      <textarea
-        className="field-input builder-goal-input"
-        rows={3}
-        aria-label="What should happen first?"
-        placeholder="e.g. open Billing and download the latest invoice"
-        value={instruction}
-        onChange={(event) => setInstruction(event.target.value)}
-      />
-      <p className="muted">What you write here is sent to the AI, so leave out anything private.</p>
-      <h2 className="section-title">The goal (optional)</h2>
-      <textarea
-        className="field-input builder-goal-input"
-        rows={2}
-        aria-label="What should the finished workflow do? (optional)"
-        placeholder="e.g. download last month’s invoice PDF — a hint for the AI, and what “Let AI suggest” works towards"
-        value={goal}
-        onChange={(event) => setGoal(event.target.value)}
-      />
-      <input
-        type="text"
-        className="field-input"
-        aria-label="Workflow name"
-        placeholder="Workflow name, e.g. Monthly invoice"
-        value={name}
-        onChange={(event) => setName(event.target.value)}
-      />
+      <label>
+        Workflow name
+        <input type="text" className="field-input" placeholder="e.g. Monthly invoice" value={name} onChange={(event) => setName(event.target.value)} />
+      </label>
+      <label>
+        What should the finished workflow do? (optional)
+        <textarea
+          className="field-input builder-goal-input"
+          rows={2}
+          placeholder="e.g. download last month’s invoice PDF"
+          value={goal}
+          onChange={(event) => setGoal(event.target.value)}
+        />
+      </label>
+      <p className="muted">Starting sends nothing. This text goes to the AI only together with a step you describe in words, so leave out anything private.</p>
       <p className="muted">The session starts on the page open in the current tab — open the page the job begins on first.</p>
 
       <h2 className="section-title">Which AI should help?</h2>
@@ -229,7 +215,7 @@ export function BuilderView({ onDone, onDraftReady, plan = null }: BuilderViewPr
           className="btn btn--primary"
           data-start-builder
           onClick={() => void startSession()}
-          disabled={busy || !started || (instruction.trim() === '' && goal.trim() === '') || name.trim() === ''}
+          disabled={busy || !started || name.trim() === ''}
         >
           Start the session
         </button>

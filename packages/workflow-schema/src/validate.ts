@@ -2,13 +2,16 @@ import type { $ZodIssue } from 'zod/v4/core'
 import { effectiveCatchUp, isTimeRelativeDefault } from './catchUp'
 import { extractPlaceholderNames } from './interpolate'
 import { readNumber } from './numberReader'
-import { pathBlocks } from './paths'
+import { pathBlocks, stepAfterPath } from './paths'
 import { recordingDocumentSchema, type RecordingDocument } from './recording'
 import {
   ACTING_STEP_TYPES,
   PAGE_STEP_TYPES,
   parseItemLocator,
   parseLocator,
+  MAIN_TAB,
+  MAX_TABS,
+  tabNamePattern,
   workflowDocumentSchema,
   type CollectStep,
   type CompareStep,
@@ -81,6 +84,7 @@ export const VALIDATION_CODES = {
   TARGET_ITEM_INVALID: 'TARGET_ITEM_INVALID',
   BRANCH_INVALID: 'BRANCH_INVALID',
   PATHS_INVALID: 'PATHS_INVALID',
+  TAB_INVALID: 'TAB_INVALID',
   STEP_REF_UNKNOWN: 'STEP_REF_UNKNOWN',
   CASES_ITEM_INVALID: 'CASES_ITEM_INVALID',
   DOMAIN_MISMATCH: 'DOMAIN_MISMATCH',
@@ -427,7 +431,7 @@ function templateSurfaces(step: WorkflowStep): { path: string; template: string;
   const add = (path: string, template: string | undefined, allowsEmpty = false): void => {
     if (template !== undefined) out.push({ path, template, allowsEmpty })
   }
-  if (step.type === 'navigate') add('.url', step.url)
+  if (step.type === 'navigate' || step.type === 'tab') add('.url', step.url)
   if (step.type === 'type' || step.type === 'select' || step.type === 'check') add('.value', step.value)
   if (step.type === 'download' || step.type === 'save_page') add('.saveAs', step.saveAs)
   if (step.type === 'collect') {
@@ -619,6 +623,99 @@ function pathsIssues(doc: WorkflowDocument): ValidationIssue[] {
   return issues
 }
 
+/**
+ * TAB_INVALID (task 4.1 of add-condition-paths-tabs-and-google-files, design
+ * decision 7): tab names are plain and at most five in all; a switch without an
+ * address needs the tab opened on EVERY way to it; and a repeat or the paths of
+ * a condition end in the tab they began in. Computed over the flat list in one
+ * forward pass (a repeat's way back is not followed: its end is compared with
+ * its start instead).
+ */
+function tabIssues(doc: WorkflowDocument): ValidationIssue[] {
+  const issues: ValidationIssue[] = []
+  const names = new Set<string>([MAIN_TAB])
+  doc.steps.forEach((step, index) => {
+    if (step.type !== 'tab') return
+    if (!tabNamePattern.test(step.name)) {
+      issues.push({ code: 'TAB_INVALID', path: `steps[${index}].name`, stepId: step.id, message: `Tab step "${step.id}" names its tab "${step.name}"; a name is 1 to 30 letters, digits, spaces, "_" or "-".` })
+    }
+    names.add(step.name)
+  })
+  if (names.size > MAX_TABS) {
+    const extra = doc.steps.find((step) => step.type === 'tab' && ![...names].slice(0, MAX_TABS).includes(step.name))
+    issues.push({ code: 'TAB_INVALID', path: 'steps', stepId: extra?.id, message: `The workflow uses ${names.size} tabs; at most ${MAX_TABS} (including "${MAIN_TAB}") are allowed.` })
+  }
+  if (!doc.steps.some((step) => step.type === 'tab')) return issues
+
+  type Flow = { opened: Set<string>; active: string | null }
+  const indexOf = new Map(doc.steps.map((step, index) => [step.id, index]))
+  const inFlow: (Flow | undefined)[] = doc.steps.map(() => undefined)
+  const outFlow: (Flow | undefined)[] = doc.steps.map(() => undefined)
+  const merge = (to: number, flow: Flow): void => {
+    const current = inFlow[to]
+    if (current === undefined) {
+      inFlow[to] = { opened: new Set(flow.opened), active: flow.active }
+      return
+    }
+    current.opened = new Set([...current.opened].filter((name) => flow.opened.has(name)))
+    if (current.active !== flow.active) current.active = null
+  }
+  inFlow[0] = { opened: new Set([MAIN_TAB]), active: MAIN_TAB }
+  const reported = new Set<string>()
+  doc.steps.forEach((step, index) => {
+    const flow = inFlow[index]
+    if (flow === undefined) return
+    let out: Flow = { opened: new Set(flow.opened), active: flow.active }
+    if (step.type === 'tab') {
+      if (step.url === undefined && !flow.opened.has(step.name) && !reported.has(step.id)) {
+        reported.add(step.id)
+        issues.push({ code: 'TAB_INVALID', path: `steps[${index}].name`, stepId: step.id, message: `Tab step "${step.id}" goes to the tab "${step.name}", which is not opened on every way to this step.` })
+      }
+      if (step.url !== undefined) out.opened.add(step.name)
+      out = { opened: out.opened, active: step.name }
+    }
+    outFlow[index] = out
+    const next = stepAfterPath(doc, index, index + 1)
+    const targets = new Set<number>()
+    if (step.type === 'branch') {
+      for (const id of [step.thenStep, step.elseStep]) {
+        const at = id === undefined ? undefined : indexOf.get(id)
+        if (at !== undefined && at > index) targets.add(at)
+      }
+      if (step.elseStep === undefined) targets.add(next)
+    } else {
+      targets.add(next)
+      if (step.type === 'loop') {
+        let exit = index + 1
+        while (exit < doc.steps.length && step.steps.includes((doc.steps[exit] as WorkflowStep).id)) exit += 1
+        targets.add(exit)
+      }
+    }
+    for (const target of targets) if (target < doc.steps.length) merge(target, out)
+  })
+
+  const label = (flow: Flow | undefined): string | null | undefined => flow?.active
+  doc.steps.forEach((step, index) => {
+    const start = inFlow[index]
+    if (step.type === 'loop') {
+      const last = indexOf.get(step.steps[step.steps.length - 1] ?? '')
+      if (last !== undefined && last > index && label(outFlow[last]) !== undefined && label(start) !== undefined && label(outFlow[last]) !== label(start)) {
+        issues.push({ code: 'TAB_INVALID', path: `steps[${index}]`, stepId: step.id, message: `The repeat "${step.id}" ends in another tab than it began in; the next item would start in the wrong tab.` })
+      }
+    }
+    if (step.type === 'branch' && step.paths !== undefined) {
+      const blocks = pathBlocks(doc, index)
+      if (blocks === undefined) return
+      const endThen = label(outFlow[blocks.thenRange[1]])
+      const endElse = blocks.elseRange === undefined ? label(outFlow[index]) : label(outFlow[blocks.elseRange[1]])
+      if (endThen !== undefined && endElse !== undefined && endThen !== endElse) {
+        issues.push({ code: 'TAB_INVALID', path: `steps[${index}].paths`, stepId: step.id, message: `The paths of "${step.id}" end in different tabs; the steps after them need one known tab.` })
+      }
+    }
+  })
+  return issues
+}
+
 function stepRefIssues(doc: WorkflowDocument): ValidationIssue[] {
   const issues: ValidationIssue[] = []
   const ids = new Set(doc.steps.map((step) => step.id))
@@ -769,11 +866,12 @@ function domainIssues(doc: WorkflowDocument): ValidationIssue[] {
     domains.some((domain) => host === domain || host.endsWith(`.${domain}`))
 
   doc.steps.forEach((step, index) => {
-    if (step.type !== 'navigate') return
+    if (step.type !== 'navigate' && !(step.type === 'tab' && step.url !== undefined)) return
+    const stepUrl = step.url as string
     // The way back to the current result page: the address is only known at run
     // time, where the site boundary applies as for every navigate.
-    if (/^\{\{\s*[A-Za-z_][A-Za-z0-9_]*_page_url\s*\}\}$/.test(step.url.trim())) return
-    const stripped = step.url.replace(/\{\{\s*[^{}]*\s*\}\}/g, '')
+    if (/^\{\{\s*[A-Za-z_][A-Za-z0-9_]*_page_url\s*\}\}$/.test(stepUrl.trim())) return
+    const stripped = stepUrl.replace(/\{\{\s*[^{}]*\s*\}\}/g, '')
     let host = ''
     try {
       host = new URL(stripped).hostname.toLowerCase()
@@ -785,7 +883,7 @@ function domainIssues(doc: WorkflowDocument): ValidationIssue[] {
         code: 'DOMAIN_MISMATCH',
         path: `steps[${index}].url`,
         stepId: step.id,
-        message: `Step "${step.id}" navigates to "${step.url}", whose host is not declared in permissions.domains (${domains.join(', ')}).`,
+        message: `Step "${step.id}" navigates to "${stepUrl}", whose host is not declared in permissions.domains (${domains.join(', ')}).`,
       })
     }
   })
@@ -827,7 +925,7 @@ function placeholderIssues(doc: WorkflowDocument): ValidationIssue[] {
     })
     if (step.type === 'loop' && (step.over !== undefined || step.each !== undefined)) available.add(`${step.id}_item`)
     if (step.type === 'loop' && step.each !== undefined) available.add(`${step.id}${PAGE_URL_VARIABLE_SUFFIX}`)
-    if (step.type === 'navigate') scan(step.url, at('.url'), step.id, available)
+    if (step.type === 'navigate' || step.type === 'tab') scan(step.url, at('.url'), step.id, available)
     if (step.type === 'type' || step.type === 'select' || step.type === 'check') {
       scan(step.value, at('.value'), step.id, available)
     }
@@ -1142,6 +1240,36 @@ function collectIssues(doc: WorkflowDocument): ValidationIssue[] {
       })
     }
 
+    if (step.to !== undefined) {
+      // A Google destination (design decision 12): only the kind is in the document, rows are only added.
+      if ((step.mode ?? 'append') !== 'append') {
+        fail('.mode', `Collect step "${step.id}" adds its rows to a Google file, which only works in "append" mode; one new file for each run is not possible there.`)
+      }
+      if (/^[a-z]+:\/\//i.test(step.saveAs) || /google\.com|[/\\]/i.test(step.saveAs)) {
+        fail('.saveAs', `Collect step "${step.id}" names its collection "${step.saveAs}"; with a Google destination the name is plain text, never an address or file id (the file is chosen on the device).`)
+      }
+      if (step.line !== undefined && step.to !== 'google_doc') {
+        fail('.line', `Collect step "${step.id}" gives a line template, which only a Google Doc uses.`)
+      }
+      if (step.line !== undefined && step.to === 'google_doc') {
+        const known = new Set([...(declared ?? []), PAGE_URL_PLACEHOLDER])
+        for (const name of extractPlaceholderNames(step.line)) {
+          if (!known.has(name)) fail('.line', `Collect step "${step.id}" uses {{${name}}} in its line, which is not one of its columns (${(declared ?? []).join(', ')}).`)
+        }
+      }
+      step.numbers?.forEach((name, numberIndex) => {
+        if (declared !== null && !declared.includes(name)) {
+          fail(`.numbers[${numberIndex}]`, `Collect step "${step.id}" saves "${name}" as a number, which is not one of its columns (${declared.join(', ')}).`)
+        }
+      })
+      if (step.to === 'google_doc' && step.numbers !== undefined) {
+        fail('.numbers', `Collect step "${step.id}" adds lines to a Google Doc, where every value is text; "numbers" is only for a Google Sheet.`)
+      }
+      return
+    }
+    if (step.line !== undefined || step.numbers !== undefined) {
+      fail(step.line !== undefined ? '.line' : '.numbers', `Collect step "${step.id}" declares a Google-only field without a Google destination ("to").`)
+    }
     if (!step.saveAs.toLowerCase().endsWith('.csv') || !isRelativeDownloadsPath(step.saveAs)) {
       fail('.saveAs', `Collect step "${step.id}" saves to "${step.saveAs}"; it must be a relative path inside Downloads that ends in .csv, with no ".." part.`)
     }
@@ -1330,6 +1458,7 @@ function semanticIssues(doc: WorkflowDocument): ValidationIssue[] {
     ...targetItemIssues(doc),
     ...branchIssues(doc),
     ...pathsIssues(doc),
+    ...tabIssues(doc),
     ...reservedVariableIssues(doc),
     ...stepRefIssues(doc),
     ...attachIssues(doc),

@@ -20,6 +20,36 @@ describe('beside= caption locator', () => {
     expect(texts(d, 'beside=Töö tüüp')).toEqual(['osaline tööaeg'])
     expect(findCaptionPairs(d).map((pair) => pair.captionText)).toEqual(['Töö tüüp', 'Asukoht'])
   })
+  test('a heading above a box of fields made of blocks is not the caption of that box', () => {
+    const field = (caption: string, value: string) => `<div><div><svg></svg></div><div><div>${caption}</div><div><b>${value}</b></div></div></div>`
+    const d = body(`<aside><h2>Info</h2><div>${field('Asukoht', 'Tallinn')}${field('Brutopalk', '2000 €/kuus')}${field('Töö tüüp', 'täistööaeg')}</div></aside>`)
+    expect(texts(d, 'beside=Brutopalk')).toEqual(['2000 €/kuus'])
+    expect(findCaptionPairs(d).map((pair) => pair.captionText)).toEqual(['Asukoht', 'Brutopalk', 'Töö tüüp'])
+  })
+  // The same three fields as different sites write them; each with a heading above.
+  const LAYOUTS: Record<string, (caption: string, value: string) => string> = {
+    'spans in a list item': (c, v) => `<li><span>${c}</span><span>${v}</span></li>`,
+    'spans in a paragraph': (c, v) => `<p><span>${c}:</span> <span>${v}</span></p>`,
+    'bold caption in a div': (c, v) => `<div><strong>${c}</strong><span>${v}</span></div>`,
+    'blocks with an icon beside them': (c, v) => `<div><i class="icon"></i><div>${c}</div><div>${v}</div></div>`,
+    'blocks below an icon wrapper': (c, v) => `<div><div><svg></svg></div><div><div>${c}</div><div><b>${v}</b></div></div></div>`,
+    'label and value as a grid of sections': (c, v) => `<section><h4>${c}</h4><p>${v}</p></section>`,
+    'table rows with th': (c, v) => `<table><tr><th>${c}</th><td>${v}</td></tr></table>`,
+    'a definition list in wrappers': (c, v) => `<dl><div><dt>${c}</dt><dd>${v}</dd></div></dl>`,
+  }
+  test.each(Object.keys(LAYOUTS))('every field is found by its caption: %s', (name) => {
+    const row = LAYOUTS[name] as (caption: string, value: string) => string
+    const colon = name === 'spans in a paragraph' ? ':' : ''
+    const fields: Array<[string, string]> = [['Invoice number', 'A-17'], ['Amount due', '120.00 EUR'], ['Due date', '1 May 2026'], ['Status', 'Open']]
+    for (const order of [fields, [...fields].reverse()]) {
+      const d = body(`<main><h2>Details</h2><div>${order.map(([c, v]) => row(c, v)).join('')}</div></main>`)
+      for (const [caption, value] of fields) expect(texts(d, `beside=${caption}${colon}`)).toEqual([value])
+    }
+  })
+  test('an address of several lines is still one value', () => {
+    const d = body('<div><h2>Aadress</h2><div><div>Tartu mnt 84B</div><div>Tallinn</div></div></div>')
+    expect(texts(d, 'beside=Aadress')).toEqual(['Tartu mnt 84BTallinn'])
+  })
   test('table row', () => {
     const d = body('<table><tr><th>Töö tüüp</th><td>täistööaeg</td></tr></table>')
     expect(texts(d, 'beside=Töö tüüp')).toEqual(['täistööaeg'])

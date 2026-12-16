@@ -116,6 +116,7 @@ import {
   compareFingerprint,
   interpolate,
   isTableSource,
+  MAIN_TAB,
   parseItemLocator,
   PlaceholderResolutionError,
   stepAfterPath,
@@ -147,9 +148,13 @@ export type MachineEvent =
   | { type: 'interrupted'; reason: 'worker-restart' | 'tab-gone' | 'chrome-restart' }
   | { type: 'resume' }
   | { type: 'stop-request' }
+  /** A tab of the run was closed that no later step needs: only noted in the log (decision 8). */
+  | { type: 'tab-closed'; name: string }
 
 /** Named failure codes the machine itself produces. */
 export const FAILURE_CODES = {
+  /** A tab of the run is gone or was never opened. */
+  TAB_LOST: 'TAB_LOST',
   /** The host's watchdog fired before the step completed (design decision 6). */
   STEP_DEADLINE: 'STEP_DEADLINE',
   /** Three interruptions; the restart budget of two is spent (task 3.10). */
@@ -294,6 +299,8 @@ export type StepOutcome =
       optionalRead?: { stepId: string; missing: boolean }
       /** The progress of a long repeat, as the loop step leaves it. */
       progress?: ItemProgress
+      /** The tab the run works in from here on (a `tab` step). */
+      activeTab?: string
     }
   | {
       kind: 'pause'
@@ -386,6 +393,8 @@ export interface StepContext {
   progress?: ItemProgress
   /** How many rows each collect step holds now. */
   rowCounts?: Record<string, number>
+  /** The tab the run works in; absent means `main`. */
+  activeTab?: string
   /** True when another step ran since this one last did (or it never ran): a navigate step must load its page. */
   freshVisit: boolean
   /**
@@ -541,7 +550,10 @@ async function navigateExecutor(ctx: StepContext): Promise<StepOutcome> {
     }
   }
 
-  const session = await ctx.adapter.openPage(resolved.value, { reuseExisting: true, ...(ctx.freshVisit ? { load: true } : {}) })
+  const inOtherTab = ctx.activeTab !== undefined && ctx.activeTab !== MAIN_TAB
+  const session = inOtherTab
+    ? await ctx.adapter.openTab(ctx.activeTab as string, resolved.value, { load: true })
+    : await ctx.adapter.openPage(resolved.value, { reuseExisting: true, ...(ctx.freshVisit ? { load: true } : {}) })
 
   // Site boundary, second pass: the tab may have redirected somewhere the
   // workflow never declared (task 3.9). No read, no action there.
@@ -608,6 +620,53 @@ async function transformExecutor(ctx: StepContext): Promise<StepOutcome> {
 
 registerExecutor('navigate', navigateExecutor)
 registerExecutor('transform', transformExecutor)
+
+/**
+ * tab (task 4.2 of add-condition-paths-tabs-and-google-files): with an address
+ * the named tab is opened, or the address is loaded in it; without one the run
+ * only goes to the tab, which is neither loaded nor reloaded. Either way the
+ * run works in that tab from the next step on.
+ */
+async function tabExecutor(ctx: StepContext): Promise<StepOutcome> {
+  const step = ctx.step
+  if (step.type !== 'tab') {
+    return { kind: 'failed', code: FAILURE_CODES.STEP_FAILED, message: `tab executor invoked for step "${step.id}" of type "${step.type}"` }
+  }
+  let session: PageSession | null
+  if (step.url === undefined) {
+    session = await ctx.adapter.switchTab(step.name)
+    if (session === null) {
+      return { kind: 'failed', code: FAILURE_CODES.TAB_LOST, message: `Step "${step.id}" goes to the tab "${step.name}", which is not open.` }
+    }
+  } else {
+    const resolved = interpolateOr(step.url, ctx.values)
+    if (!resolved.ok) {
+      return { kind: 'failed', code: resolved.error.code, message: `Step "${step.id}" has an unresolvable placeholder in its URL: ${resolved.error.message}` }
+    }
+    const allowed = checkUrlAllowed(resolved.value, ctx.doc.permissions.domains)
+    if (!allowed.allowed) {
+      return {
+        kind: 'failed',
+        code: FAILURE_CODES.OFF_SITE,
+        message: `Step "${step.id}" resolves to "${resolved.value}", whose host is outside the declared sites (${ctx.doc.permissions.domains.join(', ')}); the run refuses to open it.`,
+      }
+    }
+    session = await ctx.adapter.openTab(step.name, resolved.value, { load: true })
+    const landed = assertWithinSites(await session.currentUrl(), ctx.doc.permissions.domains)
+    if (!landed.ok) return { kind: 'failed', code: landed.code, message: `Step "${step.id}": ${landed.message}` }
+  }
+  if (await session.isCaptchaPresent()) {
+    return { kind: 'pause', reason: 'captcha', message: `Step "${step.id}": a captcha is present in the tab "${step.name}"; the run pauses until the user solves it.` }
+  }
+  if (step.expect !== undefined) {
+    const { failed } = await checkExpectations(session, step.expect, ctx.values, ctx.deadline, ctx.logger)
+    if (failed !== null) {
+      return { kind: 'failed', code: FAILURE_CODES.EXPECT_MISMATCH, message: `Step "${step.id}" expected result not met: ${describeFailedCheck(failed)}` }
+    }
+  }
+  return { kind: 'passed', activeTab: step.name }
+}
+registerExecutor('tab', tabExecutor)
 
 // ---------------------------------------------------------------------------
 // Bundled executors: page steps (tasks 3.5, 3.7)
@@ -3140,6 +3199,17 @@ async function runCurrentStep(
   const startedAt = now().toISOString()
   const deadline = new Date(now().getTime() + stepTimeoutMs(step))
   const logger = new LoggerRecorder()
+  // A restarted worker has a new adapter: bring the run's tab back to the front of it.
+  if (state.activeTab !== undefined && state.activeTab !== MAIN_TAB && step.type !== 'tab') {
+    const there = await adapter.switchTab(state.activeTab)
+    if (there === null) {
+      return failRun(state, {
+        code: FAILURE_CODES.TAB_LOST,
+        stepId: step.id,
+        message: `Step "${step.id}" needs the tab "${state.activeTab}", which is not open.`,
+      })
+    }
+  }
   const ctx: StepContext = {
     doc,
     step: withCurrentItem(step, { ...state.resolvedInputs, ...state.vars }),
@@ -3152,6 +3222,7 @@ async function runCurrentStep(
     logger,
     now,
     workflowId: state.workflowId,
+    ...(state.activeTab !== undefined ? { activeTab: state.activeTab } : {}),
     loopFrame: state.loop,
     ...(state.eachLimit !== undefined ? { eachLimit: state.eachLimit } : {}),
     ...(state.progress !== undefined && state.eachLimit === undefined ? { progress: state.progress } : {}),
@@ -3295,6 +3366,7 @@ async function runCurrentStep(
       stepIndex: nextIndex,
       vars,
       outputs,
+      ...(outcome.activeTab !== undefined ? { activeTab: outcome.activeTab } : {}),
       loop: nextLoop,
       jumpCount: 0,
       stepRetry: undefined,
@@ -3565,6 +3637,12 @@ export async function advance(
   if (isTerminal(state.status)) return state
 
   switch (event.type) {
+    case 'tab-closed': {
+      const last = state.log[state.log.length - 1]
+      if (last === undefined) return state
+      const note = `The tab "${event.name}" was closed; no later step needs it, so the run goes on.`
+      return { ...state, log: [...state.log.slice(0, -1), { ...last, warnings: [...(last.warnings ?? []), note] }] }
+    }
     case 'stop-request': {
       assertTransition(state.status, 'stopped-by-user', 'stop request')
       return { ...state, status: 'stopped-by-user', waiting: undefined }
@@ -3611,6 +3689,8 @@ export async function advance(
         ...state,
         status: 'running',
         stepIndex: 0,
+        // The fresh pass opens its tabs again through their steps and starts in `main`.
+        activeTab: undefined,
         restartCount: state.restartCount + 1,
         waiting: undefined,
         loop: undefined,

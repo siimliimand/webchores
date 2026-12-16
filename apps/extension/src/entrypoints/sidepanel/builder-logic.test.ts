@@ -49,7 +49,6 @@ import {
   canDropInstruction,
   instructionLine,
   movedNotice,
-  openRepeatLine,
   similarChoiceView,
 } from './builder-logic'
 import type { PlanPanelState } from './plan-logic'
@@ -88,8 +87,6 @@ const session = (overrides: Partial<BuilderSessionStatus> = {}): BuilderSessionS
   mode: 'build',
   startedAt: '2026-12-11T09:00:00.000Z',
   stepCount: 2,
-  attemptsUsed: 1,
-  attemptsRemaining: { session: 2, day: 9 },
   say: 'Opening the invoices page.',
   proposal: null,
   stepResult: null,
@@ -105,7 +102,7 @@ const session = (overrides: Partial<BuilderSessionStatus> = {}): BuilderSessionS
   error: null,
   moneyBlocked: null,
   instruction: null,
-  steps: [],
+  stepList: [],
   openRepeat: null,
   movedByHand: null,
   notice: null,
@@ -229,19 +226,13 @@ describe('confirm gate (no confirm when a check failed)', () => {
 })
 
 /* ------------------------------------------------------------------ */
-/* Attempt counter                                                     */
+/* Counter line                                                        */
 /* ------------------------------------------------------------------ */
 
-describe('attempt counter', () => {
-  test('used and remaining both show, in the shared plain wording', () => {
-    const line = builderCounterLine(session({ stepCount: 2, attemptsUsed: 1, attemptsRemaining: { session: 2, day: 9 } }))
-    expect(line).toContain('Steps confirmed: 2')
-    expect(line).toContain('2 of 3 attempts left this session')
-    expect(line).toContain('9 of 10 left today')
-  })
-
-  test('a spent session never shows negative numbers', () => {
-    expect(builderCounterLine(session({ attemptsRemaining: { session: 0, day: 0 } }))).toContain('0 of 3 attempts left this session')
+describe('counter line', () => {
+  test('the confirmed steps and the AI turns, when they are known', () => {
+    expect(builderCounterLine(session({ stepCount: 2 }))).toBe('Steps confirmed: 2')
+    expect(builderCounterLine(session({ stepCount: 2, turnsUsed: 3, turnsMax: 60 }))).toBe('Steps confirmed: 2 · AI turns: 3 of 60')
   })
 })
 
@@ -401,14 +392,9 @@ describe('key guide + model check', () => {
 /* ------------------------------------------------------------------ */
 
 describe('validateBuilderStart', () => {
-  test('empty name and empty goal refuse with the session’s own wording', () => {
-    expect(validateBuilderStart({ instruction: '', goal: 'x', name: '  ' })).toEqual({ ok: false, error: 'Give the workflow a name first.' })
-    expect(validateBuilderStart({ instruction: '  ', goal: '   ', name: 'Statement' }).ok).toBe(false)
-    expect(validateBuilderStart({ instruction: '  ', goal: '   ', name: 'Statement' })).not.toEqual({ ok: true })
-  })
-
-  test('a named goal passes', () => {
-    expect(validateBuilderStart({ instruction: '', goal: 'download the invoice', name: 'Invoice' })).toEqual({ ok: true })
+  test('only a name is needed', () => {
+    expect(validateBuilderStart({ name: '  ' })).toEqual({ ok: false, error: 'Give the workflow a name first.' })
+    expect(validateBuilderStart({ name: 'Statement' })).toEqual({ ok: true })
   })
 })
 
@@ -558,11 +544,6 @@ describe('the user-led helpers (add-user-led-builder-steps)', () => {
     expect(builderPane(session({ status: 'next-step' }))).toBe('next-step')
   })
 
-  test('the open repeat line names the number of items; none without a repeat', () => {
-    expect(openRepeatLine(session())).toBeNull()
-    expect(openRepeatLine(session({ openRepeat: { count: 12 } }))).toContain('one of 12 items')
-  })
-
   test('the moved-page notice says the move would not be repeated', () => {
     expect(movedNotice(session())).toBeNull()
     expect(movedNotice(session({ movedByHand: { from: 'a', to: 'b' } }))).toContain('would not repeat that move')
@@ -570,7 +551,7 @@ describe('the user-led helpers (add-user-led-builder-steps)', () => {
 
   test('an instruction can be dropped in the statuses that wait for the user, never during the effect question or a run', () => {
     const open = { kind: 'user' as const, text: 'open Billing' }
-    for (const status of ['approval', 'confirm', 'questions', 'value', 'screenshot', 'error'] as const) {
+    for (const status of ['first-request', 'approval', 'confirm', 'questions', 'value', 'screenshot', 'error'] as const) {
       expect(canDropInstruction(session({ status, instruction: open }))).toBe(true)
     }
     for (const status of ['effect-question', 'running', 'proposing', 'next-step', 'standing-questions'] as const) {
@@ -582,8 +563,6 @@ describe('the user-led helpers (add-user-led-builder-steps)', () => {
   test('the instruction line says what the AI is doing', () => {
     expect(instructionLine(session())).toBeNull()
     expect(instructionLine(session({ instruction: { kind: 'user', text: 'open Billing' } }))).toContain('“open Billing”')
-    expect(instructionLine(session({ instruction: { kind: 'suggest', text: 'x' } }))).toContain('suggesting')
-    expect(instructionLine(session({ instruction: { kind: 'fix', text: 'x' } }))).toContain('fixing')
   })
 
   test('the similar choice names the count and preselects only what the AI understood', () => {
@@ -597,10 +576,6 @@ describe('the user-led helpers (add-user-led-builder-steps)', () => {
     expect(standingQuestionViews(null).map((view) => view.chosen)).toEqual(['', ''])
   })
 
-  test('the start needs a first step or a goal', () => {
-    expect(validateBuilderStart({ instruction: 'open Billing', goal: '', name: 'x' })).toEqual({ ok: true })
-    expect(validateBuilderStart({ instruction: '', goal: '', name: 'x' }).ok).toBe(false)
-  })
 })
 
 describe('pickActionsFor — reading in each row (add-point-first-building 6.4)', () => {
@@ -610,6 +585,10 @@ describe('pickActionsFor — reading in each row (add-point-first-building 6.4)'
     expect(pickActionsFor(value, false, 20).map((action) => action.kind)).toEqual(['read', 'read-rows'])
     expect(pickActionsFor(value, false, 1).map((action) => action.kind)).toEqual(['read'])
     expect(pickActionsFor(value, true, 20).map((action) => action.kind)).toEqual(['read', 'condition'])
+  })
+  test('a pager after an ended repeat is offered first', async () => {
+    const { pickActionsFor } = await import('./builder-logic')
+    expect(pickActionsFor({ role: 'link', name: '2' }, false, 1, true).map((action) => action.kind)).toEqual(['next-pages', 'open', 'download', 'read'])
   })
   test('the confirm card says the rows, and in how many of them the field was found', async () => {
     const { proposalEachLine } = await import('./builder-logic')

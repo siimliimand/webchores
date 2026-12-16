@@ -12,7 +12,7 @@ import {
   isBackgroundToPanel,
   isContentToBackground,
   isOffscreenToBackground,
-  isPanelToBackground,
+  isBuilderContentMessage, isPanelToBackground,
 } from './protocol'
 
 /* A minimal valid recording-document-ish payload is not needed: the guards
@@ -362,19 +362,26 @@ describe('the guided-builder session/protocol guards accept the new messages', (
 
   test('the user-led builder messages pass isPanelToBackground (add-user-led-builder-steps)', () => {
     const messages: unknown[] = [
-      { type: 'builder-start', instruction: 'open Billing', name: 'Fetch invoices', provider: 'hosted' },
+      { type: 'builder-start', name: 'Fetch invoices', provider: 'hosted' },
       { type: 'builder-start', goal: 'get the invoices', name: 'Fetch invoices', provider: 'hosted' },
-      { type: 'builder-next-step', text: 'download the latest invoice' },
-      { type: 'builder-next-step', text: 'download it', whenMoved: 'go-back' },
-      { type: 'builder-suggest-step' },
-      { type: 'builder-suggest-step', goal: 'get the invoices', whenMoved: 'continue' },
       { type: 'builder-finish' },
       { type: 'builder-end-repeat' },
-      { type: 'builder-drop-instruction' },
       { type: 'builder-confirm-step', each: true },
-      { type: 'builder-pick-choice', choice: 'do-this', instruction: 'this one', whenMoved: 'continue' },
+      { type: 'builder-pick-start', whenMoved: 'go-back' },
+      { type: 'builder-pick-resize', direction: 'larger' },
+      { type: 'builder-pick-action', action: 'next-pages' },
+      { type: 'builder-pick-choice', instruction: 'open this one' },
+      { type: 'builder-try-repeat', repeatId: 's1' },
     ]
     for (const message of messages) expect(isPanelToBackground(message)).toBe(true)
+    // Gone with add-pointing-led-steps: no step without pointing at its element.
+    for (const type of ['builder-next-step', 'builder-suggest-step', 'builder-drop-instruction', 'builder-remove-last-step']) expect(isPanelToBackground({ type, text: 'x' })).toBe(false)
+  })
+
+  test('the frame reports of pointing pass isBuilderContentMessage', () => {
+    expect(isBuilderContentMessage({ type: 'builder-pick-cancelled', sessionId: 's1' })).toBe(true)
+    expect(isBuilderContentMessage({ type: 'builder-frame-ready' })).toBe(true)
+    expect(isBuilderContentMessage({ type: 'builder-pick-start', sessionId: 's1' })).toBe(false)
   })
 
   test('the drafting-test-key reply passes isBackgroundToPanel; unknown shapes still fail', () => {

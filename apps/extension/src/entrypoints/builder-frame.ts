@@ -23,7 +23,7 @@
  * (cross-origin frames are listed as outline entries without descending).
  */
 import { browser, defineUnlistedScript } from '#imports'
-import { isBuilderToContent, type BuilderPickedReport } from '../lib/protocol'
+import { isBuilderToContent } from '../lib/protocol'
 import { createBuilderFrame } from '../content/builderFrame'
 import { OVERLAY_HOST_ATTRIBUTE } from '../content/overlay'
 
@@ -42,7 +42,7 @@ export default defineUnlistedScript(() => {
 
   const frame = createBuilderFrame({
     doc: document,
-    postBackground: (message: BuilderPickedReport) => {
+    postBackground: (message) => {
       void browser.runtime.sendMessage(message).catch(() => {})
     },
   })
@@ -54,4 +54,6 @@ export default defineUnlistedScript(() => {
       .then(sendResponse, () => sendResponse(null))
     return true // async reply: keep the message channel open
   })
+  // A new document has no pick mode: the session arms it again when it waits for the next element.
+  if (window.top === window) void browser.runtime.sendMessage({ type: 'builder-frame-ready' }).catch(() => {})
 })

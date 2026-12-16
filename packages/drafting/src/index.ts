@@ -71,11 +71,9 @@ export {
   buildRowResultTurn,
   buildNextInstructionTurn,
   buildOutlineTurn,
-  buildPickedElementTurn,
   buildQuestionAnswersTurn,
   buildScreenshotOutcomeTurn,
   buildStepResultTurn,
-  buildSuggestTurn,
   buildWentBackTurn,
   type EditSessionStartInput,
   type GuidedSessionStartInput,
@@ -86,5 +84,4 @@ export {
   type QuestionAnswer,
   type ScreenshotOutcome,
   type StepResultInput,
-  type SuggestInput,
 } from './guidedPrompt'

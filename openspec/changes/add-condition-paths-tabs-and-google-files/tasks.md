@@ -34,12 +34,12 @@ Phase 3 "AI teaching" for groups 2 to 5, then the narrow piece of phase 5 "Write
 
 ## 4. Tabs: schema, interpreter, host
 
-- [ ] 4.1 Add the `tab` step and its rules on every way through the document; verify with tests for an unopened tab, six tabs, a repeat and a path that end elsewhere, and a site outside the list
-- [ ] 4.2 Add the executor and `activeTab`; verify on the fake adapter that a switch does not reload and that an older saved state goes on in `main`
-- [ ] 4.3 Give the window manager named tabs, activate the tab inside the window and close all at the end; verify with window-manager tests that the window is never focused
-- [ ] 4.4 Ignore events of inactive tabs, and handle lost tabs and restarts as in design decision 8; verify with one recovery test per row of its table
-- [ ] 4.5 Sign-in, captcha, hand-over and repair capture use the active tab; verify with sign-in tests in a second tab
-- [ ] 4.6 Teach view, diff, approval and the recording comparison the `tab` step; verify with rendered-text and self-test tests
+- [x] 4.1 Add the `tab` step and its rules on every way through the document; verify with tests for an unopened tab, six tabs, a repeat and a path that end elsewhere, and a site outside the list
+- [x] 4.2 Add the executor and `activeTab`; verify on the fake adapter that a switch does not reload and that an older saved state goes on in `main`
+- [x] 4.3 Give the window manager named tabs, activate the tab inside the window and close all at the end; verify with window-manager tests that the window is never focused
+- [x] 4.4 Ignore events of inactive tabs, and handle lost tabs and restarts as in design decision 8; verify with one recovery test per row of its table
+- [x] 4.5 Sign-in, captcha, hand-over and repair capture use the active tab; verify with sign-in tests in a second tab
+- [x] 4.6 Teach view, diff, approval and the recording comparison the `tab` step; verify with rendered-text and self-test tests
 
 ## 5. Tabs: builder
 
@@ -50,22 +50,22 @@ Phase 3 "AI teaching" for groups 2 to 5, then the narrow piece of phase 5 "Write
 
 ## 6. Google: access and file
 
-- [ ] 6.1 Add `identity` as an optional permission, the client id as a build setting and the connection module; verify with the manifest test, and that a build without the id shows no Google choice
+- [x] 6.1 Add `identity` as an optional permission, the client id as a build setting and the connection module; verify with the manifest test, and that a build without the id shows no Google choice
 - [ ] 6.2 Add `/google-file` to the web app and its own content security policy; verify with a backend test that every other page keeps the strict policy, and a page test that no request goes to our server
 - [ ] 6.3 Accept the picked file only from that page with a valid nonce; verify with tests for a wrong page, an old, reused and missing nonce, and a wrong file type
-- [ ] 6.4 Create a new Sheet or Doc, list a Sheet's sheets and read its first row; verify with tests against a fake Google server
-- [ ] 6.5 Store the choice per workflow and step, keep it out of backup, export, results and logs, and delete it with the workflow; verify with the existing exclusion tests
+- [x] 6.4 Create a new Sheet or Doc, list a Sheet's sheets and read its first row; verify with tests against a fake Google server
+- [x] 6.5 Store the choice per workflow and step, keep it out of backup, export, results and logs, and delete it with the workflow; verify with the existing exclusion tests
 - [ ] 6.6 Settings: connection state, disconnect with the list of workflows that use it; verify with component tests and that access is withdrawn at Google
 
 ## 7. Google: adding rows
 
 Needs tasks 7.3 and 7.4 of `add-builder-conditions-and-paging`.
 
-- [ ] 7.1 Add `to`, `line` and number columns to `collect` with their rules; verify with validation, view and diff tests, including a refused file id
-- [ ] 7.2 Add to a Sheet: header, order of columns, text and numbers, batches with their id; verify with tests for other column order, a missing column, a formula-like text, 1,200 rows and a lost answer
-- [ ] 7.3 Add to a Doc: lines, batch id, changed text in between; verify with tests for an empty document, a lost answer and an edit at the same moment
-- [ ] 7.4 Wire it into the end of a run and into waiting rows, with retries by alarm; verify with one test per row of the table in design decision 14, a crash at each write, and "Stop everything"
-- [ ] 7.5 Allow Google's write addresses in one module only; verify with a test that fails when another module uses them, and that test, trial and replay runs never call it
+- [x] 7.1 Add `to`, `line` and number columns to `collect` with their rules; verify with validation, view and diff tests, including a refused file id
+- [x] 7.2 Add to a Sheet: header, order of columns, text and numbers, batches with their id; verify with tests for other column order, a missing column, a formula-like text, 1,200 rows and a lost answer
+- [x] 7.3 Add to a Doc: lines, batch id, changed text in between; verify with tests for an empty document, a lost answer and an edit at the same moment
+- [x] 7.4 Wire it into the end of a run and into waiting rows, with retries by alarm; verify with one test per row of the table in design decision 14, a crash at each write, and "Stop everything"
+- [x] 7.5 Allow Google's write addresses in one module only; verify with a test that fails when another module uses them, and that test, trial and replay runs never call it
 - [ ] 7.6 Destination choice on the row card and the workflow's page, the note on when rows are added, and the separate line at approval; verify with component tests
 - [ ] 7.7 End-to-end test against a fake Google server: collect in `main`, go on in a second tab, add to a Sheet; verify the sheet after a successful run, a failed run and a lost answer
 
