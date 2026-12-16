@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { createHash } from 'node:crypto'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { buildApp, type AppHandle } from '../src/server.js'
-import { baseCsp, billingCsp, inlineScriptHashes } from '../src/security-headers.js'
+import { baseCsp, billingCsp, googleFileCsp, inlineScriptHashes } from '../src/security-headers.js'
 
 /**
  * The app's own security headers (harden-for-public-launch task 3.1): every
@@ -115,6 +115,27 @@ describe('security headers on the served SPA and the API (task 3.1)', () => {
     // The dashboard does not — no other page can load third-party script.
     const dashboard = await handle.app.inject({ method: 'GET', url: '/' })
     expect(dashboard.headers['content-security-policy']).not.toContain('https://cdn.paddle.com')
+  })
+
+  it('ONLY the file page carries Google origins, and it keeps no inline script or eval (task 6.2)', async () => {
+    const page = await handle.app.inject({ method: 'GET', url: '/google-file?ext=abc&nonce=n&kind=sheet' })
+    expect(page.statusCode).toBe(200)
+    const csp = page.headers['content-security-policy'] as string
+    expect(csp).toContain('https://apis.google.com')
+    expect(csp).toContain('https://accounts.google.com/gsi/client')
+    expect(csp).toContain('frame-src https://docs.google.com')
+    const script = csp.split(';').find((directive) => directive.includes('script-src'))!
+    expect(script).not.toContain('unsafe-inline')
+    expect(script).not.toContain('unsafe-eval')
+    expect(csp).toContain("frame-ancestors 'none'")
+    // Every other page keeps the strict policy: no Google origin anywhere.
+    for (const path of ['/', '/billing', '/devices', '/google-file-other', '/legal/privacy', '/api/v1/health', '/bring-forward']) {
+      const other = (await handle.app.inject({ method: 'GET', url: path })).headers['content-security-policy'] as string
+      expect(other, path).not.toMatch(/google|gstatic/)
+    }
+    expect(baseCsp([])).not.toMatch(/google|gstatic/)
+    // The file page's policy is the base with Google's origins added: every directive of the base is still there.
+    for (const directive of baseCsp([]).split('; ').filter((entry) => !/^(script|style|img|connect|object)-src/.test(entry))) expect(googleFileCsp([])).toContain(directive)
   })
 
   it('API responses carry the headers too (spec: every web app and API response)', async () => {

@@ -54,6 +54,8 @@ export type Route =
   | { kind: 'workflow-runs'; workflowId: string }
   /** `/runs/:id` — one run with its step log. */
   | { kind: 'run-detail'; runId: string }
+  /** `/google-file` — the page that shows Google's file picker (add-condition-paths-tabs-and-google-files 6.2); public, works without an account. */
+  | { kind: 'google-file' }
   /** `/bring-forward` — the email landing page; public, unchanged. */
   | { kind: 'bring-forward' }
   | { kind: 'not-found' }
@@ -133,6 +135,8 @@ export function parseRoute(pathname: string, search: string): Route {
       return { kind: 'billing', checkoutReturned: readQuery(search, 'checkout') === 'returned' }
     case '/bring-forward':
       return { kind: 'bring-forward' }
+    case '/google-file':
+      return { kind: 'google-file' }
   }
   const workflowMatch = /^\/workflows\/([^/]+)$/.exec(path)
   if (workflowMatch !== null) return { kind: 'workflow-runs', workflowId: decodeURIComponent(workflowMatch[1]!) }

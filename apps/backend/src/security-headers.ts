@@ -90,6 +90,23 @@ export function billingCsp(scriptHashes: readonly string[], paymentScriptOrigin:
 }
 
 /**
+ * The file page's policy (task 6.2 of add-condition-paths-tabs-and-google-files, design decision 11): the base
+ * plus Google's picker and sign-in scripts, frames and API origins, and nothing else. Only `/google-file` gets it.
+ * Scripts: Google's loader and sign-in client. Frames: the picker and Google's sign-in. Connections: Google's own
+ * APIs, which the page calls with a token that stays in the page. `connect-src 'self'` stays: the page makes no call
+ * to our server, but the app shell may.
+ */
+export const GOOGLE_FILE_PATH = '/google-file'
+export function googleFileCsp(scriptHashes: readonly string[]): string {
+  return baseCsp(scriptHashes)
+    .replace("script-src 'self'", "script-src 'self' https://apis.google.com https://www.gstatic.com https://accounts.google.com/gsi/client")
+    .replace("style-src 'self' 'unsafe-inline'", "style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style")
+    .replace("img-src 'self' data:", "img-src 'self' data: https://*.gstatic.com https://*.googleusercontent.com")
+    .replace("connect-src 'self'", "connect-src 'self' https://apis.google.com https://accounts.google.com/gsi/ https://*.googleapis.com")
+    .replace("object-src 'none'", "frame-src https://docs.google.com https://accounts.google.com/gsi/ https://content.googleapis.com; object-src 'none'")
+}
+
+/**
  * Registers the headers: an onSend hook (so errors, SPA fallbacks and
  * @fastify/static responses all pass through it) plus the violation-report
  * sink the report-only rollout reads from the logs.
@@ -117,6 +134,7 @@ export function registerSecurityHeaders(app: FastifyInstance, options: SecurityH
 
   const base = baseCsp(scriptHashes)
   const billing = billingCsp(scriptHashes, paymentScriptOrigin)
+  const googleFile = googleFileCsp(scriptHashes)
   const headerName = reportOnly ? 'content-security-policy-report-only' : 'content-security-policy'
 
   // The violation sink for the report-only rollout (task 3.2): browsers
@@ -137,7 +155,7 @@ export function registerSecurityHeaders(app: FastifyInstance, options: SecurityH
     // Query strings never change the page: /billing?checkout=returned IS
     // the billing page.
     const path = request.url.split('?')[0] ?? request.url
-    reply.header(headerName, path === '/billing' ? billing : base)
+    reply.header(headerName, path === '/billing' ? billing : path === GOOGLE_FILE_PATH ? googleFile : base)
     reply.header('x-content-type-options', 'nosniff')
     reply.header('referrer-policy', 'no-referrer')
     reply.header('strict-transport-security', HSTS)

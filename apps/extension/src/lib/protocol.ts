@@ -1889,7 +1889,17 @@ export type OffscreenToBackground =
 /* ------------------------------------------------------------------ */
 
 /** Messages the paired web app may send through `externally_connectable`. */
-export type ExternalToBackground = | { type: 'bring-window-forward'; site: string }
+export type ExternalToBackground =
+  | { type: 'bring-window-forward'; site: string }
+  /** The file page's answer (add-condition-paths-tabs-and-google-files 6.3): the nonce of the choice started in the panel and the picked file. */
+  | { type: 'google-file-chosen'; nonce: string; fileId: string; name: string; mimeType: string }
+
+export interface GoogleFileChosenReply {
+  type: 'google-file-chosen-result'
+  ok: boolean
+  /** One sentence for the person when the file was not taken. */
+  error?: string
+}
 
 export interface BringWindowForwardReply {
   type: 'bring-window-forward-result'
@@ -1897,7 +1907,7 @@ export interface BringWindowForwardReply {
   error?: string
 }
 
-export type BackgroundToExternal = BringWindowForwardReply | NotImplementedReply
+export type BackgroundToExternal = BringWindowForwardReply | GoogleFileChosenReply | NotImplementedReply
 
 /* ------------------------------------------------------------------ */
 /* Background ↔ builder frame content script (add-guided-builder)      */
@@ -2339,7 +2349,7 @@ const OFFSCREEN_TO_BACKGROUND_TYPES = [
   'delete-attachment-result',
 ] as const
 
-const EXTERNAL_MESSAGE_TYPES = ['bring-window-forward'] as const
+const EXTERNAL_MESSAGE_TYPES = ['bring-window-forward', 'google-file-chosen'] as const
 
 const BACKGROUND_TO_PANEL_TYPES = [
   'pong',

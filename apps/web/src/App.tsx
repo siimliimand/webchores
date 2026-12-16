@@ -11,6 +11,7 @@ import { href, isProtectedRoute, parseRoute, type Route } from './lib/router'
 import { NavigateProvider, type NavigateFn } from './nav'
 import { RequireSession } from './components/SessionGate'
 import { BringForwardPage } from './pages/BringForward'
+import { GoogleFilePage } from './pages/GoogleFile'
 import { SignInPage } from './pages/SignIn'
 import { SignUpPage } from './pages/SignUp'
 import { VerifyEmailPage } from './pages/VerifyEmail'
@@ -80,6 +81,8 @@ function RoutePage({ route }: { route: Route }) {
       return <RunDetailPage route={route} />
     case 'bring-forward':
       return <BringForwardPage />
+    case 'google-file':
+      return <GoogleFilePage />
     case 'not-found':
       return <NotFoundPage />
   }
@@ -123,7 +126,7 @@ export function App() {
   return (
     <NavigateProvider navigate={navigate}>
       {content}
-      {route.kind !== 'bring-forward' && route.kind !== 'dashboard' && (
+      {route.kind !== 'bring-forward' && route.kind !== 'google-file' && route.kind !== 'dashboard' && (
         <footer className="app-footer">
           <Link to={href.bringForward}>Bring-forward landing page</Link>
         </footer>

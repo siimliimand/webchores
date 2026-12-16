@@ -60,6 +60,7 @@ import { saveCapturedFile, type DownloadsSaverDeps } from '../adapter/downloadsS
 import type { SaveFile } from '../host/memoryRun'
 import { createGoogleSender, parseGoogleSendAlarm } from '../google/sender'
 import { chromeGoogleAuth, type IdentityDep } from '../google/auth'
+import { acceptPick } from '../google/pick'
 import { readActiveRunSnapshot, readRunCorrelation } from '../adapter/runReaders'
 import { ensureOffscreenDocument } from '../offscreen/ensure'
 import { loadWorkflowRecord, importWorkflow, recordApproval, recordDecline, recordScheduleChange, resolveExportVersion, restoreVersion, setActiveVersion, setWorkflowTrigger, workflowOrigin, newestVersionOf, captureTestCasesFromRun, loadAutonomyStates, loadRatingForRun, loadRatings, loadRunFlags, retireTestCase, saveAutonomyState, saveRating, saveTestCase, setRunFlag, setVersionProvenance, loadLatestApprovedWorkflowDoc, renameWorkflow, STORAGE_KEYS, RATINGS_LIMIT, type RunRecord } from '../lib/stores'
@@ -2450,8 +2451,8 @@ function handleRuntimeMessage(host: Host, scheduler: Scheduler, delivery: Delive
   }
 }
 
-function handleExternalMessage(host: Host) {
-  return (raw: unknown, _sender: unknown, sendResponse: (reply: BackgroundToExternal) => void): boolean => {
+function handleExternalMessage(host: Host, google?: (message: unknown, senderUrl: string | undefined) => Promise<{ ok: boolean; error?: string }>) {
+  return (raw: unknown, sender: unknown, sendResponse: (reply: BackgroundToExternal) => void): boolean => {
     if (!isExternalToBackground(raw)) return false
     if (raw.type === 'bring-window-forward') {
       // Focus the automation window (decision 10). `site` refinement is the
@@ -2462,6 +2463,15 @@ function handleExternalMessage(host: Host) {
         .catch((error: unknown) => {
           sendResponse({ type: 'bring-window-forward-result', ok: false, error: error instanceof Error ? error.message : String(error) })
         })
+      return true
+    }
+    if (raw.type === 'google-file-chosen') {
+      if (google === undefined) return false
+      const senderUrl = typeof (sender as { url?: unknown } | undefined)?.url === 'string' ? (sender as { url: string }).url : undefined
+      void google(raw, senderUrl).then(
+        (result) => sendResponse({ type: 'google-file-chosen-result', ok: result.ok, ...(result.error !== undefined ? { error: result.error } : {}) }),
+        () => sendResponse({ type: 'google-file-chosen-result', ok: false, error: 'The file could not be taken.' }),
+      )
       return true
     }
     return false
@@ -3054,5 +3064,20 @@ export default defineBackground(() => {
   })
 
   // Web-app origin only (externally_connectable in wxt.config.ts).
-  browser.runtime.onMessageExternal.addListener(handleExternalMessage(host))
+  browser.runtime.onMessageExternal.addListener(
+    handleExternalMessage(
+      host,
+      typeof GOOGLE_ENABLED !== 'undefined' && GOOGLE_ENABLED
+        ? async (message, senderUrl) => {
+            // Only the file page of our own web app, with the code of a choice started in the panel (google/pick.ts).
+            const result = await acceptPick(message, senderUrl, {
+              allowedOrigins: [new URL(DEFAULT_BACKEND_URL).origin, 'http://localhost:5173', 'http://127.0.0.1:5173'],
+              now: Date.now(),
+              google: { fetch: (input, init) => fetch(input, init), auth: chromeGoogleAuth(browser.identity as unknown as IdentityDep, false) },
+            })
+            return result.ok ? { ok: true } : { ok: false, error: result.message }
+          }
+        : undefined,
+    ),
+  )
 })

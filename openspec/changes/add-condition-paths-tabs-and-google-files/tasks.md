@@ -51,8 +51,8 @@ Phase 3 "AI teaching" for groups 2 to 5, then the narrow piece of phase 5 "Write
 ## 6. Google: access and file
 
 - [x] 6.1 Add `identity` as an optional permission, the client id as a build setting and the connection module; verify with the manifest test, and that a build without the id shows no Google choice
-- [ ] 6.2 Add `/google-file` to the web app and its own content security policy; verify with a backend test that every other page keeps the strict policy, and a page test that no request goes to our server
-- [ ] 6.3 Accept the picked file only from that page with a valid nonce; verify with tests for a wrong page, an old, reused and missing nonce, and a wrong file type
+- [x] 6.2 Add `/google-file` to the web app and its own content security policy; verify with a backend test that every other page keeps the strict policy, and a page test that no request goes to our server
+- [x] 6.3 Accept the picked file only from that page with a valid nonce; verify with tests for a wrong page, an old, reused and missing nonce, and a wrong file type
 - [x] 6.4 Create a new Sheet or Doc, list a Sheet's sheets and read its first row; verify with tests against a fake Google server
 - [x] 6.5 Store the choice per workflow and step, keep it out of backup, export, results and logs, and delete it with the workflow; verify with the existing exclusion tests
 - [ ] 6.6 Settings: connection state, disconnect with the list of workflows that use it; verify with component tests and that access is withdrawn at Google
