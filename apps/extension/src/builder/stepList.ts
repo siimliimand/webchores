@@ -7,7 +7,8 @@
  */
 
 import type { RecordingStep } from '@bwa/workflow-schema'
-import type { BuilderStepBlock, BuilderStepView } from '../lib/protocol'
+import type { BuilderPathBlock, BuilderStepBlock, BuilderStepView } from '../lib/protocol'
+import { comparisonSentence, conditionSentence, toCondition } from './condition'
 import { canBeTried, repeatsOf } from './repeat'
 
 /** The longest name a title holds; a longer one goes to the muted line below it. */
@@ -24,12 +25,15 @@ function viewOf(step: RecordingStep, number: number, opensItem: boolean): Builde
         ? { ...base, kind, title: `${verb} “${name}”` }
         : { ...base, kind, title: without, detail: name }
 
+  if (step.capture.conditionOf !== undefined) {
+    return { ...base, kind: 'comparison', title: `Read a further value for the condition`, ...(name !== '' ? { detail: name } : {}) }
+  }
   const condition = step.capture.condition
   if (condition !== undefined) {
     return {
       ...base,
       kind: 'condition',
-      title: `Only if it ${condition.is === 'contains' ? 'contains' : 'does not contain'} “${condition.text}”`,
+      title: `${toCondition(step.id, condition).otherwise === 'path' ? 'If' : 'Only if'} ${conditionSentence(toCondition(step.id, condition), () => 'it')}`,
       ...(name !== '' ? { detail: name } : {}),
     }
   }
@@ -67,13 +71,61 @@ function viewOf(step: RecordingStep, number: number, opensItem: boolean): Builde
   }
 }
 
-/** `tried`: the first step ids of the repeats that were tried on other items. */
-export function stepListOf(log: ReadonlyArray<RecordingStep>, tried: readonly string[] = []): Array<BuilderStepView | BuilderStepBlock> {
+/** The sentence of one comparison, by the log step that holds its value. */
+function sentenceOf(log: ReadonlyArray<RecordingStep>, conditionStep: RecordingStep, readId: string): string | null {
+  if (conditionStep.capture.condition === undefined) return null
+  const comparison = toCondition(conditionStep.id, conditionStep.capture.condition).comparisons.find((entry) => entry.read === readId)
+  if (comparison === undefined) return null
+  const read = log.find((entry) => entry.id === readId)
+  const caption = read !== undefined && 'target' in read ? read.target?.locators.find((locator) => locator.startsWith('beside='))?.slice('beside='.length) : undefined
+  const several = toCondition(conditionStep.id, conditionStep.capture.condition).comparisons.length > 1
+  return `${caption ?? (several ? 'the value' : 'it')} ${comparisonSentence(comparison)}`
+}
+
+/**
+ * The condition's title with all its comparisons, and a further read's title with its own comparison.
+ */
+function titled(log: ReadonlyArray<RecordingStep>, step: RecordingStep, view: BuilderStepView): BuilderStepView {
+  if (step.capture.condition !== undefined) {
+    const condition = toCondition(step.id, step.capture.condition)
+    const parts = condition.comparisons.map((comparison) => sentenceOf(log, step, comparison.read) ?? '')
+    const text = parts.join(condition.join === 'all' ? ' and ' : ' or ')
+    const detail = condition.comparisons.length > 1 ? parts.map((part, at) => (at === 0 ? part : `${condition.join === 'all' ? 'and' : 'or'} ${part}`)).join(' · ') : view.detail
+    return { ...view, title: `${condition.otherwise === 'path' ? 'If' : 'Only if'} ${text}`, ...(detail !== undefined ? { detail } : {}) }
+  }
+  if (step.capture.conditionOf !== undefined) {
+    const owner = log.find((entry) => entry.id === step.capture.conditionOf)
+    const sentence = owner === undefined ? null : sentenceOf(log, owner, step.id)
+    if (sentence !== null) return { ...view, title: sentence }
+  }
+  return view
+}
+
+/**
+ * `tried`: the first step ids of the repeats that were tried on other items.
+ * `openPath`: the path the next step is made in; its block is shown even while it has no step.
+ */
+export function stepListOf(
+  log: ReadonlyArray<RecordingStep>,
+  tried: readonly string[] = [],
+  openPath: { condition: string; side: 'then' | 'else' } | null = null,
+): Array<BuilderStepView | BuilderStepBlock | BuilderPathBlock> {
   const repeats = repeatsOf(log)
-  const list: Array<BuilderStepView | BuilderStepBlock> = []
+  const list: Array<BuilderStepView | BuilderStepBlock | BuilderPathBlock> = []
   const blocks = new Map<string, BuilderStepBlock>()
+  const paths = new Map<string, BuilderPathBlock>()
   let last: BuilderStepBlock | null = null
   let number = 0
+  const pathBlockFor = (condition: string, side: 'then' | 'else'): BuilderPathBlock => {
+    const key = `${condition}:${side}`
+    let block = paths.get(key)
+    if (block === undefined) {
+      block = { conditionId: condition, side, name: side === 'then' ? 'If yes' : 'Otherwise', open: openPath?.condition === condition && openPath.side === side, steps: [] }
+      paths.set(key, block)
+      list.push(block)
+    }
+    return block
+  }
   for (const step of log) {
     if (step.capture.pages !== undefined) {
       if (last !== null) {
@@ -83,8 +135,11 @@ export function stepListOf(log: ReadonlyArray<RecordingStep>, tried: readonly st
       continue
     }
     const repeat = repeats.find((candidate) => candidate.steps.some((other) => other.id === step.id))
+    const path = step.capture.path
     if (repeat === undefined) {
-      list.push(viewOf(step, ++number, false))
+      const view = titled(log, step, viewOf(step, ++number, false))
+      if (path !== undefined) pathBlockFor(path.condition, path.side).steps.push(view)
+      else list.push(view)
       continue
     }
     let block = blocks.get(repeat.firstId)
@@ -104,8 +159,13 @@ export function stepListOf(log: ReadonlyArray<RecordingStep>, tried: readonly st
       last = block
     }
     if (step.capture.endsEach === true) block.endStepId = step.id
-    else block.steps.push(viewOf(step, ++number, step.id === repeat.firstId && !repeat.inItem))
+    else {
+      const view = titled(log, step, viewOf(step, ++number, step.id === repeat.firstId && !repeat.inItem))
+      block.steps.push(path === undefined ? view : { ...view, title: `${path.side === 'then' ? 'If yes' : 'Otherwise'}: ${view.title}` })
+    }
   }
+  // The open path is shown before it has a step, so the user sees where the next one goes.
+  if (openPath !== null) pathBlockFor(openPath.condition, openPath.side)
   return list
 }
 
@@ -116,6 +176,10 @@ export function titlesFrom(log: ReadonlyArray<RecordingStep>, index: number): st
   for (const entry of stepListOf(log)) {
     if (!('steps' in entry)) {
       if (ids.has(entry.id)) out.push(entry.title)
+      continue
+    }
+    if ('conditionId' in entry) {
+      for (const step of entry.steps) if (ids.has(step.id)) out.push(step.title)
       continue
     }
     for (const step of entry.steps) if (ids.has(step.id)) out.push(step.title)

@@ -43,6 +43,8 @@ vi.mock('../api', () => ({
   builderPickChoice: vi.fn(),
   builderSetValue: vi.fn(),
   builderEditCondition: vi.fn(),
+  builderConditionChoice: vi.fn(),
+  builderEndPath: vi.fn(),
   builderRemoveStep: vi.fn(),
   builderTryRepeat: vi.fn(),
   requestDownloadsAccess: vi.fn(async () => true),
@@ -614,14 +616,14 @@ describe('BuilderView: suggested actions for the picked element (add-point-first
 
   test('a link offers open, download and read; a button the same', async () => {
     await showPick({ id: 'e1', role: 'link', name: 'Reports', nearby: '' })
-    expect(labels()).toEqual(['Open', 'Download', 'Read the value'])
+    expect(labels()).toEqual(['Open', 'Download', 'Read the value', 'Add a condition…'])
     await clickButton('Open')
     expect(api.builderPickAction).toHaveBeenCalledWith('open')
   })
 
   test('a text offers only reading, with the caption as the name to change', async () => {
     await showPick({ id: 'e5', role: 'generic', name: 'täistööaeg', nearby: '' }, { pickedCaption: 'Töö tüüp' })
-    expect(labels()).toEqual(['Read the value'])
+    expect(labels()).toEqual(['Read the value', 'Add a condition…'])
     await clickButton('Read the value')
     const input = container.querySelector<HTMLInputElement>('input[aria-label="Name of the value"]')
     expect(input?.value).toBe('too_tuup')
@@ -637,11 +639,11 @@ describe('BuilderView: suggested actions for the picked element (add-point-first
     expect(buttonsWith('Read it')[0]?.disabled).toBe(true)
   })
 
-  test('a condition is offered only inside a repeat', async () => {
+  test('a condition is offered for a read, inside a repeat or not', async () => {
     await showPick({ id: 'e5', role: 'generic', name: 'täistööaeg', nearby: '' }, { openRepeat: { count: 30 }, stepList: [block([stepView(1, 'Open the item', { kind: 'open' })])] })
-    expect(labels()).toEqual(['Read the value', 'Go on only if it contains…'])
-    await clickButton('Go on only if it contains…')
-    await setInput('Text the value is compared with', 'osaline')
+    expect(labels()).toEqual(['Read the value', 'Add a condition…'])
+    await clickButton('Add a condition…')
+    await setInput('Value the page is compared with', 'osaline')
     await clickButton('Add the condition')
     expect(api.builderPickAction).toHaveBeenCalledWith('condition', { text: 'osaline', is: 'contains' })
   })
@@ -762,17 +764,17 @@ describe('BuilderView cards for a condition, a row and result pages (8.3)', () =
 
   test('a condition shows its rule, the verdict on the item, and lets the user change the text', async () => {
     vi.mocked(api.builderEditCondition).mockResolvedValue(replyWith(session({ status: 'next-step' })))
-    await showSession(confirming({ ...base, condition: { is: 'contains', text: 'osaline' } }, { conditionMatched: false, readText: 'täistööaeg' }))
-    expect(container.textContent).toContain('Keep an item when the value contains “osaline”')
-    expect(container.querySelector('[data-condition-verdict]')?.textContent).toContain('does not match')
-    expect(buttonsWith('Use this text')[0]?.disabled).toBe(true)
+    await showSession(confirming({ ...base, condition: { is: 'contains', value: 'osaline', join: 'all' } }, { conditionMatched: false, readText: 'täistööaeg' }))
+    expect(container.textContent).toContain('the value contains “osaline”')
+    expect(container.querySelector('[data-condition-verdict]')?.textContent).toContain('not met')
+    expect(buttonsWith('Use this value')[0]?.disabled).toBe(true)
     // The shown item would be left out: what stands there is shown, and pointing again comes first.
     expect(container.querySelector('[data-condition-read]')?.textContent).toContain('“täistööaeg”')
     expect(container.querySelector('[data-confirm-card] .btn--primary')?.textContent).toBe('Point somewhere else')
     expect(buttonsWith('Keep it: this item should be left out')).toHaveLength(1)
     await setInput('Condition text', 'täis')
-    await clickButton('Use this text')
-    expect(api.builderEditCondition).toHaveBeenCalledWith('täis')
+    await clickButton('Use this value')
+    expect(api.builderEditCondition).toHaveBeenCalledWith({ text: 'täis' })
   })
 
   test('a row lists its columns and says nothing is written now', async () => {
@@ -795,7 +797,7 @@ describe('BuilderView cards for a condition, a row and result pages (8.3)', () =
   test('a condition that did not match can be kept, or pointed at again', async () => {
     vi.mocked(api.builderPickStart).mockResolvedValue(replyWith(session({ status: 'confirm' })))
     vi.mocked(api.builderConfirmStep).mockResolvedValue(replyWith(session({ status: 'pick' })))
-    const card = confirming({ ...base, condition: { is: 'contains', text: 'osaline' } }, { conditionMatched: false, readText: '' })
+    const card = confirming({ ...base, condition: { is: 'contains', value: 'osaline', join: 'all' } }, { conditionMatched: false, readText: '' })
     vi.mocked(api.builderPickStart).mockResolvedValue(replyWith(card))
     await showSession(card)
     expect(container.querySelector('[data-condition-read]')?.textContent).toContain('no text')
@@ -1533,5 +1535,95 @@ describe('BuilderView final standing questions', () => {
     expect(container.querySelector<HTMLInputElement>('input[name="builder-nothingFound"][value="stop"]')?.checked).toBe(true)
     expect(container.querySelector<HTMLInputElement>('input[name="builder-several"][value="ask"]')?.checked).toBe(true)
     expect(buttonsWith('Confirm the answers')[0]?.disabled).toBe(false)
+  })
+})
+
+describe('BuilderView conditions with paths (add-condition-paths-tabs-and-google-files 3.2, 3.4, 3.7)', () => {
+  const view = (id: string, number: number, title: string, kind: BuilderStepView['kind'] = 'read') => ({ id, number, kind, title })
+  const condition = view('s1', 1, 'If the value is less than “1500” and the value equals “Tartu”', 'condition')
+
+  test('the card lists the result of each comparison and the whole', async () => {
+    await showSession(
+      session({
+        status: 'confirm',
+        proposal: { step: 2, kind: 'extract', targetId: 'e7', entry: null, effect: 'auto', condition: { is: 'equals', value: 'Tartu', further: true, earlier: ['the value is less than “1500”'], join: 'all' } },
+        stepResult: {
+          step: 2,
+          resultLine: '',
+          checks: { expectedMet: true, locatorUnique: true, noOpenEffectQuestion: true },
+          checkNotes: [],
+          conditionMatched: false,
+          comparisons: [
+            { sentence: 'the value is less than “1500”', met: true },
+            { sentence: 'the value equals “Tartu”', met: false },
+          ],
+        },
+      }),
+    )
+    const items = [...container.querySelectorAll('[data-comparison-results] li')].map((item) => item.textContent)
+    expect(items).toEqual(['✓ the value is less than “1500”: met', '✗ the value equals “Tartu”: not met'])
+    expect(container.querySelector('[data-condition-verdict]')?.textContent).toContain('not met')
+  })
+
+  test('an unclear decimal sign is asked on the card, with two answers', async () => {
+    vi.mocked(api.builderEditCondition).mockResolvedValue(replyWith(session({ status: 'confirm' })))
+    await showSession(
+      session({
+        status: 'confirm',
+        proposal: { step: 2, kind: 'extract', targetId: 'e7', entry: null, effect: 'auto', condition: { is: 'less', value: '1500', as: 'number', join: 'all' } },
+        stepResult: { step: 2, resultLine: '', checks: { expectedMet: true, locatorUnique: true, noOpenEffectQuestion: true }, checkNotes: [], conditionMatched: true, needsDecimal: true, comparisons: [{ sentence: 'the value is less than “1500”', met: true }] },
+      }),
+    )
+    expect(container.querySelector('[data-decimal-question]')).not.toBeNull()
+    await clickButton('Thousands sign (1.299 is 1299)')
+    expect(api.builderEditCondition).toHaveBeenCalledWith({ as: 'number', decimal: ',' })
+  })
+
+  test('after a condition: the choice, and the path blocks with the mark in the open one', async () => {
+    vi.mocked(api.builderConditionChoice).mockResolvedValue(replyWith(session({ status: 'pick' })))
+    await showSession(
+      session({
+        status: 'pick',
+        stepList: [condition, { conditionId: 's1', side: 'then', name: 'If yes', open: true, steps: [view('s2', 2, 'Read “price” as price')] }],
+        openCondition: null,
+        openPath: { side: 'then', name: 'If yes', steps: 1 },
+      }),
+    )
+    const block = container.querySelector('[data-path-block="s1:then"]')
+    expect(block?.getAttribute('data-open')).toBe('true')
+    expect(block?.textContent).toContain('If yes')
+    expect(block?.querySelector('[data-next-mark]')).not.toBeNull()
+    expect(buttonsWith('End this path')).toHaveLength(1)
+  })
+
+  test('the choices appear while no step follows, and ending a path is one button', async () => {
+    vi.mocked(api.builderConditionChoice).mockResolvedValue(replyWith(session({ status: 'pick' })))
+    vi.mocked(api.builderEndPath).mockResolvedValue(replyWith(session({ status: 'pick' })))
+    await showSession(
+      session({
+        status: 'pick',
+        stepList: [condition],
+        openCondition: { id: 's1', join: 'all', otherwise: 'skip', comparisons: ['a', 'b'], canChange: true, canAddMore: true },
+      }),
+    )
+    const choice = container.querySelector('[data-condition-choice]')
+    expect(choice?.textContent).toContain('Only go on if this is true')
+    expect(choice?.textContent).toContain('all of these are met')
+    await act(async () => {
+      container.querySelector<HTMLInputElement>('[data-condition-choice] input[name="otherwise"]:not(:checked)')?.click()
+      await Promise.resolve()
+    })
+    expect(api.builderConditionChoice).toHaveBeenCalledWith({ otherwise: 'path' })
+  })
+
+  test('removing a condition says how many steps go with it', async () => {
+    await showSession(
+      session({
+        status: 'pick',
+        stepList: [condition],
+        removeQuestion: { stepId: 's1', steps: ['Read “price” as price', 'Open the item', 'Back'], condition: true },
+      }),
+    )
+    expect(container.querySelector('[data-remove-question]')?.textContent).toContain('3 more steps')
   })
 })

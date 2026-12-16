@@ -253,6 +253,8 @@ export interface SelfTestReport {
   runFailure?: string
   /** The FIRST mismatching step + check; absent on a passing self-test. */
   firstFailure?: { stepId: string; stepLabel: string; check: string; detail: string }
+  /** Paths of a condition that the test run did not take: they were not tested ("If yes", "Otherwise"). */
+  untestedPaths?: string[]
   /** One report per recorded step, in recording order. */
   steps: SelfTestStepReport[]
 }

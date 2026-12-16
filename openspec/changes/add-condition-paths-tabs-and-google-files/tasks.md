@@ -21,16 +21,16 @@ Phase 3 "AI teaching" for groups 2 to 5, then the narrow piece of phase 5 "Write
 
 ## 3. Conditions: builder
 
-- [ ] 3.1 Widen `capture.condition` and read the old form; verify with a session saved before this change
-- [ ] 3.2 Condition card: comparison list, value, number reading with the decimal question, further comparisons, join, result per comparison; verify with session and component tests, including keyboard use
-- [ ] 3.3 Offer conditions outside a repeat; verify that a workflow with one leaves out the following steps and ends `succeeded` on the fake adapter
-- [ ] 3.4 Build the two paths: choice, open path, ending, way back, refusal to finish while one is open; verify with session tests for each scenario of the spec
-- [ ] 3.5 "Find one that goes this way" on the trying code; verify with tests for a hit on the fourth item, no hit, and that nothing is downloaded or saved
-- [ ] 3.6 Write paths into the document together with `withRepeats`; verify that a document with a repeat, a condition with both paths and common steps validates and runs both ways
-- [ ] 3.7 Step list with path blocks and removing a condition with its steps; verify with `stepList` and component tests
-- [ ] 3.8 Test run reports steps of the other path as skipped and names untested paths there and at approval; verify with self-test tests
-- [ ] 3.9 Widen the AI's condition answer, the check of the user's words for numbers, and the refusals; verify with parser tests, a prompt snapshot and session tests
-- [ ] 3.10 End-to-end test: items above and below a price, a different step for each, one common step; verify the saved rows and downloads
+- [x] 3.1 Widen `capture.condition` and read the old form; verify with a session saved before this change
+- [x] 3.2 Condition card: comparison list, value, number reading with the decimal question, further comparisons, join, result per comparison; verify with session and component tests, including keyboard use
+- [x] 3.3 Offer conditions outside a repeat; verify that a workflow with one leaves out the following steps and ends `succeeded` on the fake adapter
+- [x] 3.4 Build the two paths: choice, open path, ending, way back, refusal to finish while one is open; verify with session tests for each scenario of the spec
+- [x] 3.5 "Find one that goes this way" on the trying code; verify with tests for a hit on the fourth item, no hit, and that nothing is downloaded or saved
+- [x] 3.6 Write paths into the document together with `withRepeats`; verify that a document with a repeat, a condition with both paths and common steps validates and runs both ways
+- [x] 3.7 Step list with path blocks and removing a condition with its steps; verify with `stepList` and component tests
+- [x] 3.8 Test run reports steps of the other path as skipped and names untested paths there and at approval; verify with self-test tests
+- [x] 3.9 Widen the AI's condition answer, the check of the user's words for numbers, and the refusals; verify with parser tests, a prompt snapshot and session tests
+- [x] 3.10 End-to-end test: items above and below a price, a different step for each, one common step; verify the saved rows and downloads
 
 ## 4. Tabs: schema, interpreter, host
 

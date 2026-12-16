@@ -33,6 +33,7 @@ import {
   answersDiffer,
   applyStandingAnswers,
   firstMismatchText,
+  untestedPathsLine,
   itemChoicesOf,
   nextVersionNumber,
   pendingEffectStepIds,
@@ -360,6 +361,11 @@ export function ReadinessView({ workflowId, now, onDone, onApprove, onChanged }:
           <p className="muted readiness-item-reason">
             Last self-test ran {formatRelativeTime(selfTest.ranAt, now)}
             {selfTest.passed ? ' — it passed.' : firstMismatchText(selfTest) !== undefined ? ` — ${firstMismatchText(selfTest)}.` : ' — it failed.'}
+          </p>
+        )}
+        {selfTest !== undefined && untestedPathsLine(selfTest) !== undefined && (
+          <p className="notice notice--warn" data-untested-paths>
+            {untestedPathsLine(selfTest)}
           </p>
         )}
         {selfTestUnderWay !== undefined && (

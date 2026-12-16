@@ -40,7 +40,8 @@ import {
 import { buildApprovalDiff } from '../view-model'
 import { EMPTY_MEMORY, type MemorySnapshot } from '../memory-logic'
 import { loadMemorySnapshot } from '../memory-store-access'
-import type { ApprovalGate } from '../readiness-logic'
+import { untestedPathsFor, type ApprovalGate } from '../readiness-logic'
+import { loadWorkflowRecord } from '../../../lib/stores'
 import { planPrompt, UPGRADE_LINK_LABEL, type PlanPanelState } from '../plan-logic'
 import { approvalSchedulePlan } from '../settings-logic'
 import { ApprovalDiff, hasApprovalDiffContent } from './ApprovalDiff'
@@ -127,6 +128,20 @@ export function ApprovalScreen({ workflowId, version, doc, effectByStep, baselin
   const noteMarkedRef = useRef(false)
   // add-workflow-memory (task 5.1): what this device already holds for the workflow.
   const [memory, setMemory] = useState<MemorySnapshot>(EMPTY_MEMORY)
+  // add-condition-paths-tabs-and-google-files (task 3.8): paths no test run has shown to work are named here.
+  const [untestedPaths, setUntestedPaths] = useState<string[]>([])
+  useEffect(() => {
+    let cancelled = false
+    void loadWorkflowRecord(workflowId).then(
+      (record) => {
+        if (!cancelled && record !== undefined) setUntestedPaths(untestedPathsFor(record, version))
+      },
+      () => undefined,
+    )
+    return () => {
+      cancelled = true
+    }
+  }, [workflowId, version])
   useEffect(() => {
     let alive = true
     void loadMemorySnapshot(workflowId).then((snapshot) => {
@@ -396,6 +411,12 @@ export function ApprovalScreen({ workflowId, version, doc, effectByStep, baselin
             ))}
           </div>
         </div>
+      )}
+
+      {untestedPaths.length > 0 && (
+        <p className="notice notice--warn" data-untested-paths>
+          Not tested: {untestedPaths.map((name) => `“${name}”`).join(', ')}. No test run has taken {untestedPaths.length === 1 ? 'this path' : 'these paths'}, so {untestedPaths.length === 1 ? 'it' : 'they'} may still fail. You can approve anyway.
+        </p>
       )}
 
       {/* add-readiness-check (task 4.2): the readiness gate BEFORE the

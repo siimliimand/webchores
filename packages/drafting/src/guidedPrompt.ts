@@ -94,7 +94,7 @@ const STANDING_QUESTIONS_LINE =
  * chooses the form and never claims a result it cannot see.
  */
 const FORM_RULES: string[] = [
-  '7. A condition ("only the ads where Töö tüüp contains osaline") is a "condition" answer, never an extract followed by your own judgement of the value. You are told only whether the shown item matched, never the value. Use it only inside a repeat, and only with a text the USER wrote.',
+  '7. A condition ("only the ads where Töö tüüp contains osaline") is a "condition" answer, never an extract followed by your own judgement of the value. You are told only whether the shown item matched, never the value. Use it with a value the USER wrote, inside a repeat or not. It is ONE comparison on the element the user pointed at: more comparisons, two paths, tabs and where rows go are the user\'s own buttons, never yours.',
   '8. NEVER say a file was saved, created or downloaded unless a confirmed download step really started a download.',
   '9. A question with known answers (yes/no above all) carries its "options", in the language of the question. Do not offer two ways forward inside the text of one question without also giving them as options.',
   '10. When the user\'s words name one field ("Töö tüüp") but the element they pointed at is another (a caption or a value under "Töö aeg"), do not choose: ask which one is meant, with both captions as the question\'s "options". The user\'s pointing is evidence, not a command that overrides their words.',
@@ -369,12 +369,37 @@ export function buildWentBackTurn(input: { repeated?: { count: number } } = {}):
  * and-paging). The value that was read is NEVER part of it: only whether the
  * shown item matched.
  */
-export function buildConditionResultTurn(input: { matched: boolean; is: 'contains' | 'not_contains'; text: string; confirmed: boolean }): DraftingTurn {
-  const word = input.is === 'contains' ? 'contains' : 'does not contain'
+export function buildConditionResultTurn(input: {
+  matched: boolean
+  is: string
+  /** The comparison's value; absent for "is empty" and "is not empty". */
+  text?: string
+  confirmed: boolean
+  /** How many comparisons the whole condition has (the AI is told whether they were met, never what was read). */
+  comparisons?: number
+  otherwise?: 'skip' | 'path'
+}): DraftingTurn {
+  const words: Record<string, string> = {
+    contains: 'contains',
+    not_contains: 'does not contain',
+    equals: 'equals',
+    not_equals: 'does not equal',
+    less: 'is less than',
+    less_or_equal: 'is at most',
+    greater: 'is more than',
+    greater_or_equal: 'is at least',
+    empty: 'is empty',
+    not_empty: 'is not empty',
+  }
+  const word = words[input.is] ?? 'matches'
+  const phrase = input.text === undefined || input.text === '' ? `the value ${word}` : `the value ${word} ${JSON.stringify(input.text)}`
+  const more = (input.comparisons ?? 1) > 1 ? ` (the first of ${input.comparisons} comparisons)` : ''
   const lines = [
-    `The extension evaluated the condition ("the value ${word} ${JSON.stringify(input.text)}"). The shown item ${input.matched ? 'MATCHED' : 'did NOT match'}. You are not told the value itself.`,
+    `The extension evaluated the condition ("${phrase}"${more}). The shown item ${input.matched ? 'MATCHED' : 'did NOT match'}. You are not told the value itself.`,
     input.confirmed
-      ? 'The user CONFIRMED the condition: the steps after it now run only for matching items. Do not do the steps for items that do not match.'
+      ? input.otherwise === 'path'
+        ? 'The user CONFIRMED the condition and builds two paths with their own buttons: the steps are theirs to make. Do not add steps for either path yourself.'
+        : 'The user CONFIRMED the condition: the steps after it now run only for matching items. Do not do the steps for items that do not match.'
       : 'The user did NOT confirm the condition: it is not part of the workflow.',
     '',
     RESTED_LINE,

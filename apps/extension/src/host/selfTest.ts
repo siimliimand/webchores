@@ -167,6 +167,8 @@ export interface SelfTestObservation {
   clickedSince?: boolean
   /** True when the step never ran because a condition that did run went past it on every item tested. */
   passedOver?: boolean
+  /** The step stands on a path of a condition that the run did not take. */
+  pathNotTaken?: { condition: string; side: 'then' | 'else' }
   /** The step's run-log entry (declared checks + status). */
   log?: StepLogEntry
   /** The downloaded file's metadata, when the hooks kept it for the run. */
@@ -190,13 +192,22 @@ function resolvedNavigateUrl(step: WorkflowStep, values: Record<string, string>)
   }
 }
 
-/** The steps a condition can go past: those between it and the farther of its two ways. */
-function stepsAfterConditions(doc: WorkflowDocument, ran: ReadonlyMap<string, unknown>): Set<string> {
-  const passable = new Set<string>()
+/**
+ * The steps a condition can go past: those between it and the farther of its two ways, and every step of a
+ * path block (add-condition-paths-tabs-and-google-files 3.8). A path step the run did not reach is said to
+ * be on a path that was not taken, so the test names it as untested.
+ */
+function stepsAfterConditions(doc: WorkflowDocument, ran: ReadonlyMap<string, unknown>): Map<string, { condition: string; side: 'then' | 'else' } | true> {
+  const passable = new Map<string, { condition: string; side: 'then' | 'else' } | true>()
   doc.steps.forEach((step, at) => {
     if (step.type !== 'branch' || !ran.has(step.id)) return
+    if (step.paths !== undefined) {
+      for (const id of step.paths.then) passable.set(id, { condition: step.id, side: 'then' })
+      for (const id of step.paths.else ?? []) passable.set(id, { condition: step.id, side: 'else' })
+      return
+    }
     const ends = [step.thenStep, step.elseStep].map((id) => doc.steps.findIndex((candidate) => candidate.id === id))
-    for (const skipped of doc.steps.slice(at + 1, Math.max(...ends))) passable.add(skipped.id)
+    for (const skipped of doc.steps.slice(at + 1, Math.max(...ends))) passable.set(skipped.id, true)
   })
   return passable
 }
@@ -241,7 +252,11 @@ export function collectSelfTestObservations(doc: WorkflowDocument, run: Pick<Run
     if (step.type === 'click') clickedSince = true
     const entry = logByStep.get(step.id)
     if (entry !== undefined) observation.log = entry
-    else if (passable.has(step.id)) observation.passedOver = true
+    else if (passable.has(step.id)) {
+      observation.passedOver = true
+      const path = passable.get(step.id)
+      if (path !== undefined && path !== true) observation.pathNotTaken = path
+    }
     const file = fileByStep.get(step.id)
     if (file !== undefined) observation.file = { filename: file.filename, mime: file.mime, sizeBytes: file.sizeBytes }
     if (step.type === 'extract') {
@@ -291,6 +306,7 @@ function describeCheckFailure(check: CheckResult | undefined, entry: StepLogEntr
  */
 export function evaluateSelfTest(params: SelfTestEvaluation): SelfTestReport {
   const steps: SelfTestStepReport[] = []
+  const untested = new Map<string, { condition: string; side: 'then' | 'else' }>()
   let firstFailure: SelfTestReport['firstFailure']
 
   for (const step of params.baseline) {
@@ -300,7 +316,13 @@ export function evaluateSelfTest(params: SelfTestEvaluation): SelfTestReport {
     // A test run does only a few items. When none of them matches the condition,
     // the steps after it have nothing to run on: said, and not a failure.
     if (observation?.passedOver === true) {
-      checks.push({ check: 'expects', status: 'skipped', detail: 'none of the items in this test run matched the condition before this step' })
+      if (observation.pathNotTaken !== undefined) {
+        const key = `${observation.pathNotTaken.condition}:${observation.pathNotTaken.side}`
+        if (!untested.has(key)) untested.set(key, observation.pathNotTaken)
+        checks.push({ check: 'expects', status: 'skipped', detail: `this step is on the path “${observation.pathNotTaken.side === 'then' ? 'If yes' : 'Otherwise'}”, which the test run did not take, so it was not tested` })
+      } else {
+        checks.push({ check: 'expects', status: 'skipped', detail: 'none of the items in this test run matched the condition before this step' })
+      }
       steps.push({ stepId: step.stepId, stepLabel: step.stepLabel, checks })
       continue
     }
@@ -420,8 +442,15 @@ export function evaluateSelfTest(params: SelfTestEvaluation): SelfTestReport {
     runStatus: params.runStatus,
     ...(params.runFailure !== undefined ? { runFailure: params.runFailure } : {}),
     ...(firstFailure !== undefined ? { firstFailure } : {}),
+    ...(untested.size > 0 ? { untestedPaths: untestedPathNames([...untested.values()]) } : {}),
     steps,
   }
+}
+
+/** "Otherwise", or "Otherwise of condition 2" when the workflow has several. */
+function untestedPathNames(paths: ReadonlyArray<{ condition: string; side: 'then' | 'else' }>): string[] {
+  const conditions = [...new Set(paths.map((path) => path.condition))]
+  return paths.map((path) => `${path.side === 'then' ? 'If yes' : 'Otherwise'}${conditions.length > 1 ? ` of condition ${conditions.indexOf(path.condition) + 1}` : ''}`)
 }
 
 /** host + path of a URL, or null when it does not parse. */

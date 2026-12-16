@@ -50,6 +50,30 @@ export function firstMismatchText(report: SelfTestReport): string | undefined {
   return `step "${failure.stepId}" (${failure.stepLabel}), check "${failure.check}": ${failure.detail}`
 }
 
+/** The test result's note on paths the run did not take, or undefined when every path was tested. */
+export function untestedPathsLine(report: SelfTestReport): string | undefined {
+  const paths = report.untestedPaths
+  if (paths === undefined || paths.length === 0) return undefined
+  return `Not tested: ${paths.map((name) => `“${name}”`).join(', ')}. The test run never took ${paths.length === 1 ? 'that path' : 'those paths'}.`
+}
+
+/**
+ * The paths of the version no test run has shown to work, for the approval: those the last self-test did not
+ * take, or all of them when there was no self-test. Empty when the workflow has no two paths.
+ */
+export function untestedPathsFor(record: WorkflowRecord, version: number): string[] {
+  const doc = record.versions[version]?.doc
+  const branches = (doc?.steps ?? []).filter((step) => step.type === 'branch' && step.paths !== undefined)
+  if (branches.length === 0) return []
+  const report = record.versions[version]?.evidence?.selfTest
+  if (report !== undefined) return report.untestedPaths ?? []
+  return branches.flatMap((step, at) => {
+    if (step.type !== 'branch') return []
+    const suffix = branches.length > 1 ? ` of condition ${at + 1}` : ''
+    return [`If yes${suffix}`, ...(step.paths?.else !== undefined && step.paths.else.length > 0 ? [`Otherwise${suffix}`] : [])]
+  })
+}
+
 /**
  * Stored per-version evidence (lib/stores) → the readiness evidence the
  * schema's `evaluateReadiness` reads:

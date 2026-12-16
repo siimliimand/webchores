@@ -23,6 +23,7 @@
 
 import type { CaptureMeta, InputType, RecordingDocument, RecordingStep, WorkflowDocument } from '@bwa/workflow-schema'
 import type { OutlineEntry } from '../content/outline'
+import { conditionSentence, toCondition, type StoredCondition } from './condition'
 
 const WHOLE_PLACEHOLDER = /^\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}$/
 
@@ -57,7 +58,11 @@ export interface ConfirmedStepInput {
   /** The step reads inside the current item of a list, on the list's own page. */
   inItem?: true
   /** An extract step that is a condition on the shown item. */
-  condition?: { is: 'contains' | 'not_contains'; text: string }
+  condition?: StoredCondition
+  /** A further comparison: this extract reads a value of the condition step with this id. */
+  conditionOf?: string
+  /** The step belongs to one path of the condition step with this id. */
+  path?: { condition: string; side: 'then' | 'else' }
 }
 
 /** The log entry for "one row for each item": a collect step that needs no page element. */
@@ -127,6 +132,8 @@ export function stepFromRanStep(input: ConfirmedStepInput): RecordingStep | null
     ...(input.endsEach === true ? { endsEach: true as const } : {}),
     ...(input.inItem === true ? { inItem: true as const } : {}),
     ...(input.condition !== undefined ? { condition: input.condition } : {}),
+    ...(input.conditionOf !== undefined ? { conditionOf: input.conditionOf } : {}),
+    ...(input.path !== undefined ? { path: input.path } : {}),
     // The money lock never reaches a confirmed step (blocked outright at
     // proposal time), so no moneyLocked field is ever written here.
     ...(input.effectAnswer !== undefined
@@ -168,7 +175,7 @@ export function stepFromRanStep(input: ConfirmedStepInput): RecordingStep | null
         id,
         type: 'extract',
         ...(input.extractName !== undefined ? { set: input.extractName } : {}),
-        ...(input.condition !== undefined ? { optional: true as const } : {}),
+        ...(input.condition !== undefined || input.conditionOf !== undefined ? { optional: true as const } : {}),
         target,
         capture,
       }
@@ -354,7 +361,12 @@ const STEP_VERBS: Readonly<Record<string, string>> = {
  */
 export function stepLineOf(step: RecordingStep): string {
   if (step.capture.pages !== undefined) return 'On to the next result pages'
-  if (step.capture.condition !== undefined) return `Keep items where the value ${step.capture.condition.is === 'contains' ? 'contains' : 'does not contain'} “${step.capture.condition.text}”`
+  if (step.capture.condition !== undefined) {
+    const condition = toCondition(step.id, step.capture.condition)
+    const sentence = conditionSentence(condition)
+    return condition.otherwise === 'path' ? `If ${sentence}` : `Go on only if ${sentence}`
+  }
+  if (step.capture.conditionOf !== undefined) return 'Read a further value for the condition'
   if (step.type === 'collect') return `Save a row for each item to “${step.saveAs}”`
   const verb = STEP_VERBS[step.type] ?? step.type
   const name = step.capture.a11y?.name

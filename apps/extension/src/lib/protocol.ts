@@ -418,13 +418,19 @@ export type PanelToBackground =
    * A step made from the picked element without an AI request (add-point-first-building 4.1):
    * `name` names a value that is read, `text` and `is` make a condition.
    */
-  | { type: 'builder-pick-action'; action: 'open' | 'download' | 'read' | 'read-rows' | 'condition' | 'next-pages'; name?: string; text?: string; is?: 'contains' | 'not_contains' }
+  | { type: 'builder-pick-action'; action: 'open' | 'download' | 'read' | 'read-rows' | 'condition' | 'next-pages'; name?: string; text?: string; is?: BuilderConditionIs; as?: 'number'; decimal?: '.' | ','; more?: boolean }
   /** What to do with the picked element, in the user's own words: the AI makes ONE step on it. */
   | { type: 'builder-pick-choice'; instruction: string }
   /** The value the user typed for a proposed step's input name (no captured value exists). */
   | { type: 'builder-set-value'; value: string }
   /** The user's own text for the condition on the card (the card shows the verdict again). */
-  | { type: 'builder-edit-condition'; text: string }
+  | { type: 'builder-edit-condition'; text?: string; is?: BuilderConditionIs; as?: 'number' | 'text'; decimal?: '.' | ',' }
+  /** After a condition is confirmed: all or any of its comparisons, and what happens when it is not met (only while no step follows it). */
+  | { type: 'builder-condition-choice'; join?: 'all' | 'any'; otherwise?: 'skip' | 'path' }
+  /** Ends the open path: "If yes" goes on to "Otherwise", "Otherwise" to the steps both share. */
+  | { type: 'builder-end-path' }
+  /** "Find one that goes this way": looks through the open repeat's list for an item that leads to the open path. */
+  | { type: 'builder-find-path-item' }
   /** 'next-step': takes one confirmed step out; a step that opens a page or starts a repeat takes the later ones too, after the user agrees. */
   | { type: 'builder-remove-step'; stepId: string; answer: 'ask' | 'yes' | 'no' }
   /** Tries a repeat's steps on other items (no downloads, no rows, no AI request): the named one, else the open one. */
@@ -1148,12 +1154,35 @@ export interface BuilderProposalView {
   similar?: { count: number; names: string[] }
   /** The user made the step with a button: the AI has no part in it. */
   userMade?: boolean
-  /** The step is a condition on the shown item (a read the extension compares). */
-  condition?: { is: 'contains' | 'not_contains'; text: string }
+  /** The step is a comparison of a condition on the shown page or item (a read the extension compares). */
+  condition?: {
+    is: BuilderConditionIs
+    value: string
+    as?: 'number'
+    decimal?: '.' | ','
+    /** A further comparison of the open condition; `earlier` are the sentences of its comparisons so far. */
+    further?: boolean
+    earlier?: string[]
+    join: 'all' | 'any'
+  }
   /** The step goes on to the next result pages; page 2 was opened and counted. */
   pages?: { by: 'link' | 'number'; itemsOnNextPage: number; itemsOnFirstPage: number }
   /** The step saves one row for each item (nothing runs on the page). */
   row?: { columns: Array<{ name: string; from: string }>; file: string }
+}
+
+/** The ways a comparison of a condition reads (add-condition-paths-tabs-and-google-files). */
+export type BuilderConditionIs = 'contains' | 'not_contains' | 'equals' | 'not_equals' | 'less' | 'less_or_equal' | 'greater' | 'greater_or_equal' | 'empty' | 'not_empty'
+
+/** The condition that was just confirmed and still takes comparisons, a join and a choice for "not met". */
+export interface BuilderOpenCondition {
+  id: string
+  join: 'all' | 'any'
+  otherwise: 'skip' | 'path'
+  comparisons: string[]
+  /** No step follows it yet: the join and the choice can still change. */
+  canChange: boolean
+  canAddMore: boolean
 }
 
 /** The three automatic per-step checks + the one-line result (decision 3). */
@@ -1166,6 +1195,10 @@ export interface BuilderStepResultView {
   ambiguous?: boolean
   /** A condition's verdict on the shown item: true when it matches. */
   conditionMatched?: boolean
+  /** The result of each comparison of the condition, in order. */
+  comparisons?: Array<{ sentence: string; met: boolean; unreadable?: 'left' | 'right'; reason?: 'none' | 'several' | 'unclear' }>
+  /** A number comparison on a text whose decimal sign is unclear: the user answers first. */
+  needsDecimal?: boolean
   /** What stood there when a condition did not match (its beginning). Shown here only; never sent to the AI. */
   readText?: string
 }
@@ -1183,13 +1216,24 @@ export interface BuilderStepView {
   id: string
   /** Its number in the list, from 1. */
   number: number
-  kind: 'open' | 'click' | 'download' | 'read' | 'condition' | 'row' | 'type' | 'choose' | 'tick' | 'wait' | 'save'
+  kind: 'open' | 'click' | 'download' | 'read' | 'condition' | 'comparison' | 'row' | 'type' | 'choose' | 'tick' | 'wait' | 'save'
   /** What the step does, verb first, without the element's long name. */
   title: string
   /** The element's name, when the title does not say it. */
   detail?: string
   /** kind 'read': the name the value is kept under (a column of a saved row). */
   value?: string
+}
+
+/** One path of a condition, as its own block in the step list. */
+export interface BuilderPathBlock {
+  conditionId: string
+  side: 'then' | 'else'
+  /** "If yes" or "Otherwise". */
+  name: string
+  /** The path is open: the next step is made in it. */
+  open: boolean
+  steps: BuilderStepView[]
 }
 
 /** The steps done for each item of a list, shown together. */
@@ -1300,13 +1344,17 @@ export interface BuilderSessionStatus {
   /** The instruction the AI is carrying out now (null while waiting or on an older session). */
   instruction: { kind: 'user' | 'suggest' | 'fix'; text: string } | null
   /** The confirmed steps as the workflow will run them, the steps for each item together. */
-  stepList: Array<BuilderStepView | BuilderStepBlock>
+  stepList: Array<BuilderStepView | BuilderStepBlock | BuilderPathBlock>
+  /** The condition that can still take comparisons, or its join and choice changed. */
+  openCondition?: BuilderOpenCondition | null
+  /** The path the next step belongs to (two paths are being built). */
+  openPath?: { side: 'then' | 'else'; name: string; steps: number; /** Whether the page shown leads to this path (null: not known yet). */ fits?: boolean | null; /** A list is open and the page shown does not fit: "Find one that goes this way" can look through it. */ canFind?: boolean } | null
   /** An edit session's change request, in the user's words. */
   changeRequest?: string
   /** status 'replay-failed': the steps "Show the failing step again" takes out. */
   replayRemoves?: string[]
   /** Removing a step that opens a page or starts a repeat takes the later steps too: the panel asks first, naming them. */
-  removeQuestion?: { stepId: string; steps: string[] } | null
+  removeQuestion?: { stepId: string; steps: string[]; /** The step is a condition: its comparisons and path steps go with it. */ condition?: true } | null
   /** "That's everything" found loose ends: named, each with what settles it. */
   looseEnds?: BuilderLooseEnd[] | null
   /** The last trial of a repeat on other items. */
@@ -1639,6 +1687,9 @@ export interface BackgroundToPanelMap {
   'builder-pick-choice': BuilderResultReply
   'builder-set-value': BuilderResultReply
   'builder-edit-condition': BuilderResultReply
+  'builder-condition-choice': BuilderResultReply
+  'builder-end-path': BuilderResultReply
+  'builder-find-path-item': BuilderResultReply
   'builder-remove-last-step': BuilderResultReply
   'builder-remove-step': BuilderResultReply
   'builder-try-repeat': BuilderResultReply
@@ -2195,6 +2246,9 @@ const PANEL_MESSAGE_TYPES = [
   'builder-pick-choice',
   'builder-set-value',
   'builder-edit-condition',
+  'builder-condition-choice',
+  'builder-end-path',
+  'builder-find-path-item',
   'builder-remove-step',
   'builder-try-repeat',
   'builder-add-row',

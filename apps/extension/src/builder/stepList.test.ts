@@ -20,7 +20,7 @@ const back = step({ step: 5, kind: 'navigate', navigateUrl: LIST, url: LIST, end
 const pages = step({ step: 6, kind: 'click', url: LIST })
 pages.capture.pages = { by: 'link', count: 24 }
 
-const flat = (entryOf: BuilderStepView | BuilderStepBlock | undefined): string[] => (entryOf === undefined ? [] : 'steps' in entryOf ? entryOf.steps.map((s) => `${s.number} ${s.title}`) : [`${entryOf.number} ${entryOf.title}`])
+const flat = (entryOf: BuilderStepView | BuilderStepBlock | import('../lib/protocol').BuilderPathBlock | undefined): string[] => (entryOf === undefined ? [] : 'steps' in entryOf ? entryOf.steps.map((s) => `${s.number} ${s.title}`) : [`${entryOf.number} ${entryOf.title}`])
 
 describe('the step list of the panel', () => {
   test('numbers run on through the block; the way back and the pages are parts of it', () => {

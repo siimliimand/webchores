@@ -7,10 +7,16 @@
  */
 
 import { useState } from 'react'
-import type { BuilderResultReply, BuilderSessionStatus, BuilderStepBlock, BuilderStepView } from '../../../lib/protocol'
+import type { BuilderPathBlock, BuilderResultReply, BuilderSessionStatus, BuilderStepBlock, BuilderStepView } from '../../../lib/protocol'
 import * as api from '../api'
 import {
   ADD_ROW_LABEL,
+  AFTER_CONDITION_PATH_LABEL,
+  AFTER_CONDITION_SKIP_LABEL,
+  END_PATH_LABEL,
+  FIND_PATH_ITEM_LABEL,
+  pathDoesNotFitLine,
+  isPathBlock,
   END_REPEAT_LABEL,
   REMOVE_NO_LABEL,
   REMOVE_STEP_LABEL,
@@ -40,6 +46,7 @@ const STEP_ICONS: Record<BuilderStepView['kind'], IconName> = {
   download: 'download',
   read: 'read',
   condition: 'filter',
+  comparison: 'filter',
   row: 'table',
   type: 'rename',
   choose: 'workflows',
@@ -53,7 +60,7 @@ export function BuilderSteps({ session, busy, run }: { session: BuilderSessionSt
   const mark = nextStepMark(session)
   const list = session.stepList
   if (list.length === 0 && mark === null) return null
-  const inBlock = list.some((entry) => isStepBlock(entry) && entry.open)
+  const inBlock = list.some((entry) => (isStepBlock(entry) || isPathBlock(entry)) && entry.open)
   const remove = (stepId: string): void => void run(() => api.builderRemoveStep(stepId, 'ask'))
   const next = mark === null ? null : <NextMark text={mark} />
   return (
@@ -61,7 +68,9 @@ export function BuilderSteps({ session, busy, run }: { session: BuilderSessionSt
       <h2 className="section-title">Steps</h2>
       <ol className="steps__list">
         {list.map((entry) =>
-          isStepBlock(entry) ? (
+          isPathBlock(entry) ? (
+            <PathBlock key={`${entry.conditionId}:${entry.side}`} block={entry} session={session} waiting={waiting} busy={busy} run={run} onRemove={remove} next={entry.open ? next : null} />
+          ) : isStepBlock(entry) ? (
             <Block key={entry.repeatId} block={entry} session={session} waiting={waiting} busy={busy} run={run} onRemove={remove} next={entry.open ? next : null} />
           ) : (
             <StepRow key={entry.id} step={entry} {...(waiting ? { onRemove: remove } : {})} busy={busy} />
@@ -69,6 +78,7 @@ export function BuilderSteps({ session, busy, run }: { session: BuilderSessionSt
         )}
         {!inBlock && next}
       </ol>
+      <ConditionChoice session={session} busy={busy} run={run} />
       {session.removeQuestion != null && (
         <div className="notice notice--warn" role="group" aria-label="Remove steps" data-remove-question>
           <p>{removeQuestionLine(session.removeQuestion)}</p>
@@ -87,6 +97,92 @@ export function BuilderSteps({ session, busy, run }: { session: BuilderSessionSt
           </div>
         </div>
       )}
+    </section>
+  )
+}
+
+/** One path of a condition: its own block, with the button that ends it while it is open. */
+function PathBlock({
+  block,
+  session,
+  waiting,
+  busy,
+  run,
+  onRemove,
+  next,
+}: {
+  block: BuilderPathBlock
+  session: BuilderSessionStatus
+  waiting: boolean
+  busy: boolean
+  run: RunBuilderAction
+  onRemove: (stepId: string) => void
+  next: React.ReactNode
+}) {
+  return (
+    <li className="steps__block steps__block--path" data-path-block={`${block.conditionId}:${block.side}`} data-open={block.open ? 'true' : 'false'}>
+      <p className="steps__head">
+        <Icon name="filter" />
+        <span>{block.name}</span>
+      </p>
+      <ol className="steps__list" aria-label={block.name}>
+        {block.steps.map((step) => (
+          <StepRow key={step.id} step={step} busy={busy} {...(waiting ? { onRemove } : {})} />
+        ))}
+        {block.steps.length === 0 && !block.open && (
+          <li className="steps__row steps__row--muted">
+            <span className="steps__text">Nothing happens</span>
+          </li>
+        )}
+        {next}
+      </ol>
+      {waiting && block.open && session.openPath?.fits === false && (
+        <div className="notice notice--warn" data-path-fit>
+          <p>{pathDoesNotFitLine(block.name, session.openPath.canFind === true)}</p>
+          {session.openPath.canFind === true && (
+            <button type="button" className="btn btn--small" data-find-path-item disabled={busy} onClick={() => void run(() => api.builderFindPathItem())}>
+              {FIND_PATH_ITEM_LABEL}
+            </button>
+          )}
+        </div>
+      )}
+      {waiting && block.open && (
+        <p className="steps__end">
+          <button type="button" className="btn btn--small" data-end-path disabled={busy} onClick={() => void run(() => api.builderEndPath())}>
+            {END_PATH_LABEL}
+          </button>
+        </p>
+      )}
+    </li>
+  )
+}
+
+/** After a condition is confirmed: join, and what happens when it is not met. Only while no step follows it. */
+export function ConditionChoice({ session, busy, run }: { session: BuilderSessionStatus; busy: boolean; run: RunBuilderAction }) {
+  const open = session.openCondition
+  if (open === undefined || open === null || !open.canChange || !isWaitingForElement(session)) return null
+  return (
+    <section className="build-steps" aria-label="What happens when the condition is not met" data-condition-choice>
+      {open.comparisons.length > 1 && (
+        <fieldset>
+          <legend>The condition is met when</legend>
+          <label>
+            <input type="radio" name="join" checked={open.join === 'all'} disabled={busy} onChange={() => void run(() => api.builderConditionChoice({ join: 'all' }))} /> all of these are met
+          </label>
+          <label>
+            <input type="radio" name="join" checked={open.join === 'any'} disabled={busy} onChange={() => void run(() => api.builderConditionChoice({ join: 'any' }))} /> any of these is met
+          </label>
+        </fieldset>
+      )}
+      <fieldset>
+        <legend>When it is not met</legend>
+        <label>
+          <input type="radio" name="otherwise" checked={open.otherwise === 'skip'} disabled={busy} onChange={() => void run(() => api.builderConditionChoice({ otherwise: 'skip' }))} /> {AFTER_CONDITION_SKIP_LABEL}
+        </label>
+        <label>
+          <input type="radio" name="otherwise" checked={open.otherwise === 'path'} disabled={busy} onChange={() => void run(() => api.builderConditionChoice({ otherwise: 'path' }))} /> {AFTER_CONDITION_PATH_LABEL}
+        </label>
+      </fieldset>
     </section>
   )
 }

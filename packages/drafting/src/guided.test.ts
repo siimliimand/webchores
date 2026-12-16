@@ -479,7 +479,16 @@ describe('parseGuidedAnswer — conditions, rows, result pages, options and name
       condition: { target: 'e12', is: 'contains', text: 'osaline' },
     })
     expect(parseGuidedAnswer(fenced({ condition: { target: 'e1', is: 'not_contains', text: 'täis' } })).type).toBe('condition')
-    expect(refusal({ condition: { target: 'e12', is: 'equals', text: 'a' } })).toContain('contains')
+    expect(refusal({ condition: { target: 'e12', is: 'similar', text: 'a' } })).toContain('"condition.is" must be one of')
+    // The wider comparisons (add-condition-paths-tabs-and-google-files 3.9).
+    expect(parseGuidedAnswer(fenced({ condition: { target: 'e12', is: 'less', text: '1500', as: 'number', decimal: ',' } }))).toMatchObject({ type: 'condition', condition: { is: 'less', text: '1500', as: 'number', decimal: ',' } })
+    expect(parseGuidedAnswer(fenced({ condition: { target: 'e12', is: 'empty' } }))).toMatchObject({ type: 'condition', condition: { target: 'e12', is: 'empty' } })
+    expect(refusal({ condition: { target: 'e12', is: 'empty', text: 'a' } })).toContain('not used')
+    expect(refusal({ condition: { target: 'e12', is: 'less', text: '1', as: 'text' } })).toContain('"number"')
+    // Further comparisons, paths, tabs and destinations are the user's buttons.
+    for (const key of ['all', 'any', 'join', 'paths', 'otherwise', 'tab', 'to']) {
+      expect(refusal({ condition: { target: 'e12', is: 'contains', text: 'a', [key]: 'x' } })).toContain(`"condition.${key}" is not allowed`)
+    }
     expect(refusal({ condition: { target: 'e12', is: 'contains', text: '  ' } })).toContain('text')
     expect(refusal({ condition: { target: 'css=.type', is: 'contains', text: 'a' } })).toContain('outline id')
   })

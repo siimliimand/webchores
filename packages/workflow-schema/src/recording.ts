@@ -42,6 +42,31 @@ export const a11yContextSchema = z.strictObject({
 export type A11yContext = z.infer<typeof a11yContextSchema>
 
 /** Capture metadata carried by every recorded step (design.md decision 1 of add-recorder). */
+/** How a comparison of a condition reads: the words of the card, one for each branch operator or emptiness. */
+export const CONDITION_IS = ['contains', 'not_contains', 'equals', 'not_equals', 'less', 'less_or_equal', 'greater', 'greater_or_equal', 'empty', 'not_empty'] as const
+export type ConditionIs = (typeof CONDITION_IS)[number]
+
+/** One comparison of a condition: `read` is the id of the extract log step that holds the value. */
+export const captureComparisonSchema = z.strictObject({
+  read: z.string().min(1),
+  is: z.enum(CONDITION_IS),
+  value: z.string(),
+  as: z.literal('number').optional(),
+  decimal: z.enum(['.', ',']).optional(),
+  caption: z.string().optional(),
+})
+export type CaptureComparison = z.infer<typeof captureComparisonSchema>
+
+/** The condition as the builder writes it now (add-condition-paths-tabs-and-google-files, decision 4). */
+export const captureConditionSchema = z.strictObject({
+  join: z.enum(['all', 'any']),
+  comparisons: z.array(captureComparisonSchema).min(1).max(10),
+  otherwise: z.enum(['skip', 'path']),
+})
+
+/** The condition as sessions saved before that change hold it: one text, and the item is skipped. */
+export const captureConditionV1Schema = z.strictObject({ is: z.enum(['contains', 'not_contains']), text: z.string().min(1), caption: z.string().optional() })
+
 export const captureMetaSchema = z.strictObject({
   /** Page URL when the action happened (absolute). */
   url: z.string().min(1),
@@ -78,7 +103,11 @@ export const captureMetaSchema = z.strictObject({
    * extension compared the value it read; `set` names it). The finished
    * workflow turns it into an optional read plus a case-blind branch.
    */
-  condition: z.strictObject({ is: z.enum(['contains', 'not_contains']), text: z.string().min(1), caption: z.string().optional() }).optional(),
+  condition: z.union([captureConditionSchema, captureConditionV1Schema]).optional(),
+  /** Guided builder: this extract only reads a further comparison of the condition step named here. */
+  conditionOf: z.string().min(1).optional(),
+  /** Guided builder: this step belongs to one path of the condition step named here. */
+  path: z.strictObject({ condition: z.string().min(1), side: z.enum(['then', 'else']) }).optional(),
   /**
    * Guided builder: this entry is the user's "do the same on the next result pages" for the repeat
    * closed just before it. It is not a step of its own: the loop declares `pages` from it.

@@ -10,6 +10,7 @@
  */
 
 import type { RecordingStep, WorkflowDocument, WorkflowStep } from '@bwa/workflow-schema'
+import { branchComparisons, toCondition } from './condition'
 import { withNextTargetExpects } from './log'
 
 /** The most result pages one run opens. */
@@ -159,7 +160,7 @@ export function withRepeats(document: WorkflowDocument, fullLog: ReadonlyArray<R
   const log = fullLog.filter((step) => step.capture.pages === undefined)
   const doc: WorkflowDocument = pageEntries.length === 0 ? document : { ...document, steps: document.steps.filter((step) => !pageEntries.some((entry) => entry.id === step.id)) }
   const spans = repeatSpans(log).filter((span) => doc.steps.some((step) => step.id === span.first.id))
-  if (spans.length === 0) return withNextTargetExpects(doc)
+  if (spans.length === 0) return withOutsideConditions(withNextTargetExpects(doc), log)
 
   const recorded = new Map(log.map((step) => [step.id, step]))
   let steps: WorkflowStep[] = doc.steps.map((step) => {
@@ -198,7 +199,8 @@ export function withRepeats(document: WorkflowDocument, fullLog: ReadonlyArray<R
     const rows: Record<string, string> = {}
     for (const id of span.ids) {
       const step = steps.find((candidate) => candidate.id === id)
-      if (step?.type === 'extract' && step.set !== undefined) rows[step.set] = `{{${step.set}}}`
+      // A value read on one path only is empty on the other: it is no column of its own accord.
+      if (step?.type === 'extract' && step.set !== undefined && recorded.get(id)?.capture.path === undefined) rows[step.set] = `{{${step.set}}}`
     }
     if (!ownRows && Object.keys(rows).length > 0) {
       files += 1
@@ -215,25 +217,12 @@ export function withRepeats(document: WorkflowDocument, fullLog: ReadonlyArray<R
       span.ids.splice(-1, 0, collect.id)
     }
     const backId = span.ids.length > 1 ? span.ids.at(-1) : undefined
-    // A condition: the read is followed by the check that skips the other items.
+    // Conditions inside the repeat: the check skips the item, or splits the item's steps into two paths.
     for (const id of [...span.ids]) {
-      const condition = recorded.get(id)?.capture.condition
-      const read = steps.find((candidate) => candidate.id === id)
-      if (condition === undefined || read?.type !== 'extract' || read.set === undefined || backId === undefined) continue
-      const next = span.ids[span.ids.indexOf(id) + 1] ?? backId
-      const check: WorkflowStep = {
-        id: `check_${id}`,
-        type: 'branch',
-        left: `{{${read.set}}}`,
-        op: 'contains',
-        right: condition.text,
-        ignoreCase: true,
-        thenStep: condition.is === 'contains' ? next : backId,
-        elseStep: condition.is === 'contains' ? backId : next,
-      }
-      const readAt = steps.findIndex((candidate) => candidate.id === id)
-      steps = [...steps.slice(0, readAt + 1), check, ...steps.slice(readAt + 1)]
-      span.ids.splice(span.ids.indexOf(id) + 1, 0, check.id)
+      const placed = placeCondition(steps, recorded, id, span.ids, backId)
+      if (placed === undefined) continue
+      steps = placed.steps
+      span.ids.splice(0, span.ids.length, ...placed.ids)
     }
     // Result pages: the loop goes on with the next page, and the way back returns to the page it is on.
     const lastAt = fullLog.findIndex((step) => step.id === span.ids.at(-1))
@@ -271,7 +260,98 @@ export function withRepeats(document: WorkflowDocument, fullLog: ReadonlyArray<R
       return step
     })
   }
-  return { ...doc, steps }
+  return withOutsideConditions({ ...doc, steps }, log)
+}
+
+type Recorded = ReadonlyMap<string, RecordingStep>
+
+/** The comparisons' reads of a condition step: itself first, then the extracts tied to it, in log order. */
+function conditionReads(recorded: Recorded, ids: readonly string[], id: string): string[] {
+  return ids.filter((other) => other === id || recorded.get(other)?.capture.conditionOf === id)
+}
+
+/**
+ * Turns one condition of the log into its `branch`. `ids` is the list the condition lives in (an item's
+ * steps, or the whole workflow). `backId` is the way back that ends an item; it is absent outside a repeat.
+ * Returns undefined when `id` is no condition of that list.
+ */
+function placeCondition(
+  steps: WorkflowStep[],
+  recorded: Recorded,
+  id: string,
+  ids: readonly string[],
+  backId: string | undefined,
+): { steps: WorkflowStep[]; ids: string[] } | undefined {
+  const stored = recorded.get(id)?.capture.condition
+  const read = steps.find((candidate) => candidate.id === id)
+  if (stored === undefined || read?.type !== 'extract' || read.set === undefined) return undefined
+  const condition = toCondition(id, stored)
+  if (condition.otherwise === 'skip' && backId === undefined) return undefined
+  const reads = conditionReads(recorded, ids, id)
+  const last = reads.at(-1) as string
+  const lastAt = ids.indexOf(last)
+  const setOf = (readId: string): string => {
+    const step = steps.find((candidate) => candidate.id === readId)
+    return step?.type === 'extract' && step.set !== undefined ? step.set : readId
+  }
+  const sideIds = (side: 'then' | 'else'): string[] => ids.filter((other) => {
+    const path = recorded.get(other)?.capture.path
+    return path?.condition === id && path.side === side
+  })
+  const checkId = `check_${id}`
+  let check: WorkflowStep
+  if (condition.otherwise === 'skip') {
+    const next = ids[lastAt + 1] ?? (backId as string)
+    check = { id: checkId, type: 'branch', ...branchComparisons(condition, setOf), thenStep: next, elseStep: backId as string }
+  } else {
+    const thenIds = sideIds('then')
+    const elseIds = sideIds('else')
+    const first = thenIds[0] ?? elseIds[0] ?? ids[lastAt + 1] ?? backId
+    if (first === undefined) return undefined
+    check = {
+      id: checkId,
+      type: 'branch',
+      ...branchComparisons(condition, setOf),
+      thenStep: thenIds[0] ?? first,
+      ...(elseIds[0] !== undefined ? { elseStep: elseIds[0] } : {}),
+      paths: { then: thenIds, ...(elseIds.length > 0 ? { else: elseIds } : {}) },
+    }
+  }
+  const at = steps.findIndex((candidate) => candidate.id === last)
+  return { steps: [...steps.slice(0, at + 1), check, ...steps.slice(at + 1)], ids: [...ids.slice(0, lastAt + 1), checkId, ...ids.slice(lastAt + 1)] }
+}
+
+/**
+ * Conditions outside a repeat (task 3.3): with two paths they split the steps behind them; with "go on only
+ * if" everything that follows becomes the first path, and the other way ends the workflow.
+ */
+function withOutsideConditions(doc: WorkflowDocument, log: ReadonlyArray<RecordingStep>): WorkflowDocument {
+  const recorded: Recorded = new Map(log.map((step) => [step.id, step]))
+  const inLoop = new Set(doc.steps.filter((step) => step.type === 'loop').flatMap((step) => (step.type === 'loop' ? step.steps : [])))
+  let steps = doc.steps
+  for (const entry of log) {
+    if (entry.capture.condition === undefined || inLoop.has(entry.id)) continue
+    const top = steps.filter((step) => !inLoop.has(step.id)).map((step) => step.id)
+    const stored = toCondition(entry.id, entry.capture.condition)
+    if (stored.otherwise === 'skip') {
+      // Everything behind the condition is its first path.
+      const lastRead = conditionReads(recorded, top, entry.id).at(-1) as string
+      const rest = top.slice(top.indexOf(lastRead) + 1)
+      const read = steps.find((candidate) => candidate.id === entry.id)
+      if (read?.type !== 'extract' || read.set === undefined || rest.length === 0) continue
+      const setOf = (readId: string): string => {
+        const step = steps.find((candidate) => candidate.id === readId)
+        return step?.type === 'extract' && step.set !== undefined ? step.set : readId
+      }
+      const check: WorkflowStep = { id: `check_${entry.id}`, type: 'branch', ...branchComparisons(stored, setOf), thenStep: rest[0] as string, paths: { then: rest } }
+      const at = steps.findIndex((candidate) => candidate.id === lastRead)
+      steps = [...steps.slice(0, at + 1), check, ...steps.slice(at + 1)]
+      continue
+    }
+    const placed = placeCondition(steps, recorded, entry.id, top, undefined)
+    if (placed !== undefined) steps = placed.steps
+  }
+  return steps === doc.steps ? doc : { ...doc, steps }
 }
 
 /** Gives steps new ids, and the loops and current-item targets that name them. */

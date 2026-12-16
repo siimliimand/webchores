@@ -98,10 +98,13 @@ import {
 } from '@bwa/drafting'
 import {
   CHANGE_NOTE_MAX_LENGTH,
+  decimalIsUnclear,
+  readNumber,
   hostnamePattern,
   NOTHING_FOUND_ACTIONS,
   SEVERAL_ACTIONS,
   validateWorkflow,
+  type CaptureComparison,
   type InputType,
   type RecordingStep,
   type WorkflowDocument,
@@ -114,7 +117,7 @@ import type { DraftingProviderWithUsage } from '../drafting/providerUsage'
 import { DraftingApiError } from '../drafting/errors'
 import type { LatestApprovedDoc, VersionProvenance } from '../lib/stores'
 import { namedOtherCaption } from '../content/captions'
-import { isOffscreenToBackground, type BuilderGroupInfo, type BuilderGroupReport, type BuilderLooseEnd, type BuilderPickedGroupView, type BuilderSessionStatus, type BuilderQuestionAnswer, type BuilderToContent } from '../lib/protocol'
+import { isOffscreenToBackground, type BuilderGroupInfo, type BuilderGroupReport, type BuilderLooseEnd, type BuilderOpenCondition, type BuilderProposalView, type BuilderPickedGroupView, type BuilderSessionStatus, type BuilderQuestionAnswer, type BuilderToContent } from '../lib/protocol'
 import { allChecksPass, evaluateStepChecks } from './checks'
 import { classifyEffect, moneyBlockNotice } from './effectGate'
 import { goalChecks } from './goalChecks'
@@ -123,6 +126,7 @@ import { formatResultLine } from './resultLine'
 import { ownKeyCostMicroUsd, recordBuilderUsage, type BuilderUsageOutline, type BuilderUsagePurpose } from './usage'
 import type { PageOutline as ContentPageOutline } from '../content/outline'
 import type { SimilarItems } from '../content/similarItems'
+import { MAX_COMPARISONS, comparisonSentence, conditionSentence as describeCondition, evaluateCondition, isConditionIs, isNumberComparison, needsValue, toCondition, type Condition, type ConditionIs, type StoredCondition } from './condition'
 import { MAX_RESULT_PAGES, canBeTried, closedRepeatAtEnd, locatorsForEveryItem, logStepIdOf, onlyOpensItems, openRepeat, renameSteps, repeatsOf, savesRepeatedRows, withItemStep, withRepeats, type Repeat } from './repeat'
 import {
   clearBuilderSession,
@@ -648,10 +652,26 @@ export interface BuilderSession {
   /** The answer to "which one do you mean?": the picked element becomes the caption's entry; the panel then repeats the choice. */
   pickCaption(caption: string): Promise<BuilderOutcome>
   /** A step made from the picked element without an AI request. */
-  pickAction(input: { action: 'open' | 'download' | 'read' | 'read-rows' | 'condition' | 'next-pages'; name?: string; text?: string; is?: 'contains' | 'not_contains' }): Promise<BuilderOutcome>
+  pickAction(input: {
+    action: 'open' | 'download' | 'read' | 'read-rows' | 'condition' | 'next-pages'
+    name?: string
+    text?: string
+    is?: ConditionIs
+    /** Compare as numbers (with the page's decimal sign when it is known). */
+    as?: 'number'
+    decimal?: '.' | ','
+    /** A further comparison of the condition that is still open. */
+    more?: boolean
+  }): Promise<BuilderOutcome>
   setValue(value: string): Promise<BuilderOutcome>
-  /** 'confirm' on a condition: the user's own text replaces the AI's; the verdict is worked out again. */
-  editCondition(text: string): Promise<BuilderOutcome>
+  /** 'confirm' on a condition: the user's own text, comparison or number reading replaces the proposed one; the verdict is worked out again. */
+  editCondition(change: { text?: string; is?: ConditionIs; as?: 'number' | 'text'; decimal?: '.' | ',' }): Promise<BuilderOutcome>
+  /** After a condition is confirmed: all or any, and what happens when it is not met. Only while no step follows it. */
+  setConditionChoice(choice: { join?: 'all' | 'any'; otherwise?: 'skip' | 'path' }): Promise<BuilderOutcome>
+  /** "Find one that goes this way": looks through the list for an item that leads to the open path, and keeps it open (no download, no row, no new step). */
+  findPathItem(): Promise<BuilderOutcome>
+  /** Ends the open path: the way back is added when it ended on another page, and the next path (or the common steps) begin. */
+  endPath(): Promise<BuilderOutcome>
   /** Removes one confirmed step; a step that opens a page or starts a repeat takes the later ones, after the user agrees ('yes'). */
   removeStep(stepId: string, answer: 'ask' | 'yes' | 'no'): Promise<BuilderOutcome>
   /** Tries a repeat's steps on other items (the named one, else the open one): no downloads, no rows, no new step, no AI request. */
@@ -712,14 +732,19 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
               ...(proposal.inRow !== undefined ? { inRow: { count: proposal.inRow.rows.count, presentIn: proposal.inRow.presentIn } } : {}),
               ...(proposal.similar !== undefined ? { similar: { count: proposal.similar.count, names: proposal.similar.names.slice(0, 3) } } : {}),
               ...(proposal.userMade === true ? { userMade: true } : {}),
-              ...(proposal.condition !== undefined ? { condition: proposal.condition } : {}),
+              ...conditionViewOf(session, proposal),
               ...(proposal.row !== undefined ? { row: proposal.row } : {}),
               ...(proposal.pages !== undefined ? { pages: { by: proposal.pages.by, itemsOnNextPage: proposal.pages.itemsOnNextPage, itemsOnFirstPage: proposal.pages.itemsOnFirstPage } } : {}),
             },
       instruction: session.instruction ?? null,
-      stepList: stepListOf(session.log, session.triedRepeats ?? []),
+      stepList: stepListOf(session.log, session.triedRepeats ?? [], session.openPath ?? null),
       ...(session.edit !== undefined ? { changeRequest: session.edit.editRequest } : {}),
       ...(session.status === 'replay-failed' ? { replayRemoves: titlesFrom(session.log, failedIndex(session, session.lastReport?.stepId)) } : {}),
+      openCondition: openConditionView(session),
+      openPath:
+        session.openPath === undefined || session.openPath === null
+          ? null
+          : openPathView(session, session.openPath),
       removeQuestion: session.removeQuestion ?? null,
       looseEnds: session.looseEnds ?? null,
       trial: session.trial ?? null,
@@ -745,6 +770,8 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
               checkNotes: session.ranStep.checkNotes,
               ...(session.ranStep.ambiguous ? { ambiguous: true } : {}),
               ...(session.ranStep.conditionMatched !== undefined ? { conditionMatched: session.ranStep.conditionMatched } : {}),
+              ...(session.ranStep.comparisonResults !== undefined ? { comparisons: session.ranStep.comparisonResults } : {}),
+              ...(session.ranStep.needsDecimal === true ? { needsDecimal: true as const } : {}),
               // Page content: it goes to the panel on this device and into no turn.
               ...(session.ranStep.conditionMatched === false ? { readText: session.ranStep.extracted.map((read) => read.value).join(' ').slice(0, 200) } : {}),
             },
@@ -770,6 +797,58 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
       draft: session.draft,
       error: session.error,
       moneyBlocked: session.moneyBlocked,
+    }
+  }
+
+  /** The proposal's condition for the panel: the comparison being made, the join and the earlier comparisons in words. */
+  function conditionViewOf(session: BuilderSessionState, proposal: BuilderPendingProposal): { condition?: NonNullable<BuilderProposalView['condition']> } {
+    const found = proposalCondition(session, proposal)
+    if (found === null) return {}
+    const earlier = found.condition.comparisons
+      .filter((comparison) => comparison.read !== found.own.read)
+      .map((comparison) => {
+        const step = session.log.find((other) => other.id === comparison.read)
+        const caption = step !== undefined && 'target' in step ? step.target?.locators.find((locator) => locator.startsWith('beside='))?.slice('beside='.length) : undefined
+        return `${caption ?? 'the value'} ${comparisonSentence(comparison)}`
+      })
+    return {
+      condition: {
+        is: found.own.is,
+        value: found.own.value,
+        ...(found.own.as !== undefined ? { as: found.own.as } : {}),
+        ...(found.own.decimal !== undefined ? { decimal: found.own.decimal } : {}),
+        ...(proposal.further !== undefined ? { further: true } : {}),
+        ...(earlier.length > 0 ? { earlier } : {}),
+        join: found.condition.join,
+      },
+    }
+  }
+
+  function openPathView(session: BuilderSessionState, open: { condition: string; side: 'then' | 'else' }): NonNullable<BuilderSessionStatus['openPath']> {
+    const steps = session.log.filter((step) => step.capture.path?.condition === open.condition && step.capture.path.side === open.side).length
+    // Whether the page shown leads to this path: the shown item's verdict against the side being built.
+    const fits = session.shownMatched === null || session.shownMatched === undefined ? null : (open.side === 'then') === session.shownMatched
+    const inRepeat = openRepeat(session.log) !== null
+    return { side: open.side, name: pathName(open.side), steps, fits, canFind: fits === false && inRepeat }
+  }
+
+  function openConditionView(session: BuilderSessionState): BuilderOpenCondition | null {
+    const id = openConditionId(session)
+    const step = session.log.find((other) => other.id === id)
+    if (id === null || step?.capture.condition === undefined || session.status === 'confirm') return null
+    const condition = toCondition(id, step.capture.condition)
+    const nameOf = (readId: string): string => {
+      const read = session.log.find((other) => other.id === readId)
+      const caption = read !== undefined && 'target' in read ? read.target?.locators.find((locator) => locator.startsWith('beside='))?.slice('beside='.length) : undefined
+      return caption ?? 'the value'
+    }
+    return {
+      id,
+      join: condition.join,
+      otherwise: condition.otherwise,
+      comparisons: condition.comparisons.map((comparison) => `${nameOf(comparison.read)} ${comparisonSentence(comparison)}`),
+      canChange: true,
+      canAddMore: condition.comparisons.length < MAX_COMPARISONS,
     }
   }
 
@@ -1671,7 +1750,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     session: BuilderSessionState,
     say: string,
     action: GuidedAction,
-    extras: { condition?: { is: 'contains' | 'not_contains'; text: string }; inRows?: boolean } = {},
+    extras: { condition?: StoredCondition; further?: { of: string; comparison: CaptureComparison }; inRows?: boolean } = {},
   ): Promise<boolean> {
     session.say = say
     // The AI acts on the element the user pointed at and on no other
@@ -1714,6 +1793,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
       locators: highlight.locators,
       effect: verdict,
       ...(extras.condition !== undefined ? { condition: extras.condition } : {}),
+      ...(extras.further !== undefined ? { further: extras.further } : {}),
       ...(session.ownStep === true ? { userMade: true } : {}),
     }
 
@@ -1859,12 +1939,6 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     return [session.goal, session.instruction?.text ?? '', ...(session.userWords ?? [])].some((words) => normalizeWords(words).includes(wanted))
   }
 
-  /** Whether the value read satisfies the condition, without regard to case. */
-  function conditionHolds(condition: { is: 'contains' | 'not_contains'; text: string }, value: string): boolean {
-    const found = normalizeWords(value).includes(normalizeWords(condition.text))
-    return condition.is === 'contains' ? found : !found
-  }
-
   /** What the goal checks look for, worked out again from the confirmed log (after a step was removed). */
   function goalExpectOf(log: readonly RecordingStep[], previous: BuilderGoalExpect): BuilderGoalExpect {
     if (log.some((step) => step.type === 'collect')) return { kind: 'row' }
@@ -1874,12 +1948,88 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     return names.length > 0 ? { kind: 'extract', names } : { kind: 'none' }
   }
 
-  function conditionSentence(condition: { is: 'contains' | 'not_contains'; text: string }): string {
-    return `Keep an item when the value ${condition.is === 'contains' ? 'contains' : 'does not contain'} “${condition.text}”.`
+  /** What the AI is told of a condition: how it reads, never what was read. */
+  function conditionTurnFields(session: BuilderSessionState, ran: BuilderRanStep): { is: string; text?: string; comparisons: number; otherwise: 'skip' | 'path' } {
+    const found = proposalCondition(session, ran.proposal)
+    const own = found?.own
+    return {
+      is: own?.is ?? 'contains',
+      ...(own !== undefined && needsValue(own.is) ? { text: own.value } : {}),
+      comparisons: found?.condition.comparisons.length ?? 1,
+      otherwise: found?.condition.otherwise ?? 'skip',
+    }
+  }
+
+  function sameAddress(a: string, b: string): boolean {
+    const strip = (url: string): string => url.replace(/#.*$/, '').replace(/\/$/, '')
+    return strip(a) === strip(b)
+  }
+
+  function pathName(side: 'then' | 'else'): string {
+    return side === 'then' ? 'If yes' : 'Otherwise'
   }
 
   function conditionName(session: BuilderSessionState): string {
-    return `cond_${session.log.filter((step) => step.capture.condition !== undefined).length + 1}`
+    return `cond_${session.log.filter((step) => step.capture.condition !== undefined || step.capture.conditionOf !== undefined).length + 1}`
+  }
+
+  /** The id of the condition whose steps end the log (the condition read, its further reads, its path steps), or null. */
+  function openConditionId(session: BuilderSessionState): string | null {
+    for (let at = session.log.length - 1; at >= 0; at -= 1) {
+      const step = session.log[at] as RecordingStep
+      if (step.capture.condition !== undefined) return step.id
+      if (step.capture.conditionOf === undefined) return null
+    }
+    return null
+  }
+
+  /** The comparison this proposal makes, and the whole condition it is part of (the earlier comparisons come from the log). */
+  function proposalCondition(session: BuilderSessionState, proposal: BuilderPendingProposal): { of: string; condition: Condition; own: CaptureComparison } | null {
+    const ownId = `s${proposal.step}`
+    if (proposal.further !== undefined) {
+      const first = session.log.find((step) => step.id === proposal.further?.of)
+      if (first?.capture.condition === undefined) return null
+      const earlier = toCondition(first.id, first.capture.condition)
+      return { of: first.id, own: proposal.further.comparison, condition: { ...earlier, comparisons: [...earlier.comparisons, proposal.further.comparison] } }
+    }
+    if (proposal.condition === undefined) return null
+    const condition = toCondition(ownId, proposal.condition)
+    return { of: ownId, own: condition.comparisons[0] as CaptureComparison, condition }
+  }
+
+  /** The caption a read is found by ("beside=Price"), when its locators carry one. */
+  function captionOf(_session: BuilderSessionState, locators: ReadonlyArray<{ locator: string }>): string | undefined {
+    return locators.find((candidate) => candidate.locator.startsWith('beside='))?.locator.slice('beside='.length)
+  }
+
+  /** What each read of the card stands for in words: the caption of its element, else its own name. */
+  function readNameOf(session: BuilderSessionState, ran: BuilderRanStep) {
+    return (readId: string): string => {
+      if (readId === `s${ran.proposal.step}`) return ran.proposal.entry !== null && ran.proposal.entry !== undefined ? captionOf(session, ran.proposal.locators) ?? 'the value' : 'the value'
+      const step = session.log.find((other) => other.id === readId)
+      const caption = step !== undefined && 'target' in step ? step.target?.locators.find((locator) => locator.startsWith('beside='))?.slice('beside='.length) : undefined
+      return caption ?? 'the value'
+    }
+  }
+
+  /** Works out the card's verdicts from what was read: per comparison and as a whole, and whether the decimal sign has to be asked. */
+  function refreshVerdict(session: BuilderSessionState, ran: BuilderRanStep): void {
+    const found = proposalCondition(session, ran.proposal)
+    if (found === null) return
+    const ownValue = ran.extracted.map((read) => read.value).join(' ')
+    const values = { ...(session.conditionValues?.[found.of] ?? {}), [found.own.read]: ownValue }
+    const verdict = evaluateCondition(found.condition, values)
+    const nameOf = readNameOf(session, ran)
+    ran.conditionMatched = verdict.met
+    ran.comparisonResults = found.condition.comparisons.map((comparison, at) => ({
+      sentence: `${nameOf(comparison.read)} ${comparisonSentence(comparison)}`,
+      met: verdict.comparisons[at]?.met === true,
+      ...(verdict.comparisons[at]?.unreadable !== undefined ? { unreadable: verdict.comparisons[at]?.unreadable } : {}),
+      ...(verdict.comparisons[at]?.reason !== undefined ? { reason: verdict.comparisons[at]?.reason } : {}),
+    }))
+    ran.needsDecimal = found.own.as === 'number' && found.own.decimal === undefined && decimalIsUnclear(ownValue)
+    const whole = found.condition.comparisons.length > 1 ? `${describeCondition(found.condition, nameOf)}.` : `${describeCondition(found.condition, nameOf)}.`
+    ran.resultLine = `${whole} The shown item ${verdict.met ? 'matches' : 'does not match'}.`
   }
 
   /**
@@ -1892,13 +2042,42 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
       session.say = say
       return sendBack(session, buildProposalRefusedTurn(reason))
     }
-    if (openRepeat(session.log) === null) {
-      return refuse('a condition tells which items to keep, so it needs an open repeat for every item: the user opens one item of the list for all of them first')
+    if (session.openPath !== undefined && session.openPath !== null) {
+      return refuse('a path is open: the user ends it first, then a condition can follow')
     }
-    if (!isUsersWord(session, condition.text)) {
-      return refuse(`the text ${JSON.stringify(condition.text)} is not in anything the user wrote. Use the user's own words for the condition, or ask the user what the value should contain`)
+    const is: ConditionIs = isConditionIs(condition.is) ? condition.is : 'contains'
+    const own = `s${session.log.length + 1}`
+    const asNumber = condition.as === 'number' || isNumberComparison(is)
+    if (needsValue(is)) {
+      const text = condition.text ?? ''
+      if (!isUsersValue(session, text, asNumber, condition.decimal)) {
+        return refuse(`the value ${JSON.stringify(text)} is not in anything the user wrote. Use the user's own value for the condition, or ask the user what the limit or text should be`)
+      }
     }
-    return handleProposal(session, say, { kind: 'extract', target: condition.target, value: conditionName(session) }, { condition: { is: condition.is, text: condition.text.trim() } })
+    const comparison: CaptureComparison = {
+      read: own,
+      is,
+      value: needsValue(is) ? (condition.text ?? '').trim() : '',
+      ...(asNumber ? { as: 'number' as const, ...(condition.decimal !== undefined ? { decimal: condition.decimal } : {}) } : {}),
+    }
+    return handleProposal(session, say, { kind: 'extract', target: condition.target, value: conditionName(session) }, { condition: { join: 'all', otherwise: 'skip', comparisons: [comparison] } })
+  }
+
+  /** Whether the value is the user's own: the same words, or, for numbers, a number of the same value. */
+  function isUsersValue(session: BuilderSessionState, text: string, asNumber: boolean, decimal: '.' | ',' | undefined): boolean {
+    if (!asNumber) return isUsersWord(session, text)
+    const wanted = readNumber(text, decimal ?? '.')
+    if (!wanted.ok) return false
+    const sources = [session.goal, session.instruction?.text ?? '', ...(session.userWords ?? [])]
+    for (const source of sources) {
+      for (const token of source.match(/\d[\d\s.,]*\d|\d/g) ?? []) {
+        const found = readNumber(token, decimal ?? '.')
+        if (found.ok && found.value === wanted.value) return true
+        const other = readNumber(token, decimal === ',' ? '.' : ',')
+        if (other.ok && other.value === wanted.value) return true
+      }
+    }
+    return false
   }
 
   /** A file name inside Downloads: no folders, always `.csv`. */
@@ -2108,6 +2287,17 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     const opened = await deps.runStep(session, { step: session.log.length + 1, kind: 'click', locators: opener.target.locators })
     if (!opened.ok) return false
     await enterOpenedTab(session, opened.openedTab, opener.capture.url)
+    for (const step of repeat.steps.slice(1)) {
+      if (['click', 'type', 'select', 'check'].includes(step.type) && !(await rerunStep(session, step, session.log.length + 1))) return false
+    }
+    return true
+  }
+
+  /** Opens item `n` of the repeat's list and repeats what the repeat's steps did to the first item, so the next step can be made there. */
+  async function openItemAt(session: BuilderSessionState, repeat: Repeat, n: number): Promise<boolean> {
+    const opened = await deps.runStep(session, { step: session.log.length + 1, kind: 'click', locators: [`nth=${n}|${repeat.each.locator}`] })
+    if (!opened.ok) return false
+    await enterOpenedTab(session, opened.openedTab, repeat.steps[0]?.capture.url ?? repeat.listUrl)
     for (const step of repeat.steps.slice(1)) {
       if (['click', 'type', 'select', 'check'].includes(step.type) && !(await rerunStep(session, step, session.log.length + 1))) return false
     }
@@ -2400,11 +2590,9 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
       checkResults: outcome.checks ?? [],
       extracted: outcome.extracted ?? [],
       ambiguous: (outcome.matchCount ?? 1) > 1,
-      ...(proposal.condition !== undefined
-        ? { conditionMatched: conditionHolds(proposal.condition, (outcome.extracted ?? []).map((read) => read.value).join(' ')) }
-        : {}),
     }
     session.ranStep = ran
+    if (proposal.condition !== undefined || proposal.further !== undefined) refreshVerdict(session, ran)
 
     // The step made the page open a NEW TAB: the session follows it — at
     // once when the site is already covered, else after the user allows it
@@ -2484,7 +2672,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     name: string,
   ): Promise<{ item: BuilderTrialItem; stop: boolean }> {
     const values: Array<{ name: string; value: string }> = []
-    let matched: boolean | null = null
+    const readValues: Record<string, string> = {}
     let failed: BuilderTrialItem['failed']
     const fail = (step: RecordingStep, reason: string): void => {
       failed ??= { step: stepLineOf(step), reason }
@@ -2507,10 +2695,19 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
       // Named by its caption when it has one ("Töö tüüp"); a value's own words are no name for it.
       const caption = step.target?.locators.find((locator) => locator.startsWith('beside='))?.slice('beside='.length)
       if (step.set !== undefined) values.push({ name: caption ?? step.capture.a11y?.name ?? step.set, value })
-      const condition = step.capture.condition
-      if (condition !== undefined) matched = (matched ?? true) && conditionHolds(condition, value)
+      readValues[step.id] = value
     }
-    const item = (): BuilderTrialItem => ({ item: n, name: name !== '' ? name : repeat.inItem ? `Row ${n}` : `Item ${n}`, values, matched, ...(failed !== undefined ? { failed } : {}) })
+    const item = (): BuilderTrialItem => {
+      // Every condition of the repeat is decided from the values read for this item.
+      let matched: boolean | null = null
+      for (const step of repeat.steps) {
+        if (step.capture.condition === undefined) continue
+        const verdict = evaluateCondition(toCondition(step.id, step.capture.condition), readValues)
+        matched = (matched ?? true) && verdict.met
+      }
+      return itemOf(matched)
+    }
+    const itemOf = (matched: boolean | null): BuilderTrialItem => ({ item: n, name: name !== '' ? name : repeat.inItem ? `Row ${n}` : `Item ${n}`, values, matched, ...(failed !== undefined ? { failed } : {}) })
 
     if (repeat.inItem) {
       for (const step of repeat.steps) {
@@ -2813,10 +3010,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     )
 
     // A condition's card says whether the shown item matches, never the value.
-    const condition = ran.proposal.condition
-    if (condition !== undefined) {
-      ran.resultLine = `${conditionSentence(condition)} The shown item ${ran.conditionMatched === true ? 'matches' : 'does not match'}.`
-    }
+    if (ran.proposal.condition !== undefined || ran.proposal.further !== undefined) refreshVerdict(session, ran)
 
     // The ambiguity display (decision 5): the target was not found uniquely —
     // every match outlined and numbered; otherwise the proposal highlight
@@ -3370,8 +3564,8 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
           }
           const notRight = words !== undefined && words.trim() !== '' ? words : 'this is not the right step'
           const result =
-            ran.proposal.condition !== undefined
-                ? buildConditionResultTurn({ matched: ran.conditionMatched === true, ...ran.proposal.condition, confirmed: false })
+            ran.proposal.condition !== undefined || ran.proposal.further !== undefined
+                ? buildConditionResultTurn({ matched: ran.conditionMatched === true, ...conditionTurnFields(session, ran), confirmed: false })
                 : buildStepResultTurn({
                     action: ran.proposal.action,
                     checks: {
@@ -3414,6 +3608,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
             if (followed !== null) return followed
           }
         }
+        if (ran.needsDecimal === true) return { ok: false, error: 'Say first whether the number uses a decimal point or a decimal comma.' }
         const keptAnyway = keepAnyway && !ran.checks.expectedMet && ran.checks.locatorUnique && ran.checks.noOpenEffectQuestion
         if (!allChecksPass(ran.checks) && !keptAnyway) {
           return { ok: false, error: 'A check failed for this step — it cannot be confirmed.' }
@@ -3448,7 +3643,9 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
           ...(ran.proposal.action.kind === 'navigate' && ran.url !== undefined ? { navigateUrl: ran.url } : {}),
           ...(ran.proposal.each !== undefined ? { each: { locator: ran.proposal.each.locator, count: ran.proposal.each.count } } : {}),
           ...(ran.proposal.inRow !== undefined ? { inItem: true as const } : {}),
-          ...(ran.proposal.condition !== undefined ? { condition: ran.proposal.condition } : {}),
+          ...(ran.proposal.condition !== undefined ? { condition: toCondition(`s${ran.proposal.step}`, ran.proposal.condition) } : {}),
+          ...(ran.proposal.further !== undefined ? { conditionOf: ran.proposal.further.of } : {}),
+          ...(session.openPath !== undefined && session.openPath !== null && ran.proposal.further === undefined && ran.proposal.condition === undefined ? { path: session.openPath } : {}),
         })
         if (step === null) {
           return { ok: false, error: 'This step kind cannot become part of the workflow.' }
@@ -3456,6 +3653,20 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
         // Result pages are an entry of their own, so removing them is one step too.
         if (ran.proposal.pages !== undefined) step.capture.pages = { by: ran.proposal.pages.by, count: ran.proposal.pages.itemsOnNextPage }
         session.log = [...session.log, step]
+        // A further comparison joins the condition it belongs to; what was read stays on the device for the card.
+        const ownValue = ran.extracted.map((read) => read.value).join(' ')
+        if (ran.proposal.further !== undefined) {
+          const of = ran.proposal.further.of
+          session.log = session.log.map((entry) => {
+            if (entry.id !== of || entry.capture.condition === undefined) return entry
+            const condition = toCondition(of, entry.capture.condition)
+            return { ...entry, capture: { ...entry.capture, condition: { ...condition, comparisons: [...condition.comparisons, { ...(ran.proposal.further as { comparison: CaptureComparison }).comparison, read: step.id }] } } } as RecordingStep
+          })
+          session.conditionValues = { ...(session.conditionValues ?? {}), [of]: { ...(session.conditionValues?.[of] ?? {}), [step.id]: ownValue } }
+          session.shownMatched = ran.conditionMatched === true
+        } else if (ran.proposal.condition !== undefined) {
+          session.conditionValues = { ...(session.conditionValues ?? {}), [step.id]: { [step.id]: ownValue } }
+        }
         // For the trial on other items: the list's item names, and whether the shown item met the condition.
         if (ran.proposal.each !== undefined) {
           session.eachNames = ran.proposal.each.names
@@ -3483,8 +3694,8 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
             ? buildNextPagesResultTurn({ confirmed: true, itemsOnNextPage: ran.proposal.pages.itemsOnNextPage })
             : rowSpec !== undefined
             ? buildRowResultTurn({ columns: rowSpec.columns.map((column) => column.name), file: rowSpec.file, confirmed: true })
-            : ran.proposal.condition !== undefined
-              ? buildConditionResultTurn({ matched: ran.conditionMatched === true, ...ran.proposal.condition, confirmed: true })
+            : ran.proposal.condition !== undefined || ran.proposal.further !== undefined
+              ? buildConditionResultTurn({ matched: ran.conditionMatched === true, ...conditionTurnFields(session, ran), confirmed: true })
               : buildStepResultTurn({
                   action: ran.proposal.action,
                   checks: {
@@ -3699,11 +3910,23 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
           sentence = input.action === 'read-rows' ? `Read ${entryName} in every row as ${name}.` : `Read ${entryName} as ${name}.`
         }
         const text = (input.text ?? '').trim()
+        const is: ConditionIs = input.is !== undefined && isConditionIs(input.is) ? input.is : 'contains'
+        let further: { of: string; comparison: CaptureComparison } | undefined
         if (input.action === 'condition') {
-          if (text === '') return { ok: false, error: 'Write the text the value should contain.' }
-          if (openRepeat(session.log) === null) return { ok: false, error: 'A condition tells which items to keep, so it needs an open repeat for every item.' }
-          rememberWords(session, text)
-          sentence = `Go on only if ${entryName} ${input.is === 'not_contains' ? 'does not contain' : 'contains'} “${text}”.`
+          if (needsValue(is) && text === '') return { ok: false, error: 'Write the value to compare with.' }
+          if (text.length > 120) return { ok: false, error: 'Keep the value short: at most 120 characters.' }
+          if (input.as === 'number' && needsValue(is) && Number.isNaN(Number(text.replace(/\s/g, '').replace(',', '.')))) return { ok: false, error: 'A number comparison needs a number to compare with.' }
+          if (session.openPath !== undefined && session.openPath !== null) return { ok: false, error: `The path “${pathName(session.openPath.side)}” is open. End it before adding a condition.` }
+          const open = openConditionId(session)
+          if (input.more === true) {
+            if (open === null) return { ok: false, error: 'There is no condition to add a comparison to.' }
+            const step = session.log.find((other) => other.id === open)
+            if (step?.capture.condition !== undefined && toCondition(open, step.capture.condition).comparisons.length >= MAX_COMPARISONS) return { ok: false, error: `A condition has at most ${MAX_COMPARISONS} comparisons.` }
+            if (session.log.slice(session.log.findIndex((other) => other.id === open) + 1).some((other) => other.capture.conditionOf === undefined)) return { ok: false, error: 'A comparison can only be added before a step follows the condition.' }
+            further = { of: open, comparison: { read: `s${session.log.length + 1}`, is, value: needsValue(is) ? text : '', ...(input.as === 'number' ? { as: 'number' as const, ...(input.decimal !== undefined ? { decimal: input.decimal } : {}) } : {}) } }
+          }
+          if (needsValue(is)) rememberWords(session, text)
+          sentence = `${input.more === true ? 'And' : 'Go on only if'} ${entryName} ${comparisonSentence({ read: '', is, value: text })}.`
         }
         // The choice ends the pointing: the step may click, so the page must get its clicks back.
         await tabCommand(session, { type: 'builder-pick-stop', sessionId: session.sessionId })
@@ -3718,7 +3941,13 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
           const refused = await proposeNextPages(session, picked.id)
           if (refused !== null) await finishInstruction(session, { notice: refused, keepRestUrl: true })
         } else if (input.action === 'condition') {
-          await handleCondition(session, sentence, { target: picked.id, is: input.is === 'not_contains' ? 'not_contains' : 'contains', text })
+          if (further !== undefined) {
+            await handleProposal(session, sentence, { kind: 'extract', target: picked.id, value: conditionName(session) }, { further })
+          } else {
+            const own = `s${session.log.length + 1}`
+            const comparison: CaptureComparison = { read: own, is, value: needsValue(is) ? text : '', ...(input.as === 'number' ? { as: 'number' as const, ...(input.decimal !== undefined ? { decimal: input.decimal } : {}) } : {}) }
+            await handleProposal(session, sentence, { kind: 'extract', target: picked.id, value: conditionName(session) }, { condition: { join: 'all', otherwise: 'skip', comparisons: [comparison] } })
+          }
         } else {
           await handleProposal(session, sentence, action, input.action === 'read-rows' ? { inRows: true } : {})
         }
@@ -3806,20 +4035,158 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
       })
     },
 
-    async editCondition(text) {
+    async editCondition(change) {
       return thisStep(async (session) => {
         const ran = session.ranStep
-        const condition = ran?.proposal.condition
-        const wanted = text.trim()
-        if (session.status !== 'confirm' || ran === null || condition === undefined) return { ok: false, error: 'No condition is waiting on the card.' }
-        if (wanted === '') return { ok: false, error: 'Write the text the value should contain.' }
-        if (wanted.length > 120) return { ok: false, error: 'Keep the text short: at most 120 characters.' }
+        if (session.status !== 'confirm' || ran === null || (ran.proposal.condition === undefined && ran.proposal.further === undefined)) return { ok: false, error: 'No condition is waiting on the card.' }
+        const found = proposalCondition(session, ran.proposal)
+        if (found === null) return { ok: false, error: 'No condition is waiting on the card.' }
+        const wanted = change.text === undefined ? found.own.value : change.text.trim()
+        const is: ConditionIs = change.is !== undefined && isConditionIs(change.is) ? change.is : found.own.is
+        if (needsValue(is) && wanted === '') return { ok: false, error: 'Write the value to compare with.' }
+        if (wanted.length > 120) return { ok: false, error: 'Keep the value short: at most 120 characters.' }
+        const as = change.as === undefined ? found.own.as : change.as === 'number' ? ('number' as const) : undefined
+        const decimal = change.decimal ?? (as === undefined ? undefined : found.own.decimal)
         // The user's own words need no check against what they wrote before.
-        ran.proposal.condition = { is: condition.is, text: wanted }
-        if (session.pendingProposal !== null) session.pendingProposal.condition = ran.proposal.condition
-        ran.conditionMatched = conditionHolds(ran.proposal.condition, ran.extracted.map((read) => read.value).join(' '))
-        ran.resultLine = `${conditionSentence(ran.proposal.condition)} The shown item ${ran.conditionMatched ? 'matches' : 'does not match'}.`
-        rememberWords(session, wanted)
+        const edited: CaptureComparison = { read: found.own.read, is, value: needsValue(is) ? wanted : '', ...(as !== undefined ? { as } : {}), ...(decimal !== undefined && as !== undefined ? { decimal } : {}) }
+        if (ran.proposal.further !== undefined) ran.proposal.further = { ...ran.proposal.further, comparison: edited }
+        else {
+          const first = toCondition(found.of, ran.proposal.condition as StoredCondition)
+          ran.proposal.condition = { ...first, comparisons: [edited] }
+        }
+        if (session.pendingProposal !== null) {
+          if (ran.proposal.further !== undefined) session.pendingProposal.further = ran.proposal.further
+          else session.pendingProposal.condition = ran.proposal.condition
+        }
+        refreshVerdict(session, ran)
+        if (needsValue(is)) rememberWords(session, wanted)
+        return { ok: true, stop: true }
+      })
+    },
+
+    async setConditionChoice(choice) {
+      return thisStep(async (session) => {
+        if (!isWaiting(session)) return { ok: false, error: NOT_WAITING }
+        const id = openConditionId(session)
+        if (id === null) return { ok: false, error: 'A step already follows the condition, so its choices can no longer change. Remove the steps after it first.' }
+        session.notice = null
+        session.log = session.log.map((entry) => {
+          if (entry.id !== id || entry.capture.condition === undefined) return entry
+          const condition = toCondition(id, entry.capture.condition)
+          return { ...entry, capture: { ...entry.capture, condition: { ...condition, ...(choice.join !== undefined ? { join: choice.join } : {}), ...(choice.otherwise !== undefined ? { otherwise: choice.otherwise } : {}) } } } as RecordingStep
+        })
+        // "All" or "any" turns the verdict on the shown page around.
+        const changed = session.log.find((entry) => entry.id === id)
+        if (choice.join !== undefined && changed?.capture.condition !== undefined && session.conditionValues?.[id] !== undefined) {
+          session.shownMatched = evaluateCondition(toCondition(id, changed.capture.condition), session.conditionValues[id] as Record<string, string>).met
+        }
+        if (choice.otherwise === 'path') session.openPath = { condition: id, side: 'then' }
+        else if (choice.otherwise === 'skip') session.openPath = null
+        return { ok: true, stop: true }
+      })
+    },
+
+    async findPathItem() {
+      return thisStep(async (session) => {
+        if (!isWaiting(session)) return { ok: false, error: NOT_WAITING }
+        const open = session.openPath
+        if (open === undefined || open === null) return { ok: false, error: 'No path is open.' }
+        const repeat = openRepeat(session.log)
+        if (repeat === null) return { ok: false, error: 'Outside a repeat there is no list to look through: go on to the page that leads to this path, or build the path on this page.' }
+        const wanted = open.side === 'then'
+        if (session.shownMatched === null || session.shownMatched === undefined) return { ok: false, error: 'The page shown has not been checked against the condition yet.' }
+        if (session.shownMatched === wanted) return { ok: false, error: `The page shown already leads to “${pathName(open.side)}”.` }
+        if (repeat.each.count < 2) return { ok: false, error: 'The list has only one item, so there is no other item to look at.' }
+        const firstId = repeat.firstId
+        const current = (): Repeat => repeatsOf(session.log).find((candidate) => candidate.firstId === firstId) ?? repeat
+        await disarm(session)
+        session.notice = null
+        session.looseEnds = null
+        session.removeQuestion = null
+        const before = await pageUrl(session)
+        if (before !== repeat.listUrl) {
+          const listed = await openList(session, repeat)
+          if (!listed.ok) {
+            session.notice = listed.reason
+            await waitForElement(session)
+            return { ok: true, stop: true }
+          }
+        }
+        let found: number | null = null
+        const seen: BuilderTrialItem[] = []
+        for (let n = 2; n <= current().each.count && seen.length < TRIAL_LIMIT_WITH_CONDITION; n++) {
+          const result = await tryItem(session, current(), n, session.eachNames?.[n - 1] ?? '')
+          seen.push(result.item)
+          if (result.item.matched === wanted && result.item.failed === undefined) {
+            found = n
+            break
+          }
+          if (result.stop) break
+        }
+        if (found !== null) {
+          // The item stays open, so the next step is made on a page that leads to this path.
+          const opened = await openItemAt(session, current(), found)
+          if (opened) {
+            session.restUrl = (await pageUrl(session)) ?? null
+            session.notice = `Item ${found} of the list leads to “${pathName(open.side)}”: it is shown now. Make the next step here.`
+            session.shownMatched = wanted
+            await waitForElement(session)
+            return { ok: true, stop: true }
+          }
+        }
+        // None found (or it did not open): back on the item the user was building on.
+        if (!(await reopenItem(session, current()))) session.restUrl = null
+        else session.restUrl = (await pageUrl(session)) ?? null
+        session.untestedPaths = [...(session.untestedPaths ?? []), { condition: open.condition, side: open.side }]
+        session.notice = `None of the ${seen.length} items that were looked at leads to “${pathName(open.side)}”. You can build the path on the item shown, or end it empty${open.side === 'else' ? '' : ' after adding a step'}. The test result will say it was not tested.`
+        await waitForElement(session)
+        return { ok: true, stop: true }
+      })
+    },
+
+    async endPath() {
+      return thisStep(async (session) => {
+        if (!isWaiting(session)) return { ok: false, error: NOT_WAITING }
+        const open = session.openPath
+        if (open === undefined || open === null) return { ok: false, error: 'No path is open.' }
+        const ownSteps = session.log.filter((entry) => entry.capture.path?.condition === open.condition && entry.capture.path.side === open.side)
+        if (open.side === 'then' && ownSteps.length === 0) {
+          session.notice = 'Add at least one step to “If yes” before ending it.'
+          return { ok: true, stop: true }
+        }
+        session.notice = null
+        // Both paths end where the condition was checked, so the steps behind them have one known starting page.
+        const condition = session.log.find((entry) => entry.id === open.condition)
+        const here = await pageUrl(session)
+        // Only a path that left the page needs the way back: inside a repeat that opens each item, the page is the item's
+        // own, so the other items' addresses differ and the first item's address is never written (design decision 6).
+        const repeatNow = openRepeat(session.log)
+        // In a repeat that opens each item the item pages differ by nature (the first item's address is never written),
+        // so only a step that moved the page counts; elsewhere the address tells.
+        const left =
+          repeatNow !== null
+            ? ownSteps.some((entry) => movesThePage(session.log, session.log.indexOf(entry)))
+            : ownSteps.length > 0 && condition !== undefined && here !== undefined && !sameAddress(here, condition.capture.url)
+        if (left && repeatNow !== null) {
+          session.notice = `The path “${pathName(open.side)}” left the page of the item. Go back to the item yourself (pause pointing, then open it), and end the path there.`
+          await waitForElement(session)
+          return { ok: true, stop: true }
+        }
+        if (left && repeatNow === null && condition !== undefined && here !== undefined && !sameAddress(here, condition.capture.url)) {
+          await disarm(session)
+          const stepNumber = session.log.length + 1
+          const outcome = await deps.runStep(session, { step: stepNumber, kind: 'navigate', locators: [], url: condition.capture.url })
+          if (!outcome.ok) {
+            session.notice = `Going back to the page of the condition failed: ${outcome.error ?? 'the page did not open'}. The path “${pathName(open.side)}” stays open.`
+            await waitForElement(session)
+            return { ok: true, stop: true }
+          }
+          await waitForFrame(session)
+          const back = stepFromRanStep({ step: stepNumber, kind: 'navigate', locators: [], entry: null, url: condition.capture.url, dataSent: false, navigateUrl: condition.capture.url, path: open })
+          if (back !== null) session.log = [...session.log, back]
+        }
+        session.openPath = open.side === 'then' ? { condition: open.condition, side: 'else' } : null
+        await finishInstruction(session, {})
         return { ok: true, stop: true }
       })
     },
@@ -3849,15 +4216,49 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
             return { ok: true, stop: true }
           }
         }
+        // A condition goes with its further comparisons and the steps of its paths, after the user agrees.
+        const family =
+          step.capture.condition !== undefined
+            ? session.log.filter((other) => other.id !== stepId && (other.capture.conditionOf === stepId || other.capture.path?.condition === stepId))
+            : []
+        if (family.length > 0 && answer !== 'yes') {
+          session.removeQuestion = { stepId, steps: family.map(stepLineOf), condition: true }
+          return { ok: true, stop: true }
+        }
         if (takesLater && answer !== 'yes') {
           session.removeQuestion = { stepId, steps: titlesFrom(session.log, index + 1) }
           return { ok: true, stop: true }
         }
-        const removed = takesLater ? session.log.slice(index) : [step]
-        const kept = takesLater ? session.log.slice(0, index) : session.log.filter((other) => other.id !== stepId)
+        const familyIds = new Set([stepId, ...family.map((other) => other.id)])
+        const removed = takesLater ? session.log.slice(index) : family.length > 0 ? session.log.filter((other) => familyIds.has(other.id)) : [step]
+        const kept = (takesLater ? session.log.slice(0, index) : session.log.filter((other) => !familyIds.has(other.id))).map((other) => {
+          // A further comparison that goes takes its comparison out of the condition.
+          if (step.capture.conditionOf === undefined || other.id !== step.capture.conditionOf || other.capture.condition === undefined) return other
+          const condition = toCondition(other.id, other.capture.condition)
+          return { ...other, capture: { ...other.capture, condition: { ...condition, comparisons: condition.comparisons.filter((comparison) => comparison.read !== stepId) } } } as RecordingStep
+        })
         // Ids follow the order again, so the next step is never given an id that is taken.
         const newIds = new Map(kept.map((other, position) => [other.id, `s${position + 1}`]))
-        session.log = kept.map((other) => ({ ...other, id: newIds.get(other.id) as string }) as RecordingStep)
+        const renumber = (id: string): string => newIds.get(id) ?? id
+        session.log = kept.map((other) => {
+          const capture = { ...other.capture }
+          if (capture.conditionOf !== undefined) capture.conditionOf = renumber(capture.conditionOf)
+          if (capture.path !== undefined) capture.path = { ...capture.path, condition: renumber(capture.path.condition) }
+          if (capture.condition !== undefined) {
+            const condition = toCondition(other.id, capture.condition)
+            capture.condition = { ...condition, comparisons: condition.comparisons.map((comparison) => ({ ...comparison, read: renumber(comparison.read) })) }
+          }
+          return { ...other, id: renumber(other.id), capture } as RecordingStep
+        })
+        // The open path and what was read for the open conditions follow the new ids, or go with a removed condition.
+        if (session.openPath !== undefined && session.openPath !== null) session.openPath = newIds.has(session.openPath.condition) ? { ...session.openPath, condition: renumber(session.openPath.condition) } : null
+        if (session.conditionValues !== undefined) {
+          session.conditionValues = Object.fromEntries(
+            Object.entries(session.conditionValues)
+              .filter(([id]) => newIds.has(id))
+              .map(([id, reads]) => [renumber(id), Object.fromEntries(Object.entries(reads).filter(([read]) => newIds.has(read)).map(([read, value]) => [renumber(read), value]))]),
+          )
+        }
         session.triedRepeats = (session.triedRepeats ?? []).map((id) => newIds.get(id)).filter((id): id is string => id !== undefined)
         // The names and the verdict belong to the last repeat only.
         if (newIds.get(repeats.at(-1)?.firstId ?? '') === undefined) {
@@ -4082,6 +4483,10 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
         if (!isWaiting(session)) return { ok: false, error: NOT_WAITING }
         session.notice = null
         session.looseEnds = null
+        if (session.openPath !== undefined && session.openPath !== null) {
+          session.notice = `The path “${pathName(session.openPath.side)}” is still open. End it before you finish.`
+          return { ok: true, stop: true }
+        }
         const goal = goalChecks(session.log.map(goalLogStepOf), session.goalExpect)
         if (!goal.passed) {
           // Refused without an AI request: the user hears what is missing.

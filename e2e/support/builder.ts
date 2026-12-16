@@ -15,6 +15,7 @@ export interface BuilderStatus {
   pickedCaption?: string | null
   pickedPager?: boolean
   openRepeat?: { count: number } | null
+  openPath?: { side: 'then' | 'else'; name: string; steps: number; fits?: boolean | null; canFind?: boolean } | null
   trial?: { items: Array<{ item: number; values: unknown[]; matched: boolean | null; failed?: unknown }>; ended: string } | null
   stepList: unknown[]
   stepCount?: number

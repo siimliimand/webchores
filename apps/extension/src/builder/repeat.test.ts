@@ -110,7 +110,7 @@ describe('conditions, rows and result pages', () => {
   test('"does not contain" swaps the two ways', async () => {
     const other = step({ step: 2, kind: 'extract', extractName: 'cond_1', locators: [{ locator: 'beside=Töö tüüp', matches: 1 }], condition: { is: 'not_contains', text: 'osaline' } })
     const { steps } = await draft([open, other, title, row, goBack])
-    expect(byId(steps, 'check_s2')).toMatchObject({ thenStep: 's5', elseStep: 's3' })
+    expect(byId(steps, 'check_s2')).toMatchObject({ op: 'not_contains', thenStep: 's3', elseStep: 's5' })
   })
 
   test('a row of its own replaces the automatic one, keyed by the page address', async () => {

@@ -1890,14 +1890,14 @@ describe('conditions and rows for each item (add-builder-conditions-and-paging)'
     const shown = await waitForState((s) => s?.status === 'confirm' && s.pendingProposal?.condition !== undefined, 'the condition card')
     expect(shown.ranStep?.conditionMatched).toBe(true)
     const status = await h.service.state()
-    expect(status?.proposal?.condition).toEqual({ is: 'contains', text: 'osaline' })
+    expect(status?.proposal?.condition).toMatchObject({ is: 'contains', value: 'osaline', join: 'all' })
     expect(status?.stepResult?.conditionMatched).toBe(true)
     expect(status?.stepResult?.resultLine).toContain('The shown item matches')
     expect(status?.stepResult?.resultLine).not.toContain('Täistööaeg')
     await h.service.confirmStep()
     const after = await waitForState((s) => s?.status === 'pick' && s.log.length === 2, 'the next element')
     expect(after.log.map((step) => step.type)).toEqual(['click', 'extract'])
-    expect(after.log[1]).toMatchObject({ type: 'extract', set: 'cond_1', optional: true, capture: { condition: { is: 'contains', text: 'osaline' } } })
+    expect(after.log[1]).toMatchObject({ type: 'extract', set: 'cond_1', optional: true, capture: { condition: { join: 'all', otherwise: 'skip', comparisons: [{ read: 's2', is: 'contains', value: 'osaline' }] } } })
     const heard = JSON.stringify(after.turns) + after.heldTurn
     expect(heard).toContain('MATCHED')
     expect(heard).not.toContain('Täistööaeg')
@@ -1927,14 +1927,14 @@ describe('conditions and rows for each item (add-builder-conditions-and-paging)'
     expect(h.runCalls.filter((call) => call.kind === 'extract')).toEqual([])
   })
 
-  test('a condition needs an open repeat', async () => {
+  test('a condition can be made outside a repeat too (add-condition-paths-tabs-and-google-files 3.3)', async () => {
     const h = adHarness('Osaline')
     h.answers = [conditionAnswer('contains', 'osaline'), QUESTIONS_ANSWER]
     await h.service.start({ ...startInput(), goal })
     await describeFirst(h, WANTED, 'e4')
-    const state = await waitForState((s) => s?.status === 'questions', 'the refusal')
-    expect(JSON.stringify(state.turns)).toContain('needs an open repeat')
-    expect(state.log).toEqual([])
+    const state = await waitForState((s) => s?.status === 'confirm', 'the condition card')
+    expect(state.pendingProposal?.condition).toMatchObject({ join: 'all', comparisons: [{ is: 'contains', value: 'osaline' }] })
+    expect((await h.service.state())?.stepResult?.conditionMatched).toBe(true)
   })
 
   test('a row: columns from confirmed reads and the page address, goal kind row, one collect step', async () => {
@@ -1972,14 +1972,14 @@ describe('conditions and rows for each item (add-builder-conditions-and-paging)'
     await describeFirst(h, WANTED, 'e4')
     await waitForState((s) => s?.status === 'confirm' && s.pendingProposal?.condition !== undefined, 'the condition card')
     expect((await h.service.state())?.stepResult?.conditionMatched).toBe(false)
-    expect((await h.service.editCondition('  ')).ok).toBe(false)
-    expect((await h.service.editCondition('TÄISTÖÖAEG')).ok).toBe(true)
+    expect((await h.service.editCondition({ text: '  ' })).ok).toBe(false)
+    expect((await h.service.editCondition({ text: 'TÄISTÖÖAEG' })).ok).toBe(true)
     const status = await h.service.state()
-    expect(status?.proposal?.condition).toEqual({ is: 'contains', text: 'TÄISTÖÖAEG' })
+    expect(status?.proposal?.condition).toMatchObject({ is: 'contains', value: 'TÄISTÖÖAEG', join: 'all' })
     expect(status?.stepResult?.conditionMatched).toBe(true)
     await h.service.confirmStep()
     const after = await waitForState((s) => s?.status === 'pick' && s.log.length === 2, 'the next element')
-    expect(after.log[1]?.capture.condition).toEqual({ is: 'contains', text: 'TÄISTÖÖAEG' })
+    expect(after.log[1]?.capture.condition).toMatchObject({ join: 'all', comparisons: [{ is: 'contains', value: 'TÄISTÖÖAEG' }] })
   })
 
   test('removing the last step: gone from the log, the goal worked out again, the AI told once', async () => {
@@ -3150,18 +3150,18 @@ describe('steps made by pointing, without an AI request (add-point-first-buildin
     await waitForState((s) => s?.picked?.id === 'e2', 'the pick')
     expect((await h.service.pickAction({ action: 'condition', text: 'osaline' })).ok).toBe(true)
     const card = await waitForState((s) => s?.status === 'confirm', 'confirm')
-    expect(card.pendingProposal?.condition).toEqual({ is: 'contains', text: 'osaline' })
+    expect(card.pendingProposal?.condition).toMatchObject({ join: 'all', otherwise: 'skip', comparisons: [{ is: 'contains', value: 'osaline' }] })
     expect(h.sentTurnLists).toHaveLength(requests)
     await settled()
   })
 
-  test('a condition needs an open repeat and the user\'s text', async () => {
+  test('a condition needs the user\'s value, and a number comparison a number', async () => {
     const h = harness()
     await pointedAtEntry(h, LINK)
     expect((await h.service.pickAction({ action: 'condition', text: '' })).ok).toBe(false)
-    const outcome = await h.service.pickAction({ action: 'condition', text: 'osaline' })
+    const outcome = await h.service.pickAction({ action: 'condition', is: 'less', as: 'number', text: 'cheap' })
     expect(outcome.ok).toBe(false)
-    if (!outcome.ok) expect(outcome.error).toContain('open repeat')
+    if (!outcome.ok) expect(outcome.error).toContain('number')
     await settled()
   })
 })
@@ -3626,5 +3626,345 @@ describe('removing any step, and loose ends (add-point-first-building 7.3, 7.4)'
     expect(after.looseEnds ?? null).toBeNull()
     expect(after.status).toBe('standing-questions')
     await settled()
+  })
+})
+
+describe('conditions with several comparisons and two paths (add-condition-paths-tabs-and-google-files 3.2, 3.3, 3.4)', () => {
+  type Entry = { id: string; role: string; name: string; nearby: string }
+  const PRICE: Entry = { id: 'e2', role: 'generic', name: '1 299,00 €', nearby: '' }
+  const TOWN: Entry = { id: 'e7', role: 'generic', name: 'Tartu', nearby: '' }
+  const NOTE: Entry = { id: 'e8', role: 'generic', name: 'note', nearby: '' }
+
+  /** The page reads the given values one after another (the last one stays). */
+  function readsHarness(values: string[]) {
+    const h = harness()
+    const { runStep } = h.deps
+    let at = 0
+    h.service = h.rebuild({
+      runStep: async (tab, request) => ({
+        ...(await runStep(tab, request)),
+        ...(request.kind === 'extract' ? { extracted: [{ name: request.extractName ?? 'x', value: values[Math.min(at++, values.length - 1)] as string }] } : {}),
+      }),
+    })
+    return h
+  }
+
+  async function pointAt(h: Harness, entry: Entry, first = false): Promise<void> {
+    if (first) {
+      h.answers = [QUESTIONS_ANSWER]
+      await startSession(h)
+      await waitForState((s) => s?.status === 'questions', 'questions')
+    }
+    await h.service.pickStart()
+    await waitForState((s) => s?.status === 'pick', 'pick')
+    const state = (await loadBuilderSession()) as BuilderSessionState
+    await h.service.handlePickedReport(entry, state.sessionId)
+    await waitForState((s) => s?.picked?.id === entry.id, 'the pick')
+  }
+
+  /** The first comparison, confirmed. */
+  async function confirmedPrice(h: Harness, decimal: '.' | ',' | null = ','): Promise<void> {
+    await pointAt(h, PRICE, true)
+    expect((await h.service.pickAction({ action: 'condition', is: 'less', text: '1500', as: 'number', ...(decimal !== null ? { decimal } : {}) })).ok).toBe(true)
+    await waitForState((s) => s?.status === 'confirm', 'the card')
+  }
+
+  test('a number is compared by value: 1 299,00 € is less than 1500', async () => {
+    const h = readsHarness(['1 299,00 €'])
+    const requests = () => h.sentTurnLists.length
+    await confirmedPrice(h)
+    const before = requests()
+    const status = await h.service.state()
+    expect(status?.stepResult?.conditionMatched).toBe(true)
+    expect(status?.stepResult?.comparisons).toHaveLength(1)
+    expect(status?.stepResult?.comparisons?.[0]).toMatchObject({ met: true })
+    expect(status?.stepResult?.needsDecimal).toBeUndefined()
+    expect(requests()).toBe(before)
+    // The value read is not in anything the AI is sent.
+    expect(JSON.stringify(h.sentTurnLists)).not.toContain('1 299')
+  })
+
+  test('an unclear decimal sign is asked before the condition can be confirmed', async () => {
+    const h = readsHarness(['1.299'])
+    await confirmedPrice(h, null)
+    expect((await h.service.state())?.stepResult?.needsDecimal).toBe(true)
+    const refused = await h.service.confirmStep()
+    expect(refused.ok).toBe(false)
+    expect((await h.service.editCondition({ decimal: ',' })).ok).toBe(true)
+    const after = await h.service.state()
+    expect(after?.stepResult?.needsDecimal).toBeUndefined()
+    expect(after?.stepResult?.conditionMatched).toBe(true)
+    expect((await h.service.confirmStep()).ok).toBe(true)
+  })
+
+  test('a number comparison with a word is refused', async () => {
+    const h = readsHarness(['1299'])
+    await pointAt(h, PRICE, true)
+    const outcome = await h.service.pickAction({ action: 'condition', is: 'less', text: 'cheap', as: 'number' })
+    expect(outcome.ok).toBe(false)
+  })
+
+  test('a further comparison joins the condition: all of these, with a result for each', async () => {
+    const h = readsHarness(['1 299,00 €', 'Tallinn'])
+    await confirmedPrice(h)
+    expect((await h.service.confirmStep()).ok).toBe(true)
+    await waitForState((s) => s?.status === 'pick' && s.log.length === 1, 'the wait')
+    expect((await h.service.state())?.openCondition).toMatchObject({ id: 's1', join: 'all', otherwise: 'skip', canChange: true, canAddMore: true })
+    await pointAt(h, TOWN)
+    const more = await h.service.pickAction({ action: 'condition', is: 'equals', text: 'Tartu', more: true })
+    expect(more).toMatchObject({ ok: true })
+    await waitForState((s) => s?.status === 'confirm', 'the second card')
+    const card = await h.service.state()
+    expect(card?.stepResult?.comparisons?.map((entry) => entry.met)).toEqual([true, false])
+    expect(card?.stepResult?.conditionMatched).toBe(false)
+    expect(card?.proposal?.condition).toMatchObject({ further: true, join: 'all' })
+    expect((await h.service.confirmStep()).ok).toBe(true)
+    const after = await waitForState((s) => s?.status === 'pick' && s.log.length === 2, 'the wait')
+    expect(after.log[1]?.capture.conditionOf).toBe('s1')
+    expect(after.log[0]?.capture.condition).toMatchObject({ comparisons: [{ read: 's1' }, { read: 's2', is: 'equals', value: 'Tartu' }] })
+    // "any of these" turns the verdict around.
+    expect((await h.service.setConditionChoice({ join: 'any' })).ok).toBe(true)
+    expect((await loadBuilderSession())?.log[0]?.capture.condition).toMatchObject({ join: 'any' })
+  })
+
+  test('two paths: steps are made in each, "If yes" needs one, and finishing waits for both to end', async () => {
+    const h = readsHarness(['1 299,00 €', 'x', 'y'])
+    await confirmedPrice(h)
+    expect((await h.service.confirmStep()).ok).toBe(true)
+    await waitForState((s) => s?.status === 'pick', 'the wait')
+    expect((await h.service.setConditionChoice({ otherwise: 'path' })).ok).toBe(true)
+    expect((await h.service.state())?.openPath).toMatchObject({ side: 'then', name: 'If yes', steps: 0 })
+
+    // "If yes" may not be ended empty.
+    await h.service.endPath()
+    expect((await loadBuilderSession())?.openPath).toMatchObject({ side: 'then' })
+    expect((await h.service.state())?.notice).toContain('at least one step')
+
+    await pointAt(h, NOTE)
+    await h.service.pickAction({ action: 'read', name: 'yes_value' })
+    await waitForState((s) => s?.status === 'confirm', 'the step in the first path')
+    await h.service.confirmStep()
+    await waitForState((s) => s?.status === 'pick' && s.log.length === 2, 'the wait')
+    expect((await loadBuilderSession())?.log[1]?.capture.path).toEqual({ condition: 's1', side: 'then' })
+
+    // The condition's choices can no longer change once a step follows it.
+    expect((await h.service.setConditionChoice({ otherwise: 'skip' })).ok).toBe(false)
+
+    expect((await h.service.endPath()).ok).toBe(true)
+    expect((await loadBuilderSession())?.openPath).toEqual({ condition: 's1', side: 'else' })
+    // Finishing names the open path.
+    await h.service.finish()
+    expect((await h.service.state())?.notice).toContain('Otherwise')
+    expect((await h.service.state())?.notice).toContain('still open')
+
+    await pointAt(h, NOTE)
+    await h.service.pickAction({ action: 'read', name: 'no_value' })
+    await waitForState((s) => s?.status === 'confirm', 'the step in the second path')
+    await h.service.confirmStep()
+    await waitForState((s) => s?.status === 'pick' && s.log.at(-1)?.type === 'extract' && s.log.at(-1)?.capture.path?.side === 'else', 'the wait')
+    // A path that stayed on the page needs no way back.
+    const steps = ((await loadBuilderSession()) as BuilderSessionState).log
+    expect(steps.map((step) => [step.type, step.capture.path?.side ?? null])).toEqual([['extract', null], ['extract', 'then'], ['navigate', 'then'], ['extract', 'else']])
+    expect((await h.service.endPath()).ok).toBe(true)
+    expect((await loadBuilderSession())?.openPath).toBeNull()
+    const list = (await h.service.state())?.stepList ?? []
+    expect(list.filter((entry) => 'conditionId' in entry).map((entry) => (entry as { name: string }).name)).toEqual(['If yes', 'Otherwise'])
+  })
+
+  test('a path that opened another page ends with the way back to the page of the condition', async () => {
+    const h = readsHarness(['1 299,00 €'])
+    await confirmedPrice(h)
+    await h.service.confirmStep()
+    await waitForState((s) => s?.status === 'pick', 'the wait')
+    await h.service.setConditionChoice({ otherwise: 'path' })
+    await pointAt(h, { id: 'e1', role: 'link', name: 'Reports', nearby: '' })
+    await h.service.pickAction({ action: 'open' })
+    await waitForState((s) => s?.status === 'confirm', 'the opened page')
+    // The click led to another page.
+    h.page.url = 'https://portal.example/reports'
+    await h.service.confirmStep()
+    await waitForState((s) => s?.status === 'pick' && s.log.length === 2, 'the wait')
+    expect((await h.service.endPath()).ok).toBe(true)
+    const steps = ((await loadBuilderSession()) as BuilderSessionState).log
+    expect(steps.map((step) => [step.type, step.capture.path?.side ?? null])).toEqual([['extract', null], ['click', 'then'], ['navigate', 'then']])
+    expect(steps[2]?.type === 'navigate' ? steps[2].url : '').toBe(steps[0]?.capture.url)
+    expect((await loadBuilderSession())?.openPath).toEqual({ condition: 's1', side: 'else' })
+  })
+
+  test('no condition can start while a path is open', async () => {
+    const h = readsHarness(['1 299,00 €'])
+    await confirmedPrice(h)
+    await h.service.confirmStep()
+    await waitForState((s) => s?.status === 'pick', 'the wait')
+    await h.service.setConditionChoice({ otherwise: 'path' })
+    await pointAt(h, TOWN)
+    const outcome = await h.service.pickAction({ action: 'condition', is: 'equals', text: 'Tartu' })
+    expect(outcome.ok).toBe(false)
+    if (!outcome.ok) expect(outcome.error).toContain('End it')
+  })
+
+  test('removing a condition names the steps that go with it and removes them after a yes; ids and paths follow', async () => {
+    const h = readsHarness(['1 299,00 €', 'x'])
+    await confirmedPrice(h)
+    await h.service.confirmStep()
+    await waitForState((s) => s?.status === 'pick', 'the wait')
+    await h.service.setConditionChoice({ otherwise: 'path' })
+    await pointAt(h, NOTE)
+    await h.service.pickAction({ action: 'read', name: 'yes_value' })
+    await waitForState((s) => s?.status === 'confirm', 'the step in the path')
+    await h.service.confirmStep()
+    await waitForState((s) => s?.status === 'pick' && s.log.length >= 2, 'the wait')
+    await h.service.removeStep('s1', 'ask')
+    const asked = await h.service.state()
+    expect(asked?.removeQuestion).toMatchObject({ stepId: 's1', condition: true })
+    expect(asked?.removeQuestion?.steps.length).toBeGreaterThanOrEqual(1)
+    expect((await loadBuilderSession())?.log.length).toBeGreaterThanOrEqual(2)
+    await h.service.removeStep('s1', 'yes')
+    const after = (await loadBuilderSession()) as BuilderSessionState
+    expect(after.log).toEqual([])
+    expect(after.openPath).toBeNull()
+  })
+
+  test('removing a further comparison takes it out of the condition and the ids stay in step', async () => {
+    const h = readsHarness(['1 299,00 €', 'Tartu'])
+    await confirmedPrice(h)
+    await h.service.confirmStep()
+    await waitForState((s) => s?.status === 'pick', 'the wait')
+    await pointAt(h, TOWN)
+    await h.service.pickAction({ action: 'condition', is: 'equals', text: 'Tartu', more: true })
+    await waitForState((s) => s?.status === 'confirm', 'the second card')
+    await h.service.confirmStep()
+    await waitForState((s) => s?.status === 'pick' && s.log.length === 2, 'the wait')
+    await h.service.removeStep('s2', 'ask')
+    const after = (await loadBuilderSession()) as BuilderSessionState
+    expect(after.log).toHaveLength(1)
+    expect(after.log[0]?.capture.condition).toMatchObject({ comparisons: [{ read: 's1' }] })
+    expect((after.log[0]?.capture.condition as { comparisons: unknown[] }).comparisons).toHaveLength(1)
+  })
+
+  const aiCondition = (condition: Record<string, unknown>) => ['```json', JSON.stringify({ say: 'Checking', condition }), '```'].join('\n')
+
+  async function askAi(h: Harness, wanted: string, answer: string): Promise<void> {
+    h.answers = [answer, QUESTIONS_ANSWER]
+    await h.service.start({ ...startInput(), goal: 'keep the ads cheaper than 1500' })
+    await pointAt(h, PRICE)
+    await describeStep(h, wanted, 'e2')
+    await waitForState((s) => s?.status === 'first-request', 'the first request')
+    await h.service.sendRequest()
+  }
+
+  test('the AI may propose one number comparison with the user\'s own limit', async () => {
+    const h = readsHarness(['1 299,00 €'])
+    await askAi(h, 'only ads cheaper than 1 500', aiCondition({ target: 'e2', is: 'less', text: '1500', as: 'number', decimal: ',' }))
+    const card = await waitForState((s) => s?.status === 'confirm', 'the condition card')
+    expect(card.pendingProposal?.condition).toMatchObject({ comparisons: [{ is: 'less', value: '1500', as: 'number', decimal: ',' }] })
+    expect((await h.service.state())?.stepResult?.conditionMatched).toBe(true)
+  })
+
+  test('an invented limit is refused and nothing runs', async () => {
+    const h = readsHarness(['1 299,00 €'])
+    await askAi(h, 'only cheap ones', aiCondition({ target: 'e2', is: 'less', text: '1000', as: 'number' }))
+    const state = await waitForState((s) => s?.status === 'questions', 'the refusal')
+    expect(JSON.stringify(state.turns)).toContain('is not in anything the user wrote')
+    expect(state.log).toEqual([])
+    expect(h.runCalls.filter((call) => call.kind === 'extract')).toEqual([])
+  })
+
+  test('an answer that adds a path or a second comparison is refused without a change', async () => {
+    const h = readsHarness(['1 299,00 €'])
+    await askAi(h, 'only ads cheaper than 1500', aiCondition({ target: 'e2', is: 'less', text: '1500', as: 'number', otherwise: 'path' }))
+    const state = await waitForState((s) => s?.status === 'questions', 'the refusal')
+    expect(JSON.stringify(state.turns)).toContain('is not allowed')
+    expect(state.log).toEqual([])
+  })
+
+  describe('"Find one that goes this way" (task 3.5)', () => {
+    const LIST = { locator: 'css=ul > li > a', count: 5, names: ['Ad 1', 'Ad 2', 'Ad 3', 'Ad 4', 'Ad 5'] }
+
+    /** The list's ads show `kinds[n - 1]` under their type; an ad is open after a click on it. */
+    function adsHarness(kinds: string[]) {
+      const h = harness()
+      const { sendToTab, runStep } = h.deps
+      let open = 1
+      h.service = h.rebuild({
+        sendToTab: async (tab, message) => {
+          const reply = await sendToTab(tab, message)
+          if (message.type === 'builder-highlight-proposal') return { ...(reply as object), similar: LIST }
+          return reply
+        },
+        runStep: async (tab, request) => {
+          const nth = /^nth=(\d+)\|/.exec(request.locators[0] ?? '')
+          if (request.kind === 'click' && nth !== null) open = Number(nth[1])
+          return {
+            ...(await runStep(tab, request)),
+            ...(request.kind === 'click' ? { openedTab: { tabId: 99, url: `https://portal.example/ad/${open}` } } : {}),
+            ...(request.kind === 'extract' ? { extracted: [{ name: request.extractName ?? 'x', value: kinds[open - 1] ?? '' }] } : {}),
+          }
+        },
+      })
+      return h
+    }
+
+    /** The repeat is open, "type contains osaline" is confirmed and "Otherwise" is the path being built. */
+    async function otherwiseIsNext(h: Harness): Promise<void> {
+      await h.service.start({ ...startInput(), goal: 'keep the ads whose type contains osaline' })
+      await point(h)
+      await h.service.pickAction({ action: 'open' })
+      await waitForState((s) => s?.status === 'confirm', 'the ad')
+      await h.service.confirmStep(false, true)
+      await waitForState((s) => s?.status === 'pick' && s.log.length === 1, 'the wait')
+      await pointAt(h, { id: 'e4', role: 'generic', name: 'Osaline', nearby: '' })
+      expect((await h.service.pickAction({ action: 'condition', is: 'contains', text: 'osaline' })).ok).toBe(true)
+      await waitForState((s) => s?.status === 'confirm', 'the condition card')
+      await h.service.confirmStep()
+      await waitForState((s) => s?.status === 'pick' && s.log.length === 2, 'the wait')
+      await h.service.setConditionChoice({ otherwise: 'path' })
+      await pointAt(h, { id: 'e8', role: 'generic', name: 'Title', nearby: '' })
+      await h.service.pickAction({ action: 'read', name: 'title' })
+      await waitForState((s) => s?.status === 'confirm', 'the first path step')
+      await h.service.confirmStep()
+      await waitForState((s) => s?.status === 'pick' && s.log.at(-1)?.capture.path?.side === 'then', 'the wait')
+      await h.service.endPath()
+      await waitForState((s) => s?.status === 'pick' && s.openPath?.side === 'else', 'the other path')
+    }
+
+    test('the panel says that the shown item does not lead to "Otherwise" and offers to look', async () => {
+      const h = adsHarness(['Osaline', 'Osaline', 'Osaline', 'Täistööaeg', 'Osaline'])
+      await otherwiseIsNext(h)
+      const status = await h.service.state()
+      expect(status?.openPath).toMatchObject({ side: 'else', fits: false, canFind: true })
+    })
+
+    test('a hit on the fourth item: it is opened and kept open, and nothing is downloaded or saved', async () => {
+      const h = adsHarness(['Osaline', 'Osaline', 'Osaline', 'Täistööaeg', 'Osaline'])
+      await otherwiseIsNext(h)
+      const outcome = await h.service.findPathItem()
+      expect(outcome.ok).toBe(true)
+      const state = (await loadBuilderSession()) as BuilderSessionState
+      expect(state.notice).toContain('Item 4')
+      expect(state.shownMatched).toBe(false)
+      const clicks = h.runCalls.filter((call) => call.kind === 'click').map((call) => call.locators[0])
+      expect(clicks.at(-1)).toBe('nth=4|css=ul > li > a')
+      expect(h.runCalls.map((call) => call.kind)).not.toContain('download')
+      expect(state.log.map((step) => step.type)).not.toContain('collect')
+      expect(state.log.map((step) => step.type)).not.toContain('download')
+    })
+
+    test('no item leads there: it says so, goes back to the shown item, and names the path as not tested', async () => {
+      const h = adsHarness(['Osaline', 'Osaline', 'Osaline', 'Osaline', 'Osaline'])
+      await otherwiseIsNext(h)
+      await h.service.findPathItem()
+      const state = (await loadBuilderSession()) as BuilderSessionState
+      expect(state.notice).toContain('None of the')
+      expect(state.untestedPaths).toEqual([{ condition: 's2', side: 'else' }])
+      expect(state.openPath).toMatchObject({ side: 'else' })
+    })
+
+    test('when the shown item already fits, there is nothing to look for', async () => {
+      const h = adsHarness(['Täistööaeg', 'Osaline'])
+      await otherwiseIsNext(h)
+      const outcome = await h.service.findPathItem()
+      expect(outcome.ok).toBe(false)
+    })
   })
 })

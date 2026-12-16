@@ -59,11 +59,18 @@ export interface GuidedAction {
  * extension reads the value, compares it and shows the result; the AI never
  * judges the value. `text` must come from the user's own words.
  */
+export const GUIDED_CONDITION_IS = ['contains', 'not_contains', 'equals', 'not_equals', 'less', 'less_or_equal', 'greater', 'greater_or_equal', 'empty', 'not_empty'] as const
+export type GuidedConditionIs = (typeof GUIDED_CONDITION_IS)[number]
+
 export interface GuidedCondition {
   /** An outline id (a caption entry, or the element that holds the value). */
   target: string
-  is: 'contains' | 'not_contains'
-  text: string
+  is: GuidedConditionIs
+  /** The value to compare with; absent only for `empty` and `not_empty`. */
+  text?: string
+  /** Compare as numbers; with the page's decimal sign when the user said it. */
+  as?: 'number'
+  decimal?: '.' | ','
 }
 
 /** One column of a row: the name in the file and where the value comes from. */
@@ -144,7 +151,7 @@ export const GUIDED_ANSWER_CONTRACT = [
   '- "each": true in "action" only when the turn says that the user chose ALL similar elements. The finished workflow then repeats the steps for every item.',
   '- The USER goes back to the list, ends a repeat, saves rows and adds result pages with their own buttons. Never propose these; when the words ask for one of them, answer "done" and say which button does it ("Done with this item", "Save a row for each item", or pointing at the pager).',
   '- "expect" always carries "text": the expected result in plain words.',
-  '- ONLY WHEN a value on the page decides, inside a repeat: { "say": "...", "condition": { "target": "e12", "is": "contains", "text": "osaline" } } ("is": "contains" or "not_contains"). "target" is the element the user pointed at. "text" must be a text the USER wrote; never invent it. The extension reads the value and compares it; you never judge a value yourself. You will be told only whether the shown item matched.',
+  '- ONLY WHEN a value on the page decides: { "say": "...", "condition": { "target": "e12", "is": "contains", "text": "osaline" } } ("is" is one of contains, not_contains, equals, not_equals, less, less_or_equal, greater, greater_or_equal, empty, not_empty; empty and not_empty have no "text"; add "as": "number" to compare numbers). It is ONE comparison on the element the user pointed at. "target" is that element. "text" must be a value the USER wrote; never invent it, and never choose a limit yourself (when the user wrote "cheap" or "only the cheap ones", ask what the limit is). The extension reads the value and compares it; you never judge a value yourself. You will be told only whether the comparison was met. Further comparisons, two paths, tabs and where rows go are the user\'s own buttons: never answer with them.',
   '- To ask instead: { "say": "...", "questions": [ "..." ] } — at most THREE questions, never more. A question with a few known answers (every yes/no question included) MUST carry them, in the language of the question: { "question": "...", "options": [ "Yes", "No" ] } with 2 to 6 options of at most 120 characters. Other questions stay plain strings.',
   '- When no step is needed: { "say": "...", "done": true }. It never ends the session; the user does that.',
   '- To see more of the page outline: { "outline": "more", "near": "e12" } or { "outline": "region", "landmark": "main" }.',
@@ -339,18 +346,38 @@ const FILE_NAME_MAX_LENGTH = 120
 const COLUMN_NAME_MAX_LENGTH = 60
 const MAX_ROW_COLUMNS = 20
 
+const CONDITION_KEYS = new Set(['target', 'is', 'text', 'as', 'decimal'])
+
 function describeCondition(raw: unknown): { condition: GuidedCondition } | { error: string } {
   if (!isRecord(raw)) return { error: '"condition" must be { "target": "e12", "is": "contains", "text": "..." }' }
+  const extra = Object.keys(raw).find((key) => !CONDITION_KEYS.has(key))
+  if (extra !== undefined) {
+    return { error: `"condition.${extra}" is not allowed: a condition is ONE comparison on the element the user pointed at. Further comparisons, paths, tabs and destinations are the user's own buttons` }
+  }
   if (typeof raw.target !== 'string' || !OUTLINE_ID_PATTERN.test(raw.target)) {
     return { error: '"condition.target" must be an outline id (like "e12") of the caption or the element that holds the value' }
   }
-  if (raw.is !== 'contains' && raw.is !== 'not_contains') {
-    return { error: '"condition.is" must be "contains" or "not_contains" — other comparisons are not supported' }
+  const is = (GUIDED_CONDITION_IS as readonly unknown[]).includes(raw.is) ? (raw.is as GuidedConditionIs) : undefined
+  if (is === undefined) return { error: `"condition.is" must be one of ${GUIDED_CONDITION_IS.join(', ')}` }
+  if (raw.as !== undefined && raw.as !== 'number') return { error: '"condition.as" can only be "number"' }
+  if (raw.decimal !== undefined && raw.decimal !== '.' && raw.decimal !== ',') return { error: '"condition.decimal" must be "." or ","' }
+  const noValue = is === 'empty' || is === 'not_empty'
+  if (noValue) {
+    if (raw.text !== undefined) return { error: `"condition.text" is not used with "${is}"` }
+    return { condition: { target: raw.target, is } }
   }
   if (typeof raw.text !== 'string' || raw.text.trim() === '' || raw.text.length > TEXT_MAX_LENGTH) {
-    return { error: `"condition.text" must be the text to look for, taken from the user's own words (1 to ${TEXT_MAX_LENGTH} characters)` }
+    return { error: `"condition.text" must be the value to compare with, taken from the user's own words (1 to ${TEXT_MAX_LENGTH} characters)` }
   }
-  return { condition: { target: raw.target, is: raw.is, text: raw.text.trim() } }
+  return {
+    condition: {
+      target: raw.target,
+      is,
+      text: raw.text.trim(),
+      ...(raw.as === 'number' ? { as: 'number' as const } : {}),
+      ...(raw.decimal !== undefined ? { decimal: raw.decimal as '.' | ',' } : {}),
+    },
+  }
 }
 
 function describeRow(raw: unknown): { row: GuidedRow } | { error: string } {

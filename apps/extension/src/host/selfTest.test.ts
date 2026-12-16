@@ -250,6 +250,38 @@ describe('repeats with conditions and result pages', () => {
   })
 })
 
+describe('conditions with two paths (add-condition-paths-tabs-and-google-files 3.8)', () => {
+  const run = (ran: string[]) => {
+    const doc = makeDraft()
+    doc.steps = [
+      { id: 'read', type: 'extract', target: { locators: ['css=dd'] }, set: 'price' },
+      { id: 'check_read', type: 'branch', left: '{{price}}', op: '<', right: '1500', as: 'number', thenStep: 'cheap', elseStep: 'dear', paths: { then: ['cheap'], else: ['dear'] } },
+      { id: 'cheap', type: 'extract', target: { locators: ['css=h1'] }, set: 'a' },
+      { id: 'dear', type: 'extract', target: { locators: ['css=h2'] }, set: 'b' },
+      { id: 'common', type: 'navigate', url: `https://${HOST}/list` },
+    ] as never
+    const observations = collectSelfTestObservations(doc, { resolvedInputs: {}, vars: {}, log: ran.map((id) => logEntry(id)) } as never)
+    const baseline = ['read', 'cheap', 'dear', 'common'].map((stepId) => ({ stepId, stepLabel: stepId }))
+    return evaluate({ baseline, observations })
+  }
+
+  test('the path that was taken is checked, the other one is skipped, and the result names it as not tested', () => {
+    const report = run(['read', 'check_read', 'cheap', 'common'])
+    expect(report.passed).toBe(true)
+    expect(report.steps.find((step) => step.stepId === 'dear')?.checks).toEqual([{ check: 'expects', status: 'skipped', detail: expect.stringContaining('“Otherwise”') }])
+    expect(report.untestedPaths).toEqual(['Otherwise'])
+  })
+
+  test('the other way round names "If yes"; when both were taken nothing is untested', () => {
+    expect(run(['read', 'check_read', 'dear', 'common']).untestedPaths).toEqual(['If yes'])
+    expect(run(['read', 'check_read', 'cheap', 'dear', 'common']).untestedPaths).toBeUndefined()
+  })
+
+  test('a step of the common part that did not run still fails', () => {
+    expect(run(['read', 'check_read', 'cheap']).firstFailure?.stepId).toBe('common')
+  })
+})
+
 describe('evaluateSelfTest', () => {
   test('a faithful replay passes, with one report per recorded step', () => {
     const report = evaluate()

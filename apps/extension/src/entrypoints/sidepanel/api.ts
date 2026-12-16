@@ -58,6 +58,7 @@ import type {
   RetireTestCaseResultReply,
   VersionGateReply,
   VersionGateStartedReply,
+  BuilderConditionIs,
 } from '../../lib/protocol'
 import { loadDraftingKeys, PROVIDER_ORIGINS, type DraftingKeyStore } from '../../drafting/keys'
 import { loadDevFlags, loadPlan, loadSettings, type DevFlags } from '../../lib/stores'
@@ -936,7 +937,7 @@ export async function builderPickCaption(caption: string): Promise<BuilderResult
   return replyOf<BuilderResultReply>(await send({ type: 'builder-pick-caption', caption }), 'builder-result')
 }
 
-export async function builderPickAction(action: 'open' | 'download' | 'read' | 'read-rows' | 'condition' | 'next-pages', extra: { name?: string; text?: string; is?: 'contains' | 'not_contains' } = {}): Promise<BuilderResultReply | null> {
+export async function builderPickAction(action: 'open' | 'download' | 'read' | 'read-rows' | 'condition' | 'next-pages', extra: { name?: string; text?: string; is?: BuilderConditionIs; as?: 'number'; decimal?: '.' | ','; more?: boolean } = {}): Promise<BuilderResultReply | null> {
   return replyOf<BuilderResultReply>(await send({ type: 'builder-pick-action', action, ...extra }), 'builder-result')
 }
 
@@ -951,8 +952,23 @@ export async function builderSetValue(value: string): Promise<BuilderResultReply
 }
 
 /** The user's own text for the condition on the card. */
-export async function builderEditCondition(text: string): Promise<BuilderResultReply | null> {
-  return replyOf<BuilderResultReply>(await send({ type: 'builder-edit-condition', text }), 'builder-result')
+export async function builderEditCondition(change: { text?: string; is?: BuilderConditionIs; as?: 'number' | 'text'; decimal?: '.' | ',' }): Promise<BuilderResultReply | null> {
+  return replyOf<BuilderResultReply>(await send({ type: 'builder-edit-condition', ...change }), 'builder-result')
+}
+
+/** After a condition is confirmed: all or any of its comparisons, and what happens when it is not met. */
+export async function builderConditionChoice(choice: { join?: 'all' | 'any'; otherwise?: 'skip' | 'path' }): Promise<BuilderResultReply | null> {
+  return replyOf<BuilderResultReply>(await send({ type: 'builder-condition-choice', ...choice }), 'builder-result')
+}
+
+/** "Find one that goes this way": looks through the list for an item that leads to the open path. */
+export async function builderFindPathItem(): Promise<BuilderResultReply | null> {
+  return replyOf<BuilderResultReply>(await send({ type: 'builder-find-path-item' }), 'builder-result')
+}
+
+/** Ends the open path. */
+export async function builderEndPath(): Promise<BuilderResultReply | null> {
+  return replyOf<BuilderResultReply>(await send({ type: 'builder-end-path' }), 'builder-result')
 }
 
 /** The screenshot request's answer (the user consents first). */

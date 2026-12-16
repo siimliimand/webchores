@@ -34,7 +34,9 @@ import * as api from '../api'
 import {
   CONDITION_KEEP_LABEL,
   CONDITION_POINT_AGAIN_LABEL,
+  comparisonResultLine,
   conditionReadLine,
+  NUMBER_QUESTION_LINE,
   FIRST_REQUEST_HEADING,
   FIX_REPLAY_LABEL,
   POINT_ELSE_LABEL,
@@ -951,25 +953,55 @@ function QuestionField({ question, options, value, onChange }: { question: strin
 /** The body of the confirm card for a condition, a row or result pages. */
 function SpecialCardBody({ session, kind, busy, run }: { session: BuilderSessionStatus; kind: 'condition' | 'row' | 'pages'; busy: boolean; run: (action: () => Promise<BuilderResultReply | null>) => Promise<void> }) {
   const proposal = session.proposal
-  const [text, setText] = useState(proposal?.condition?.text ?? '')
+  const [text, setText] = useState(proposal?.condition?.value ?? '')
   if (proposal === null) return null
   if (kind === 'condition' && proposal.condition !== undefined) {
-    const changed = text.trim() !== '' && text.trim() !== proposal.condition.text
+    const condition = proposal.condition
+    const changed = text.trim() !== '' && text.trim() !== condition.value
+    const result = session.stepResult
+    const comparisons = result?.comparisons ?? []
     return (
       <div data-condition-card>
-        <p>{conditionRuleLine(proposal.condition)}</p>
-        <p className={session.stepResult?.conditionMatched === true ? 'notice notice--ok' : 'notice notice--warn'} data-condition-verdict>
-          {conditionVerdictLine(session.stepResult?.conditionMatched)}
+        <p>{conditionRuleLine(condition)}</p>
+        {comparisons.length > 0 && (
+          <ul data-comparison-results>
+            {comparisons.map((entry) => (
+              <li key={entry.sentence} data-met={entry.met ? 'true' : 'false'}>
+                {entry.met ? '✓ ' : '✗ '}
+                {comparisonResultLine(entry)}
+              </li>
+            ))}
+          </ul>
+        )}
+        <p className={result?.conditionMatched === true ? 'notice notice--ok' : 'notice notice--warn'} data-condition-verdict>
+          {conditionVerdictLine(result?.conditionMatched)}
         </p>
-        {session.stepResult?.conditionMatched === false && <p data-condition-read>{conditionReadLine(session.stepResult.readText)}</p>}
-        <label>
-          The text the value should hold
-          <input type="text" className="field-input" aria-label="Condition text" value={text} onChange={(event) => setText(event.target.value)} />
-        </label>
+        {result?.conditionMatched === false && condition.as === undefined && <p data-condition-read>{conditionReadLine(result.readText)}</p>}
+        {result?.needsDecimal === true && (
+          <div className="notice notice--warn" role="group" aria-label="Decimal sign" data-decimal-question>
+            <p>{NUMBER_QUESTION_LINE}</p>
+            <div className="actions">
+              <button type="button" className="btn" disabled={busy} onClick={() => void run(() => api.builderEditCondition({ as: 'number', decimal: '.' }))}>
+                Decimal point (1.299 is 1.299)
+              </button>
+              <button type="button" className="btn" disabled={busy} onClick={() => void run(() => api.builderEditCondition({ as: 'number', decimal: ',' }))}>
+                Thousands sign (1.299 is 1299)
+              </button>
+            </div>
+          </div>
+        )}
+        {condition.is !== 'empty' && condition.is !== 'not_empty' && (
+          <label>
+            The value to compare with
+            <input type="text" className="field-input" aria-label="Condition text" value={text} onChange={(event) => setText(event.target.value)} />
+          </label>
+        )}
         <div className="actions">
-          <button type="button" className="btn" data-condition-apply disabled={busy || !changed} onClick={() => void run(() => api.builderEditCondition(text.trim()))}>
-            Use this text
-          </button>
+          {condition.is !== 'empty' && condition.is !== 'not_empty' && (
+            <button type="button" className="btn" data-condition-apply disabled={busy || !changed} onClick={() => void run(() => api.builderEditCondition({ text: text.trim() }))}>
+              Use this value
+            </button>
+          )}
         </div>
         <p className="muted">{CONDITION_OTHERS_LINE}</p>
       </div>

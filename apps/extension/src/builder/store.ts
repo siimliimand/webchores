@@ -22,7 +22,8 @@
 
 import { STORAGE_KEYS } from '../lib/stores'
 import { getStorageDriver } from '../lib/storage'
-import type { RecordingStep } from '@bwa/workflow-schema'
+import type { CaptureComparison, RecordingStep } from '@bwa/workflow-schema'
+import type { StoredCondition } from './condition'
 import type { DraftingTurn, GuidedAction, PageOutline as WireOutline } from '@bwa/drafting'
 import type { OutlineEntry } from '../content/outline'
 import type { SimilarItems } from '../content/similarItems'
@@ -98,7 +99,9 @@ export interface BuilderPendingProposal {
    */
   similar?: SimilarItems
   /** The read is a condition on the shown item: the extension compares it, the AI never sees the value. */
-  condition?: { is: 'contains' | 'not_contains'; text: string }
+  condition?: StoredCondition
+  /** The read is a FURTHER comparison of the open condition `of`; `comparison.read` is this step's own id. */
+  further?: { of: string; comparison: CaptureComparison }
   /** The step is "on to the next result pages": opening page 2 showed `itemsOnNextPage` items. */
   pages?: { by: 'link' | 'number'; target: string[]; itemsOnNextPage: number; itemsOnFirstPage: number }
   /** The step saves one row per item (nothing runs on the page). */
@@ -140,6 +143,10 @@ export interface BuilderRanStep {
   ambiguous: boolean
   /** A condition's verdict on the shown item (never the value itself). */
   conditionMatched?: boolean
+  /** The result of each comparison of the condition, in order (panel only). */
+  comparisonResults?: Array<{ sentence: string; met: boolean; unreadable?: 'left' | 'right'; reason?: 'none' | 'several' | 'unclear' }>
+  /** A number comparison on a text whose decimal sign is unclear: the user answers before the step can be confirmed. */
+  needsDecimal?: boolean
   /** True once a tab this step opened was followed (or offered): never followed twice. */
   followedTab?: boolean
 }
@@ -250,8 +257,17 @@ export interface BuilderSessionState {
   trial?: BuilderTrial | null
   /** The first step ids of the repeats that were tried on other items. */
   triedRepeats?: string[]
+  /**
+   * The path the next steps belong to while two paths are built (add-condition-paths-tabs-and-google-files
+   * decision 4): the condition's log step and the side. Null or absent: no path is open.
+   */
+  openPath?: { condition: string; side: 'then' | 'else' } | null
+  /** What each open condition read (condition id → read id → value). Device only: it goes to the panel and into no turn. */
+  conditionValues?: Record<string, Record<string, string>>
+  /** The two paths of these conditions were not shown to work (no fitting page): named in the test result and at approval. */
+  untestedPaths?: Array<{ condition: string; side: 'then' | 'else' }>
   /** 'next-step': removing this step also removes the later ones; the panel asks first. */
-  removeQuestion?: { stepId: string; steps: string[] } | null
+  removeQuestion?: { stepId: string; steps: string[]; condition?: true } | null
   /** "That's everything" found loose ends; each names what settles it. */
   looseEnds?: BuilderLooseEnd[] | null
   /** The input name awaiting the user's value. */

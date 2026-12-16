@@ -16,7 +16,7 @@
 import { isTestedModel, type DraftingProviderId, type StandingAnswers } from '@bwa/drafting'
 import type { NothingFoundAction, SeveralAction } from '@bwa/workflow-schema'
 import type { OutlineEntry } from '../../content/outline'
-import type { BuilderPickedGroupView, BuilderProposalView, BuilderResultReply, BuilderSessionStatus, BuilderStepBlock, BuilderStepResultView, BuilderStepView, BuilderUsageRow } from '../../lib/protocol'
+import type { BuilderPickedGroupView, BuilderProposalView, BuilderResultReply, BuilderSessionStatus, BuilderStepBlock, BuilderStepResultView, BuilderStepView, BuilderUsageRow, BuilderPathBlock } from '../../lib/protocol'
 import {
   NOTHING_FOUND_OPTIONS,
   SEVERAL_OPTIONS,
@@ -595,8 +595,13 @@ export const LOOSE_CONTINUE_LABEL = 'Continue anyway'
 export const REMOVE_YES_LABEL = 'Remove them too'
 export const REMOVE_NO_LABEL = 'Keep them'
 
-export function isStepBlock(entry: BuilderStepView | BuilderStepBlock): entry is BuilderStepBlock {
-  return 'steps' in entry
+export function isStepBlock(entry: BuilderStepView | BuilderStepBlock | BuilderPathBlock): entry is BuilderStepBlock {
+  return 'steps' in entry && 'repeatId' in entry
+}
+
+/** One path of a condition, shown as a block of its own. */
+export function isPathBlock(entry: BuilderStepView | BuilderStepBlock | BuilderPathBlock): entry is BuilderPathBlock {
+  return 'conditionId' in entry
 }
 
 /** True while the session waits for the user's next element, pointing or paused: steps can be removed, tried and ended. */
@@ -620,8 +625,8 @@ export function rowColumnsOf(block: BuilderStepBlock): string[] {
 }
 
 /** True when a step saves rows already: one file is enough for a workflow. */
-export function savesRow(list: ReadonlyArray<BuilderStepView | BuilderStepBlock>): boolean {
-  return list.some((entry) => (isStepBlock(entry) ? entry.steps : [entry]).some((step) => step.kind === 'row'))
+export function savesRow(list: ReadonlyArray<BuilderStepView | BuilderStepBlock | BuilderPathBlock>): boolean {
+  return list.some((entry) => ('steps' in entry ? entry.steps : [entry]).some((step) => step.kind === 'row'))
 }
 
 /** Where the mark for the next step stands, or null once building is over. */
@@ -651,7 +656,8 @@ export function nextStepMark(session: BuilderSessionStatus): string | null {
 }
 
 /** The question when a removed step takes later ones with it. */
-export function removeQuestionLine(question: { steps: string[] }): string {
+export function removeQuestionLine(question: { steps: string[]; condition?: true }): string {
+  if (question.condition === true) return `This condition has ${question.steps.length} more ${question.steps.length === 1 ? 'step' : 'steps'} in its comparisons and paths. ${question.steps.length === 1 ? 'It goes' : 'They go'} with it:`
   return `This step opens a page or starts a repeat, so ${question.steps.length === 1 ? 'the step after it was' : `the ${question.steps.length} steps after it were`} made on a page that would no longer be reached. ${question.steps.length === 1 ? 'It goes' : 'They go'} with it:`
 }
 
@@ -697,14 +703,53 @@ export function specialCardOf(session: BuilderSessionStatus): 'condition' | 'row
   return null
 }
 
-/** The condition's rule in plain words. */
-export function conditionRuleLine(condition: { is: 'contains' | 'not_contains'; text: string }): string {
-  return `Keep an item when the value ${condition.is === 'contains' ? 'contains' : 'does not contain'} “${condition.text}”. Capital letters do not matter.`
+/** The rule of the comparison on the card in plain words. */
+export function conditionRuleLine(condition: { is: string; value: string; join: 'all' | 'any'; earlier?: string[]; further?: boolean }, name = 'the value'): string {
+  const word = COMPARISON_WORDS[condition.is] ?? condition.is
+  const own = condition.is === 'empty' || condition.is === 'not_empty' ? `${name} ${word}` : `${name} ${word} “${condition.value}”`
+  const earlier = condition.earlier ?? []
+  if (earlier.length === 0) return `${own}. Capital letters do not matter.`
+  return `${earlier.join(condition.join === 'all' ? ' and ' : ' or ')}${condition.join === 'all' ? ' and ' : ' or '}${own}.`
 }
 
-/** The verdict on the item on screen. */
+export const COMPARISON_WORDS: Record<string, string> = {
+  contains: 'contains',
+  not_contains: 'does not contain',
+  equals: 'equals',
+  not_equals: 'does not equal',
+  less: 'is less than',
+  less_or_equal: 'is at most',
+  greater: 'is more than',
+  greater_or_equal: 'is at least',
+  empty: 'is empty',
+  not_empty: 'is not empty',
+}
+
+/** The verdict on the page on screen. */
 export function conditionVerdictLine(matched: boolean | undefined): string {
-  return matched === true ? '✓ The item on screen matches.' : 'The item on screen does not match, so the workflow would leave it out.'
+  return matched === true ? '✓ The condition is met on the page on screen.' : 'The condition is not met on the page on screen.'
+}
+
+/** One comparison's result for the card: its sentence, met or not, and why a number could not be read. */
+export function comparisonResultLine(result: { sentence: string; met: boolean; unreadable?: 'left' | 'right'; reason?: 'none' | 'several' | 'unclear' }): string {
+  if (result.unreadable === 'left') {
+    return `${result.sentence}: not met, ${result.reason === 'several' ? 'the text holds several numbers' : result.reason === 'unclear' ? 'the decimal sign is unclear' : 'no number was found in it'}`
+  }
+  return `${result.sentence}: ${result.met ? 'met' : 'not met'}`
+}
+
+export const NUMBER_QUESTION_LINE = 'The number on the page is written with a single separator. Is it a decimal point or a thousands sign?'
+export const AFTER_CONDITION_SKIP_LABEL = 'Only go on if this is true'
+export const AFTER_CONDITION_PATH_LABEL = 'Do something else otherwise'
+export const ADD_COMPARISON_LABEL = 'Add another comparison'
+export const END_PATH_LABEL = 'End this path'
+export const FIND_PATH_ITEM_LABEL = 'Find one that goes this way'
+
+/** The page shown does not lead to the path being built. */
+export function pathDoesNotFitLine(name: string, canFind: boolean): string {
+  return canFind
+    ? `The item shown does not lead to “${name}”. Look through the list for one that does, or build the path on this item anyway.`
+    : `The page shown does not lead to “${name}”. Go on to a page that does, or build the path here anyway.`
 }
 
 /** What stood at the picked place when the condition did not match. */
@@ -715,7 +760,7 @@ export function conditionReadLine(readText: string | undefined): string {
 export const CONDITION_POINT_AGAIN_LABEL = 'Point somewhere else'
 export const CONDITION_KEEP_LABEL = 'Keep it: this item should be left out'
 
-export const CONDITION_OTHERS_LINE = 'Items that do not match are skipped in the finished workflow. Here you keep going with this one.'
+export const CONDITION_OTHERS_LINE = 'What follows runs only when the condition is met, unless you choose two paths next. Here you keep going on this page.'
 export const ROW_NOTHING_WRITTEN_LINE = 'Nothing is written now. One row per item is added when the workflow runs.'
 
 /** The row's columns as "Name ← where it comes from". */
@@ -909,14 +954,14 @@ export function pickedGroupChoiceView(group: BuilderPickedGroupView | null | und
 
 /** An action the panel offers for the picked element (add-point-first-building 4.2). */
 export interface PickActionView {
-  kind: 'open' | 'download' | 'read' | 'read-rows' | 'condition' | 'next-pages'
+  kind: 'open' | 'download' | 'read' | 'read-rows' | 'condition' | 'condition-more' | 'next-pages'
   label: string
 }
 
 const FORM_FIELD_ROLES: ReadonlySet<string> = new Set(['textbox', 'searchbox', 'combobox', 'checkbox', 'radio', 'switch', 'slider', 'spinbutton', 'listbox', 'option'])
 
 /** Only the actions that fit the element: open and download for a link or button, read for an element with a text, a condition for such a read inside a repeat, all result pages for a pager after one. */
-export function pickActionsFor(picked: { role: string; name: string } | null, openRepeat: boolean, lookAlikes = 0, pager = false): PickActionView[] {
+export function pickActionsFor(picked: { role: string; name: string } | null, openRepeat: boolean, lookAlikes = 0, pager = false, moreComparisons = false): PickActionView[] {
   if (picked === null || FORM_FIELD_ROLES.has(picked.role)) return []
   const actions: PickActionView[] = pager ? [{ kind: 'next-pages', label: 'Repeat for all result pages' }] : []
   if (picked.role === 'link' || picked.role === 'button') {
@@ -926,7 +971,8 @@ export function pickActionsFor(picked: { role: string; name: string } | null, op
     actions.push({ kind: 'read', label: 'Read the value' })
     // A value that has look-alikes (the price of every product) can be read in each row of its list.
     if (!openRepeat && lookAlikes >= 2) actions.push({ kind: 'read-rows', label: `Read it in each of the ${lookAlikes} rows` })
-    if (openRepeat) actions.push({ kind: 'condition', label: 'Go on only if it contains…' })
+    if (moreComparisons) actions.push({ kind: 'condition-more', label: ADD_COMPARISON_LABEL + '…' })
+    else actions.push({ kind: 'condition', label: 'Add a condition…' })
   }
   return actions
 }

@@ -5,7 +5,7 @@
  */
 
 import { useEffect, useState } from 'react'
-import type { BuilderResultReply, BuilderSessionStatus } from '../../../lib/protocol'
+import type { BuilderConditionIs, BuilderResultReply, BuilderSessionStatus } from '../../../lib/protocol'
 import * as api from '../api'
 import {
   DESCRIBE_LABEL,
@@ -36,6 +36,19 @@ import {
   type PickActionView,
 } from '../builder-logic'
 import type { RunBuilderAction } from './BuilderSteps'
+
+const COMPARISON_CHOICES: Array<[BuilderConditionIs, string]> = [
+  ['contains', 'contains'],
+  ['not_contains', 'does not contain'],
+  ['equals', 'equals'],
+  ['not_equals', 'does not equal'],
+  ['less', 'is less than'],
+  ['less_or_equal', 'is at most'],
+  ['greater', 'is more than'],
+  ['greater_or_equal', 'is at least'],
+  ['empty', 'is empty'],
+  ['not_empty', 'is not empty'],
+]
 
 export function BuilderPointing({ session, busy, run }: { session: BuilderSessionStatus; busy: boolean; run: RunBuilderAction }) {
   const moved = movedNotice(session)
@@ -250,12 +263,13 @@ function PickedActions({
   busy: boolean
   run: RunBuilderAction
 }) {
-  const [mode, setMode] = useState<'read' | 'read-rows' | 'condition' | null>(null)
+  const [mode, setMode] = useState<'read' | 'read-rows' | 'condition' | 'condition-more' | null>(null)
   const [name, setName] = useState('')
   const [text, setText] = useState('')
-  const [is, setIs] = useState<'contains' | 'not_contains'>('contains')
+  const [is, setIs] = useState<BuilderConditionIs>('contains')
+  const [asNumber, setAsNumber] = useState(false)
   const picked = session.picked
-  const actions = pickActionsFor(picked, session.openRepeat !== null, session.pickedGroup?.count ?? 0, session.pickedPager === true)
+  const actions = pickActionsFor(picked, session.openRepeat !== null, session.pickedGroup?.count ?? 0, session.pickedPager === true, session.openCondition?.canAddMore === true)
   const suggested = suggestedValueName(session.pickedCaption)
   useEffect(() => {
     setMode(null)
@@ -271,7 +285,7 @@ function PickedActions({
     )
   }
   const choose = (kind: PickActionView['kind']): void => {
-    if (kind === 'read' || kind === 'read-rows' || kind === 'condition') setMode(kind)
+    if (kind === 'read' || kind === 'read-rows' || kind === 'condition' || kind === 'condition-more') setMode(kind)
     else void run(() => api.builderPickAction(kind))
   }
   return (
@@ -292,15 +306,37 @@ function PickedActions({
           </button>
         </div>
       )}
-      {mode === 'condition' && (
-        <div className="actions">
-          <select className="field-input" aria-label="Condition" value={is} onChange={(event) => setIs(event.target.value === 'not_contains' ? 'not_contains' : 'contains')}>
-            <option value="contains">contains</option>
-            <option value="not_contains">does not contain</option>
+      {(mode === 'condition' || mode === 'condition-more') && (
+        <div className="actions" data-condition-form>
+          <select
+            className="field-input"
+            aria-label="Comparison"
+            value={is}
+            onChange={(event) => {
+              const next = event.target.value as BuilderConditionIs
+              setIs(next)
+              if (['less', 'less_or_equal', 'greater', 'greater_or_equal'].includes(next)) setAsNumber(true)
+            }}
+          >
+            {COMPARISON_CHOICES.map(([value, label]) => (
+              <option key={value} value={value}>
+                {label}
+              </option>
+            ))}
           </select>
-          <input type="text" className="field-input" aria-label="Text the value is compared with" value={text} onChange={(event) => setText(event.target.value)} />
-          <button type="button" className="btn btn--primary btn--small" disabled={busy || text.trim() === ''} onClick={() => void run(() => api.builderPickAction('condition', { text, is }))}>
-            Add the condition
+          {is !== 'empty' && is !== 'not_empty' && <input type="text" className="field-input" aria-label="Value the page is compared with" value={text} onChange={(event) => setText(event.target.value)} />}
+          {is !== 'empty' && is !== 'not_empty' && !['contains', 'not_contains'].includes(is) && (
+            <label>
+              <input type="checkbox" checked={asNumber} onChange={(event) => setAsNumber(event.target.checked)} /> Compare as numbers
+            </label>
+          )}
+          <button
+            type="button"
+            className="btn btn--primary btn--small"
+            disabled={busy || (is !== 'empty' && is !== 'not_empty' && text.trim() === '')}
+            onClick={() => void run(() => api.builderPickAction('condition', { text, is, ...(asNumber && !['contains', 'not_contains', 'empty', 'not_empty'].includes(is) ? { as: 'number' as const } : {}), ...(mode === 'condition-more' ? { more: true } : {}) }))}
+          >
+            {mode === 'condition-more' ? 'Add the comparison' : 'Add the condition'}
           </button>
         </div>
       )}

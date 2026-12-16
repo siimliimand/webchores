@@ -582,13 +582,13 @@ describe('pickActionsFor — reading in each row (add-point-first-building 6.4)'
   const value = { role: 'generic', name: '120 EUR' }
   test('a value with look-alikes can be read in each row, until a repeat is open', async () => {
     const { pickActionsFor } = await import('./builder-logic')
-    expect(pickActionsFor(value, false, 20).map((action) => action.kind)).toEqual(['read', 'read-rows'])
-    expect(pickActionsFor(value, false, 1).map((action) => action.kind)).toEqual(['read'])
+    expect(pickActionsFor(value, false, 20).map((action) => action.kind)).toEqual(['read', 'read-rows', 'condition'])
+    expect(pickActionsFor(value, false, 1).map((action) => action.kind)).toEqual(['read', 'condition'])
     expect(pickActionsFor(value, true, 20).map((action) => action.kind)).toEqual(['read', 'condition'])
   })
   test('a pager after an ended repeat is offered first', async () => {
     const { pickActionsFor } = await import('./builder-logic')
-    expect(pickActionsFor({ role: 'link', name: '2' }, false, 1, true).map((action) => action.kind)).toEqual(['next-pages', 'open', 'download', 'read'])
+    expect(pickActionsFor({ role: 'link', name: '2' }, false, 1, true).map((action) => action.kind)).toEqual(['next-pages', 'open', 'download', 'read', 'condition'])
   })
   test('the confirm card says the rows, and in how many of them the field was found', async () => {
     const { proposalEachLine } = await import('./builder-logic')

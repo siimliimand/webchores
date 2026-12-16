@@ -2252,6 +2252,9 @@ async function routePanelMessage(
     case 'builder-pick-choice':
     case 'builder-set-value':
     case 'builder-edit-condition':
+    case 'builder-condition-choice':
+    case 'builder-end-path':
+    case 'builder-find-path-item':
     case 'builder-remove-step':
     case 'builder-try-repeat':
     case 'builder-add-row':
@@ -2342,13 +2345,19 @@ function dispatchBuilderDecision(
     case 'builder-pick-caption':
       return builder.pickCaption(raw.caption)
     case 'builder-pick-action':
-      return builder.pickAction({ action: raw.action, ...(raw.name !== undefined ? { name: raw.name } : {}), ...(raw.text !== undefined ? { text: raw.text } : {}), ...(raw.is !== undefined ? { is: raw.is } : {}) })
+      return builder.pickAction({ action: raw.action, ...(raw.name !== undefined ? { name: raw.name } : {}), ...(raw.text !== undefined ? { text: raw.text } : {}), ...(raw.is !== undefined ? { is: raw.is } : {}), ...(raw.as !== undefined ? { as: raw.as } : {}), ...(raw.decimal !== undefined ? { decimal: raw.decimal } : {}), ...(raw.more === true ? { more: true } : {}) })
     case 'builder-pick-choice':
       return builder.pickChoice(raw.instruction)
     case 'builder-set-value':
       return builder.setValue(raw.value)
     case 'builder-edit-condition':
-      return builder.editCondition(raw.text)
+      return builder.editCondition({ ...(raw.text !== undefined ? { text: raw.text } : {}), ...(raw.is !== undefined ? { is: raw.is } : {}), ...(raw.as !== undefined ? { as: raw.as } : {}), ...(raw.decimal !== undefined ? { decimal: raw.decimal } : {}) })
+    case 'builder-condition-choice':
+      return builder.setConditionChoice({ ...(raw.join !== undefined ? { join: raw.join } : {}), ...(raw.otherwise !== undefined ? { otherwise: raw.otherwise } : {}) })
+    case 'builder-end-path':
+      return builder.endPath()
+    case 'builder-find-path-item':
+      return builder.findPathItem()
     case 'builder-remove-step':
       return builder.removeStep(raw.stepId, raw.answer)
     case 'builder-try-repeat':
