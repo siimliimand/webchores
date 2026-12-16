@@ -40,6 +40,8 @@ import {
   type RunVerdict,
 } from '../host/autonomy'
 import { applyWatchCommitToStore, loadWatchStore, type WatchCommitInput } from '../host/watchStore'
+import { googleFileKey } from '../google/choice'
+import { googleWaitingKey } from '../google/waiting'
 import { MEMORY_STORAGE_KEY, clearWorkflowMemory, loadMemoryMap, memoryWriteSet, type MemoryCommit } from '../host/memoryStore'
 
 /*
@@ -1226,8 +1228,17 @@ export async function deleteWorkflowRecord(id: string): Promise<void> {
     if (workflows[id] === undefined) {
       throw new StoreError('workflow-not-found', `No workflow record for ${id}.`)
     }
+    // A Google file chosen for a step is kept apart from the memory map: it goes too, also when nothing was ever added.
+    const googleSteps = new Set<string>()
+    for (const entry of Object.values(workflows[id]?.versions ?? {})) {
+      for (const step of entry.doc.steps) if (step.type === 'collect' && step.to !== undefined) googleSteps.add(step.id)
+    }
     delete workflows[id]
     await driver.set(STORAGE_KEYS.workflows, workflows)
+    for (const stepId of googleSteps) {
+      await driver.remove(googleFileKey(id, stepId))
+      await driver.remove(googleWaitingKey(id, stepId))
+    }
 
     // The recording dies with the workflow (decision 12): remove the
     // document and its mapping entry from the recorder stores.

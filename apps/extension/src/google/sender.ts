@@ -31,10 +31,20 @@ export interface GoogleSender {
   handleAlarm(name: string): Promise<void>
 }
 
-export function createGoogleSender(deps: { google: GoogleDeps; alarms: AlarmsDep; now(): Date; stopped?: () => Promise<boolean> }): GoogleSender {
-  async function sendStep(workflowId: string, stepId: string): Promise<SendSummary> {
+export function createGoogleSender(deps: { google: GoogleDeps; alarms: AlarmsDep; now(): Date; stopped?: () => Promise<boolean>; disconnected?: () => Promise<boolean> }): GoogleSender {
+  // One send at a time for each step: a retry alarm and a finishing run must not both add the same batch.
+  const chains = new Map<string, Promise<unknown>>()
+  function sendStep(workflowId: string, stepId: string): Promise<SendSummary> {
+    const key = `${workflowId}\u0000${stepId}`
+    const next = (chains.get(key) ?? Promise.resolve()).catch(() => undefined).then(() => sendNow(workflowId, stepId))
+    chains.set(key, next)
+    return next
+  }
+  async function sendNow(workflowId: string, stepId: string): Promise<SendSummary> {
     // "Stop everything" also stops sending: the rows stay waiting.
     if ((await deps.stopped?.()) === true) return { sent: 0, remaining: -1 }
+    // After "Disconnect Google" nothing is sent, whatever Chrome would still hand out, until the user connects again.
+    if ((await deps.disconnected?.()) === true) return { sent: 0, remaining: -1 }
     const summary = await sendWaitingRows(deps.google, workflowId, stepId, deps.now())
     const alarm = googleSendAlarmName(workflowId, stepId)
     if (summary.failure === 'retry-later') {

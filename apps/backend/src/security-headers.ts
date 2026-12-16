@@ -99,7 +99,7 @@ export function billingCsp(scriptHashes: readonly string[], paymentScriptOrigin:
 export const GOOGLE_FILE_PATH = '/google-file'
 export function googleFileCsp(scriptHashes: readonly string[]): string {
   return baseCsp(scriptHashes)
-    .replace("script-src 'self'", "script-src 'self' https://apis.google.com https://www.gstatic.com https://accounts.google.com/gsi/client")
+    .replace("script-src 'self'", "script-src 'self' https://apis.google.com/js/api.js https://apis.google.com/_/scs/ https://www.gstatic.com/_/mss/ https://accounts.google.com/gsi/client")
     .replace("style-src 'self' 'unsafe-inline'", "style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style")
     .replace("img-src 'self' data:", "img-src 'self' data: https://*.gstatic.com https://*.googleusercontent.com")
     .replace("connect-src 'self'", "connect-src 'self' https://apis.google.com https://accounts.google.com/gsi/ https://*.googleapis.com")

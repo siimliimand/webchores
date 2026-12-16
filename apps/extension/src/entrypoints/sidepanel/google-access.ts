@@ -10,7 +10,18 @@ export const googleEnabled = (): boolean => typeof GOOGLE_ENABLED !== 'undefined
 
 export function realGoogleDeps(): GooglePanelDeps {
   return {
-    identity: browser.identity as unknown as IdentityDep,
+    // Looked up at each call: the API appears only after the optional permission was granted.
+    identity: {
+      getAuthToken: (details) => (browser.identity as unknown as IdentityDep).getAuthToken(details),
+      removeCachedAuthToken: (details) => (browser.identity as unknown as IdentityDep).removeCachedAuthToken(details),
+    },
+    requestIdentity: async () => {
+      try {
+        return (await browser.permissions.request({ permissions: ['identity'] })) === true
+      } catch {
+        return false
+      }
+    },
     fetch: (input, init) => fetch(input, init),
     extensionId: browser.runtime.id,
     webOrigin: new URL(DEFAULT_BACKEND_URL).origin,
@@ -18,5 +29,8 @@ export function realGoogleDeps(): GooglePanelDeps {
       await browser.tabs.create({ url })
     },
     now: () => Date.now(),
+    clearSendAlarms: async () => {
+      for (const alarm of await browser.alarms.getAll()) if (alarm.name.startsWith('google-send:')) await browser.alarms.clear(alarm.name)
+    },
   }
 }

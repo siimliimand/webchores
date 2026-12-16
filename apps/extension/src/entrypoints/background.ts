@@ -61,6 +61,7 @@ import type { SaveFile } from '../host/memoryRun'
 import { createGoogleSender, parseGoogleSendAlarm } from '../google/sender'
 import { chromeGoogleAuth, type IdentityDep } from '../google/auth'
 import { acceptPick } from '../google/pick'
+import { isDisconnected } from '../google/panel'
 import type { GoogleDeps } from '../google/client'
 import { readActiveRunSnapshot, readRunCorrelation } from '../adapter/runReaders'
 import { ensureOffscreenDocument } from '../offscreen/ensure'
@@ -2612,7 +2613,13 @@ export default defineBackground(() => {
 
   // Adding rows to a Google file (add-condition-paths-tabs-and-google-files 7.4): only in a
   // build with a Google client id. A run never asks the user: no access means the rows wait.
-  const realGoogleAuth = chromeGoogleAuth(browser.identity as unknown as IdentityDep, false)
+  const realGoogleAuth = chromeGoogleAuth(
+    {
+      getAuthToken: (details) => (browser.identity as unknown as IdentityDep).getAuthToken(details),
+      removeCachedAuthToken: (details) => (browser.identity as unknown as IdentityDep).removeCachedAuthToken(details),
+    },
+    false,
+  )
   const googleSender =
     typeof GOOGLE_ENABLED !== 'undefined' && GOOGLE_ENABLED
       ? createGoogleSender({
@@ -2626,6 +2633,7 @@ export default defineBackground(() => {
           },
           alarms: observedAlarms.alarms,
           now: () => new Date(),
+          disconnected: isDisconnected,
         })
       : undefined
 

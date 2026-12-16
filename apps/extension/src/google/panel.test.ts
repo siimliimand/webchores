@@ -141,3 +141,32 @@ describe('the panel and Google (tasks 6.6, 7.6)', () => {
     expect(await disconnect(deps())).toEqual({ revoked: true })
   })
 })
+
+describe('review findings (task 8.2)', () => {
+  test('after "Disconnect" nothing is sent until the user connects again, even if Google could not be reached', async () => {
+    const { createGoogleSender } = await import('./sender')
+    const { isDisconnected } = await import('./panel')
+    await connect(deps())
+    await disconnect({ ...deps(), fetch: (async () => { throw new Error('offline') }) as typeof fetch })
+    expect(await isDisconnected()).toBe(true)
+    let calls = 0
+    const sender = createGoogleSender({ google: { fetch: (async () => { calls += 1; return new Response('{}') }) as typeof fetch, auth: { token: async () => 'good', drop: async () => {} } }, alarms: { create: () => {}, clear: async () => true } as never, now: () => new Date(), disconnected: isDisconnected })
+    expect(await sender.sendStep('wf_ads', 's3')).toEqual({ sent: 0, remaining: -1 })
+    expect(calls).toBe(0)
+    await connect(deps())
+    expect(await isDisconnected()).toBe(false)
+  })
+
+  test('two sends for one step at once add a batch once, and rows committed meanwhile are kept', async () => {
+    const { createGoogleSender } = await import('./sender')
+    const { googleWaitingKey } = await import('./waiting')
+    const { saveGoogleChoice } = await import('./choice')
+    const storage = (await import('../lib/storage')).getStorageDriver()
+    google.addSheet('sheet-file-123456', [['Title']], 'Ads')
+    await saveGoogleChoice('wf_ads', 's3', { kind: 'google_sheet', fileId: 'sheet-file-123456', name: 'Ads', sheetId: 0, sheetTitle: 'Sheet1' })
+    await storage.set(googleWaitingKey('wf_ads', 's3'), { kind: 'google_sheet', marker: 'webchores:wf_ads:s3', columns: ['Title'], numbers: [], attempts: 0, batches: [{ batchId: 'b1', rows: [{ Title: 'a' }] }] })
+    const sender = createGoogleSender({ google: { fetch: google.fetch as typeof fetch, auth: { token: async () => 'good', drop: async () => {} } }, alarms: { create: () => {}, clear: async () => true } as never, now: () => new Date() })
+    await Promise.all([sender.sendStep('wf_ads', 's3'), sender.sendStep('wf_ads', 's3')])
+    expect(google.sheet('sheet-file-123456').tabs[0]!.rows).toEqual([['Title'], ['a']])
+  })
+})

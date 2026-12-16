@@ -1,4 +1,5 @@
 import type { WorkflowDocument } from '@bwa/workflow-schema'
+import { getStorageDriver } from '../lib/storage'
 import { loadWorkflows } from '../lib/stores'
 import type { IdentityDep } from './auth'
 import { GOOGLE_SCOPE, chromeGoogleAuth } from './auth'
@@ -21,11 +22,22 @@ export interface GooglePanelDeps {
   webOrigin: string
   openTab(url: string): Promise<void>
   now(): number
+  /** Asks Chrome for the optional `identity` permission; must be the first call in the user's click. */
+  requestIdentity?(): Promise<boolean>
+  /** Clears the `google-send:` retry alarms. */
+  clearSendAlarms?(): Promise<void>
 }
 
 const asGoogle = (deps: GooglePanelDeps, interactive: boolean): GoogleDeps => ({ fetch: deps.fetch, auth: chromeGoogleAuth(deps.identity, interactive) })
 
 /** True when Chrome holds access for the extension; asks nothing of the person. */
+const DISCONNECTED_KEY = 'googleDisconnected'
+
+/** True from "Disconnect Google" until the user connects again: sending waits. */
+export async function isDisconnected(): Promise<boolean> {
+  return (await getStorageDriver().get<boolean>(DISCONNECTED_KEY)) === true
+}
+
 export async function isConnected(deps: GooglePanelDeps): Promise<boolean> {
   try {
     await chromeGoogleAuth(deps.identity, false).token()
@@ -38,7 +50,10 @@ export async function isConnected(deps: GooglePanelDeps): Promise<boolean> {
 /** Opens Google's own consent after the user's click. A closed or refused consent leaves everything as it was. */
 export async function connect(deps: GooglePanelDeps): Promise<{ ok: true } | { ok: false; error: string }> {
   try {
+    // The permission prompt first: it needs the live click. An already granted permission answers at once.
+    if ((await deps.requestIdentity?.()) === false) return { ok: false, error: 'Google was not connected. Nothing was changed.' }
     await chromeGoogleAuth(deps.identity, true).token()
+    await getStorageDriver().remove(DISCONNECTED_KEY)
     return { ok: true }
   } catch {
     return { ok: false, error: 'Google was not connected. Nothing was changed.' }
@@ -81,6 +96,8 @@ export async function workflowsUsingGoogle(): Promise<GoogleUse[]> {
  */
 export async function disconnect(deps: GooglePanelDeps): Promise<{ revoked: boolean }> {
   let revoked = true
+  // Recorded first: even when Google cannot be reached, nothing is sent after this.
+  await getStorageDriver().set(DISCONNECTED_KEY, true)
   try {
     const token = await chromeGoogleAuth(deps.identity, false).token()
     revoked = await revokeToken(deps.fetch, token)
@@ -89,6 +106,7 @@ export async function disconnect(deps: GooglePanelDeps): Promise<{ revoked: bool
     // No access to withdraw.
   }
   await dropPendingPicks()
+  await deps.clearSendAlarms?.()
   return { revoked }
 }
 

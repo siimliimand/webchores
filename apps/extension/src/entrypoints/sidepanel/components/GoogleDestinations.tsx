@@ -58,10 +58,16 @@ export function GoogleDestinations({ workflowId, version, access = realDestinati
 
   /** Google must be connected first: the person's click opens Google's own consent. */
   const withAccess = async (action: () => Promise<void>): Promise<void> => {
+    // The permission prompt needs the live click, so it is asked before any await.
+    const deps = access.deps()
+    const permission = deps.requestIdentity?.() ?? Promise.resolve(true)
     setBusy(true)
     setNote(null)
     try {
-      const deps = access.deps()
+      if ((await permission) === false) {
+        setNote('Google was not connected. Nothing was changed.')
+        return
+      }
       if (!(await isConnected(deps))) {
         const outcome = await connect(deps)
         if (!outcome.ok) {

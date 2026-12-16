@@ -87,6 +87,9 @@ export async function sendWaitingRows(deps: GoogleDeps, workflowId: string, step
   let current: WaitingRows = { ...waiting }
   let sent = 0
   while (current.batches.length > 0) {
+    // Read again before every batch: a run may have committed more rows meanwhile, and a stale copy must never overwrite them.
+    current = (await loadWaitingRows(workflowId, stepId)) ?? { ...current, batches: [] }
+    if (current.batches.length === 0) break
     const batch = current.batches[0]!
     try {
       if (choice.kind === 'google_sheet') {
@@ -104,7 +107,7 @@ export async function sendWaitingRows(deps: GoogleDeps, workflowId: string, step
       const attempts = current.attempts + 1
       const retry = error.failure === 'retry-later'
       current = {
-        ...current,
+        ...((await loadWaitingRows(workflowId, stepId)) ?? current),
         attempts,
         needs: retry ? undefined : error.failure,
         needsColumn: error.column,
@@ -114,7 +117,9 @@ export async function sendWaitingRows(deps: GoogleDeps, workflowId: string, step
       return { sent, remaining: current.batches.length, failure: error.failure, ...(error.column !== undefined ? { needsColumn: error.column } : {}) }
     }
     sent += batch.rows.length
-    current = { ...current, batches: current.batches.slice(1), attempts: 0, needs: undefined, needsColumn: undefined, retryAt: undefined }
+    // Only the batch that was confirmed leaves; what was committed meanwhile stays.
+    current = { ...((await loadWaitingRows(workflowId, stepId)) ?? current), attempts: 0, needs: undefined, needsColumn: undefined, retryAt: undefined }
+    current = { ...current, batches: current.batches.filter((other) => other.batchId !== batch.batchId) }
     await save(current)
   }
   return { sent, remaining: 0 }
