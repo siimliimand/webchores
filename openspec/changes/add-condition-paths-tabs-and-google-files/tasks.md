@@ -76,7 +76,7 @@ Needs tasks 7.3 and 7.4 of `add-builder-conditions-and-paging`.
 
 ## 9. Integration
 
-- [ ] 9.1 Run `pnpm typecheck`, `pnpm lint`, `pnpm test`, the extension build with `test:manifest`, the thin build and `pnpm e2e`; verify all pass
+- [x] 9.1 Run `pnpm typecheck`, `pnpm lint`, `pnpm test`, the extension build with `test:manifest`, the thin build and `pnpm e2e`; verify all pass
 - [ ] 9.2 By hand with a real Google account: ads filtered by type and price, different steps for both results, a value from a second tab, rows into a Sheet and a Doc, then a run with the connection off; record the result in `docs/soak-findings.md`
 
 ## Workflow follow-up

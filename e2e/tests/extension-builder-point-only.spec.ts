@@ -110,8 +110,8 @@ test('a repeat with a condition, a row and result pages is taught by pointing on
   await point(page.locator('.value').first())
   expect((await state()).pickedCaption).toBe('Töö tüüp')
   await screenshots(panel, 'picked-value')
-  await press('Go on only if it contains…')
-  await panel.getByLabel('Text the value is compared with').fill('osaline')
+  await press('Add a condition…')
+  await panel.getByLabel('Value the page is compared with').fill('osaline')
   await press('Add the condition')
   await keep()
 
