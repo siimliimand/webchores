@@ -31,15 +31,17 @@
 /// <reference lib="dom" />
 /// <reference lib="dom.iterable" />
 
-import { resolveLocatorCandidates, type WaitCheck } from '@bwa/interpreter'
-import type { BuilderContentReply, BuilderPickedReport, BuilderToContent } from '../lib/protocol'
+import { resolveLocatorCandidates, resolveWithin, type WaitCheck } from '@bwa/interpreter'
+import type { BuilderContentReply, BuilderGroupInfo, BuilderGroupReport, BuilderPickedReport, BuilderToContent } from '../lib/protocol'
 import { buildOutline, entryForPick, buildOutlineMore, buildOutlineRegion, type OutlineBuild, type PageOutline } from './outline'
 import { createOverlay, type Overlay } from './overlay'
 import { startPickMode, type PickModeHandle } from './pickMode'
 import { applyEvent, findNextPageControl, pagerOfControl, waitForInDocument } from './inpageCore'
 import { isDataSendWithin, openedUrlsSince, parseDataSentMessage, parseOpenedUrlMessage, type DataSentFeedEvent, type OpenedUrlEvent } from '../recorder/dataSent'
 import { computeLocatorCandidates } from '../recorder/locators'
-import { findListAgain, findSimilarItems } from './similarItems'
+import { findGroup, findListAgain, type Group } from './similarItems'
+import { captionsAround } from './captions'
+import { rowAround } from './rows'
 
 /** The step-execution request the `builder-run-step` command carries. */
 interface RunStepPayload {
@@ -47,6 +49,7 @@ interface RunStepPayload {
   kind: 'click' | 'type' | 'select' | 'check' | 'extract' | 'wait_for' | 'download' | 'save_page'
   locators: string[]
   within?: { role: string; containsText: string }
+  inRow?: { items: string[]; position: number }
   value?: string
   extractName?: string
   expect?: { textVisible?: string; fieldEquals?: string; elementPresent?: string; timeoutMs?: number }
@@ -56,7 +59,7 @@ export interface BuilderFrameDeps {
   /** The document this frame controls (default: the global `document`). */
   doc?: Document
   /** The spontaneous channel to the background (the pick report). */
-  postBackground?(message: BuilderPickedReport): void
+  postBackground?(message: BuilderPickedReport | BuilderGroupReport): void
   /** Milliseconds one step's `expect` wait may take (default 15s, the schema default). */
   defaultExpectTimeoutMs?: number
   /** Injectable overlay factory (tests); default `createOverlay`. */
@@ -136,25 +139,95 @@ export function createBuilderFrame(deps: BuilderFrameDeps = {}): BuilderFrameCon
 
   /* ---------------- pick mode ---------------- */
 
+  /**
+   * The group being chosen while pointing (add-point-first-building design
+   * decision 1): the picked element, the elements the user added or took out,
+   * and the rule that fits all clicks. Lives with pick mode; "Point again"
+   * starts a new one.
+   */
+  interface Pointed {
+    picked: Element
+    included: Element[]
+    excluded: Element[]
+    found: Group | null
+  }
+  let pointed: Pointed | null = null
+  let pickMode: 'only' | 'all' = 'only'
+
+  const infoOf = (group: Group | null): BuilderGroupInfo | null => (group === null ? null : { locator: group.locator, count: group.count, names: group.names })
+
+  /** The overlay as pick mode sees it: hover goes on top of the group's outlines instead of replacing them. */
+  function pickOverlay(): { setPickHover(element: Element | null): void; clear(): void } {
+    return {
+      setPickHover: (element) => {
+        if (pointed !== null && pointed.found !== null) {
+          overlayOf().setGroup(pointed.picked, pointed.found.elements.filter((other) => other !== pointed?.picked), element)
+        } else overlayOf().setPickHover(element)
+      },
+      clear: () => overlayOf().clear(),
+    }
+  }
+
+  function showGroup(): void {
+    if (pointed === null) return
+    if (pointed.found !== null) {
+      overlayOf().setGroup(pointed.picked, pointed.found.elements.filter((other) => other !== pointed?.picked))
+    } else overlayOf().setPickHover(pointed.picked)
+  }
+
+  /** What the click landed on, as the outline's own element (the control around a label, the cell, …). */
+  function canonicalOf(element: Element): { element: Element; entry: ReturnType<typeof entryForPick> } | null {
+    if (outlineBuild === null) return null
+    const entry = entryForPick(outlineBuild, element)
+    if (entry === null) return null
+    return { element: outlineBuild.index.resolve(entry.id) ?? element, entry }
+  }
+
+  function onPointed(sessionId: string, clicked: Element): void {
+    const target = canonicalOf(clicked)
+    // Only a password field (or no outline at all): keep pointing.
+    if (target === null) return
+    const { element, entry } = target
+    const previous = pointed
+    if (previous === null || pickMode === 'only') {
+      const found = findGroup(doc, { include: [element] })
+      pointed = { picked: element, included: [element], excluded: [], found }
+      showGroup()
+      deps.postBackground?.({ type: 'builder-picked', sessionId: pickSessionId ?? sessionId, entry, group: infoOf(found) })
+      return
+    }
+    const report = (change: BuilderGroupReport['change']): void =>
+      deps.postBackground?.({ type: 'builder-group', sessionId: pickSessionId ?? sessionId, change, entry, group: infoOf(previous.found) })
+    if (element === previous.picked) return report('unchanged')
+    // Inside the shown group: taken out; outside it: added.
+    const inside = previous.found?.elements.includes(element) === true
+    const include = inside ? previous.included.filter((other) => other !== element) : [...previous.included, element]
+    const exclude = inside ? [...previous.excluded, element] : previous.excluded.filter((other) => other !== element)
+    const found = findGroup(doc, { include, exclude, ...(previous.found !== null ? { previous: previous.found.elements } : {}) })
+    if (found === null) return report('no-rule') // the click is undone: the shown group stays
+    pointed = { picked: previous.picked, included: include, excluded: exclude, found }
+    showGroup()
+    deps.postBackground?.({ type: 'builder-group', sessionId: pickSessionId ?? sessionId, change: inside ? 'removed' : 'added', entry, group: infoOf(found) })
+  }
+
   function startPick(sessionId: string): void {
     pickSessionId = sessionId
     pick?.stop()
+    pointed = null
+    pickMode = 'only'
     pick = startPickMode({
-      overlay: overlayOf(),
+      overlay: pickOverlay(),
       doc,
+      onPointed: (element) => onPointed(sessionId, element),
       onPick: (element) => {
+        // Enter: the selected element is the last one pointed at, and the pointing is over.
         pick = null
-        const entry = outlineBuild === null ? null : entryForPick(outlineBuild, element)
-        if (entry === null) {
-          // Only a password field (or no outline at all): keep pointing.
-          startPick(sessionId)
-          return
-        }
-        deps.postBackground?.({ type: 'builder-picked', sessionId: pickSessionId ?? sessionId, entry })
+        onPointed(sessionId, element)
         overlayOf().clear()
       },
       onCancel: () => {
         pick = null
+        overlayOf().clear()
       },
     })
   }
@@ -162,6 +235,8 @@ export function createBuilderFrame(deps: BuilderFrameDeps = {}): BuilderFrameCon
   function stopPick(): void {
     pick?.stop()
     pick = null
+    pointed = null
+    overlay?.clear()
   }
 
   /* ---------------- step execution (decision 1) ---------------- */
@@ -195,9 +270,9 @@ export function createBuilderFrame(deps: BuilderFrameDeps = {}): BuilderFrameCon
    * resolver's exact semantics), returning the acted element, the matched
    * locator string and the visible match count.
    */
-  function resolveFor(locators: string[]): { element?: Element; matchedLocator: string | null; matchCount: number } {
+  function resolveFor(locators: string[], root: ParentNode = doc): { element?: Element; matchedLocator: string | null; matchCount: number } {
     for (const locator of locators) {
-      const candidates = resolveLocatorCandidates(locator, doc)
+      const candidates = resolveLocatorCandidates(locator, root)
       if (candidates.length > 0) {
         return { element: candidates[0], matchedLocator: locator, matchCount: candidates.length }
       }
@@ -230,7 +305,13 @@ export function createBuilderFrame(deps: BuilderFrameDeps = {}): BuilderFrameCon
   }
 
   async function runStep(payload: RunStepPayload): Promise<BuilderContentReply> {
-    const resolved = resolveFor(payload.locators)
+    let root: ParentNode = doc
+    if (payload.inRow !== undefined) {
+      const scope = resolveWithin(payload.inRow, doc)
+      if (!scope.ok) return { type: 'builder-run-step-result', ok: false, error: 'not-found' }
+      root = scope.container
+    }
+    const resolved = resolveFor(payload.locators, root)
     const acted = resolved.element
     if (acted === undefined) {
       return { type: 'builder-run-step-result', ok: false, error: 'not-found' }
@@ -341,7 +422,8 @@ export function createBuilderFrame(deps: BuilderFrameDeps = {}): BuilderFrameCon
         // anchor's absolute href; other targets carry none).
         const anchor = element.closest('a[href]')
         const href = anchor instanceof HTMLAnchorElement && anchor.href !== '' ? anchor.href : undefined
-        const similar = command.kind === 'click' || command.kind === 'download' ? findSimilarItems(doc, element) : null
+        const group = command.kind === 'click' || command.kind === 'download' ? findGroup(doc, { include: [element] }) : null
+        const similar = group !== null ? { locator: group.locator, count: group.count, names: group.names } : null
         return {
           type: 'builder-highlight-proposal-result',
           ok: true,
@@ -414,6 +496,29 @@ export function createBuilderFrame(deps: BuilderFrameDeps = {}): BuilderFrameCon
       case 'builder-pick-stop': {
         stopPick()
         return { type: 'builder-pick-stop-result' }
+      }
+      case 'builder-row': {
+        if (outlineBuild === null) return { type: 'builder-row-result', ok: false, reason: 'no-outline' }
+        const element = outlineBuild.index.resolve(command.id)
+        if (element === null) return { type: 'builder-row-result', ok: false, reason: 'unknown-id' }
+        const found = rowAround(doc, element, command.rows)
+        return { type: 'builder-row-result', ...found }
+      }
+      case 'builder-captions': {
+        if (outlineBuild === null) return { type: 'builder-captions-result', ok: false, others: [] }
+        const element = outlineBuild.index.resolve(command.id)
+        if (element === null) return { type: 'builder-captions-result', ok: false, others: [] }
+        return { type: 'builder-captions-result', ok: true, ...captionsAround(doc, element) }
+      }
+      case 'builder-caption-entry': {
+        if (outlineBuild === null) return { type: 'builder-caption-entry-result', ok: false }
+        const wanted = command.caption.replace(/\s+/g, ' ').trim().toLowerCase()
+        const found = outlineBuild.index.pairs().find((pair) => pair.entry.role === 'caption' && pair.entry.name.toLowerCase() === wanted)
+        return found === undefined ? { type: 'builder-caption-entry-result', ok: false } : { type: 'builder-caption-entry-result', ok: true, entry: found.entry }
+      }
+      case 'builder-pick-mode': {
+        pickMode = command.mode
+        return { type: 'builder-pick-mode-result', ok: pick !== null }
       }
       case 'builder-run-step':
         return runStep(command)

@@ -32,7 +32,7 @@ import {
   resolveLocatorCandidates,
   resolveWithin,
 } from '@bwa/interpreter'
-import type { PlainEvent, WaitCheck } from '@bwa/interpreter'
+import type { PlainEvent, ScopeWire, WaitCheck } from '@bwa/interpreter'
 
 /* ------------------------------------------------------------------ */
 /* Resolution                                                          */
@@ -42,7 +42,7 @@ import type { PlainEvent, WaitCheck } from '@bwa/interpreter'
  * The `within` scope as it crosses the messaging boundary (task 2.3 of
  * harden-run-correctness): the schema's structural subset, JSON-serialisable.
  */
-export type WithinScopeWire = { role: string; containsText: string }
+export type WithinScopeWire = ScopeWire
 
 export interface ResolveOk {
   ok: true

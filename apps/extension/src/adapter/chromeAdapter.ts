@@ -65,6 +65,7 @@ import type { DownloadCommand, DownloadReply } from '../content/inpageCore'
 import type { SavePageCommand, SavePageReply } from '../content/inpageCore'
 import { DOWNLOAD_SUBFOLDER } from './downloadsHooks'
 import type { SavedFile } from './downloadsSaver'
+import type { ScopeWire } from '@bwa/interpreter'
 import type { DownloadHooks, PageCaptureOutcome, PageCaptureRequest } from '@bwa/interpreter'
 
 /* ------------------------------------------------------------------ */
@@ -469,7 +470,7 @@ export function createChromePageAdapter(deps: ChromePageAdapterDeps): ChromePage
      * re-resolves it (exactly-one-container policy) with every dispatch.
      * Cleared by any unscoped or failed-scope read, exactly like the fake.
      */
-    private lastWithin: { role: string; containsText: string } | undefined = undefined
+    private lastWithin: ScopeWire | undefined = undefined
 
     async currentUrl(): Promise<string> {
       // Lightweight probe: the content script answers with its own URL (no
@@ -533,7 +534,7 @@ export function createChromePageAdapter(deps: ChromePageAdapterDeps): ChromePage
       throw new Error(`dispatch failed for locator "${locator}": ${message ?? 'unknown error'}`)
     }
 
-    async read(target: { locators: string[]; within?: { role: string; containsText: string } }): Promise<ReadResult> {
+    async read(target: { locators: string[]; within?: ScopeWire }): Promise<ReadResult> {
       const corr = await correlation()
       const replies = await fanOut(
         this.tabId,
@@ -585,7 +586,7 @@ export function createChromePageAdapter(deps: ChromePageAdapterDeps): ChromePage
      * engine turns a not-found scope into the broken-page failure.
      */
     async readRows(
-      target: { locators: string[]; within?: { role: string; containsText: string } },
+      target: { locators: string[]; within?: ScopeWire },
       columns?: RowColumn[],
     ): Promise<RowsReadResult> {
       const corr = await correlation()

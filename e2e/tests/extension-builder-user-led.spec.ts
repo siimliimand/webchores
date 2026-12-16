@@ -67,7 +67,7 @@ test('the user leads one instruction at a time, to a workflow that passes its te
 
   // 2. "That's everything" is refused in plain words: no AI call, nothing saved or read yet.
   await script()
-  await send({ type: 'builder-finish' })
+  await send({ type: 'builder-finish', anyway: true })
   expect(await state()).toMatchObject({ status: 'next-step' })
   expect((await state()).notice).toContain('does not save or read anything yet')
   expect(await requestsSent()).toBe(0)
@@ -105,7 +105,7 @@ test('the user leads one instruction at a time, to a workflow that passes its te
   expect((await state()).movedByHand).toBeNull()
 
   // 6. Now it can finish; the two standing questions are asked once, with nothing chosen yet.
-  await send({ type: 'builder-finish' })
+  await send({ type: 'builder-finish', anyway: true })
   expect(await state()).toMatchObject({ status: 'standing-questions', standingAnswers: null })
   await panelRequest(panel, { type: 'builder-standing-answers', nothingFound: 'stop', several: 'ask' })
 

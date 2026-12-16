@@ -1,0 +1,48 @@
+// @vitest-environment jsdom
+import { describe, expect, test } from 'vitest'
+import { captionsAround, namedOtherCaption } from './captions'
+
+const OTHERS = [
+  { caption: 'Töö tüüp', value: 'täistööaeg' },
+  { caption: 'Töö aeg', value: 'Päevane vahetus' },
+  { caption: 'Id', value: '42' },
+  { caption: 'Töö', value: 'x' },
+]
+
+describe('namedOtherCaption (design decision 5)', () => {
+  test('"Töö tüüp" in the words while the element sits under "Töö aeg" asks, with the named caption', () => {
+    const named = namedOtherCaption('Go on only if Töö tüüp contains osaline', 'Töö aeg', OTHERS)
+    expect(named).toEqual({ caption: 'Töö tüüp', value: 'täistööaeg' })
+  })
+  test('both captions named, or the element\'s own named: no question', () => {
+    expect(namedOtherCaption('Töö tüüp and Töö aeg', 'Töö aeg', OTHERS)).toBeNull()
+    expect(namedOtherCaption('only the Töö aeg', 'Töö aeg', OTHERS)).toBeNull()
+  })
+  test('no caption named: no question', () => {
+    expect(namedOtherCaption('keep only part-time jobs', 'Töö aeg', OTHERS)).toBeNull()
+  })
+  test('a short caption is ignored and a whole word is needed', () => {
+    expect(namedOtherCaption('the Id is 42', 'Töö aeg', [{ caption: 'Id', value: '42' }])).toBeNull()
+    expect(namedOtherCaption('Töö tüübi järgi', 'Töö aeg', [{ caption: 'Töö tüüp', value: 'x' }])).toBeNull()
+  })
+  test('two different captions named: no guess', () => {
+    expect(namedOtherCaption('Töö tüüp or Töö aeg', 'Palk', OTHERS)).toBeNull()
+  })
+})
+
+describe('captionsAround', () => {
+  test('finds the caption of a value, the other captions with their values, and a column heading', () => {
+    document.body.innerHTML = '<dl><dt>Töö tüüp</dt><dd id="a">täistööaeg</dd><dt>Töö aeg</dt><dd id="b">Päevane vahetus</dd></dl><table><thead><tr><th>Price</th><th>Name</th></tr></thead><tbody><tr><td id="p">12 EUR</td><td>Chair</td></tr></tbody></table>'
+    const own = captionsAround(document, document.getElementById('b') as Element)
+    expect(own.own).toEqual({ caption: 'Töö aeg', value: 'Päevane vahetus' })
+    expect(own.others).toContainEqual({ caption: 'Töö tüüp', value: 'täistööaeg' })
+    expect(captionsAround(document, document.getElementById('p') as Element).own).toEqual({ caption: 'Price', value: '12 EUR' })
+  })
+})
+
+describe('the caption closest to the element', () => {
+  test('a value in a definition list under a page heading is named by its own term, not by the heading', () => {
+    document.body.innerHTML = '<main><h1>Ad number 0</h1><dl><dt>Töö tüüp</dt><dd id="v">osaline tööaeg</dd><dt>Asukoht</dt><dd>Tallinn</dd></dl></main>'
+    expect(captionsAround(document, document.getElementById('v') as Element).own).toEqual({ caption: 'Töö tüüp', value: 'osaline tööaeg' })
+  })
+})

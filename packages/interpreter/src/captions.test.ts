@@ -15,6 +15,11 @@ describe('beside= caption locator', () => {
     const d = body('<dl><dt>Töö tüüp</dt><dd>osaline tööaeg</dd><dt>Asukoht</dt><dd>Tallinn</dd></dl>')
     expect(texts(d, 'beside=Töö tüüp')).toEqual(['osaline tööaeg'])
   })
+  test('a heading above a short list of fields is not the caption of that list', () => {
+    const d = body('<main><h1>Ad number 0</h1><dl><dt>Töö tüüp</dt><dd>osaline tööaeg</dd><dt>Asukoht</dt><dd>Tallinn</dd></dl></main>')
+    expect(texts(d, 'beside=Töö tüüp')).toEqual(['osaline tööaeg'])
+    expect(findCaptionPairs(d).map((pair) => pair.captionText)).toEqual(['Töö tüüp', 'Asukoht'])
+  })
   test('table row', () => {
     const d = body('<table><tr><th>Töö tüüp</th><td>täistööaeg</td></tr></table>')
     expect(texts(d, 'beside=Töö tüüp')).toEqual(['täistööaeg'])

@@ -443,3 +443,119 @@ const COMMAND_TYPES: AllCommands[] = [
   'builder-page-status',
 ]
 export const pinnedCommandTypes = COMMAND_TYPES
+
+describe('pointing at a group (add-point-first-building 2.4)', () => {
+  const list = (extra = '') =>
+    `<ul>${[1, 2, 3].map((n) => `<li class="ad"><a id="a${n}" href="/ad/${n}">Ad ${n}</a></li>`).join('')}<li class="banner"><a id="ban" href="/b">Sponsored</a></li>${extra}</ul><button id="other">Other</button>`
+  const click = async (id: string): Promise<void> => {
+    ;(document.getElementById(id) as Element).dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  }
+  const last = (): Record<string, unknown> => reports.at(-1) as Record<string, unknown>
+  const count = (): number | undefined => (last().group as { count: number } | null)?.count
+
+  async function start(): Promise<BuilderFrameController> {
+    stage(list())
+    const controller = frame()
+    await buildOutlineInFrame(controller)
+    await controller.handleCommand({ type: 'builder-pick-start', sessionId: 's1' })
+    return controller
+  }
+
+  test('a click reports the picked element with its group and pick mode stays on', async () => {
+    const controller = await start()
+    let pageHits = 0
+    document.getElementById('a2')?.addEventListener('click', () => (pageHits += 1))
+    await click('a1')
+    expect(last().type).toBe('builder-picked')
+    expect(count()).toBe(4) // the banner looks like an ad
+    await click('a2')
+    expect(pageHits).toBe(0)
+    expect(reports).toHaveLength(2) // "Only this one": the other element is picked instead
+    expect(last().type).toBe('builder-picked')
+    await controller.handleCommand({ type: 'builder-pick-stop', sessionId: 's1' })
+  })
+
+  test('"All N similar": an element outside the group is added, one inside is taken out, the first one does nothing', async () => {
+    const controller = await start()
+    await click('a1')
+    await controller.handleCommand({ type: 'builder-pick-mode', sessionId: 's1', mode: 'all' })
+    await click('ban') // inside the shown group of 4: taken out
+    expect(last()).toMatchObject({ type: 'builder-group', change: 'removed' })
+    expect(count()).toBe(3)
+    expect(JSON.stringify(last().group)).toContain('Ad 3')
+    await click('a1')
+    expect(last()).toMatchObject({ change: 'unchanged' })
+    await click('ban') // outside the group now: added back
+    expect(last()).toMatchObject({ change: 'added' })
+    expect(count()).toBe(4)
+  })
+
+  test('a click that fits no rule is undone and said so; the group stays', async () => {
+    stage('<div><p><a id="a" href="/a">A</a></p><p><a id="b" href="/b">B</a></p></div><footer><span><b><a id="z" href="/z">Z</a></b></span></footer>')
+    const controller = frame()
+    await buildOutlineInFrame(controller)
+    await controller.handleCommand({ type: 'builder-pick-start', sessionId: 's1' })
+    await click('a')
+    expect(count()).toBe(2)
+    await controller.handleCommand({ type: 'builder-pick-mode', sessionId: 's1', mode: 'all' })
+    await click('z')
+    expect(last()).toMatchObject({ type: 'builder-group', change: 'no-rule' })
+    expect(count()).toBe(2)
+  })
+
+  test('with no group yet the next click is the second example, and when they cannot be told apart it says so', async () => {
+    stage('<div><section><a id="a" href="/a">A</a></section></div><footer><span><b><a id="z" href="/z">Z</a></b></span></footer>')
+    const controller = frame()
+    await buildOutlineInFrame(controller)
+    await controller.handleCommand({ type: 'builder-pick-start', sessionId: 's1' })
+    await click('a')
+    expect(last()).toMatchObject({ type: 'builder-picked', group: null })
+    await controller.handleCommand({ type: 'builder-pick-mode', sessionId: 's1', mode: 'all' })
+    await click('z')
+    expect(last()).toMatchObject({ type: 'builder-group', change: 'no-rule', group: null })
+  })
+
+  test('no event reaches the page in either choice, and Esc and "Stop pointing" end pointing at once', async () => {
+    const controller = await start()
+    const heard: string[] = []
+    for (const type of ['pointerdown', 'mousedown', 'click', 'keydown']) window.addEventListener(type, (event) => heard.push(event.type))
+    const button = document.getElementById('other') as Element
+    for (const mode of ['only', 'all'] as const) {
+      await controller.handleCommand({ type: 'builder-pick-mode', sessionId: 's1', mode })
+      for (const type of ['pointerdown', 'mousedown', 'click']) button.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true }))
+    }
+    expect(heard).toEqual([])
+    // Esc ends it: the next click reaches the page.
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    let pageHits = 0
+    button.addEventListener('click', () => (pageHits += 1))
+    await click('other')
+    expect(pageHits).toBe(1)
+    // "Stop pointing" ends it the same way.
+    await controller.handleCommand({ type: 'builder-pick-start', sessionId: 's1' })
+    await controller.handleCommand({ type: 'builder-pick-stop', sessionId: 's1' })
+    await click('other')
+    expect(pageHits).toBe(2)
+  })
+})
+
+describe('captions of the picked element (add-point-first-building 5)', () => {
+  test('answers the caption of a picked value, the others with their values, and the outline entry of a caption', async () => {
+    stage('<dl><dt>Töö tüüp</dt><dd id="a">täistööaeg</dd><dt>Töö aeg</dt><dd id="b">Päevane vahetus</dd></dl>')
+    const controller = frame()
+    await buildOutlineInFrame(controller)
+    await controller.handleCommand({ type: 'builder-pick-start', sessionId: 's1' })
+    ;(document.getElementById('b') as Element).dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    const entry = (reports.at(-1) as { entry: { id: string } }).entry
+    const reply = await controller.handleCommand({ type: 'builder-captions', sessionId: 's1', id: entry.id })
+    if (reply === null || reply.type !== 'builder-captions-result') throw new Error('wrong reply')
+    expect(reply.own).toEqual({ caption: 'Töö aeg', value: 'Päevane vahetus' })
+    expect(reply.others).toContainEqual({ caption: 'Töö tüüp', value: 'täistööaeg' })
+    const named = await controller.handleCommand({ type: 'builder-caption-entry', sessionId: 's1', caption: 'Töö tüüp' })
+    if (named === null || named.type !== 'builder-caption-entry-result') throw new Error('wrong reply')
+    expect(named.entry).toMatchObject({ role: 'caption', name: 'Töö tüüp' })
+    expect(JSON.stringify(named.entry)).not.toContain('täistööaeg')
+  })
+})

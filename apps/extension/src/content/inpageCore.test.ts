@@ -1047,3 +1047,31 @@ describe('what the user pointed at in a pager (add-builder-conditions-and-paging
     expect(pagerOfControl(docWith('<p><a id="only">2</a></p>').getElementById('only') as Element)).toBeNull()
   })
 })
+
+describe('resolveInDocument inside the current item of a list (add-point-first-building 6.3)', () => {
+  const cards = (): Document =>
+    docWith(`
+      <ul>
+        <li class="product"><h3>A</h3><span class="price">10</span></li>
+        <li class="product"><h3>B</h3></li>
+        <li class="product"><h3>C</h3><span class="price">30</span></li>
+      </ul>
+    `)
+
+  test('the price of item 2 is missing, not the price of item 3', () => {
+    const reply = resolveInDocument(cards(), ['css=.price'], { items: ['css=li.product'], position: 2 })
+    expect(reply.ok).toBe(false)
+    expect('scope' in reply && reply.scope).toBeFalsy()
+  })
+
+  test('the price of item 3 is item 3\'s own', () => {
+    const reply = resolveInDocument(cards(), ['css=.price'], { items: ['css=li.product'], position: 3 })
+    expect(reply.ok && reply.text).toBe('30')
+  })
+
+  test('an item past the end of the list is a missing container', () => {
+    const reply = resolveInDocument(cards(), ['css=.price'], { items: ['css=li.product'], position: 4 })
+    expect(reply.ok).toBe(false)
+    expect(!reply.ok && reply.scope).toEqual({ kind: 'not-found', count: 0 })
+  })
+})

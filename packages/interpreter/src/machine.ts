@@ -134,7 +134,8 @@ import { prechecks } from './precheck'
 import { runTransform } from './transforms'
 import { ITEM_RETRY_PAUSES_MS, classifyItemFailure, emptyProgress, identitiesOf, rowMarksOf, tooManyFailures, trimRows } from './items'
 import { type AsideItem, type CollectedRows, type CompareItem, type ItemProgress, type LoopFrame, type RunOutput, type WatchCompareResult, canTransition, isTerminal, isWaiting, type CheckResult, type RunState, type WaitingReason } from './runState'
-import type { DownloadArmOptions, DownloadMethod, NextPageSpec, PageAdapter, PageCaptureKind, PageSession, PlainEvent, ReadResult, RowColumn, SignInSignal } from './adapter'
+import type { ItemScope } from './locators'
+import type { DownloadArmOptions, DownloadMethod, NextPageSpec, PageAdapter, PageCaptureKind, PageSession, PlainEvent, ReadResult, RowColumn, ScopedTarget, SignInSignal } from './adapter'
 
 /** Events the host delivers; each one steps the machine forward. */
 export type MachineEvent =
@@ -771,13 +772,47 @@ async function resolveTarget(ctx: StepContext, session: PageSession): Promise<Ta
     target = { ...target, within: { ...target.within, containsText: scope.value } }
   }
 
-  const read = await session.read(target)
+  // A target inside the current item of a loop (add-point-first-building
+  // 6.3): the container is that loop's n-th list element, n being the loop's
+  // own counter. A step that is not inside a running loop has no item; the
+  // validator refuses that, this is the run-time backstop.
+  let itemScope: ItemScope | undefined
+  if (step.target.item !== undefined) {
+    const loop = ctx.doc.steps.find((candidate) => candidate.id === step.target?.item)
+    const position = Number(ctx.values[`${step.target.item}_item`])
+    if (loop === undefined || loop.type !== 'loop' || loop.each === undefined || !Number.isInteger(position) || position < 1) {
+      return {
+        ok: false,
+        outcome: {
+          kind: 'failed',
+          code: FAILURE_CODES.STEP_FAILED,
+          message: `Step "${step.id}" reads inside the current item of "${step.target.item}", but that repeat is not running.`,
+        },
+      }
+    }
+    itemScope = { items: loop.each, position }
+  }
+  const plain: ScopedTarget = { locators: target.locators, ...(target.within !== undefined ? { within: target.within } : {}) }
+  const read = await session.read(itemScope !== undefined ? { ...plain, within: itemScope } : plain)
 
   // Scope outcome (task 2.3): exactly one container, or the step ends —
   // several containers are an ambiguity, none a not-found miss (which the
   // retry policy may answer: the container can still appear). The ITEM
   // STEP's standing answers (add-readiness-check) replace the baseline
   // failure when declared.
+  if (read.scope !== undefined && itemScope !== undefined) {
+    ctx.logger.warn(`item ${itemScope.position} of the list is no longer on the page`)
+    return {
+      ok: false,
+      read,
+      outcome: {
+        kind: 'failed',
+        code: FAILURE_CODES.LOCATOR_MISS,
+        pageChanged: 'not-found',
+        message: `Step "${step.id}" reads inside item ${itemScope.position} of its list, which is no longer on the page; no other item's value is used.`,
+      },
+    }
+  }
   if (read.scope !== undefined) {
     const declared = step.target.within
     const scopeDesc = `within scope (role "${declared?.role ?? ''}" containing ${JSON.stringify(target.within?.containsText ?? '')})`

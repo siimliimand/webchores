@@ -29,6 +29,8 @@ interface RepeatSpan {
   ids: string[]
   /** True when the log itself goes back to the list. */
   closed: boolean
+  /** The steps read inside the current item of the list the page already shows; nothing is opened. */
+  inItem: boolean
 }
 
 function repeatSpans(log: ReadonlyArray<RecordingStep>): RepeatSpan[] {
@@ -37,7 +39,7 @@ function repeatSpans(log: ReadonlyArray<RecordingStep>): RepeatSpan[] {
   for (const step of log) {
     const each = step.capture.each
     if (open === null && each !== undefined) {
-      open = { first: step, each, ids: [step.id], closed: false }
+      open = { first: step, each, ids: [step.id], closed: false, inItem: step.capture.inItem === true }
       spans.push(open)
       // A download in a row never leaves the list: it is the whole repeat.
       if (step.type === 'download') {
@@ -56,6 +58,18 @@ function repeatSpans(log: ReadonlyArray<RecordingStep>): RepeatSpan[] {
   return spans
 }
 
+/** Every repeat of the log: the step that starts it, the steps it repeats (the start included), and whether it was ended. */
+export function repeatsOf(log: ReadonlyArray<RecordingStep>): Array<{ firstId: string; steps: RecordingStep[]; closed: boolean; inItem: boolean; each: { locator: string; count: number } }> {
+  const byId = new Map(log.map((step) => [step.id, step]))
+  return repeatSpans(log).map((span) => ({
+    firstId: span.first.id,
+    steps: span.ids.map((id) => byId.get(id)).filter((step): step is RecordingStep => step !== undefined),
+    closed: span.closed,
+    inItem: span.inItem,
+    each: span.each,
+  }))
+}
+
 /** The repeat the log has just closed (its last entry goes back to the list), when no result pages follow it yet. */
 export function closedRepeatAtEnd(log: ReadonlyArray<RecordingStep>): { listUrl: string; each: { locator: string; count: number } } | null {
   const last = repeatSpans(log).at(-1)
@@ -65,9 +79,9 @@ export function closedRepeatAtEnd(log: ReadonlyArray<RecordingStep>): { listUrl:
 }
 
 /** The repeat the session is in the middle of, or null. */
-export function openRepeat(log: ReadonlyArray<RecordingStep>): { listUrl: string; each: { locator: string; count: number } } | null {
+export function openRepeat(log: ReadonlyArray<RecordingStep>): { listUrl: string; each: { locator: string; count: number }; inItem: boolean } | null {
   const last = repeatSpans(log).at(-1)
-  return last === undefined || last.closed ? null : { listUrl: last.first.capture.url, each: last.each }
+  return last === undefined || last.closed ? null : { listUrl: last.first.capture.url, each: last.each, inItem: last.inItem }
 }
 
 /** The log step a document step came from: the loop, the way back and the rows were made from the step that opens an item. */
@@ -89,7 +103,7 @@ export function savesRepeatedRows(log: ReadonlyArray<RecordingStep>): boolean {
  * a value that is read is different by nature, so only where it stands
  * counts. When nothing is left the list stays as it was.
  */
-function locatorsForEveryItem(step: RecordingStep, itemName: string): string[] {
+export function locatorsForEveryItem(step: RecordingStep, itemName: string): string[] {
   if (!('target' in step) || step.target === undefined) return []
   const all = step.target.locators
   const reads = step.type === 'extract' || step.type === 'save_page'
@@ -131,6 +145,13 @@ export function withRepeats(document: WorkflowDocument, fullLog: ReadonlyArray<R
     const span = spans.find((candidate) => candidate.ids.includes(step.id))
     const source = recorded.get(step.id)
     if (span === undefined || source === undefined || !('target' in step) || step.target === undefined) return step
+    // Read inside the item on the list's own page: the locators are the item's own, the target names the repeat.
+    // The marker that ends such a repeat only checks that the list is there; it is not inside an item.
+    if (span.inItem) {
+      if (step.type === 'wait_for' && source.capture.endsEach === true) return step
+      // A field an item lacks is an empty value, not a failed item.
+      return { ...step, ...(step.type === 'extract' ? { optional: true as const } : {}), target: { ...step.target, item: `${LOOP_PREFIX}${span.first.id}` } } as WorkflowStep
+    }
     const locators = step.id === span.first.id ? [span.each.locator] : locatorsForEveryItem({ ...source, target: step.target } as RecordingStep, span.first.capture.a11y?.name ?? '')
     return { ...step, target: { ...step.target, locators } } as WorkflowStep
   })
@@ -138,7 +159,9 @@ export function withRepeats(document: WorkflowDocument, fullLog: ReadonlyArray<R
   // The way back, when the session was finished on the item's page.
   for (const span of spans) {
     if (span.closed) continue
-    const back: WorkflowStep = { id: `${BACK_PREFIX}${span.first.id}`, type: 'navigate', url: span.first.capture.url }
+    const back: WorkflowStep = span.inItem
+      ? { id: `${BACK_PREFIX}${span.first.id}`, type: 'wait_for', expect: {} }
+      : { id: `${BACK_PREFIX}${span.first.id}`, type: 'navigate', url: span.first.capture.url }
     const at = steps.findIndex((step) => step.id === span.ids.at(-1))
     steps = [...steps.slice(0, at + 1), back, ...steps.slice(at + 1)]
     span.ids.push(back.id)
@@ -208,7 +231,12 @@ export function withRepeats(document: WorkflowDocument, fullLog: ReadonlyArray<R
       steps: span.ids,
     }
     steps = [...steps.slice(0, at), loop, ...steps.slice(at)].map((step) => {
-      if (step.id === span.first.id && 'target' in step && step.target !== undefined) {
+      if (span.inItem && step.id === backId && step.type === 'wait_for') {
+        const { target: _target, ...bare } = step
+        void _target
+        return { ...bare, expect: { elementPresent: span.each.locator, timeoutMs: 30_000 } } as WorkflowStep
+      }
+      if (!span.inItem && step.id === span.first.id && 'target' in step && step.target !== undefined) {
         return { ...step, target: { locators: [`nth={{${loopId}_item}}|${span.each.locator}`] } } as WorkflowStep
       }
       // Back on the list: the list is there again.
@@ -235,8 +263,23 @@ export function renameSteps(steps: readonly WorkflowStep[], ids: ReadonlyMap<str
       const locators = renamed.target.locators.map((locator) =>
         locator.replace(/^nth=\{\{([A-Za-z0-9_]+)_item\}\}/, (_match, loopId: string) => `nth={{${idOf(loopId)}_item}}`),
       )
-      renamed = { ...renamed, target: { ...renamed.target, locators } } as WorkflowStep
+      renamed = { ...renamed, target: { ...renamed.target, locators, ...(renamed.target.item !== undefined ? { item: idOf(renamed.target.item) } : {}) } } as WorkflowStep
     }
     return renamed
   })
+}
+
+/**
+ * The step `cases.item` names for a built workflow: the last download, else the
+ * last read, else the last click. A workflow that only reads (or saves rows) has
+ * no download, and the readiness checks still need an item step to approve it.
+ * An item that already names an existing step stays.
+ */
+export function withItemStep(document: WorkflowDocument): WorkflowDocument {
+  const named = document.cases?.item
+  if (named !== undefined && document.steps.some((step) => step.id === named)) return document
+  const last = (type: WorkflowStep['type']): string | undefined => [...document.steps].reverse().find((step) => step.type === type)?.id
+  const item = last('download') ?? last('extract') ?? last('click')
+  if (item === undefined) return document
+  return { ...document, cases: { ...document.cases, item } }
 }

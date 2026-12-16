@@ -54,6 +54,8 @@ export interface ConfirmedStepInput {
   each?: { locator: string; count: number }
   /** The navigate step goes back to the list and ends the repeated steps. */
   endsEach?: true
+  /** The step reads inside the current item of a list, on the list's own page. */
+  inItem?: true
   /** An extract step that is a condition on the shown item. */
   condition?: { is: 'contains' | 'not_contains'; text: string }
 }
@@ -123,6 +125,7 @@ export function stepFromRanStep(input: ConfirmedStepInput): RecordingStep | null
     dataSent: input.dataSent,
     ...(input.each !== undefined ? { each: input.each } : {}),
     ...(input.endsEach === true ? { endsEach: true as const } : {}),
+    ...(input.inItem === true ? { inItem: true as const } : {}),
     ...(input.condition !== undefined ? { condition: input.condition } : {}),
     // The money lock never reaches a confirmed step (blocked outright at
     // proposal time), so no moneyLocked field is ever written here.

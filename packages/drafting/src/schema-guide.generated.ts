@@ -46,7 +46,7 @@ STEP TYPES — each step is an object with id (string, unique) and type set to e
 
 SHARED FIELD OBJECTS — the objects named by step fields above:
 - expect — object (textVisible (optional): string; fieldEquals (optional): string; elementPresent (optional): string; mime (optional): string; minBytes (optional): integer (at least 0); maxBytes (optional): integer (at least 0); timeoutMs (optional): integer (at least 1000, at most 120000); no extra fields)
-- target — object (locators: array of string, at least 1 item; within (optional): object (role: string, at least 1 character; containsText: string, at least 1 character; no extra fields); no extra fields)
+- target — object (locators: array of string, at least 1 item; within (optional): object (role: string, at least 1 character; containsText: string, at least 1 character; no extra fields); item (optional): string, at least 1 character; no extra fields)
 
 ENUMS — exact allowed values:
 - kind: "fetch" | "watch"
@@ -95,6 +95,7 @@ RULES — the validator rejects the document when any of these fail:
 - LOOP_CAP_MISSING: every loop step must declare maxIterations (1..1000)
 - LOOP_EACH_INVALID: a loop over the items of a page list names them in "each" (locators that match every item), without "over" or "while", and a step it repeats targets the current item with "nth={{<loop id>_item}}|<list locator>"
 - LOOP_PAGES_INVALID: result pages ("pages") belong to a loop over a page list ("each"), declare the most pages ("max", 2 to 100), name the pager, and the last body step must open {{<loop id>_page_url}}, not a fixed address
+- TARGET_ITEM_INVALID: target.item names a loop over a list on the page that repeats the step, and is not combined with "within" or an "nth=" locator
 - BRANCH_INVALID: a branch may ignore case ("ignoreCase") only with ==, != or contains
 - STEP_REF_UNKNOWN: branch thenStep/elseStep and loop steps entries must name step ids that exist
 - CASES_ITEM_INVALID: cases.item must name an existing download, extract or click step

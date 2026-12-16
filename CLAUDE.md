@@ -37,6 +37,6 @@ Keep small fixes, tightly connected code, production deploys and anything involv
 
 ## Read when relevant
 
-- `docs/production-server.md`: before any deploy or server work. Steps needing sudo are handed to the user as scripts. Never print secrets or rsync `.env`.
+- `docs/production-server.md`: before any deploy or server work. The server's sudo password is `SERVER_SUDO_PASSWORD` in the repo-root `.env` (gitignored): use it for sudo steps on the server, piping it through ssh stdin with `sudo -S` (never in argv, never printed, never committed, never rsynced). Never print secrets or rsync `.env`.
 - `docs/soak-findings.md`: before writing or fixing workflows for real sites.
 - `docs/owner-tasks.md`: what is waiting on the owner.

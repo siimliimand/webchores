@@ -80,6 +80,7 @@ export {
   type EditSessionStartInput,
   type GuidedSessionStartInput,
   type NextInstructionInput,
+  type PickedGroupChoice,
   type OutlineEntry,
   type PageOutline,
   type QuestionAnswer,

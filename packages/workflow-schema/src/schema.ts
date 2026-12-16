@@ -251,6 +251,14 @@ export const targetSchema = z.strictObject({
   locators: z.array(z.string()).min(1),
   /** Optional container scope the locators resolve inside (see `withinSchema`). */
   within: withinSchema.optional(),
+  /**
+   * The id of a loop (over a list on the page) whose CURRENT item this target
+   * lies in: the locators then count only inside that item, so a missing value
+   * in one row can never take the next row's (add-point-first-building design
+   * decision 6). Not together with `within` or an `nth=` locator
+   * (TARGET_ITEM_INVALID holds the rules the JSON Schema cannot express).
+   */
+  item: z.string().min(1).optional(),
 })
 export type Target = z.infer<typeof targetSchema>
 

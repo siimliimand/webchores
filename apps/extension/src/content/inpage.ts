@@ -182,8 +182,8 @@ export function startInpage(runtime: InpageRuntime, doc: Document = document): (
               ok: false,
               error:
                 scope.kind === 'ambiguous'
-                  ? `the within scope (role "${command.within.role}") matches ${scope.count} containers; the event was not dispatched`
-                  : `the within scope (role "${command.within.role}") matches no container; the event was not dispatched`,
+                  ? `the within scope matches ${scope.count} containers; the event was not dispatched`
+                  : `the within scope matches no container; the event was not dispatched`,
             })
             return false
           }

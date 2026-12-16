@@ -141,7 +141,7 @@ function stepFieldChanges(before: WorkflowStep, after: WorkflowStep): FieldChang
     const oldValue = oldStep[field]
     const newValue = newStep[field]
     if (field === 'target' && isPlainObject(oldValue) && isPlainObject(newValue)) {
-      changes.push(...fieldChanges(oldValue, newValue, ['locators', 'within']))
+      changes.push(...fieldChanges(oldValue, newValue, ['locators', 'within', 'item']))
       continue
     }
     if (!deepEqual(oldValue, newValue)) changes.push({ field, before: oldValue, after: newValue })

@@ -303,7 +303,7 @@ test.describe('guided builder — the whole session moves to the new tab', () =>
     await send({ type: 'builder-confirm-step' })
     // The last step ends the instruction; "That's everything" asks the two questions.
     expect(await state(), (await state()).error ?? '').toMatchObject({ status: 'next-step' })
-    await send({ type: 'builder-finish' })
+    await send({ type: 'builder-finish', anyway: true })
     expect(await settle(), (await state()).error ?? '').toBe('standing-questions')
     }
     await download()

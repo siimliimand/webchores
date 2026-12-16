@@ -62,6 +62,13 @@ export interface PickModeDeps {
   onPick(element: Element): void
   /** Esc. Pick mode has already stopped when this runs. */
   onCancel(): void
+  /**
+   * Keep pointing: a click reports the element through this callback and pick
+   * mode STAYS ON (the page still gets nothing). Only Esc, Enter, a widened
+   * confirm or `stop()` end it. Without it a click picks and ends, as before
+   * (add-point-first-building 2.4).
+   */
+  onPointed?(element: Element): void
   /** Every selection change (hover, click, widen, narrow), and `null` when pick mode ends. */
   onHoverChange?(element: Element | null): void
   /** The document (default: the global `document`). */
@@ -186,6 +193,10 @@ export function startPickMode(deps: PickModeDeps): PickModeHandle {
       const target = elementFromEvent(event)
       if (target === null) return
       if (selected === null || !composedContains(selected, target)) select(target)
+      if (deps.onPointed !== undefined) {
+        if (selected !== null) deps.onPointed(selected)
+        return
+      }
       confirm()
     }
   }

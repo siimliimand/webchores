@@ -98,6 +98,7 @@ const FORM_RULES: string[] = [
   '8. "Save the address / title / … of each ad to a file" is a "row" answer. Columns come from "page_url" and from values that confirmed extract steps read. The file is chosen by the user in the panel and written when the workflow runs, so NEVER say a file was saved, created or downloaded unless a confirmed download step really started a download.',
   '9. "Do the same on the next pages" is a "nextPages" answer, only after the steps for one item are closed with "back" and the user asks for more pages. Name the next link or a number of the pager.',
   '10. A question with known answers (yes/no above all) carries its "options", in the language of the question. Do not offer two ways forward inside the text of one question without also giving them as options.',
+  '11. When the user\'s words name one field ("Töö tüüp") but the element they pointed at is another (a caption or a value under "Töö aeg"), do not choose: ask which one is meant, with both captions as the question\'s "options". The user\'s pointing is evidence, not a command that overrides their words.',
 ]
 
 /** Said in every turn that opens an instruction: the model does that and nothing more. */
@@ -206,6 +207,27 @@ export interface NextInstructionInput {
   outline: PageOutline
   /** The element the user pointed at ("let me show you"); its id is in `outline`. */
   picked?: OutlineEntry
+  /** The group the picked element belongs to, as the user chose it while pointing. */
+  group?: PickedGroupChoice
+}
+
+/**
+ * What the AI gets to know about a group the user chose while pointing
+ * (add-point-first-building 3.3, privacy: its size and the choice, never the
+ * names, texts or addresses of the others).
+ */
+export interface PickedGroupChoice {
+  count: number
+  chosen: boolean
+}
+
+function groupLines(group: PickedGroupChoice | undefined): string[] {
+  if (group === undefined || group.count < 2) return []
+  return group.chosen
+    ? [
+        `The user chose ALL ${group.count} similar elements while pointing; the picked element is one of them. For a click or a download on it answer with "each": true, exactly as the user chose. Do not ask whether all are meant and never narrow the step to one item.`,
+      ]
+    : [`The picked element is one of ${group.count} similar ones and the user chose ONLY THIS ONE. Do not use "each".`]
 }
 
 /**
@@ -223,6 +245,7 @@ export function buildNextInstructionTurn(input: NextInstructionInput): DraftingT
   lines.push(LIMIT_LINE)
   if (input.picked !== undefined) {
     lines.push('The user also pointed at an element on the page. Propose the ONE action on it — use its outline id as "target" — or ask a question if the instruction is unclear.')
+    lines.push(...groupLines(input.group))
     lines.push(...pickedBlock(input.picked))
   }
   lines.push('')
@@ -472,13 +495,14 @@ function pickedBlock(picked: OutlineEntry): string[] {
  * the picked element as outline DATA and the user's instruction in their own
  * words. The model must propose the ONE action on the picked id.
  */
-export function buildPickedElementTurn(picked: OutlineEntry, instruction: string): DraftingTurn {
+export function buildPickedElementTurn(picked: OutlineEntry, instruction: string, group?: PickedGroupChoice): DraftingTurn {
   const lines: string[] = []
   lines.push('The user picked an element on the page ("let me show you").')
   lines.push(`The user's instruction: "${instruction}"`)
   lines.push(
     'Propose the ONE action on this element — use its outline id as "target" — or ask a question if the instruction is unclear.',
   )
+  lines.push(...groupLines(group))
   lines.push('')
   lines.push(...pickedBlock(picked))
   return { role: 'user', content: lines.join('\n') }

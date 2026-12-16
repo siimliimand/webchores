@@ -19,6 +19,7 @@
  */
 
 import type { Expectations, Target } from '@bwa/workflow-schema'
+import type { ScopeWire } from './locators'
 
 /**
  * A locator string in the v1 locator syntax (`role=…`, `label=…`, `attr:x=…`,
@@ -231,7 +232,7 @@ export interface PageSession {
    * (`scope`) — deciding what the counts mean is the ENGINE's policy
    * (uniqueness vs. expected multiplicity, design decision 2).
    */
-  read(target: Target): Promise<ReadResult>
+  read(target: ScopedTarget): Promise<ReadResult>
   /**
    * Wait in the page, observer-based, until every declared condition holds or
    * the deadline passes. NEVER polls from the engine; adapters must return
@@ -437,6 +438,13 @@ export type PageCaptureOutcome =
  * Capability flags an adapter reports about itself. The core refuses an
  * adapter whose flags would break the v1 contract (see `startRun`).
  */
+/**
+ * A target as the adapter reads it: the engine has turned `item` (inside the
+ * current item of a loop) into a container scope, so the adapter and the page
+ * know containers only.
+ */
+export type ScopedTarget = Omit<Target, 'within' | 'item'> & { within?: ScopeWire }
+
 export interface PageAdapterCapabilities {
   /**
    * true when the adapter could only deliver TRUSTED input (debugger/CDP).

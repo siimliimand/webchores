@@ -21,6 +21,9 @@ import * as api from '../api'
 
 vi.mock('../api', () => ({
   builderGetState: vi.fn(),
+  builderPickGroup: vi.fn(),
+  builderPickAction: vi.fn(),
+  builderPickCaption: vi.fn(),
   builderStart: vi.fn(),
   builderStartEdit: vi.fn(),
   builderSendRequest: vi.fn(),
@@ -41,6 +44,8 @@ vi.mock('../api', () => ({
   builderSetValue: vi.fn(),
   builderEditCondition: vi.fn(),
   builderRemoveLastStep: vi.fn(),
+  builderRemoveStep: vi.fn(),
+  builderTryRepeat: vi.fn(),
   requestDownloadsAccess: vi.fn(async () => true),
   builderGrantScreenshot: vi.fn(),
   builderStandingAnswers: vi.fn(),
@@ -532,6 +537,138 @@ describe('BuilderView questions + pick', () => {
   })
 })
 
+describe('BuilderView: the group chosen while pointing (add-point-first-building 3.4)', () => {
+  const group = { count: 30, chosen: false, choosable: true }
+  async function showPick(overrides: Partial<BuilderSessionStatus>): Promise<void> {
+    vi.mocked(api.builderGetState).mockResolvedValue(replyWith(session({ status: 'pick', picked: entry, ...overrides })))
+    vi.mocked(api.builderPickGroup).mockResolvedValue(replyWith(session({ status: 'pick', picked: entry })))
+    render(<BuilderView onDone={vi.fn()} onDraftReady={vi.fn()} />)
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+  }
+  const radio = (label: string): HTMLInputElement | undefined =>
+    [...container.querySelectorAll<HTMLLabelElement>('[data-group-choice] label')].find((item) => item.textContent === label)?.querySelector('input') ?? undefined
+
+  test('offers "Only this one" (selected) and "All 30 similar", labelled radios that the keyboard can reach', async () => {
+    await showPick({ pickedGroup: group })
+    expect(radio('Only this one')?.checked).toBe(true)
+    expect(radio('All 30 similar')?.checked).toBe(false)
+    expect(radio('Only this one')?.type).toBe('radio')
+    expect(radio('Only this one')?.name).toBe(radio('All 30 similar')?.name)
+    expect(container.querySelector('[data-group-choice] legend')?.textContent).toContain('others like it')
+    await act(async () => {
+      radio('All 30 similar')?.click()
+      await Promise.resolve()
+    })
+    expect(api.builderPickGroup).toHaveBeenCalledWith('all')
+  })
+
+  test('shows the chosen group and says what a click does', async () => {
+    await showPick({ pickedGroup: { ...group, chosen: true } })
+    expect(radio('All 30 similar')?.checked).toBe(true)
+    expect(container.querySelector('[data-group-choice]')?.textContent).toContain('add it, or one in the group to take it out')
+  })
+
+  test('cannot choose all when one of them moves money or a repeat is open', async () => {
+    await showPick({ pickedGroup: { ...group, choosable: false, blocked: 'money' } })
+    expect(radio('All 30 similar')?.disabled).toBe(true)
+    expect(container.querySelector('[data-group-choice]')?.textContent).toContain('moves money')
+  })
+
+  test('says that the elements cannot be told apart when the last click fitted no rule', async () => {
+    await showPick({ pickedGroup: { ...group, chosen: true, lastClick: 'no-rule' } })
+    expect(container.querySelector('[data-group-click-note]')?.textContent).toContain('cannot be told apart by one rule')
+  })
+
+  test('an element that stands alone offers "Select more like this"', async () => {
+    await showPick({ pickedGroup: null })
+    await clickButton('Select more like this')
+    expect(api.builderPickGroup).toHaveBeenCalledWith('all')
+  })
+})
+
+describe('BuilderView: suggested actions for the picked element (add-point-first-building 4.2)', () => {
+  async function showPick(picked: { id: string; role: string; name: string; nearby: string }, overrides: Partial<BuilderSessionStatus> = {}): Promise<void> {
+    vi.mocked(api.builderGetState).mockResolvedValue(replyWith(session({ status: 'pick', picked, ...overrides })))
+    vi.mocked(api.builderPickAction).mockResolvedValue(replyWith(session({ status: 'confirm' })))
+    render(<BuilderView onDone={vi.fn()} onDraftReady={vi.fn()} />)
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+  }
+  const labels = (): string[] => [...container.querySelectorAll('[data-pick-actions] button')].map((button) => button.textContent ?? '')
+
+  test('a link offers open, download and read; a button the same', async () => {
+    await showPick({ id: 'e1', role: 'link', name: 'Reports', nearby: '' })
+    expect(labels()).toEqual(['Open', 'Download', 'Read the value'])
+    await clickButton('Open')
+    expect(api.builderPickAction).toHaveBeenCalledWith('open')
+  })
+
+  test('a text offers only reading, with the caption as the name to change', async () => {
+    await showPick({ id: 'e5', role: 'generic', name: 'täistööaeg', nearby: '' }, { pickedCaption: 'Töö tüüp' })
+    expect(labels()).toEqual(['Read the value'])
+    await clickButton('Read the value')
+    const input = container.querySelector<HTMLInputElement>('input[aria-label="Name of the value"]')
+    expect(input?.value).toBe('too_tuup')
+    await setInput('Name of the value', 'type')
+    await clickButton('Read it')
+    expect(api.builderPickAction).toHaveBeenCalledWith('read', { name: 'type' })
+  })
+
+  test('with no caption the name stays empty and reading cannot be sent', async () => {
+    await showPick({ id: 'e5', role: 'generic', name: '42 EUR', nearby: '' }, { pickedCaption: null })
+    await clickButton('Read the value')
+    expect(container.querySelector<HTMLInputElement>('input[aria-label="Name of the value"]')?.value).toBe('')
+    expect(buttonsWith('Read it')[0]?.disabled).toBe(true)
+  })
+
+  test('a condition is offered only inside a repeat', async () => {
+    await showPick({ id: 'e5', role: 'generic', name: 'täistööaeg', nearby: '' }, { openRepeat: { count: 30 } })
+    expect(labels()).toEqual(['Read the value', 'Go on only if it contains…'])
+    await clickButton('Go on only if it contains…')
+    await setInput('Text the value is compared with', 'osaline')
+    await clickButton('Add the condition')
+    expect(api.builderPickAction).toHaveBeenCalledWith('condition', { text: 'osaline', is: 'contains' })
+  })
+
+  test('a form field offers nothing and asks the user to describe it', async () => {
+    await showPick({ id: 'e4', role: 'textbox', name: 'Query', nearby: '' })
+    expect(labels()).toEqual([])
+    expect(container.querySelector('[data-pick-actions]')?.textContent).toContain('Describe what to do')
+  })
+
+  test('a name that is already in use is shown as the error the extension gives', async () => {
+    await showPick({ id: 'e5', role: 'generic', name: 'täistööaeg', nearby: '' }, { pickedCaption: 'Töö tüüp' })
+    vi.mocked(api.builderPickAction).mockResolvedValue(replyWith(session({ status: 'pick' }), false, 'The name “too_tuup” is already used in this workflow. Choose another.'))
+    await clickButton('Read the value')
+    await clickButton('Read it')
+    expect(container.textContent).toContain('already used')
+  })
+})
+
+describe('BuilderView: words against the picked element (add-point-first-building 5.1)', () => {
+  test('shows both captions with their values, and an answer repeats the choice with the same words', async () => {
+    const question = { choice: 'do-this' as const, instruction: 'only if Töö tüüp contains osaline', options: [{ caption: 'Töö tüüp', value: 'täistööaeg' }, { caption: 'Töö aeg', value: 'Päevane vahetus' }] }
+    vi.mocked(api.builderGetState).mockResolvedValue(replyWith(session({ status: 'pick', picked: entry, captionQuestion: question })))
+    vi.mocked(api.builderPickCaption).mockResolvedValue(replyWith(session({ status: 'pick', picked: entry })))
+    vi.mocked(api.builderPickChoice).mockResolvedValue(replyWith(session({ status: 'proposing' })))
+    render(<BuilderView onDone={vi.fn()} onDraftReady={vi.fn()} />)
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    const texts = [...container.querySelectorAll('[data-caption-question] button')].map((button) => button.textContent)
+    expect(texts).toEqual(['Töö tüüp: täistööaeg', 'Töö aeg: Päevane vahetus'])
+    await clickButton('Töö tüüp: täistööaeg')
+    expect(api.builderPickCaption).toHaveBeenCalledWith('Töö tüüp')
+    expect(api.builderPickChoice).toHaveBeenCalledWith('do-this', 'only if Töö tüüp contains osaline', undefined)
+  })
+})
+
 /* ------------------------------------------------------------------ */
 /* Limit + draft-ready                                                 */
 /* ------------------------------------------------------------------ */
@@ -652,6 +789,79 @@ describe('BuilderView cards for a condition, a row and result pages (8.3)', () =
   test('with no step yet there is nothing to remove', async () => {
     await showSession(session({ status: 'next-step', steps: [] }))
     expect(buttonsWith('Remove last step')).toHaveLength(0)
+  })
+})
+
+describe('BuilderView trying, removing and loose ends (add-point-first-building 7.2 to 7.4)', () => {
+  test('with an open repeat the panel recommends trying; the results show per item, with the failed step', async () => {
+    const trial = {
+      hasCondition: true,
+      ended: 'both-seen' as const,
+      limit: 10,
+      items: [
+        { item: 2, name: 'Row 2', values: [{ name: 'Töö tüüp', value: 'täistööaeg' }], matched: false },
+        { item: 3, name: 'Row 3', values: [], matched: null, failed: { step: 'Read “Palk”', reason: 'nothing was found for it in this item' } },
+        { item: 4, name: 'Row 4', values: [{ name: 'Töö tüüp', value: 'osaline' }], matched: true },
+      ],
+    }
+    vi.mocked(api.builderTryRepeat).mockResolvedValue(replyWith(session({ status: 'next-step', steps: ['Read'], openRepeat: { count: 20 }, trial })))
+    await showSession(session({ status: 'next-step', steps: ['Read'], openRepeat: { count: 20 }, trial: null }))
+    expect(container.querySelector('[data-try-recommendation]')?.textContent).toContain('before “Done with this item”')
+    await clickButton('Try on other items')
+    expect(api.builderTryRepeat).toHaveBeenCalledTimes(1)
+    const lines = [...container.querySelectorAll('[data-trial] li')].map((li) => li.textContent ?? '')
+    expect(lines[0]).toBe('Row 2 (Töö tüüp: täistööaeg) — does not meet the condition')
+    expect(lines[1]).toContain('“Read “Palk”” failed')
+    expect(lines[2]).toContain('meets the condition')
+    expect(container.querySelector('[data-trial] p')?.textContent).toContain('1 meets the condition')
+  })
+
+  test('no match at all: the panel says so and still shows what was read', async () => {
+    const trial = { hasCondition: true, ended: 'limit' as const, limit: 10, items: [{ item: 2, name: 'Row 2', values: [{ name: 'Töö tüüp', value: 'täis' }], matched: false }] }
+    await showSession(session({ status: 'next-step', steps: ['Read'], openRepeat: { count: 20 }, trial }))
+    expect(container.querySelector('[data-trial] p')?.textContent).toContain('None of them meets the condition')
+    expect(container.querySelector('[data-trial] li')?.textContent).toContain('täis')
+  })
+
+  test('every confirmed step has a remove button; a step that takes later ones asks first, naming them', async () => {
+    vi.mocked(api.builderRemoveStep).mockResolvedValue(replyWith(session({ status: 'next-step', steps: [] })))
+    await showSession(session({ status: 'next-step', steps: ['Open a page', 'Read “Palk”'], stepIds: ['s1', 's2'], removeQuestion: { stepId: 's1', steps: ['Read “Palk”'] } }))
+    expect(container.querySelectorAll('[data-remove-step]')).toHaveLength(2)
+    expect(container.querySelector('[data-remove-question]')?.textContent).toContain('Read “Palk”')
+    await clickButton('Remove them too')
+    expect(api.builderRemoveStep).toHaveBeenCalledWith('s1', 'yes')
+  })
+
+  test('"Keep them" answers no; a step\'s own button asks', async () => {
+    vi.mocked(api.builderRemoveStep).mockResolvedValue(replyWith(session({ status: 'next-step', steps: [] })))
+    await showSession(session({ status: 'next-step', steps: ['Open a page', 'Read “Palk”'], stepIds: ['s1', 's2'], removeQuestion: { stepId: 's1', steps: ['Read “Palk”'] } }))
+    await clickButton('Keep them')
+    expect(api.builderRemoveStep).toHaveBeenCalledWith('s1', 'no')
+  })
+
+  test('a step\'s own remove button asks first', async () => {
+    vi.mocked(api.builderRemoveStep).mockResolvedValue(replyWith(session({ status: 'next-step', steps: [] })))
+    await showSession(session({ status: 'next-step', steps: ['Open a page', 'Read “Palk”'], stepIds: ['s1', 's2'] }))
+    await act(async () => {
+      ;(container.querySelectorAll('[data-remove-step]')[1] as HTMLButtonElement).click()
+      await Promise.resolve()
+    })
+    expect(api.builderRemoveStep).toHaveBeenCalledWith('s2', 'ask')
+  })
+
+  test('loose ends are named with "Go back" and "Continue anyway"', async () => {
+    vi.mocked(api.builderFinish).mockResolvedValue(replyWith(session({ status: 'standing-questions' })))
+    await showSession(session({ status: 'next-step', steps: ['Read'], looseEnds: ['The value “Töö aeg” is read but not saved or used.'] }))
+    expect(container.querySelector('[data-loose-ends]')?.textContent).toContain('Töö aeg')
+    await clickButton('Continue anyway')
+    expect(api.builderFinish).toHaveBeenCalledWith(true)
+  })
+
+  test('"Go back" hides the loose ends and sends nothing', async () => {
+    await showSession(session({ status: 'next-step', steps: ['Read'], looseEnds: ['The repeat for every item is not ended yet.'] }))
+    await clickButton('Go back')
+    expect(container.querySelector('[data-loose-ends]')).toBeNull()
+    expect(api.builderFinish).not.toHaveBeenCalled()
   })
 })
 

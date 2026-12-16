@@ -66,6 +66,11 @@ export const captureMetaSchema = z.strictObject({
   valueInput: z.string().optional(),
   /** Guided builder: this step opens one item of a list and the steps from here on are done for each item. `locator` answers every item. */
   each: z.strictObject({ locator: z.string().min(1), count: z.number().int().min(1) }).optional(),
+  /**
+   * Guided builder: this step is done INSIDE the current item of the list the repeat runs over, on the
+   * list's own page (the locators are relative to the item, nothing is opened or loaded again).
+   */
+  inItem: z.literal(true).optional(),
   /** Guided builder: this navigate step goes back to the list and ends the repeated steps. */
   endsEach: z.literal(true).optional(),
   /**

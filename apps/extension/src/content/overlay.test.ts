@@ -168,7 +168,7 @@ describe('overlay host', () => {
 /* ------------------------------------------------------------------ */
 
 describe('page elements are never touched', () => {
-  test('all three states change no attribute, no computed style and no rect on the page element, and the visuals live only in the shadow root', () => {
+  test('all four states change no attribute, no computed style and no rect on the page element, and the visuals live only in the shadow root', () => {
     const button = document.createElement('button')
     button.id = 'reports'
     button.className = 'btn primary'
@@ -211,6 +211,8 @@ describe('page elements are never touched', () => {
     overlay.setProposal(button, { step: 1, kind: 'click' })
     scheduler.flush()
     overlay.setMultipleMatches([button])
+    scheduler.flush()
+    overlay.setGroup(button, [button])
     scheduler.flush()
     overlay.clear()
     scheduler.flush()
@@ -335,6 +337,51 @@ describe('proposal state', () => {
     expect((button as unknown as { scrollIntoView?: unknown }).scrollIntoView).toBeUndefined()
     overlay.setProposal(button, { step: 1, kind: 'extract' })
     expect(() => scheduler.flush()).not.toThrow()
+  })
+})
+
+describe('group state', () => {
+  function items(count: number, rects: Map<Element, OverlayRect>, top: (index: number) => number): Element[] {
+    return Array.from({ length: count }, (_, index) => {
+      const item = document.createElement('li')
+      document.body.append(item)
+      rects.set(item, rect(0, top(index), 50, 20))
+      return item
+    })
+  }
+
+  test('rings the picked element solid and the others dashed, numbered, with one "N similar" label', () => {
+    const { overlay, scheduler, rects } = fixture()
+    built.push(overlay)
+    const [picked, second, third] = items(3, rects, (index) => 100 + index * 40) as [Element, Element, Element]
+    overlay.setGroup(picked, [second, third])
+    scheduler.flush()
+    expect(boxCount(overlay)).toBe(3)
+    expect(boxAt(overlay, 0)?.style.getPropertyValue('border-style')).toBe('solid')
+    expect(boxAt(overlay, 0)?.getAttribute('data-bwa-group')).toBe('picked')
+    expect(boxAt(overlay, 1)?.style.getPropertyValue('border-style')).toBe('dashed')
+    expect(boxAt(overlay, 2)?.getAttribute('data-bwa-group')).toBe('other')
+    expect(badgeTexts(overlay)).toEqual(['1', '2', '3'])
+    expect(labelAt(overlay)?.textContent).toBe('3 similar')
+    expect(overlay.debugShadowRoot()?.querySelectorAll('[data-bwa-label]').length).toBe(1)
+  })
+
+  test('draws only what is in the viewport and redraws on scroll', () => {
+    const { overlay, scheduler, rects } = fixture()
+    built.push(overlay)
+    const list = items(2000, rects, (index) => index * 30 + 10)
+    overlay.setGroup(list[0] as Element, list.slice(1))
+    scheduler.flush()
+    const visible = boxCount(overlay)
+    expect(visible).toBeGreaterThan(0)
+    expect(visible).toBeLessThan(60)
+    expect(labelAt(overlay)?.textContent).toBe('2000 similar')
+    // Scrolled: the page moves every box up by 3,000 px; other elements are now in view.
+    for (const [element, box] of rects) rects.set(element, { ...box, top: box.top - 3000, bottom: box.bottom - 3000 })
+    window.dispatchEvent(new Event('scroll'))
+    scheduler.flush()
+    expect(boxCount(overlay)).toBeGreaterThan(0)
+    expect(badgeTexts(overlay)[0]).not.toBe('1')
   })
 })
 

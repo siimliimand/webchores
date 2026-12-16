@@ -75,7 +75,7 @@ import type {
   WaitCheck,
   WaitOutcome,
 } from './adapter'
-import { MATCHED_NAME_MAX_LENGTH, MATCHED_NAME_ROLES } from './locators'
+import { isItemScope, MATCHED_NAME_MAX_LENGTH, MATCHED_NAME_ROLES, type ScopeWire } from './locators'
 import type { Within } from '@bwa/workflow-schema'
 
 /** Injectable clock: the engine sees only `now()`. */
@@ -378,15 +378,29 @@ class FakePageSession implements PageSession {
    */
   private resolveScope(
     present: FakeElement[],
-    within: Within | undefined,
+    within: ScopeWire | undefined,
   ): { ok: true; scopedId: string | undefined } | { ok: false; scope: { kind: 'ambiguous' | 'not-found'; count: number } } {
     if (within === undefined) {
       this.state.scopedContainerId = undefined
       return { ok: true, scopedId: undefined }
     }
-    const containers = present.filter(
-      (el) => el.role === within.role && (el.text ?? '').includes(within.containsText),
-    )
+    // An item scope: the n-th element answering the list's first answering
+    // locator (the fake's model of the page-side `resolveWithin`).
+    let containers: FakeElement[]
+    if (isItemScope(within)) {
+      containers = []
+      for (let index = 0; index < within.items.length; index++) {
+        const list = present.filter((el) => this.answers(el, index, within.items[index] ?? ''))
+        if (list.length === 0) continue
+        const one = list[within.position - 1]
+        containers = one === undefined ? [] : [one]
+        break
+      }
+    } else {
+      containers = present.filter(
+        (el) => el.role === within.role && (el.text ?? '').includes(within.containsText),
+      )
+    }
     if (containers.length !== 1) {
       this.state.scopedContainerId = undefined
       return {
@@ -454,7 +468,7 @@ class FakePageSession implements PageSession {
     return { matched: false, items: [] }
   }
 
-  async read(target: { locators: string[]; within?: Within }): Promise<ReadResult> {
+  async read(target: { locators: string[]; within?: ScopeWire }): Promise<ReadResult> {
     await this.adapter.gate('read', this.state.script)
     const present = this.presentElements()
     const miss: ReadResult = { matched: false, locatorIndex: null, matchedLocator: null, text: '' }

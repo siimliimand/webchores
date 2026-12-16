@@ -187,6 +187,8 @@ export const CODE_MEANINGS: Record<string, string> = {
   LOCATOR_ORDER:
     'target.locators are an ordered fallback list: role first, then label, then attr, then text, then css, pos last — never out of order',
   LOOP_CAP_MISSING: 'every loop step must declare maxIterations (1..1000)',
+  TARGET_ITEM_INVALID:
+    'target.item names a loop over a list on the page that repeats the step, and is not combined with "within" or an "nth=" locator',
   LOOP_EACH_INVALID:
     'a loop over the items of a page list names them in "each" (locators that match every item), without "over" or "while", and a step it repeats targets the current item with "nth={{<loop id>_item}}|<list locator>"',
   LOOP_PAGES_INVALID:

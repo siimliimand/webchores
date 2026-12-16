@@ -3,7 +3,7 @@ import { FakeClock, FakePageAdapter, advance, isTerminal, createRunState, startR
 import { validateWorkflow, type RecordingStep, type WorkflowStep } from '@bwa/workflow-schema'
 import { createDraftFromRecording } from '../recorder/draft'
 import { rowLogStep, sessionRecordingFrom, stepFromRanStep, type ConfirmedStepInput } from './log'
-import { logStepIdOf, openRepeat, renameSteps, withRepeats } from './repeat'
+import { logStepIdOf, openRepeat, renameSteps, withItemStep, withRepeats } from './repeat'
 
 const LIST = 'https://shop.example/items'
 const ITEM = 'https://shop.example/items/17'
@@ -74,7 +74,7 @@ describe('withRepeats', () => {
 })
 
 test('openRepeat follows the log; made steps lead back to the step they came from', () => {
-  expect(openRepeat([open, read])).toEqual({ listUrl: LIST, each: EACH })
+  expect(openRepeat([open, read])).toEqual({ listUrl: LIST, each: EACH, inItem: false })
   expect(openRepeat([open, read, back])).toBeNull()
   expect(['repeat_s1', 'back_s1', 'rows_s1', 's2'].map(logStepIdOf)).toEqual(['s1', 's1', 's1', 's2'])
 })
@@ -150,5 +150,86 @@ describe('conditions, rows and result pages', () => {
     const saved = (state.collectPending ?? []).flatMap((entry) => entry.rows)
     expect(saved).toHaveLength(1)
     expect(saved[0]).toMatchObject({ URL: ad(1), Title: 'Title 1' })
+  })
+})
+
+describe('withItemStep — a workflow that does not end with a download can be approved', () => {
+  const base = { id: 'w', schema: '1.0', version: 1, name: 'W', kind: 'fetch', permissions: { domains: ['shop.example'], writes: false }, inputs: {} } as const
+  const doc = (steps: unknown[], cases?: unknown) => ({ ...base, steps, ...(cases !== undefined ? { cases } : {}) }) as unknown as import('@bwa/workflow-schema').WorkflowDocument
+  const nav = { id: 'open', type: 'navigate', url: LIST }
+  const read = (id: string) => ({ id, type: 'extract', target: { locators: ['css=h1'] }, set: id })
+
+  test('names the last read when there is no download', () => {
+    expect(withItemStep(doc([nav, read('a'), read('b')])).cases?.item).toBe('b')
+  })
+  test('prefers the last download, then a click', () => {
+    const download = { id: 'd', type: 'download', target: { locators: ['css=a'] }, saveAs: 'f.pdf' }
+    expect(withItemStep(doc([nav, download, read('a')])).cases?.item).toBe('d')
+    expect(withItemStep(doc([nav, { id: 'c', type: 'click', target: { locators: ['css=a'] } }])).cases?.item).toBe('c')
+  })
+  test('keeps a valid item, replaces a missing one, leaves a document with nothing to name', () => {
+    expect(withItemStep(doc([nav, read('a'), read('b')], { item: 'a' })).cases?.item).toBe('a')
+    expect(withItemStep(doc([nav, read('a')], { item: 'gone' })).cases?.item).toBe('a')
+    expect(withItemStep(doc([nav])).cases).toBeUndefined()
+  })
+})
+
+describe('withRepeats — reading inside the rows of the list the page shows (add-point-first-building 6.5)', () => {
+  const ROWS = { locator: 'css=ul.products > li', count: 20 }
+  const title = step({
+    step: 1,
+    kind: 'extract',
+    extractName: 'title',
+    url: LIST,
+    each: ROWS,
+    inItem: true,
+    locators: [{ locator: 'css=h3', matches: 1 }],
+  })
+  const price = step({ step: 2, kind: 'extract', extractName: 'price', url: LIST, inItem: true, locators: [{ locator: 'css=.price', matches: 1 }] })
+  const end = step({ step: 3, kind: 'wait_for', url: LIST, endsEach: true, inItem: true, locators: [{ locator: 'css=body', matches: 1 }] })
+
+  test('the loop reads inside each row, nothing is opened, and the list is checked at the end', async () => {
+    const { steps } = await draft([title, price, end])
+    expect(steps.map((s) => s.id)).toEqual(['open-start-page', 'repeat_s1', 's1', 's2', 'rows_s1', 's3'])
+    expect(byId(steps, 'repeat_s1')).toMatchObject({ each: [ROWS.locator], steps: ['s1', 's2', 'rows_s1', 's3'] })
+    expect(byId(steps, 's1').target).toEqual({ locators: ['css=h3'], item: 'repeat_s1' })
+    expect(byId(steps, 's2').target).toEqual({ locators: ['css=.price'], item: 'repeat_s1' })
+    expect(byId(steps, 's3')).toMatchObject({ type: 'wait_for', expect: { elementPresent: ROWS.locator } })
+    expect(steps.some((s) => s.type === 'click' || (s.type === 'navigate' && s.id !== 'open-start-page'))).toBe(false)
+  })
+
+  test('a repeat left open on the list gets the same end, without loading the page again', async () => {
+    const { steps } = await draft([title, price])
+    expect(steps.map((s) => s.id)).toEqual(['open-start-page', 'repeat_s1', 's1', 's2', 'rows_s1', 'back_s1'])
+    expect(byId(steps, 'back_s1')).toMatchObject({ type: 'wait_for', expect: { elementPresent: ROWS.locator } })
+  })
+
+  test('twenty products, three without a price: twenty rows, the empty prices empty and in the right rows', async () => {
+    const { steps } = await draft([title, price, end])
+    const missing = new Set([4, 9, 15])
+    const elements = Array.from({ length: 20 }, (_, index) => index + 1).flatMap((n) => [
+      { id: `card${n}`, locators: [ROWS.locator], text: `P${n}` },
+      { inside: `card${n}`, locators: ['css=h3'], text: `P${n}` },
+      ...(missing.has(n) ? [] : [{ inside: `card${n}`, locators: ['css=.price'], text: String(n * 10) }]),
+    ])
+    const doc = { id: 'wf_1', schema: '1.0' as const, version: 1, name: 'Shop: items', kind: 'fetch' as const, permissions: { domains: ['shop.example'], writes: false as const }, inputs: {}, steps }
+    const clock = new FakeClock('2026-03-01T06:00:01.000Z')
+    const adapter = new FakePageAdapter({ clock, pages: [{ urlPrefix: LIST, elements }] })
+    const now = () => clock.now()
+    let state: RunState = createRunState({
+      runId: 'run-1', workflowId: 'wf_1', trigger: 'scheduled', startedAtDueRef: '2026-03-01T06:00:00.000Z',
+      occurrence: { id: 'wf_1@x', dueTimeIso: '2026-03-01T06:00:00.000Z' }, resolvedInputs: {},
+    })
+    state = await startRun(doc, {}, state, { adapter, now, succeededKeys: new Set<string>() })
+    for (let guard = 0; guard < 2000 && !isTerminal(state.status); guard++) {
+      state = await advance(state, doc, adapter, { type: 'step-completed' }, { now })
+    }
+    expect(state.failure).toBeUndefined()
+    expect(state.status).toBe('succeeded')
+    const saved = (state.collectPending ?? []).flatMap((entry) => entry.rows)
+    expect(saved).toHaveLength(20)
+    expect(saved.map((row) => row['price'])).toEqual(Array.from({ length: 20 }, (_, index) => (missing.has(index + 1) ? '' : String((index + 1) * 10))))
+    expect(saved.map((row) => row['title'])).toEqual(Array.from({ length: 20 }, (_, index) => `P${index + 1}`))
+    expect(adapter.openedUrls.filter((url) => url.startsWith(LIST))).toHaveLength(1)
   })
 })

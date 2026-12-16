@@ -1,0 +1,68 @@
+/**
+ * The caption an element sits under, and the other captions of the page with
+ * their values (add-point-first-building design decisions 4 and 5). Captions
+ * are found by the function the resolver uses for `beside=`, so what the
+ * panel names is what a run finds. Everything here stays on the device.
+ */
+
+/// <reference lib="dom" />
+
+import { findCaptionPairs } from '@bwa/interpreter'
+
+const VALUE_MAX_LENGTH = 80
+/** Captions shorter than this are too common in words to tell anything. */
+export const CAPTION_MIN_LENGTH = 3
+
+function clean(text: string | null | undefined, max: number): string {
+  return (text ?? '').replace(/\s+/g, ' ').trim().slice(0, max)
+}
+
+/** The heading of the column a table cell is in, or null. */
+function columnHeading(element: Element): string | null {
+  const cell = element.closest('td, th')
+  const table = cell?.closest('table')
+  const row = cell?.parentElement
+  if (cell === null || cell === undefined || table === null || table === undefined || row === null || row === undefined) return null
+  const index = [...row.children].indexOf(cell)
+  if (cell.tagName.toLowerCase() === 'th') return null
+  const headRow = table.querySelector('thead tr') ?? [...table.rows].find((candidate) => [...candidate.children].every((child) => child.tagName.toLowerCase() === 'th'))
+  const heading = headRow?.children[index]
+  const text = clean(heading?.textContent, 60)
+  return text === '' ? null : text
+}
+
+export function captionsAround(doc: Document, element: Element): { own?: { caption: string; value: string }; others: Array<{ caption: string; value: string }> } {
+  const pairs = findCaptionPairs(doc)
+  // A cell of a table is named by its column heading, not by the cell beside it.
+  const heading = columnHeading(element)
+  if (heading !== null) {
+    return { own: { caption: heading, value: clean(element.closest('td')?.textContent, VALUE_MAX_LENGTH) }, others: pairs.filter((pair) => pair.captionText.length >= CAPTION_MIN_LENGTH && !pair.caption.closest('td')).map((pair) => ({ caption: pair.captionText, value: clean(pair.value.textContent, VALUE_MAX_LENGTH) })) }
+  }
+  // The pair that is closest to the element: the element itself, else the smallest value or caption holding it
+  // (a heading over a whole list is also a "caption" of everything below it, but it is no name for one value).
+  const holding = pairs.filter((pair) => pair.caption === element || pair.value === element || pair.value.contains(element) || pair.caption.contains(element))
+  const size = (pair: (typeof pairs)[number]): number => (pair.value === element || pair.caption === element ? 0 : pair.value.contains(element) ? (pair.value.textContent ?? '').length : (pair.caption.textContent ?? '').length)
+  const own = [...holding].sort((a, b) => size(a) - size(b))[0]
+  const others = pairs
+    .filter((pair) => pair !== own && pair.captionText.length >= CAPTION_MIN_LENGTH)
+    .map((pair) => ({ caption: pair.captionText, value: clean(pair.value.textContent, VALUE_MAX_LENGTH) }))
+  return own !== undefined ? { own: { caption: own.captionText, value: clean(own.value.textContent, VALUE_MAX_LENGTH) }, others } : { others }
+}
+
+/**
+ * Which caption do the user's words name that is not the picked element's own?
+ * Asked only when the words contain, as whole words, exactly one other caption
+ * and not the picked element's own (design decision 5). Inflected forms are not
+ * recognised; the AI is the second check. Pure, so the session and the tests
+ * share it.
+ */
+export function namedOtherCaption(words: string, own: string, others: ReadonlyArray<{ caption: string; value: string }>): { caption: string; value: string } | null {
+  const spaced = (text: string): string => ` ${text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} `
+  const said = spaced(words)
+  const named = (caption: string): boolean => caption.trim().length >= CAPTION_MIN_LENGTH && said.includes(spaced(caption))
+  if (named(own)) return null
+  const hits = others.filter((other) => named(other.caption))
+  // A caption that is part of a longer named one ("Töö" in "Töö tüüp") is the same mention.
+  const longest = hits.filter((hit) => !hits.some((other) => other !== hit && spaced(other.caption).includes(spaced(hit.caption))))
+  return longest.length === 1 ? (longest[0] as { caption: string; value: string }) : null
+}

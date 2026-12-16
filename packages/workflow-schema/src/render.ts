@@ -152,7 +152,7 @@ function describeWithin(within: Within, doc: WorkflowDocument): string {
 
 function describeTarget(target: Target | undefined, doc: WorkflowDocument): string {
   if (target === undefined) return 'the element'
-  const within = target.within !== undefined ? describeWithin(target.within, doc) : ''
+  const within = target.within !== undefined ? describeWithin(target.within, doc) : target.item !== undefined ? ' in each item of the list' : ''
   if (target.locators.length === 0) return `the element${within}`
   return `${describeLocator(target.locators[0] ?? '')}${within}`
 }

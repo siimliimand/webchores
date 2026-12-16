@@ -120,7 +120,7 @@ test('the work done for one item is repeated for every item, and item tabs are c
   // "Done with this item": the item's tab is closed and the list is in front.
   await send({ type: 'builder-end-repeat' })
   expect(await state()).toMatchObject({ status: 'next-step', openRepeat: null })
-  await send({ type: 'builder-finish' })
+  await send({ type: 'builder-finish', anyway: true })
   expect(await settle(), (await state()).error ?? '').toBe('standing-questions')
   expect(context.pages().some((open) => open.url().includes('/item/'))).toBe(false)
   expect((await state()).stepCount).toBe(4)

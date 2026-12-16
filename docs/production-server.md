@@ -6,7 +6,7 @@ Deployed via SSH (key auth from this machine): `ssh siim@185.213.25.5`.
 
 - **App directory**: `/var/www/ai-browser-automation`
 - **OS**: Ubuntu 24.04, x86_64, 6 CPUs, 11 GB RAM, 290 GB disk, 4 GB swap — plenty.
-- **sudo requires a password** — privileged steps (nginx config, TLS cert, /var/www ownership) are handed to the user as scripts; everything else runs as `siim`.
+- **sudo requires a password** — it is `SERVER_SUDO_PASSWORD` in the repo-root `.env` (gitignored; owner's instruction 2026-12-16). Pipe it over ssh stdin to `sudo -S`, never in argv or output; everything else runs as `siim`.
 - **`siim` is in the docker group** → Postgres runs as a Docker container (no apt needed); `POSTGRES_VERSION=16` to match the runbook's client tools.
 - **nginx (system service) owns ports 80/443** — it is the reverse proxy; do NOT install Caddy (it would conflict). Other products live on this box: PagePocket (frontend on 127.0.0.1:3000, microservices, MySQL, Redis) and a server-app on 127.0.0.1:8000.
 - **BWA backend binds `127.0.0.1:3100`** (3000 is taken by PagePocket).

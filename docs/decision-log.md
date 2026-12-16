@@ -546,3 +546,37 @@ Revisit trigger: the icon needs a second action, or a part of the interface move
 **What follows:** (b) and (c) pass, so design decision 7 stands with one rule added: the offscreen document is opened when a file is chosen or access is given back, before the panel can close, and is never closed while a workflow has a chosen file. After each Chrome restart the rows of a scheduled run wait for one click, so Downloads is recommended for scheduled workflows. Not measured: Windows, macOS, and Chrome's stable build.
 
 Revisit trigger: Chrome withdraws access to the chosen file at every restart (then recommend Downloads for scheduled workflows); a site that shows every item under one link; users who want to go on past a failing page of results.
+
+## 041 — 2026-12-16 — decided (owner asked for it; the details are assumed) — A step starts with pointing: the user finds and corrects the group, and common steps need no AI (amends 037 and 038)
+
+**Context:** A real session on 2026-12-16 used 43 AI turns and still checked "Töö aeg" instead of "Töö tüüp". Most misunderstandings are about which element is meant, and the group ("all 30 ads") was only learned after the step had run. The design is the OpenSpec change `add-point-first-building`.
+
+**Decision:**
+
+1. **The group is found and corrected while pointing (amends 037, "the user chooses the repeat").** Clicking an element outlines it and every similar one, with their number. "Only this one" or "All N similar" is chosen before anything runs. Clicking a missed element adds it, clicking a wrong one removes it, and the extension finds a rule that fits all clicks, or says that none does. The rule is saved, not the elements.
+2. **The repeat is chosen while pointing (amends 038, point 5).** The confirm card states the chosen group and no longer asks again. The AI's `"each"` cannot change it.
+3. **Steps without AI (amends 038).** For the element pointed at, the panel offers what fits (open, download, read, go on only if it contains a text) and builds the step on the device. Approval, effect question, money block and checks are the same as for an AI step. These steps do not count against the session's AI turns. A description in words always goes to the AI.
+4. **Words are compared with captions.** When the words name a caption and the element belongs to another, the panel asks which is meant, without an AI request.
+5. **Reading inside a row.** A target can be found inside the current item of a repeat (`target.item`), so a missing price in one row cannot move later prices up.
+6. **Trying, removing, loose ends.** An open repeat's steps can be tried on other items (3, up to 10) without storing anything; any step can be removed; loose ends are named at "That's everything".
+
+**Unchanged:** the schema's step vocabulary, no AI at run time, caps and ledger (027), the backend (it only validates the one new field).
+
+Revisit trigger: the soak test (task 8.3) shows people still need the AI for most steps, or a rule that fits today's page often takes in new items tomorrow.
+
+## 042 — 2026-12-16 — decided (details assumed while building `add-point-first-building`; owner to confirm) — How decision 041's trial, rows and loose ends work
+
+**Context:** Building groups 6 and 7 of the change forced choices that the design left open. They are recorded here so they can be reversed; none changes the schema's step vocabulary.
+
+**Decision:**
+
+1. **Reading in rows is the user's choice, not a guess.** When a picked value has look-alikes (the price of every product), the panel offers "Read it in each of N rows" next to "Read the value". Only then does the session start a repeat over the rows, stay on the page and write `target.item`. Further fields are looked for inside the repeat's own rows; a field outside them, or one that two elements fit in its row, is refused with a plain reason. A locator that finds the field in one row only (a product's own title) is never used.
+2. **A repeat on its own page ends without loading the page.** "Done with this item" adds a `wait_for` that the list is still there; the finished workflow ends each item with it. Reads in such a repeat are optional, so a row without the field gets an empty value; a field missing in every row is still a changed page.
+3. **Trying runs on the page the session already has (amends the design's decision 7).** The design said to build a temporary document and run it through the test-run code. That code runs stored versions, so it would have needed a new run path. Trying instead runs the repeat's own steps on items 2 and on, one at a time, through the session's own step runner, and leaves the first item's page open again afterwards. It never downloads, saves rows or adds a step, and sends no request. Only numbers go to the AI with the next instruction; what was read stays in the session's record on the device (not in `chrome.storage.session`, as the design said: the session record already holds device-only values such as the last step's read value, and is deleted with the session).
+4. **A row can be added without the AI.** The panel's "Save a row for each item" makes the row from the address and the values read, because "save the address" had no way to be taught by pointing only. It goes through the existing row card.
+5. **Loose ends are one notice, not a refusal.** "That's everything" names values read outside a repeat that nothing saves or uses, a repeat that is open, and a repeat not tried on another item (a repeat that only downloads cannot be tried and is not named). "Go back" hides the notice; "Continue anyway" goes on. Removing a step renumbers the log's ids so a later step never takes an id that is in use.
+6. **The caption finder no longer pairs a heading with a list of fields below it.** A heading followed by a short `dl`, `ul`, `table` or `form` took the whole list as its value, so "Töö tüüp" had no value of its own. Found by the end-to-end test in real Chrome.
+
+**Unchanged:** decision 041 otherwise; what the AI is sent.
+
+Revisit trigger: trying on the live page confuses people who then continue on the first item (reopening it fails on some sites); people want the final test run to do the trial, in which case the temporary-document design returns.

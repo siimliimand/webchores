@@ -57,6 +57,17 @@ import {
   QUESTION_OTHER_LABEL,
   QUESTION_OTHER_VALUE,
   REMOVE_LAST_STEP_LABEL,
+  REMOVE_STEP_LABEL,
+  TRY_REPEAT_LABEL,
+  ADD_ROW_LABEL,
+  TRY_RECOMMENDATION,
+  LOOSE_GO_BACK_LABEL,
+  LOOSE_CONTINUE_LABEL,
+  REMOVE_YES_LABEL,
+  REMOVE_NO_LABEL,
+  removeQuestionLine,
+  trialItemLine,
+  trialSummary,
   ROW_NOTHING_WRITTEN_LINE,
   conditionRuleLine,
   conditionVerdictLine,
@@ -84,6 +95,10 @@ import {
   narrowStandingAnswers,
   replayLine,
   sentDataLines,
+  pickActionsFor,
+  type PickActionView,
+  pickedGroupChoiceView,
+  suggestedValueName,
   similarAllLine,
   similarChoiceView,
   toCheckView,
@@ -566,6 +581,9 @@ export function BuilderSessionPane({ controller, onDone, onDraftReady, plan = nu
               {pickedLine(session.picked)}
             </p>
           )}
+          <CaptionQuestion session={session} busy={busy} run={run} />
+          <PickedGroupChoice session={session} busy={busy} run={run} />
+          <PickedActions session={session} busy={busy} run={run} />
           <input
             type="text"
             className="field-input"
@@ -918,6 +936,11 @@ function NextStepPane({
   const [askGoal, setAskGoal] = useState(false)
   // Which action the moved-page notice is about (the typed text is kept either way).
   const [pending, setPending] = useState<'text' | 'suggest'>('text')
+  // "Go back" on the loose-ends notice hides it until the list changes.
+  const [looseHidden, setLooseHidden] = useState('')
+  const [rowFile, setRowFile] = useState('items.csv')
+  const [rowAddress, setRowAddress] = useState(true)
+  const looseKey = (session.looseEnds ?? []).join('|')
   const moved = movedNotice(session)
   const repeatLine = openRepeatLine(session)
   const hasGoal = session.goal.trim() !== ''
@@ -936,21 +959,76 @@ function NextStepPane({
       <h2 className="section-title">{NEXT_STEP_HEADING}</h2>
       {session.steps.length > 0 ? (
         <ol className="builder-steps" data-confirmed-steps>
-          {session.steps.map((line, index) => (
-            <li key={index}>{line}</li>
-          ))}
+          {session.steps.map((line, index) => {
+            const stepId = session.stepIds?.[index]
+            return (
+              <li key={index}>
+                {line}
+                {stepId !== undefined && (
+                  <button type="button" className="btn btn--small btn--link" data-remove-step={stepId} aria-label={`${REMOVE_STEP_LABEL}: ${line}`} disabled={busy} onClick={() => void run(() => api.builderRemoveStep(stepId, 'ask'))}>
+                    {REMOVE_STEP_LABEL}
+                  </button>
+                )}
+              </li>
+            )
+          })}
         </ol>
       ) : (
         <p className="muted">No step is confirmed yet.</p>
       )}
+      {session.removeQuestion != null && (
+        <div className="notice notice--warn" role="group" aria-label="Remove steps" data-remove-question>
+          <p>{removeQuestionLine(session.removeQuestion)}</p>
+          <ul>
+            {session.removeQuestion.steps.map((line, index) => (
+              <li key={index}>{line}</li>
+            ))}
+          </ul>
+          <div className="actions">
+            <button type="button" className="btn btn--primary" disabled={busy} onClick={() => void run(() => api.builderRemoveStep(session.removeQuestion?.stepId ?? '', 'yes'))}>
+              {REMOVE_YES_LABEL}
+            </button>
+            <button type="button" className="btn" disabled={busy} onClick={() => void run(() => api.builderRemoveStep(session.removeQuestion?.stepId ?? '', 'no'))}>
+              {REMOVE_NO_LABEL}
+            </button>
+          </div>
+        </div>
+      )}
       {repeatLine !== null && (
         <div data-open-repeat>
           <p className="notice">{repeatLine}</p>
+          <p className="muted" data-try-recommendation>
+            {TRY_RECOMMENDATION}
+          </p>
           <div className="actions">
+            <button type="button" className="btn" data-try-repeat disabled={busy} onClick={() => void run(api.builderTryRepeat)}>
+              {TRY_REPEAT_LABEL}
+            </button>
             <button type="button" className="btn" disabled={busy} onClick={() => void run(api.builderEndRepeat)}>
               {NEXT_STEP_END_REPEAT_LABEL}
             </button>
           </div>
+          {!session.steps.some((line) => line.startsWith('Save a row')) && (
+            <div className="actions" data-add-row>
+              <input type="text" className="field-input" aria-label="File name" value={rowFile} onChange={(event) => setRowFile(event.target.value)} />
+              <label>
+                <input type="checkbox" checked={rowAddress} onChange={(event) => setRowAddress(event.target.checked)} /> The address
+              </label>
+              <button type="button" className="btn btn--small" disabled={busy || rowFile.trim() === ''} onClick={() => void run(() => api.builderAddRow(rowFile.trim(), rowAddress))}>
+                {ADD_ROW_LABEL}
+              </button>
+            </div>
+          )}
+          {session.trial != null && (
+            <div data-trial>
+              <p>{trialSummary(session.trial)}</p>
+              <ul>
+                {session.trial.items.map((item) => (
+                  <li key={item.item}>{trialItemLine(item)}</li>
+                ))}
+              </ul>
+            </div>
+          )}
         </div>
       )}
       {session.steps.length > 0 && (
@@ -1012,6 +1090,24 @@ function NextStepPane({
           {NEXT_STEP_FINISH_LABEL}
         </button>
       </div>
+      {session.looseEnds != null && session.looseEnds.length > 0 && looseHidden !== looseKey && (
+        <div className="notice notice--warn" role="group" aria-label="Loose ends" data-loose-ends>
+          <p>Before you finish:</p>
+          <ul>
+            {session.looseEnds.map((line, index) => (
+              <li key={index}>{line}</li>
+            ))}
+          </ul>
+          <div className="actions">
+            <button type="button" className="btn btn--primary" disabled={busy} onClick={() => setLooseHidden(looseKey)}>
+              {LOOSE_GO_BACK_LABEL}
+            </button>
+            <button type="button" className="btn" data-finish-anyway disabled={busy} onClick={() => void run(() => api.builderFinish(true))}>
+              {LOOSE_CONTINUE_LABEL}
+            </button>
+          </div>
+        </div>
+      )}
       {askGoal && !hasGoal && (
         <div data-suggest-goal>
           <label>
@@ -1118,6 +1214,170 @@ function QuestionField({ question, options, value, onChange }: { question: strin
 }
 
 /** The body of the confirm card for a condition, a row or result pages. */
+/**
+ * The choice while pointing (add-point-first-building 3.4): the element alone
+ * or every similar one, with their number; when the element stands alone, a
+ * way to point at a second example. The page shows the outlines.
+ */
+function PickedGroupChoice({
+  session,
+  busy,
+  run,
+}: {
+  session: BuilderSessionStatus
+  busy: boolean
+  run: (action: () => Promise<BuilderResultReply | null>) => Promise<void>
+}) {
+  if (session.picked === null) return null
+  const view = pickedGroupChoiceView(session.pickedGroup)
+  if (view === null) {
+    return (
+      <div className="builder-group" data-group-choice>
+        <p className="muted" role="status">
+          No similar elements were found. If you meant a list, point at one more like this one.
+        </p>
+        <div className="actions">
+          <button type="button" className="btn btn--small" disabled={busy} onClick={() => void run(() => api.builderPickGroup('all'))}>
+            Select more like this
+          </button>
+        </div>
+        {session.notice !== null && <p className="notice" role="status">{session.notice}</p>}
+      </div>
+    )
+  }
+  return (
+    <fieldset className="drafting-standing builder-group" data-group-choice>
+      <legend>This element has others like it on the page.</legend>
+      <label className="radio-row">
+        <input type="radio" name="builder-group" checked={!view.chosen} disabled={busy} onChange={() => void run(() => api.builderPickGroup('only'))} />
+        <span>{view.onlyLabel}</span>
+      </label>
+      <label className="radio-row">
+        <input type="radio" name="builder-group" checked={view.chosen} disabled={busy || !view.choosable} onChange={() => void run(() => api.builderPickGroup('all'))} />
+        <span>{view.allLabel}</span>
+      </label>
+      {view.chosen && (
+        <p className="muted" role="status">
+          Click an element in the page to add it, or one in the group to take it out.
+        </p>
+      )}
+      {view.blockedNote !== null && <p className="notice">{view.blockedNote}</p>}
+      {view.clickNote !== null && (
+        <p className="notice" role="status" data-group-click-note>
+          {view.clickNote}
+        </p>
+      )}
+    </fieldset>
+  )
+}
+
+/**
+ * What fits the picked element (add-point-first-building 4.2): the step is made
+ * on the device and goes through the same approval and checks as the AI's.
+ */
+function PickedActions({
+  session,
+  busy,
+  run,
+}: {
+  session: BuilderSessionStatus
+  busy: boolean
+  run: (action: () => Promise<BuilderResultReply | null>) => Promise<void>
+}) {
+  const [mode, setMode] = useState<'read' | 'read-rows' | 'condition' | null>(null)
+  const [name, setName] = useState('')
+  const [text, setText] = useState('')
+  const [is, setIs] = useState<'contains' | 'not_contains'>('contains')
+  const picked = session.picked
+  const actions = pickActionsFor(picked, session.openRepeat !== null, session.pickedGroup?.count ?? 0)
+  const suggested = suggestedValueName(session.pickedCaption)
+  useEffect(() => {
+    setMode(null)
+    setName(suggested)
+    setText('')
+  }, [picked?.id, suggested])
+  if (picked === null) return null
+  if (actions.length === 0) {
+    return (
+      <p className="muted" data-pick-actions>
+        Nothing can be done with this one by itself. Describe what to do below.
+      </p>
+    )
+  }
+  const choose = (kind: PickActionView['kind']): void => {
+    if (kind === 'read' || kind === 'read-rows' || kind === 'condition') setMode(kind)
+    else void run(() => api.builderPickAction(kind))
+  }
+  return (
+    <div className="builder-actions" data-pick-actions>
+      <p className="muted">Or let the extension do it, with no AI request:</p>
+      <div className="actions">
+        {actions.map((action) => (
+          <button key={action.kind} type="button" className="btn btn--small" disabled={busy} aria-pressed={mode === action.kind} onClick={() => choose(action.kind)}>
+            {action.label}
+          </button>
+        ))}
+      </div>
+      {(mode === 'read' || mode === 'read-rows') && (
+        <div className="actions">
+          <input type="text" className="field-input" aria-label="Name of the value" placeholder="Name, e.g. price" value={name} onChange={(event) => setName(event.target.value)} />
+          <button type="button" className="btn btn--primary btn--small" disabled={busy || name.trim() === ''} onClick={() => void run(() => api.builderPickAction(mode, { name }))}>
+            Read it
+          </button>
+        </div>
+      )}
+      {mode === 'condition' && (
+        <div className="actions">
+          <select className="field-input" aria-label="Condition" value={is} onChange={(event) => setIs(event.target.value === 'not_contains' ? 'not_contains' : 'contains')}>
+            <option value="contains">contains</option>
+            <option value="not_contains">does not contain</option>
+          </select>
+          <input type="text" className="field-input" aria-label="Text the value is compared with" value={text} onChange={(event) => setText(event.target.value)} />
+          <button type="button" className="btn btn--primary btn--small" disabled={busy || text.trim() === ''} onClick={() => void run(() => api.builderPickAction('condition', { text, is }))}>
+            Add the condition
+          </button>
+        </div>
+      )}
+    </div>
+  )
+}
+
+/**
+ * Words and picked element disagree (add-point-first-building 5.1): the words
+ * name one caption, the element sits under another. The values are shown here
+ * only; they are not sent anywhere.
+ */
+function CaptionQuestion({
+  session,
+  busy,
+  run,
+}: {
+  session: BuilderSessionStatus
+  busy: boolean
+  run: (action: () => Promise<BuilderResultReply | null>) => Promise<void>
+}) {
+  const question = session.captionQuestion
+  if (question === undefined || question === null) return null
+  const answer = async (caption: string): Promise<BuilderResultReply | null> => {
+    const reply = await api.builderPickCaption(caption)
+    return reply?.ok === true ? api.builderPickChoice(question.choice, question.instruction, question.whenMoved) : reply
+  }
+  return (
+    <div className="card builder-caption-question" role="group" aria-label="Which one do you mean?" data-caption-question>
+      <p>
+        <strong>Which one do you mean?</strong> Your words and the element you pointed at do not name the same field.
+      </p>
+      <div className="actions">
+        {question.options.map((option) => (
+          <button key={option.caption} type="button" className="btn" disabled={busy} onClick={() => void run(() => answer(option.caption))}>
+            {option.caption}: {option.value}
+          </button>
+        ))}
+      </div>
+    </div>
+  )
+}
+
 function SpecialCardBody({ session, kind, busy, run }: { session: BuilderSessionStatus; kind: 'condition' | 'row' | 'pages'; busy: boolean; run: (action: () => Promise<BuilderResultReply | null>) => Promise<void> }) {
   const proposal = session.proposal
   const [text, setText] = useState(proposal?.condition?.text ?? '')

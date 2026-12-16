@@ -147,6 +147,37 @@ describe.skipIf(!hasTestDatabase)('sync backup/restore', () => {
     expect(restored?.versions['1']).toEqual(doc)
   })
 
+  it('stores and returns a document with a read inside the current item of a list unchanged', async () => {
+    const doc = {
+      id: 'wf-item',
+      schema: '1.0',
+      version: 1,
+      name: 'Prices',
+      kind: 'fetch',
+      permissions: { domains: ['shop.example'], writes: false },
+      inputs: {},
+      steps: [
+        { id: 'list', type: 'navigate', url: 'https://shop.example/items', expect: {} },
+        { id: 'each', type: 'loop', each: ['css=li.product'], maxIterations: 20, steps: ['title', 'price', 'row'] },
+        { id: 'title', type: 'extract', set: 'title', optional: true, target: { locators: ['css=h3'], item: 'each' }, expect: {} },
+        { id: 'price', type: 'extract', set: 'price', optional: true, target: { locators: ['css=.price'], item: 'each' }, expect: {} },
+        { id: 'row', type: 'collect', values: { title: '{{title}}', price: '{{price}}' }, mode: 'per_run', saveAs: 'prices.csv' },
+      ],
+    }
+    const accountD = await createVerifiedAccount(app, db, 'dora@example.com')
+    const deviceD = await pairDevice(app, accountD)
+    const post = await app.app.inject({
+      method: 'POST',
+      url: BACKUP,
+      headers: withBearer(deviceD.token),
+      payload: backupBody([{ clientId: 'wf-item', name: 'Prices', versions: { '1': doc }, activeVersion: 1, approvals: {}, testCases: [] }]),
+    })
+    expect(post.statusCode).toBe(200)
+    const get = await app.app.inject({ method: 'GET', url: BACKUP, headers: withBearer(deviceD.token) })
+    const restored = (get.json() as { workflows: Array<{ clientId: string; versions: Record<string, unknown> }> }).workflows.find((w) => w.clientId === 'wf-item')
+    expect(restored?.versions['1']).toEqual(doc)
+  })
+
   it('keeps the device-reported active version through the envelope (not just max version)', async () => {
     // wf-1 has versions 2 and 3 with active=3; a workflow whose reported
     // active version is NOT the highest proves the marker is honored.

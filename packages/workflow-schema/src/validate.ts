@@ -75,6 +75,7 @@ export const VALIDATION_CODES = {
   LOOP_CAP_MISSING: 'LOOP_CAP_MISSING',
   LOOP_EACH_INVALID: 'LOOP_EACH_INVALID',
   LOOP_PAGES_INVALID: 'LOOP_PAGES_INVALID',
+  TARGET_ITEM_INVALID: 'TARGET_ITEM_INVALID',
   BRANCH_INVALID: 'BRANCH_INVALID',
   STEP_REF_UNKNOWN: 'STEP_REF_UNKNOWN',
   CASES_ITEM_INVALID: 'CASES_ITEM_INVALID',
@@ -274,13 +275,41 @@ function loopEachIssues(doc: WorkflowDocument): ValidationIssue[] {
         step.steps.includes(body.id) &&
         'target' in body &&
         body.target !== undefined &&
-        body.target.locators.every((locator) => {
-          const position = parseItemLocator(locator)?.position
-          return position !== undefined && extractPlaceholderNames(position).includes(item)
-        }),
+        (body.target.item === step.id ||
+          body.target.locators.every((locator) => {
+            const position = parseItemLocator(locator)?.position
+            return position !== undefined && extractPlaceholderNames(position).includes(item)
+          })),
     )
     if (!reachesItem) {
       fail(`Loop step "${step.id}" repeats for each item, but no step it repeats acts on the current one; give one a target of "nth={{${item}}}|<list locator>".`)
+    }
+  })
+  return issues
+}
+
+/**
+ * TARGET_ITEM_INVALID: a target inside the current item names a loop over a
+ * list on the page that repeats the step, and carries neither a container
+ * scope nor a numbered-item locator (both would say which item twice).
+ */
+function targetItemIssues(doc: WorkflowDocument): ValidationIssue[] {
+  const issues: ValidationIssue[] = []
+  doc.steps.forEach((step, index) => {
+    const target = 'target' in step ? step.target : undefined
+    if (target?.item === undefined) return
+    const fail = (message: string): void => {
+      issues.push({ code: 'TARGET_ITEM_INVALID', path: `steps[${index}].target.item`, stepId: step.id, message })
+    }
+    const loop = doc.steps.find((candidate) => candidate.id === target.item)
+    if (loop === undefined || loop.type !== 'loop' || loop.each === undefined) {
+      fail(`Step "${step.id}" reads inside the current item of "${target.item}", which is not a loop over a list on the page (a loop with "each").`)
+    } else if (!loop.steps.includes(step.id)) {
+      fail(`Step "${step.id}" reads inside the current item of loop "${loop.id}" but is not one of the steps the loop repeats; it has no current item.`)
+    }
+    if (target.within !== undefined) fail(`Step "${step.id}" declares "item" together with "within"; declare exactly one scope.`)
+    if (target.locators.some((locator) => parseItemLocator(locator) !== null)) {
+      fail(`Step "${step.id}" declares "item" together with a numbered-item locator ("nth=…"); the item already says which one.`)
     }
   })
   return issues
@@ -1062,6 +1091,7 @@ function semanticIssues(doc: WorkflowDocument): ValidationIssue[] {
     ...loopCapIssues(doc),
     ...loopEachIssues(doc),
     ...loopPagesIssues(doc),
+    ...targetItemIssues(doc),
     ...branchIssues(doc),
     ...reservedVariableIssues(doc),
     ...stepRefIssues(doc),

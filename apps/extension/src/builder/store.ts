@@ -51,6 +51,27 @@ export type BuilderGoalExpect =
  * frame reported them (recorder locator-candidate shape); `entry` is the
  * masked outline entry.
  */
+/** One item a repeat was tried on (add-point-first-building 7.1). Values are page content: device only. */
+export interface BuilderTrialItem {
+  /** The item's number in the list, from 1. */
+  item: number
+  name: string
+  values: Array<{ name: string; value: string }>
+  /** Whether it meets the condition; null when the repeat has none. */
+  matched: boolean | null
+  /** The step that failed on this item, and why. */
+  failed?: { step: string; reason: string }
+}
+
+export interface BuilderTrial {
+  items: BuilderTrialItem[]
+  /** Why trying ended. */
+  ended: 'limit' | 'both-seen' | 'list-end' | 'stopped'
+  hasCondition: boolean
+  /** How many items trying could go through. */
+  limit: number
+}
+
 export interface BuilderPendingProposal {
   step: number
   /** The parsed proposal (the schema step vocabulary — GuidedAction). */
@@ -80,6 +101,13 @@ export interface BuilderPendingProposal {
   pages?: { by: 'link' | 'number'; target: string[]; itemsOnNextPage: number; itemsOnFirstPage: number }
   /** The step saves one row per item (nothing runs on the page). */
   row?: { columns: Array<{ name: string; from: string }>; file: string }
+  /** The user made this step by pointing: no AI request was sent, so the AI is told with the next instruction. */
+  userMade?: boolean
+  /**
+   * The read is inside the current item of a list the page already shows (add-point-first-building decision 6):
+   * `locators` are the field's own, relative to a row; `position` is the row the user pointed at.
+   */
+  inRow?: { rows: { locator: string; count: number }; position: number; presentIn: number }
 }
 
 /**
@@ -115,6 +143,22 @@ export interface BuilderRanStep {
 }
 
 /** The persisted session state (builder/session.ts owns the transitions). */
+/** The rule and number of a group, the user's choice, and what the last click did. */
+export interface PickedGroup {
+  /** The outline id of the picked element: only a step for it uses the group. */
+  entryId: string
+  locator: string
+  count: number
+  /** The items' names, kept on the device for the confirm card (never sent to the AI). */
+  names: string[]
+  /** True when the user chose all of them; false is "only this one". */
+  chosen: boolean
+  /** The AI's step for the picked element left the group out once already. */
+  refusedOnce?: boolean
+  /** What the user's last click in the page did (shown once in the panel). */
+  lastClick?: 'added' | 'removed' | 'no-rule' | 'unchanged'
+}
+
 export interface BuilderSessionState {
   /** The workflow lineage the session drafts into (the recording's id too). */
   workflowId: string
@@ -187,6 +231,31 @@ export interface BuilderSessionState {
   screenshotReason: string | null
   /** The picked element awaiting the do-this/context choice. */
   picked: OutlineEntry | null
+  /**
+   * The group the picked element belongs to, as the user chose it while
+   * pointing (add-point-first-building design decision 3). Lives on after the
+   * pick is used, until the step proposed for it is confirmed or the
+   * instruction ends. Absent on older sessions: they behave as "only this one".
+   */
+  pickedGroup?: PickedGroup | null
+  /** The caption or column heading of the picked element (a suggested name for a read value). Device-only. */
+  pickedCaption?: string | null
+  /** Words and picked element disagree about the caption: the question waiting for the user's answer (device-only). */
+  captionQuestion?: { choice: 'do-this' | 'context'; instruction: string; whenMoved?: 'go-back' | 'continue'; own: string; options: Array<{ caption: string; value: string }> } | null
+  /** The comparison of words with captions was made for this pick (it asks once). */
+  captionAsked?: boolean
+  /** The names of the items of the open repeat's list, in page order (device only; the trial shows them). */
+  eachNames?: string[]
+  /** Whether the shown item matched the repeat's condition (null: no condition, or not seen). */
+  shownMatched?: boolean | null
+  /** The last trial of a repeat on other items (values read stay on the device, never in a turn). */
+  trial?: BuilderTrial | null
+  /** The first step ids of the repeats that were tried on other items. */
+  triedRepeats?: string[]
+  /** 'next-step': removing this step also removes the later ones; the panel asks first. */
+  removeQuestion?: { stepId: string; steps: string[] } | null
+  /** "That's everything" found loose ends; the panel offers "Go back" and "Continue anyway". */
+  looseEnds?: string[] | null
   /** The input name awaiting the user's value. */
   pendingValueName: string | null
   /** The effect question's step (plain words) while the data-sent hold is open. */
@@ -219,6 +288,8 @@ export interface BuilderSessionState {
   error: string | null
   /** The money block notice when the last proposal was refused outright. */
   moneyBlocked: string | null
+  /** Why the last step made by pointing could not be made (shown to the user, never sent). */
+  stepRefusal?: string | null
   /** True while a provider send is in flight (the restart-resume marker). */
   awaitingReply: boolean
   /** The last failed cold-replay report (kept with the draft at the limit — the 4.2 half). */

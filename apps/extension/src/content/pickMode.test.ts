@@ -372,3 +372,35 @@ describe('confirm, cancel and stop', () => {
     expect(h.hoverChanges.at(-1)).toBeNull()
   })
 })
+
+describe('keep pointing (onPointed)', () => {
+  test('a click reports the element, pick mode stays on and the page still gets nothing', () => {
+    const first = document.createElement('button')
+    const second = document.createElement('button')
+    document.body.append(first, second)
+    const pointed: Element[] = []
+    const h = harness({ onPointed: (element) => pointed.push(element) })
+    cleanup.push(() => h.handle.stop())
+    h.addPageListener(first, 'click')
+    h.addPageListener(second, 'click')
+    fire(first, 'click')
+    fire(second, 'click')
+    expect(pointed).toEqual([first, second])
+    expect(h.pageHits('click')).toBe(0)
+    expect(h.picked).toEqual([])
+  })
+
+  test('Esc and stop() end it at once', () => {
+    const button = document.createElement('button')
+    document.body.append(button)
+    const pointed: Element[] = []
+    const h = harness({ onPointed: (element) => pointed.push(element) })
+    h.addPageListener(button, 'click')
+    fire(button, 'click')
+    fireKey(button, 'Escape')
+    expect(h.cancelled).toBe(1)
+    fire(button, 'click')
+    expect(h.pageHits('click')).toBe(1)
+    expect(pointed).toHaveLength(1)
+  })
+})

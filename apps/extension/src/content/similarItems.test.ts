@@ -1,14 +1,14 @@
 // @vitest-environment jsdom
 import { describe, expect, test } from 'vitest'
 import { resolveLocatorCandidates } from '@bwa/interpreter'
-import { findListAgain, findSimilarItems } from './similarItems'
+import { findGroup, findListAgain, isGeneratedClass } from './similarItems'
 
 function pick(html: string, selector: string) {
   document.body.innerHTML = html
-  return findSimilarItems(document, document.querySelector(selector) as Element)
+  return findGroup(document, { include: [document.querySelector(selector) as Element] })
 }
 
-describe('findSimilarItems', () => {
+describe('findGroup', () => {
   test('finds the title link of every card although each has its own name, address and id', () => {
     const similar = pick(
       '<nav><a href="/x">Home</a></nav><ul id="list">' +
@@ -61,5 +61,78 @@ describe('findListAgain', () => {
   test('does not take another list when the item is not on the page', () => {
     document.body.innerHTML = page('6b2247b17ec5d', [7, 8])
     expect(findListAgain(document, [...recorded, 'css=li:nth-of-type(1) > a'])).toBeNull()
+  })
+})
+
+function el(selector: string): Element {
+  return document.querySelector(selector) as Element
+}
+function many(selector: string): Element[] {
+  return [...document.querySelectorAll(selector)]
+}
+
+describe('findGroup with several clicks', () => {
+  const ads = (n: number, cls: string) => Array.from({ length: n }, (_, i) => `<div class="${cls}"><a id="${cls}${i}" href="/ad/${i}">Ad ${i}</a></div>`).join('')
+
+  test('an item added from a second section widens the group to both sections', () => {
+    document.body.innerHTML = `<main><section id="top">${ads(3, 'a')}</section><section id="more">${ads(2, 'b')}</section></main>`
+    const first = findGroup(document, { include: [el('#a0')] })
+    expect(first?.count).toBe(3)
+    const both = findGroup(document, { include: [el('#a0'), el('#b0')], previous: first?.elements })
+    expect(both?.count).toBe(5)
+    expect(resolveLocatorCandidates(both?.locator ?? '', document)).toHaveLength(5)
+  })
+
+  test('a banner built like the ads is told apart by a class', () => {
+    document.body.innerHTML = `<ul>${[0, 1, 2].map((i) => `<li class="ad"><a id="x${i}" href="/${i}">Ad ${i}</a></li>`).join('')}<li class="banner"><a id="ban" href="/b">Sponsored</a></li></ul>`
+    const unfiltered = findGroup(document, { include: [el('#x0')] })
+    expect(unfiltered?.count).toBe(4)
+    const corrected = findGroup(document, { include: [el('#x0')], exclude: [el('#ban')], previous: unfiltered?.elements })
+    expect(corrected?.count).toBe(3)
+    expect(corrected?.locator).toContain('.ad')
+    expect(corrected?.elements).not.toContain(el('#ban'))
+  })
+
+  test('a class that looks generated is not used', () => {
+    document.body.innerHTML = `<ul>${[0, 1].map((i) => `<li class="css-1x2y3z"><a id="x${i}" href="/${i}">Ad ${i}</a></li>`).join('')}<li class="css-9q8w7e"><a id="ban" href="/b">Sponsored</a></li></ul>`
+    expect(findGroup(document, { include: [el('#x0')], exclude: [el('#ban')] })).toBeNull()
+    expect(isGeneratedClass('css-1x2y3z')).toBe(true)
+    expect(isGeneratedClass('sc-bdnxRM')).toBe(true)
+    expect(isGeneratedClass('ad-card')).toBe(false)
+    expect(isGeneratedClass('col-md-6')).toBe(false)
+  })
+
+  test('says so when no rule fits all clicks', () => {
+    document.body.innerHTML = '<div><p><a id="a" href="/a">A</a></p></div><footer><span><b><a id="z" href="/z">Z</a></b></span></footer>'
+    expect(findGroup(document, { include: [el('#a'), el('#z')] })).toBeNull()
+  })
+
+  test('removing an element the group took in leaves the rest', () => {
+    document.body.innerHTML = `<ul>${[0, 1, 2, 3].map((i) => `<li class="${i === 3 ? 'old' : 'ad'}"><a id="x${i}" href="/${i}">Ad ${i}</a></li>`).join('')}</ul>`
+    const group = findGroup(document, { include: [el('#x0')], exclude: [el('#x3')] })
+    expect(group?.count).toBe(3)
+  })
+
+  test('a group of several clicks keeps its rule after a reload with new ids and other items', () => {
+    const load = (hash: string, n: number) =>
+      `<main><section id="list_${hash}_Container">${Array.from({ length: n }, (_, i) => `<article class="job"><a id="job_${hash}${i}_Url" href="/job-${hash}-${i}">Job ${i}</a></article>`).join('')}<article class="promo"><a id="p_${hash}" href="/p">Promo</a></article></section></main>`
+    document.body.innerHTML = load('6b2247b0d6229', 4)
+    const group = findGroup(document, { include: [el('article.job a')], exclude: [el('article.promo a')] })
+    expect(group?.count).toBe(4)
+    document.body.innerHTML = load('6b2247b17ec5d', 7)
+    const again = resolveLocatorCandidates(group?.locator ?? '', document)
+    expect(again).toHaveLength(7)
+    expect(again.every((element) => element.closest('article')?.className === 'job')).toBe(true)
+    expect(group?.locator).not.toContain('6b2247b0d6229')
+  })
+
+  test('answers fast on a page with 2,000 rows', () => {
+    document.body.innerHTML = `<main><table><tbody>${Array.from({ length: 2000 }, (_, i) => `<tr class="${i % 50 === 49 ? 'ad' : 'row'}"><td>${i}</td><td><a href="/r/${i}">Row ${i}</a></td></tr>`).join('')}</tbody></table></main>`
+    const started = performance.now()
+    const group = findGroup(document, { include: [many('tr.row a')[0] as Element], exclude: [many('tr.ad a')[0] as Element] }, () => 0)
+    const took = performance.now() - started
+    expect(group?.count).toBe(1960)
+    // The 200 ms budget is switched off here (the clock stands still) to measure the whole search in jsdom, which is slower than Chrome.
+    expect(took).toBeLessThan(5000)
   })
 })

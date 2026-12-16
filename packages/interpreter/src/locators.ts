@@ -89,6 +89,25 @@ export interface WithinScope {
 }
 
 /**
+ * A target inside the current item of a list (add-point-first-building 6.3):
+ * the container is the `position`-th element (from 1, in page order) of the
+ * list the first of `items` that answers at all. The engine builds it from
+ * the loop's own list locators and its current item number; the adapter and
+ * the page never see the loop.
+ */
+export interface ItemScope {
+  items: string[]
+  position: number
+}
+
+/** What crosses the adapter boundary as a target's container scope. */
+export type ScopeWire = WithinScope | ItemScope
+
+export function isItemScope(scope: ScopeWire): scope is ItemScope {
+  return 'items' in scope
+}
+
+/**
  * The `within` scope outcome (task 2.3): exactly one visible container with
  * the given role whose text contains the (engine-interpolated) text — or
  * the count that made the step fail (zero → `not-found`, several →
@@ -434,6 +453,8 @@ const BLOCK_TAGS: ReadonlySet<string> = new Set([
   'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'header', 'li', 'main', 'nav', 'ol', 'p', 'pre', 'section', 'table',
   'tbody', 'td', 'tfoot', 'th', 'thead', 'tr', 'ul',
 ])
+/** Elements that hold fields of their own, never a single value. */
+const STRUCTURE_TAGS: ReadonlySet<string> = new Set(['dl', 'ul', 'ol', 'table', 'thead', 'tbody', 'tfoot', 'tr', 'form'])
 const NOT_CAPTION_TAGS: ReadonlySet<string> = new Set([
   'html', 'body', 'head', 'title', 'meta', 'link', 'base', 'script', 'style', 'noscript', 'template', 'option', 'select', 'textarea', 'input', 'button', 'label',
 ])
@@ -490,6 +511,9 @@ export function findCaptionPairs(root: ParentNode, opts: LocatorOptions = {}): C
     if (Array.from(el.children).some((child) => BLOCK_TAGS.has(child.tagName.toLowerCase()))) continue
     if (!isElementVisible(el, opts)) continue
     const value = valueOfCaption(el, opts)
+    // A list or table of its own fields is not the value of the heading above it: the heading would take
+    // every term inside it with it, and "Töö tüüp" would no longer name its value.
+    if (value !== null && STRUCTURE_TAGS.has(value.tagName.toLowerCase())) continue
     if (value !== null && !value.contains(el) && !el.contains(value)) {
       pairs.push({ caption: el, captionText: text, value })
       values.push(value)
@@ -638,7 +662,19 @@ export function resolveLocator(locator: string, root: ParentNode, opts: LocatorO
  * scope in the report). The caller then resolves the target's locators
  * against `container` as the root, with the same uniqueness counting.
  */
-export function resolveWithin(within: WithinScope, root: ParentNode, opts: LocatorOptions = {}): WithinResolution {
+export function resolveWithin(within: ScopeWire, root: ParentNode, opts: LocatorOptions = {}): WithinResolution {
+  if (isItemScope(within)) {
+    // The first list locator with any visible answer is THE list; an item
+    // number past its end is a missing item, never another list's item.
+    for (const list of within.items) {
+      const all = resolveLocatorCandidates(list, root, opts)
+      if (all.length === 0) continue
+      const ordered = [...all].sort((a, b) => (a.compareDocumentPosition(b) & 2 ? 1 : -1))
+      const one = ordered[within.position - 1]
+      return one === undefined ? { ok: false, kind: 'not-found', count: 0 } : { ok: true, container: one }
+    }
+    return { ok: false, kind: 'not-found', count: 0 }
+  }
   const wanted = norm(within.containsText)
   const candidates: Element[] = []
   for (const el of deepQueryAll(root, '*')) {

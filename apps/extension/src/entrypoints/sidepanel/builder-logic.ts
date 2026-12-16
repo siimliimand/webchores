@@ -16,7 +16,7 @@
 import { isTestedModel, type DraftingProviderId, type StandingAnswers } from '@bwa/drafting'
 import type { NothingFoundAction, SeveralAction } from '@bwa/workflow-schema'
 import type { OutlineEntry } from '../../content/outline'
-import type { BuilderProposalView, BuilderResultReply, BuilderSessionStatus, BuilderStepResultView, BuilderUsageRow } from '../../lib/protocol'
+import type { BuilderPickedGroupView, BuilderProposalView, BuilderResultReply, BuilderSessionStatus, BuilderStepResultView, BuilderUsageRow } from '../../lib/protocol'
 import {
   attemptCounterText,
   NOTHING_FOUND_OPTIONS,
@@ -175,6 +175,10 @@ export function proposalExpectLine(proposal: BuilderProposalView): string | null
 /** What "for each item" covers, or null when the step is done once. */
 export function proposalEachLine(proposal: BuilderProposalView | null): string | null {
   if (proposal?.each === undefined) return null
+  if (proposal.inRow !== undefined) {
+    const { count, presentIn } = proposal.inRow
+    return `The workflow will read this in each of the ${count} rows of the list on this page, without opening anything. It was found in ${presentIn} of them; a row without it gets an empty value.`
+  }
   const { count, names } = proposal.each
   const examples = names.filter((name) => name !== '').map((name) => `“${name}”`)
   const listed = examples.length > 0 ? `: ${examples.join(', ')}${count > names.length ? ', …' : ''}` : ''
@@ -583,6 +587,44 @@ export const MOVED_GO_BACK_LABEL = 'Go back to that page'
 export const MOVED_CONTINUE_LABEL = 'Continue anyway'
 
 export const REMOVE_LAST_STEP_LABEL = 'Remove last step'
+export const REMOVE_STEP_LABEL = 'Remove'
+export const TRY_REPEAT_LABEL = 'Try on other items'
+export const ADD_ROW_LABEL = 'Save a row for each item'
+/** Shown with an open repeat: trying costs nothing in the workflow and nothing is sent. */
+export const TRY_RECOMMENDATION = 'Try the steps on a few other items before “Done with this item”. Nothing is downloaded or saved, and no AI request is sent.'
+export const LOOSE_GO_BACK_LABEL = 'Go back'
+export const LOOSE_CONTINUE_LABEL = 'Continue anyway'
+export const REMOVE_YES_LABEL = 'Remove them too'
+export const REMOVE_NO_LABEL = 'Keep them'
+
+/** The question when a removed step takes later ones with it. */
+export function removeQuestionLine(question: { steps: string[] }): string {
+  return `This step opens a page or starts a repeat, so ${question.steps.length === 1 ? 'the step after it was' : `the ${question.steps.length} steps after it were`} made on a page that would no longer be reached. They go with it:`
+}
+
+/** One tried item in plain words: its name, what was read, whether it met the condition, what failed. */
+export function trialItemLine(item: { name: string; values: Array<{ name: string; value: string }>; matched: boolean | null; failed?: { step: string; reason: string } }): string {
+  const read = item.values.map((value) => `${value.name}: ${value.value}`).join('; ')
+  const verdict = item.matched === null ? '' : item.matched ? ' — meets the condition' : ' — does not meet the condition'
+  const failure = item.failed !== undefined ? ` — “${item.failed.step}” failed: ${item.failed.reason}` : ''
+  return `${item.name}${read !== '' ? ` (${read})` : ''}${verdict}${failure}`
+}
+
+/** What the trial as a whole showed. */
+export function trialSummary(trial: { items: Array<{ matched: boolean | null; failed?: unknown }>; ended: 'limit' | 'both-seen' | 'list-end' | 'stopped'; hasCondition: boolean }): string {
+  const count = trial.items.length
+  if (count === 0) return 'There was no other item to try.'
+  const failed = trial.items.filter((item) => item.failed !== undefined).length
+  const matched = trial.items.filter((item) => item.matched === true).length
+  const parts: string[] = [`Tried ${count} other item${count === 1 ? '' : 's'}.`]
+  if (trial.hasCondition) {
+    if (matched === 0) parts.push(`None of them meets the condition${trial.ended === 'limit' ? '' : ' that was tried'}: the values that were read are shown, check that the text is right.`)
+    else parts.push(`${matched} meet${matched === 1 ? 's' : ''} the condition and ${count - matched - failed} do${count - matched - failed === 1 ? 'es' : ''} not.`)
+  }
+  if (failed > 0) parts.push(`${failed} had a step that failed; the repeat stays open.`)
+  if (trial.ended === 'stopped') parts.push('Trying stopped because the list page could not be opened again.')
+  return parts.join(' ')
+}
 
 /* Questions with options (add-builder-conditions-and-paging 8.2) */
 export const QUESTION_CHOOSE_LABEL = 'Choose…'
@@ -782,4 +824,71 @@ export function isEditMode(session: BuilderSessionStatus): boolean {
 /** The stored draft's change note (undefined on a build session's draft). */
 export function draftChangeNote(draft: NonNullable<BuilderSessionStatus['draft']>): string | undefined {
   return draft.changeNote
+}
+
+/** The labels and notes of the group choice shown while pointing (add-point-first-building 3.4). */
+export interface PickedGroupChoiceView {
+  onlyLabel: string
+  allLabel: string
+  /** Why "All N similar" cannot be chosen, or null. */
+  blockedNote: string | null
+  /** What the last click in the page did, or null. */
+  clickNote: string | null
+  chosen: boolean
+  choosable: boolean
+}
+
+export function pickedGroupChoiceView(group: BuilderPickedGroupView | null | undefined): PickedGroupChoiceView | null {
+  if (group === undefined || group === null) return null
+  const notes: Record<NonNullable<BuilderPickedGroupView['lastClick']>, string> = {
+    added: 'Added. The group now has this number of elements.',
+    removed: 'Taken out. The group now has this number of elements.',
+    'no-rule': 'These elements cannot be told apart by one rule, so the last click was undone.',
+    unchanged: 'That is the element you started with.',
+  }
+  return {
+    onlyLabel: 'Only this one',
+    allLabel: `All ${group.count} similar`,
+    blockedNote:
+      group.choosable
+        ? null
+        : group.blocked === 'repeat-open'
+          ? 'A part is already repeated for each item, so only this one is possible.'
+          : 'One of them moves money, so only this one is possible.',
+    clickNote: group.lastClick === undefined ? null : notes[group.lastClick],
+    chosen: group.chosen,
+    choosable: group.choosable,
+  }
+}
+
+/** An action the panel offers for the picked element (add-point-first-building 4.2). */
+export interface PickActionView {
+  kind: 'open' | 'download' | 'read' | 'read-rows' | 'condition'
+  label: string
+}
+
+const FORM_FIELD_ROLES: ReadonlySet<string> = new Set(['textbox', 'searchbox', 'combobox', 'checkbox', 'radio', 'switch', 'slider', 'spinbutton', 'listbox', 'option'])
+
+/** Only the actions that fit the element: open and download for a link or button, read for an element with a text, a condition for such a read inside a repeat. */
+export function pickActionsFor(picked: { role: string; name: string } | null, openRepeat: boolean, lookAlikes = 0): PickActionView[] {
+  if (picked === null || FORM_FIELD_ROLES.has(picked.role)) return []
+  const actions: PickActionView[] = []
+  if (picked.role === 'link' || picked.role === 'button') {
+    actions.push({ kind: 'open', label: 'Open' }, { kind: 'download', label: 'Download' })
+  }
+  if (picked.name.trim() !== '') {
+    actions.push({ kind: 'read', label: 'Read the value' })
+    // A value that has look-alikes (the price of every product) can be read in each row of its list.
+    if (!openRepeat && lookAlikes >= 2) actions.push({ kind: 'read-rows', label: `Read it in each of the ${lookAlikes} rows` })
+    if (openRepeat) actions.push({ kind: 'condition', label: 'Go on only if it contains…' })
+  }
+  return actions
+}
+
+/** A name for a value that is read, from its caption or column heading: letters, digits and underscores ("Töö tüüp" → "too_tuup"). Empty when the page gives none. */
+export function suggestedValueName(caption: string | null | undefined): string {
+  const folded = (caption ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+  const name = folded.replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '')
+  if (name === '') return ''
+  return /^[a-z_]/.test(name) ? name : `_${name}`
 }

@@ -1157,6 +1157,7 @@ async function runBuilderStepInTab(tab: BuilderTabTarget, request: BuilderRunReq
     kind: request.kind as 'click' | 'type' | 'select' | 'check' | 'extract' | 'wait_for' | 'download' | 'save_page',
     locators: request.locators,
     ...(request.within !== undefined ? { within: request.within } : {}),
+    ...(request.inRow !== undefined ? { inRow: request.inRow } : {}),
     ...(request.value !== undefined ? { value: request.value } : {}),
     ...(request.extractName !== undefined ? { extractName: request.extractName } : {}),
     ...(request.expect !== undefined ? { expect: request.expect } : {}),
@@ -2245,10 +2246,16 @@ async function routePanelMessage(
     case 'builder-pick-start':
     case 'builder-use-tab':
     case 'builder-pick-stop':
+    case 'builder-pick-group':
+    case 'builder-pick-caption':
+    case 'builder-pick-action':
     case 'builder-pick-choice':
     case 'builder-set-value':
     case 'builder-edit-condition':
     case 'builder-remove-last-step':
+    case 'builder-remove-step':
+    case 'builder-try-repeat':
+    case 'builder-add-row':
     case 'builder-grant-screenshot':
     case 'builder-retry-turn':
     case 'builder-retry-replay':
@@ -2320,7 +2327,7 @@ function dispatchBuilderDecision(
     case 'builder-suggest-step':
       return builder.suggestStep(raw.goal, raw.whenMoved)
     case 'builder-finish':
-      return builder.finish()
+      return builder.finish(raw.anyway === true)
     case 'builder-end-repeat':
       return builder.endRepeat()
     case 'builder-drop-instruction':
@@ -2335,6 +2342,12 @@ function dispatchBuilderDecision(
       return builder.useTab(raw.site)
     case 'builder-pick-stop':
       return builder.pickStop()
+    case 'builder-pick-group':
+      return builder.pickGroup(raw.mode)
+    case 'builder-pick-caption':
+      return builder.pickCaption(raw.caption)
+    case 'builder-pick-action':
+      return builder.pickAction({ action: raw.action, ...(raw.name !== undefined ? { name: raw.name } : {}), ...(raw.text !== undefined ? { text: raw.text } : {}), ...(raw.is !== undefined ? { is: raw.is } : {}) })
     case 'builder-pick-choice':
       return builder.pickChoice(raw.choice, raw.instruction, raw.whenMoved)
     case 'builder-set-value':
@@ -2343,6 +2356,12 @@ function dispatchBuilderDecision(
       return builder.editCondition(raw.text)
     case 'builder-remove-last-step':
       return builder.removeLastStep()
+    case 'builder-remove-step':
+      return builder.removeStep(raw.stepId, raw.answer)
+    case 'builder-try-repeat':
+      return builder.tryRepeat()
+    case 'builder-add-row':
+      return builder.addRow(raw.file, raw.address)
     case 'builder-grant-screenshot':
       return builder.grantScreenshot(raw.granted)
     case 'builder-standing-answers':
@@ -2394,8 +2413,15 @@ function handleRuntimeMessage(host: Host, scheduler: Scheduler, delivery: Delive
     if (!STORE_THIN && raw !== null && isBuilderContentMessage(raw) && raw.type === 'builder-picked') {
       if (builder !== null) {
         void builder
-          .handlePickedReport(raw.entry, raw.sessionId)
+          .handlePickedReport(raw.entry, raw.sessionId, raw.group)
           .catch(logHookFailure('builderPicked'))
+      }
+      return false
+    }
+    // The pointing went on: a click added an element to the group or took one out.
+    if (!STORE_THIN && raw !== null && isBuilderContentMessage(raw) && raw.type === 'builder-group') {
+      if (builder !== null) {
+        void builder.handleGroupReport(raw).catch(logHookFailure('builderGroup'))
       }
       return false
     }

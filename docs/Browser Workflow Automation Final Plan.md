@@ -440,6 +440,8 @@ The AI builds the workflow from one recording and a short conversation. It is "r
 
 **Amended by decision-log 040 (Dec 16, 2026):** conditions on a value, rows, result pages, a file the user chooses for rows, and long jobs that continue after interruptions and set failing items aside. See the `add-builder-conditions-and-paging` change.
 
+**Amended by decision-log 041 (Dec 16, 2026):** a step starts with pointing: the user finds and corrects the group on the page, common steps need no AI request, and steps can be tried on other items. See the `add-point-first-building` change; decision-log 042 records how trying, rows and loose ends were built.
+
 **What a recording contains.** The user's actions, element locators, nearby text, the page's accessibility structure, the URL, whether each action made the page send data, and the user's typed notes. Field values are replaced by typed placeholders on the device, and the mapping stays there. Screenshots are off by default; the AI may ask for one masked screenshot of a step when the structure is ambiguous.
 
 **The loop**

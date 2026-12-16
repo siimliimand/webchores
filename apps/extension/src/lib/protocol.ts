@@ -15,8 +15,8 @@
  * handler (workflow docs additionally through `validateWorkflow`).
  */
 
-import type { StepLogEntry, WaitCheck, PlainEvent, ReadResult, RunState, WaitOutcome, Locator } from '@bwa/interpreter'
-import type { InputType, RecordingDocument, ScheduleTrigger, Target, WorkflowDocument } from '@bwa/workflow-schema'
+import type { StepLogEntry, WaitCheck, PlainEvent, ReadResult, RunState, WaitOutcome, Locator, ScopeWire, ScopedTarget } from '@bwa/interpreter'
+import type { InputType, RecordingDocument, ScheduleTrigger, WorkflowDocument } from '@bwa/workflow-schema'
 import type { RecorderFrameToBackground } from '../recorder/messages'
 import type { AwaySummary, QueueEntry, RunRecord } from './stores'
 import type { AutonomyEvent, CaseReplayResult, RatingRecord, TestCaseRecord } from './stores'
@@ -395,7 +395,7 @@ export type PanelToBackground =
   /** 'next-step': the AI suggests the next step towards the goal (`goal` fills in a missing one). */
   | { type: 'builder-suggest-step'; goal?: string; whenMoved?: 'go-back' | 'continue' }
   /** 'next-step': the user ends the building part ("That's everything"); the goal checks run on the device. */
-  | { type: 'builder-finish' }
+  | { type: 'builder-finish'; anyway?: boolean }
   /** 'next-step' with an open repeat: go back to the list without an AI request. */
   | { type: 'builder-end-repeat' }
   /** Drop the open instruction (confirmed steps stay) and wait for the next one. */
@@ -420,6 +420,14 @@ export type PanelToBackground =
    * means: `do-this` = do the proposed step on this element, `context` =
    * "this is what I meant". `instruction` carries the user's own words.
    */
+  | { type: 'builder-pick-group'; mode: 'only' | 'all' }
+  /** The answer to "which one do you mean?": the caption the words or the picked element meant. */
+  | { type: 'builder-pick-caption'; caption: string }
+  /**
+   * A step made from the picked element without an AI request (add-point-first-building 4.1):
+   * `name` names a value that is read, `text` and `is` make a condition.
+   */
+  | { type: 'builder-pick-action'; action: 'open' | 'download' | 'read' | 'read-rows' | 'condition'; name?: string; text?: string; is?: 'contains' | 'not_contains' }
   | { type: 'builder-pick-choice'; choice: 'do-this' | 'context'; instruction: string; whenMoved?: 'go-back' | 'continue' }
   /** The value the user typed for a proposed step's input name (no captured value exists). */
   | { type: 'builder-set-value'; value: string }
@@ -427,6 +435,12 @@ export type PanelToBackground =
   | { type: 'builder-edit-condition'; text: string }
   /** 'next-step': takes the last confirmed step out of the workflow. */
   | { type: 'builder-remove-last-step' }
+  /** 'next-step': takes one confirmed step out; a step that opens a page or starts a repeat takes the later ones too, after the user agrees. */
+  | { type: 'builder-remove-step'; stepId: string; answer: 'ask' | 'yes' | 'no' }
+  /** 'next-step': tries the open repeat's steps on other items (no downloads, no rows, no AI request). */
+  | { type: 'builder-try-repeat' }
+  /** 'next-step' with an open repeat: one row for each item, made by the extension (the address and/or the values read). */
+  | { type: 'builder-add-row'; file: string; address: boolean }
   /** The screenshot request's answer (decision 4: the user consents first). */
   | { type: 'builder-grant-screenshot'; granted: boolean }
   /**
@@ -1138,6 +1152,8 @@ export interface BuilderProposalView {
   siteHint?: string
   /** The steps from this one on are done for each item of a list: how many it has now, and the first names. */
   each?: { count: number; names: string[] }
+  /** The read is inside each item of the list the page shows: how many rows there are and in how many of them the field was found. */
+  inRow?: { count: number; presentIn: number }
   /** The step is one of several similar items and every item is allowed: the user may choose "all N items" (preselected when `each` is set). */
   similar?: { count: number; names: string[] }
   /** The step is a condition on the shown item (a read the extension compares). */
@@ -1250,6 +1266,14 @@ export interface BuilderSessionStatus {
   instruction: { kind: 'user' | 'suggest' | 'fix'; text: string } | null
   /** The confirmed steps in plain words, in order ("What next?" lists them). */
   steps: string[]
+  /** The ids of the confirmed steps, in the same order as `steps` (the panel removes by id). */
+  stepIds?: string[]
+  /** Removing a step that opens a page or starts a repeat takes the later steps too: the panel asks first, naming them. */
+  removeQuestion?: { stepId: string; steps: string[] } | null
+  /** "That's everything" found loose ends: named, with "Go back" and "Continue anyway". */
+  looseEnds?: string[] | null
+  /** The last trial of the open repeat on other items. */
+  trial?: import('../builder/store').BuilderTrial | null
   /** A repeat for every item is open: how many items the page has now. */
   openRepeat: { count: number } | null
   /** 'next-step': the page is not where the last confirmed step ended (nothing is sent until the user chooses). */
@@ -1284,6 +1308,12 @@ export interface BuilderSessionStatus {
   screenshotReason: string | null
   /** status 'pick': the picked element's outline entry (null outside the outline). */
   picked: import('../content/outline').OutlineEntry | null
+  /** The group the picked element belongs to and the user's choice (absent: it stands alone, or nothing is picked). */
+  pickedGroup?: BuilderPickedGroupView | null
+  /** The caption or column heading the picked element sits under (a suggested name for a value that is read). */
+  pickedCaption?: string | null
+  /** The words name another caption than the picked element's: which one is meant? Values are shown here only. */
+  captionQuestion?: { choice: 'do-this' | 'context'; instruction: string; whenMoved?: 'go-back' | 'continue'; options: Array<{ caption: string; value: string }> } | null
   /** status 'value': the input name awaiting the user's value. */
   pendingValueName: string | null
   /** status 'effect-question': the step the question is held for (plain words). */
@@ -1564,10 +1594,16 @@ export interface BackgroundToPanelMap {
   'builder-pick-start': BuilderResultReply
   'builder-use-tab': BuilderResultReply
   'builder-pick-stop': BuilderResultReply
+  'builder-pick-group': BuilderResultReply
+  'builder-pick-caption': BuilderResultReply
+  'builder-pick-action': BuilderResultReply
   'builder-pick-choice': BuilderResultReply
   'builder-set-value': BuilderResultReply
   'builder-edit-condition': BuilderResultReply
   'builder-remove-last-step': BuilderResultReply
+  'builder-remove-step': BuilderResultReply
+  'builder-try-repeat': BuilderResultReply
+  'builder-add-row': BuilderResultReply
   'builder-grant-screenshot': BuilderResultReply
   'builder-standing-answers': BuilderResultReply
   'builder-send-request': BuilderResultReply
@@ -1601,13 +1637,13 @@ export type BackgroundToPanel = BackgroundToPanelMap[keyof BackgroundToPanelMap]
  */
 export type BackgroundToContent =
   /** Try the target's locators in declared order; report which matched first. */
-  | { type: 'resolve-locator'; runId: string; stepId: string; locators: Locator[]; within?: { role: string; containsText: string } }
+  | { type: 'resolve-locator'; runId: string; stepId: string; locators: Locator[]; within?: ScopeWire }
   /** Dispatch one plain DOM event onto the matched element. */
-  | { type: 'dispatch-event'; runId: string; stepId: string; locator: import('@bwa/interpreter').Locator; event: PlainEvent; within?: { role: string; containsText: string } }
+  | { type: 'dispatch-event'; runId: string; stepId: string; locator: import('@bwa/interpreter').Locator; event: PlainEvent; within?: ScopeWire }
   /** Observer-based wait inside the page until every check holds or the deadline passes. */
   | { type: 'wait-for'; runId: string; stepId: string; check: WaitCheck; deadlineIso: string }
   /** Resolve + read the target (ranked-locator info, nearby text, field value). */
-  | { type: 'read-page'; runId: string; stepId: string; target: Target }
+  | { type: 'read-page'; runId: string; stepId: string; target: ScopedTarget }
   /**
    * Read EVERY row of a scoped list/table target (add-watch-workflows task
    * 2.2): the same `within` scope resolution as `read-page`, then all
@@ -1619,7 +1655,7 @@ export type BackgroundToContent =
       type: 'read-rows'
       runId: string
       stepId: string
-      target: Target
+      target: ScopedTarget
       /** Collect columns to read inside each row (add-workflow-memory task 3.4); absent for a Watch compare. */
       columns?: Array<{ name: string; field?: string; locators?: string[]; read?: 'text' | 'link' }>
     }
@@ -1813,6 +1849,25 @@ export type BuilderToContent =
   /** Disarm pick mode (the panel's "Stop pointing"). */
   | { type: 'builder-pick-stop'; sessionId: string }
   /**
+   * The caption (or column heading) of the picked element, and the other
+   * captions on the page with their values. Device-only: the panel shows them,
+   * the AI never gets them (add-point-first-building design decision 5).
+   */
+  | { type: 'builder-captions'; sessionId: string; id: string }
+  /** The outline's own entry for a caption on the page (a pick that names the caption, never its value). */
+  | { type: 'builder-caption-entry'; sessionId: string; caption: string }
+  /**
+   * The row the picked element sits in and the locators that find the same field in any row
+   * (add-point-first-building decision 6). With `rows`, the rows are those of the open repeat.
+   */
+  | { type: 'builder-row'; sessionId: string; id: string; rows?: string }
+  /**
+   * What the next click means while pointing (add-point-first-building,
+   * design decision 1): `only` picks the clicked element instead, `all`
+   * adds it to the group or, when the group holds it, removes it.
+   */
+  | { type: 'builder-pick-mode'; sessionId: string; mode: 'only' | 'all' }
+  /**
    * Execute ONE step in this frame (decision 1: the extension acts, as a
    * one-step run): resolve `locators`, apply the action, then evaluate
    * `expect` with the interpreter's assertion logic. `value` arrives ALREADY
@@ -1827,6 +1882,8 @@ export type BuilderToContent =
       kind: 'click' | 'type' | 'select' | 'check' | 'extract' | 'wait_for' | 'download' | 'save_page'
       locators: string[]
       within?: { role: string; containsText: string }
+      /** Resolve the locators inside this row of the list (a read inside the current item). */
+      inRow?: { items: string[]; position: number }
       value?: string
       extractName?: string
       expect?: { textVisible?: string; fieldEquals?: string; elementPresent?: string; timeoutMs?: number }
@@ -1888,6 +1945,19 @@ export interface BuilderContentReplyMap {
     masking?: import('../content/outline').OutlineBuild['masking']
   }
   'builder-pick-stop': { type: 'builder-pick-stop-result' }
+  'builder-pick-mode': { type: 'builder-pick-mode-result'; ok: boolean }
+  'builder-caption-entry': { type: 'builder-caption-entry-result'; ok: boolean; entry?: import('../content/outline').OutlineEntry }
+  'builder-row': { type: 'builder-row-result' } & (
+    | { ok: true; rows: { locator: string; count: number }; position: number; fields: string[]; presentIn: number }
+    | { ok: false; reason: 'no-group' | 'no-rows' | 'not-in-row' | 'no-field' | 'several-in-row' | 'unknown-id' | 'no-outline' }
+  )
+  'builder-captions': {
+    type: 'builder-captions-result'
+    ok: boolean
+    /** The picked element's own caption and the value it shows. */
+    own?: { caption: string; value: string }
+    others: Array<{ caption: string; value: string }>
+  }
   'builder-run-step': {
     type: 'builder-run-step-result'
     ok: boolean
@@ -1925,6 +1995,40 @@ export interface BuilderPickedReport {
   type: 'builder-picked'
   sessionId: string
   entry: import('../content/outline').OutlineEntry | null
+  /** The group the element belongs to, or null when it stands alone (add-point-first-building). */
+  group?: BuilderGroupInfo | null
+}
+
+/** What the panel shows of a picked group (add-point-first-building 3.4). */
+export interface BuilderPickedGroupView {
+  count: number
+  /** True: all of them; false: only the picked element. */
+  chosen: boolean
+  /** False when "All N similar" is not allowed, with the reason in `blocked`. */
+  choosable: boolean
+  blocked?: 'repeat-open' | 'money'
+  /** What the user's last click in the page did; 'no-rule' means these elements cannot be told apart by one rule. */
+  lastClick?: 'added' | 'removed' | 'no-rule' | 'unchanged'
+}
+
+/** A group of similar elements found by the frame: the rule, the number and the items' names (never their text beyond the outline's own). */
+export interface BuilderGroupInfo {
+  locator: string
+  count: number
+  names: string[]
+}
+
+/**
+ * Pointing went on after the first pick: a click added an element to the
+ * group, took one out, or fitted no rule (and was undone). `entry` is the
+ * clicked element's outline entry.
+ */
+export interface BuilderGroupReport {
+  type: 'builder-group'
+  sessionId: string
+  change: 'added' | 'removed' | 'no-rule' | 'unchanged'
+  entry: import('../content/outline').OutlineEntry | null
+  group: BuilderGroupInfo | null
 }
 
 /** Guard for the builder frame's command set (separate from `isBackgroundToContent`). */
@@ -1933,10 +2037,11 @@ export function isBuilderToContent(value: unknown): value is BuilderToContent {
 }
 
 /** Guard for the frame's replies + the spontaneous pick report. */
-export function isBuilderContentMessage(value: unknown): value is BuilderContentReply | BuilderPickedReport {
+export function isBuilderContentMessage(value: unknown): value is BuilderContentReply | BuilderPickedReport | BuilderGroupReport {
   return hasKnownType(value, [
     ...BUILDER_TO_CONTENT_TYPES.map((type) => `${type}-result`),
     'builder-picked',
+    'builder-group',
   ])
 }
 
@@ -2028,10 +2133,16 @@ const PANEL_MESSAGE_TYPES = [
   'builder-use-tab',
   'builder-pick-start',
   'builder-pick-stop',
+  'builder-pick-group',
+  'builder-pick-caption',
+  'builder-pick-action',
   'builder-pick-choice',
   'builder-set-value',
   'builder-edit-condition',
   'builder-remove-last-step',
+  'builder-remove-step',
+  'builder-try-repeat',
+  'builder-add-row',
   'builder-grant-screenshot',
   'builder-standing-answers',
   'builder-send-request',
@@ -2055,6 +2166,10 @@ const BUILDER_TO_CONTENT_TYPES = [
   'builder-clear-highlight',
   'builder-pick-start',
   'builder-pick-stop',
+  'builder-pick-mode',
+  'builder-captions',
+  'builder-caption-entry',
+  'builder-row',
   'builder-run-step',
   'builder-check-expect',
   'builder-data-sent-since',

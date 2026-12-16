@@ -602,3 +602,19 @@ describe('the user-led helpers (add-user-led-builder-steps)', () => {
     expect(validateBuilderStart({ instruction: '', goal: '', name: 'x' }).ok).toBe(false)
   })
 })
+
+describe('pickActionsFor — reading in each row (add-point-first-building 6.4)', () => {
+  const value = { role: 'generic', name: '120 EUR' }
+  test('a value with look-alikes can be read in each row, until a repeat is open', async () => {
+    const { pickActionsFor } = await import('./builder-logic')
+    expect(pickActionsFor(value, false, 20).map((action) => action.kind)).toEqual(['read', 'read-rows'])
+    expect(pickActionsFor(value, false, 1).map((action) => action.kind)).toEqual(['read'])
+    expect(pickActionsFor(value, true, 20).map((action) => action.kind)).toEqual(['read', 'condition'])
+  })
+  test('the confirm card says the rows, and in how many of them the field was found', async () => {
+    const { proposalEachLine } = await import('./builder-logic')
+    const line = proposalEachLine({ each: { count: 20, names: [] }, inRow: { count: 20, presentIn: 17 } } as never)
+    expect(line).toContain('each of the 20 rows')
+    expect(line).toContain('17 of them')
+  })
+})

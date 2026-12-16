@@ -10,7 +10,7 @@
  * no outline/box-shadow on the page element, nothing (the store-review and
  * "page layout unchanged" requirements; pinned by overlay.test.ts).
  *
- * Three states (a small state machine — each setter replaces the previous
+ * Four states (a small state machine — each setter replaces the previous
  * state):
  *
  * 1. Pick hover  — 2px blue outline plus a label with role and name
@@ -18,6 +18,9 @@
  * 2. Proposal    — 3px amber outline, badge "Step N: <kind>", target scrolled
  *                  into view.
  * 3. Matches     — every match outlined and numbered, "N matches" label.
+ * 4. Group       — the picked element in a solid outline, the others of its
+ *                  group dashed, all numbered, "N similar" label; only what is
+ *                  in the viewport is drawn (add-point-first-building 2.3).
  *
  * The layer redraws on scroll, resize and DOM mutation, throttled to
  * animation frames (requestAnimationFrame coalescing: at most one redraw
@@ -90,6 +93,8 @@ export interface Overlay {
   setProposal(element: Element, label: ProposalLabel): void
   /** Ambiguous target: every match outlined and numbered, "N matches" label. */
   setMultipleMatches(matches: Element[]): void
+  /** The group being chosen: `picked` solid, `others` dashed, numbered in page order, one "N similar" label. */
+  setGroup(picked: Element, others: readonly Element[], hover?: Element | null): void
   /** Removes every visual (all states). */
   clear(): void
   /** Removes the host, the listeners and the observer. The document is overlay-free afterwards. Idempotent. */
@@ -105,6 +110,7 @@ export interface Overlay {
 /** Ring and label colours — distinct per state (recorder spec's overlay table). */
 const PICK_HOVER_COLOR = '#1d4ed8' // blue
 const PROPOSAL_COLOR = '#b45309' // amber
+const GROUP_COLOR = '#0f766e' // teal: the group the user is choosing
 const PICK_HOVER_BORDER_PX = 2
 const PROPOSAL_BORDER_PX = 3
 
@@ -246,6 +252,7 @@ type OverlayState =
   | { kind: 'hover'; element: Element }
   | { kind: 'proposal'; element: Element; label: ProposalLabel }
   | { kind: 'matches'; elements: Element[] }
+  | { kind: 'group'; picked: Element; others: Element[]; hover: Element | null }
   | null
 
 export function createOverlay(deps: OverlayDeps = {}): Overlay {
@@ -337,9 +344,38 @@ export function createOverlay(deps: OverlayDeps = {}): Overlay {
         PROPOSAL_COLOR,
         `Step ${state.label.step}: ${state.label.kind}`,
       )
+    } else if (state.kind === 'group') {
+      drawGroup(state.picked, state.others)
+      if (state.hover !== null && isVisible(getRect(state.hover))) drawSingleBox(state.hover, PICK_HOVER_BORDER_PX, PICK_HOVER_COLOR, hoverLabelText(state.hover))
     } else {
       drawMatches(state.elements)
     }
+  }
+
+  /** True when any part of the box is in the viewport: a list of thousands draws only what is seen. */
+  function isVisible(rect: OverlayRect): boolean {
+    const height = typeof win.innerHeight === 'number' && win.innerHeight > 0 ? win.innerHeight : Infinity
+    const width = typeof win.innerWidth === 'number' && win.innerWidth > 0 ? win.innerWidth : Infinity
+    return rect.bottom > 0 && rect.right > 0 && rect.top < height && rect.left < width
+  }
+
+  /** The group: solid ring for the picked element, dashed for the rest, a number on each, one label. */
+  function drawGroup(picked: Element, others: readonly Element[]): void {
+    const all = [picked, ...others]
+    let labelled = false
+    all.forEach((element, index) => {
+      const rect = getRect(element)
+      if (!isVisible(rect)) return
+      const ring = ringElement(rect, PROPOSAL_BORDER_PX, GROUP_COLOR)
+      if (element !== picked) ring.style.setProperty('border-style', 'dashed')
+      ring.setAttribute('data-bwa-group', element === picked ? 'picked' : 'other')
+      layer.appendChild(ring)
+      layer.appendChild(badgeElement(String(index + 1), rect, GROUP_COLOR))
+      if (!labelled) {
+        layer.appendChild(labelElement(`${all.length} similar`, rect, GROUP_COLOR))
+        labelled = true
+      }
+    })
   }
 
   /** One ring + one label (the hover and proposal states' look). */
@@ -465,6 +501,10 @@ export function createOverlay(deps: OverlayDeps = {}): Overlay {
     },
     setMultipleMatches(matches: Element[]): void {
       state = { kind: 'matches', elements: [...matches] }
+      requestRedraw()
+    },
+    setGroup(picked: Element, others: readonly Element[], hover: Element | null = null): void {
+      state = { kind: 'group', picked, others: [...others], hover }
       requestRedraw()
     },
     clear(): void {

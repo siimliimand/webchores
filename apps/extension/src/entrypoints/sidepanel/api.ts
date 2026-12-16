@@ -883,8 +883,23 @@ export async function builderSuggestStep(goal?: string, whenMoved?: 'go-back' | 
 }
 
 /** "That's everything": the goal checks run on the device, no AI request. */
-export async function builderFinish(): Promise<BuilderResultReply | null> {
-  return replyOf<BuilderResultReply>(await send({ type: 'builder-finish' }), 'builder-result')
+export async function builderFinish(anyway = false): Promise<BuilderResultReply | null> {
+  return replyOf<BuilderResultReply>(await send({ type: 'builder-finish', ...(anyway ? { anyway: true } : {}) }), 'builder-result')
+}
+
+/** Removes one confirmed step; a step that moves the page takes the later ones, after "yes". */
+export async function builderRemoveStep(stepId: string, answer: 'ask' | 'yes' | 'no' = 'ask'): Promise<BuilderResultReply | null> {
+  return replyOf<BuilderResultReply>(await send({ type: 'builder-remove-step', stepId, answer }), 'builder-result')
+}
+
+/** One row for each item of the open repeat (the address and the values read), made without an AI request. */
+export async function builderAddRow(file: string, address: boolean): Promise<BuilderResultReply | null> {
+  return replyOf<BuilderResultReply>(await send({ type: 'builder-add-row', file, address }), 'builder-result')
+}
+
+/** Tries the open repeat on other items: no downloads, no rows, no AI request. */
+export async function builderTryRepeat(): Promise<BuilderResultReply | null> {
+  return replyOf<BuilderResultReply>(await send({ type: 'builder-try-repeat' }), 'builder-result')
 }
 
 /** "Done with this item": back to the list, no AI request. */
@@ -923,6 +938,18 @@ export async function builderPickStop(): Promise<BuilderResultReply | null> {
 }
 
 /** What a picked element means, in the user's own words. */
+export async function builderPickGroup(mode: 'only' | 'all'): Promise<BuilderResultReply | null> {
+  return replyOf<BuilderResultReply>(await send({ type: 'builder-pick-group', mode }), 'builder-result')
+}
+
+export async function builderPickCaption(caption: string): Promise<BuilderResultReply | null> {
+  return replyOf<BuilderResultReply>(await send({ type: 'builder-pick-caption', caption }), 'builder-result')
+}
+
+export async function builderPickAction(action: 'open' | 'download' | 'read' | 'read-rows' | 'condition', extra: { name?: string; text?: string; is?: 'contains' | 'not_contains' } = {}): Promise<BuilderResultReply | null> {
+  return replyOf<BuilderResultReply>(await send({ type: 'builder-pick-action', action, ...extra }), 'builder-result')
+}
+
 export async function builderPickChoice(choice: 'do-this' | 'context', instruction: string, whenMoved?: 'go-back' | 'continue'): Promise<BuilderResultReply | null> {
   return replyOf<BuilderResultReply>(await send({ type: 'builder-pick-choice', choice, instruction, ...(whenMoved !== undefined ? { whenMoved } : {}) }), 'builder-result')
 }
