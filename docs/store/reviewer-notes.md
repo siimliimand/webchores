@@ -26,6 +26,7 @@ pre-submission audit that checks that is `docs/store/claims-audit.md`.
   The extension opens its own unfocused window and never touches the user's tabs. Nothing
   runs on our servers. Closing Chrome pauses all work by design (the `background`
   permission is not requested).
+- **Websites are only read.** (Builds with Google files can also add rows to a Google file the user picked; the store build without a Google client cannot. See the privacy policy, "Google files".)
 - **Version 1 is read-only.** A workflow that contains a write step, or that does not
   declare `writes: false`, is refused; the interpreter names the offending step.
 

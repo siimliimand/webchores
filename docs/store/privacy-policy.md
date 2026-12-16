@@ -60,6 +60,27 @@ every background sync loop check for a pairing first and do nothing without one 
 `apps/extension/src/host/heartbeat.ts`, `delivery.ts`, `schedule-sync.ts`,
 `backup-sync.ts` in the source).
 
+## Google files (only in builds that include them)
+
+A workflow can add the rows it collected to a Google Sheet or Google Doc that **you** choose, after a run has
+succeeded. This is the one thing a workflow can change outside your computer; on websites it still only reads.
+The store build that is submitted without a Google client does not include it.
+
+- **Only when you ask.** The extension asks Google for access only after you choose a Google file as a destination
+  or press "Connect Google" in Settings. Google's own consent window opens; scheduled runs never open it.
+- **Only chosen files.** The access is Google's `drive.file` scope: the extension can open files you pick in
+  Google's file picker and files it creates itself, and no other file in your Drive. It reads only what adding rows
+  needs (the first row of a Sheet, the names of its sheets) and does not keep it.
+- **Not through our server.** Rows, the Google access and the name or id of the file go from your device to Google
+  directly. Our server never receives a Google token, a file name, a file id or a row, and nothing from a chosen
+  file is sent to an AI. The file page on our website (`/google-file`) loads Google's picker in your browser and
+  hands the choice to the extension; it makes no request to our server.
+- **Kept on this device.** Which file a step uses is stored in your browser's extension storage, apart from the
+  workflow document. It is not part of a backup, an export, a run result or a log. A workflow restored on another
+  computer asks you to choose the file again.
+- **Disconnect.** Settings shows whether Google is connected. "Disconnect Google" withdraws the extension's access
+  at Google and removes what the device keeps for it; your files and the rows still waiting stay.
+
 ## What leaves your device only if you pair
 
 Pairing connects this browser to your account on our server. It is offered in the panel
@@ -215,6 +236,7 @@ approve it there. Nothing your chat sends can approve, schedule or run anything.
 | `offscreen`                                                                     | Required             | Background page work some steps need, such as saving a file the page builds in memory.                                                                                      |
 | Access to a specific site                                                       | Optional             | Requested only when you approve a workflow that visits that site, inside the approval click. One site at a time — the extension never asks for all-sites access at install. |
 | `downloads`                                                                     | Optional             | Requested only when you approve a workflow that saves a file, inside the approval click. Saved files go to your Downloads folder.                                           |
+| `identity` (builds with Google files only)                                      | Optional             | Requested when you first connect Google. Lets the extension ask Google for access to the files you choose. Not present in the store build without Google files.           |
 | Access to our server (`webchores.com`)                                     | Optional             | Requested in the click when you pair, sync or restore, so only paired devices talk to the server.                                                                           |
 | `background`, `debugger`, `notifications`, `tabs`, `tabGroups`, `webNavigation` | Not used             | Not in the build. Closing Chrome pauses all work by design.                                                                                                                 |
 

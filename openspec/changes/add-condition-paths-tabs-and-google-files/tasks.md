@@ -71,7 +71,7 @@ Needs tasks 7.3 and 7.4 of `add-builder-conditions-and-paging`.
 
 ## 8. Texts and disclosure
 
-- [ ] 8.1 Update privacy policy, terms, listing, reviewer notes, README and the first-run guide; verify with `docs/store/claims-audit.md` that each claim matches the build and "read-only" is said of websites
+- [x] 8.1 Update privacy policy, terms, listing, reviewer notes, README and the first-run guide; verify with `docs/store/claims-audit.md` that each claim matches the build and "read-only" is said of websites
 - [ ] 8.2 Extend `docs/security/review-2026-12.md` with the Google path (token, picker page, message, chosen file) and have it reviewed by a fresh reviewer; verify all findings are fixed or accepted in writing
 
 ## 9. Integration

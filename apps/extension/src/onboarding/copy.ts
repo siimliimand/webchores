@@ -34,7 +34,7 @@ export const onboardingCopy = {
     intro: {
       title: 'What it does and does not do',
       readOnly:
-        'It runs small, read-only jobs: open a page, check something is there, save a file.',
+        'It runs small, read-only jobs: open a page, check something is there, save a file. Websites are only read, never changed.',
       noPasswordsSeen:
         'It never sees, stores or types your passwords. You sign in yourself, in your own window.',
       asksYouToSignIn:

@@ -647,6 +647,7 @@ Only the Google part waits for these. Conditions and tabs (groups 2 to 5) do not
 - [ ] **10.3 Google app verification** [YOU, CALENDAR] — source: same, risk list. Start early: it takes weeks. Until it passes, Google shows a warning and limits users. **Blocks:** releasing the Google part to anyone outside the test users.
 - [ ] **10.4 Approve the new privacy, terms, listing and reviewer texts** [YOU] — source: same 8.1, `docs/store/claims-audit.md`. They now say "read-only" of websites and name the exception. **Blocks:** the Web Store release of the Google part.
 - [ ] **10.5 Test Google account for the manual pass** [YOU] — source: same 9.2. **Blocks:** the final hand check.
+- [ ] **10.6 Web build settings and the real picker** [YOU] — source: same 6.2, 8.2, `docs/security/review-2026-12.md` §4.4. Give the web build `VITE_GOOGLE_CLIENT_ID` (a Web client of the same project), `VITE_GOOGLE_API_KEY` and `VITE_GOOGLE_APP_ID` (the project number); open `/google-file` once with the real picker and tell the assistant which origins the browser console reports as blocked, so `googleFileCsp` is widened by exactly those. **Blocks:** choosing an existing Google file (creating a new file works without it).
 
 ---
 

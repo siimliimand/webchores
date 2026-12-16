@@ -200,7 +200,7 @@ appears in this section, so new copy cannot ship unaudited.
 | --- | --- | --- | --- |
 | OB1 | guide.title — "Before your first workflow" | `copy.ts` (the guide frame); rendered by `panel/OnboardingView.tsx` (task 2.1, in flight) | Shipped with add-onboarding (tasks 2.x, in flight) |
 | OB2 | guide.intro.title — "What it does and does not do" | `copy.ts`; `panel/OnboardingView.tsx` (task 2.1, in flight) | Shipped with add-onboarding (tasks 2.x, in flight) |
-| OB3 | guide.intro.readOnly — "It runs small, read-only jobs: open a page, check something is there, save a file." | Read-only refusal: `schema-spec` "Every acting step declares its effect" (the interpreter refuses write steps — validator `packages/workflow-schema/src/validate.ts` `EFFECT_WRITE`); L1/L8; `apps/extension/src/sample-workflow.test.ts` (writes:false, no write steps) | Claim Shipped (L1/L8); the card ships with add-onboarding (in flight) |
+| OB3 | guide.intro.readOnly — "It runs small, read-only jobs: open a page, check something is there, save a file. Websites are only read, never changed." | Read-only refusal: `schema-spec` "Every acting step declares its effect" (the interpreter refuses write steps — validator `packages/workflow-schema/src/validate.ts` `EFFECT_WRITE`); L1/L8; `apps/extension/src/sample-workflow.test.ts` (writes:false, no write steps) | Claim Shipped (L1/L8); the card ships with add-onboarding (in flight) |
 | OB4 | guide.intro.noPasswordsSeen — "It never sees, stores or types your passwords. You sign in yourself, in your own window." | P13 evidence: `privacy-spec` credentials requirement (the runner never touches credential fields); the recorder pauses on sign-in pages — `recorder/signInDetect.ts` (nothing from those pages is recorded) — and the user signs in themselves, `host/signIn.ts` | Claim Shipped (P13); the card ships with add-onboarding (in flight) |
 | OB5 | guide.intro.asksYouToSignIn — "When a job lands on a sign-in page it pauses and asks you to sign in, then continues where it stopped." | The sign-in request flow: `host/signIn.ts` (request lifecycle + resume), `panel/components/SignInRequestsSection.tsx`; P11 evidence (awaiting-device vs broken) | Claim Shipped; the card ships with add-onboarding (in flight) |
 | OB6 | guide.whenItRuns.title — "When it runs" | `copy.ts`; `panel/OnboardingView.tsx` (task 2.1, in flight) | Shipped with add-onboarding (tasks 2.x, in flight) |
@@ -319,3 +319,24 @@ the vendor-named consent screen, the per-vendor switch, the route-picker naming,
 tool annotations and the ChatGPT setup-guide facts), and this audit is re-run
 including them — together with the L25 ("No AI") and policy-short-version re-checks —
 when a build with the connector is tagged for submission.
+
+
+## Google files claims (add-condition-paths-tabs-and-google-files, task 8.1)
+
+The one exception to "read-only": a workflow can add collected rows to a Google Sheet or Doc the user chose. Every
+text that says "read-only" now says it of **websites** (`listing.md`, `reviewer-notes.md`, `terms-of-service.md`,
+`README.md`, `guide.intro.readOnly`, the web app's FAQ). These rows describe a build with a Google client id
+(`BWA_GOOGLE_CLIENT_ID`); the thin store build has none, and the audit below is re-run when a build with Google
+files is tagged for submission.
+
+| # | Claim | Evidence | Status |
+| --- | --- | --- | --- |
+| G1 | Websites are only read; the only thing a workflow changes outside the computer is adding rows to a Google file the user chose | Interpreter refusal of write steps unchanged (`validate.ts` `EFFECT_WRITE`); `permissions.writes` stays `false`; `host/memoryRun.ts` and `google/sender.ts` add rows only after the run committed; `google/writeAddresses.test.ts` (Google's addresses appear in one module) | Shipped (Google build) |
+| G2 | The extension asks Google for access only when the user chooses a Google file or presses "Connect Google"; scheduled runs never open Google's consent | `google/auth.ts` (`interactive` false in runs); `google/panel.ts` `connect`; `GoogleSection.tsx`, `GoogleDestinations.tsx` and `google/panel.test.ts` "nothing asks for access until the user connects" | Shipped (Google build) |
+| G3 | Access is only to files the user picks or the extension creates (`drive.file`) | `wxt.config.ts` `oauth2.scopes`; `manifest.test.ts` "the oauth2 key and its single scope"; `google/auth.ts` `GOOGLE_SCOPE` | Shipped (Google build) |
+| G4 | Rows, the Google access and the file's name or id do not pass our server | `google/client.ts` is the only module naming Google's addresses; the file page makes no request to our server (`apps/web/src/lib/googleFile.test.ts` "the page never calls our server"); the file id is stored under `googleFile:` on the device only (`google/choice.ts`) | Shipped (Google build) |
+| G5 | The chosen file stays on the device and is not in a backup, export, run result or log | `google/choice.ts`; the exclusion tests of task 6.5; `google/pick.test.ts` | Shipped (Google build) |
+| G6 | Rows are added only after a run has succeeded, never in a test, a trial or while building; if Google cannot be reached they wait on the device | `host/memoryRunGoogle.test.ts`; `google/waiting.ts`, `google/sender.ts`; e2e `extension-builder-google.spec.ts` (test run adds nothing; failed run adds nothing; lost answer adds once) | Shipped (Google build) |
+| G7 | "Disconnect Google" withdraws access at Google and removes what the device keeps; files and waiting rows stay | `google/panel.ts` `disconnect`, `google/client.ts` `revokeToken`; `google/panel.test.ts` "disconnecting withdraws access at Google"; `google-components.test.tsx` | Shipped (Google build) |
+| G8 | The file page loads Google's script only on `/google-file`; every other page keeps the strict policy | `apps/backend/src/security-headers.ts` `googleFileCsp`; `apps/backend/tests/security-headers.test.ts` "ONLY the file page carries Google origins" | Shipped (Google build); the page's Google scripts need a check against the real picker (task 9.2) |
+| G9 | The extension accepts a picked file only from `/google-file` of our own site, with a code from the panel, once, within 10 minutes | `google/pick.ts`; `google/pick.test.ts` | Shipped (Google build) |

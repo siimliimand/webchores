@@ -74,7 +74,7 @@ const FAQ = [
   },
   {
     q: 'Can a workflow change things on a website?',
-    a: 'No. This version is read-only: it can open pages, check them, and save pages or files. Steps that submit or change data are refused before a run starts.',
+    a: 'No. Websites are only read: a workflow can open pages, check them, and save pages or files. Steps that submit or change data are refused before a run starts. Builds with Google files can also add collected rows to a Sheet or Doc you choose, in your own Google account.',
   },
   {
     q: 'What permissions does the extension ask for?',

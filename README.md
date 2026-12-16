@@ -1,6 +1,6 @@
 # WebChores: Browser Workflow Automation
 
-A Chrome extension that runs small, read-only browser chores on a schedule, **on your own computer, in your own Chrome**. Examples are downloading the monthly statement from a billing portal, saving a report page every Monday, or watching a list for new items and emailing you a count.
+A Chrome extension that runs small browser chores that only read websites, on a schedule, **on your own computer, in your own Chrome**. Examples are downloading the monthly statement from a billing portal, saving a report page every Monday, or watching a list for new items and emailing you a count.
 
 Live at **[webchores.com](https://webchores.com)**.
 
