@@ -28,6 +28,11 @@ vi.mock('../api', () => ({
   builderApproveStep: vi.fn(),
   builderRejectStep: vi.fn(),
   builderConfirmStep: vi.fn(),
+  builderNextStep: vi.fn(),
+  builderSuggestStep: vi.fn(),
+  builderFinish: vi.fn(),
+  builderEndRepeat: vi.fn(),
+  builderDropInstruction: vi.fn(),
   builderAnswerEffect: vi.fn(),
   builderAnswerQuestions: vi.fn(),
   builderPickStart: vi.fn(),
@@ -134,6 +139,11 @@ const session = (overrides: Partial<BuilderSessionStatus> = {}): BuilderSessionS
   draft: null,
   error: null,
   moneyBlocked: null,
+  instruction: null,
+  steps: [],
+  openRepeat: null,
+  movedByHand: null,
+  notice: null,
   ...overrides,
 })
 
@@ -142,16 +152,20 @@ const session = (overrides: Partial<BuilderSessionStatus> = {}): BuilderSessionS
 /* ------------------------------------------------------------------ */
 
 describe('BuilderView start screen', () => {
-  test('idle state renders the goal box, the name field and the standing questions', async () => {
+  test('idle state asks what should happen first, offers an optional goal and asks no standing questions', async () => {
     vi.mocked(api.builderGetState).mockResolvedValue(replyWith(null))
     render(<BuilderView onDone={vi.fn()} onDraftReady={vi.fn()} />)
     await act(async () => {
       await Promise.resolve()
       await Promise.resolve()
     })
-    expect(container.querySelector('textarea[aria-label="What should the workflow do?"]')).not.toBeNull()
+    expect(container.textContent).toContain('What should happen first?')
+    expect(container.querySelector('textarea[aria-label="What should happen first?"]')).not.toBeNull()
+    expect(container.querySelector('textarea[aria-label="What should the finished workflow do? (optional)"]')).not.toBeNull()
     expect(container.querySelector('input[aria-label="Workflow name"]')).not.toBeNull()
-    expect(container.textContent).toContain('What should happen when nothing is found on the page?')
+    expect(container.textContent).toContain('is sent to the AI')
+    expect(container.textContent).not.toContain('What should happen when nothing is found on the page?')
+    expect(container.querySelector('input[name="builder-nothingFound"]')).toBeNull()
     expect(container.textContent).toContain('The session starts on the page open in the current tab')
   })
 
@@ -229,7 +243,8 @@ describe('BuilderView start screen', () => {
       await Promise.resolve()
       await Promise.resolve()
     })
-    await setInput('What should the workflow do?', 'download the invoice')
+    await setInput('What should happen first?', 'open Billing')
+    await setInput('What should the finished workflow do? (optional)', 'download the invoice')
     await setInput('Workflow name', 'Invoice')
     await act(async () => {
       const radio = container.querySelector<HTMLInputElement>('input[name="builder-route"][value="anthropic"]')
@@ -238,23 +253,34 @@ describe('BuilderView start screen', () => {
       radio?.click()
       await Promise.resolve()
     })
-    await act(async () => {
-      const nothing = container.querySelector<HTMLInputElement>('input[name="builder-nothingFound"][value="succeed_empty"]')
-      const several = container.querySelector<HTMLInputElement>('input[name="builder-several"][value="ask"]')
-      expect(nothing, 'the nothing-found radio should render').not.toBeNull()
-      expect(several, 'the several radio should render').not.toBeNull()
-      nothing?.click()
-      several?.click()
-      await Promise.resolve()
-    })
     await clickButton('Start the session')
     expect(api.builderStart).toHaveBeenCalledTimes(1)
     expect(api.builderStart).toHaveBeenCalledWith({
+      instruction: 'open Billing',
       goal: 'download the invoice',
       name: 'Invoice',
       provider: 'anthropic',
-      standingAnswers: { nothingFound: 'succeed_empty', several: 'ask' },
     })
+  })
+
+  test('a goal alone is enough to start; the empty first step is left out; neither keeps the button off', async () => {
+    vi.mocked(api.builderGetState).mockResolvedValue(replyWith(null))
+    vi.mocked(api.builderStart).mockResolvedValue(replyWith(session(), true))
+    render(<BuilderView onDone={vi.fn()} onDraftReady={vi.fn()} />)
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    await act(async () => {
+      container.querySelector<HTMLInputElement>('input[name="builder-route"][value="hosted"]')?.click()
+      await Promise.resolve()
+    })
+    await setInput('Workflow name', 'Invoice')
+    expect(buttonsWith('Start the session')[0]?.disabled).toBe(true)
+    await setInput('What should the finished workflow do? (optional)', 'get the invoices')
+    expect(buttonsWith('Start the session')[0]?.disabled).toBe(false)
+    await clickButton('Start the session')
+    expect(api.builderStart).toHaveBeenCalledWith({ goal: 'get the invoices', name: 'Invoice', provider: 'hosted' })
   })
 })
 
@@ -399,8 +425,9 @@ describe('BuilderView confirm pane', () => {
     expect(container.querySelector('[data-check-failed]')?.textContent).toContain('The heading “Monthly reports” is not on the page.')
     // Only the expected result failed: the user may keep the step anyway.
     expect(container.querySelector('[data-keep-anyway]')).not.toBeNull()
+    vi.mocked(api.builderConfirmStep).mockResolvedValue(replyWith(session({ status: 'confirm', stepResult: { step: 3, resultLine: 'The heading did not appear.', checks: { expectedMet: false, locatorUnique: true, noOpenEffectQuestion: true }, checkNotes: ['The heading “Monthly reports” is not on the page.'] } })))
     await clickButton('It worked — keep this step anyway')
-    expect(api.builderConfirmStep).toHaveBeenCalledWith(true)
+    expect(api.builderConfirmStep).toHaveBeenCalledWith(true, undefined)
     // Reject stays available, with the optional words field behind it.
     await clickButton('Reject this step')
     expect(container.querySelector('input[aria-label="Why is this step wrong (optional)"]')).not.toBeNull()
@@ -869,5 +896,264 @@ describe('BuilderView key test', () => {
     await setInput('Model', 'claude-sonnet-5-5')
     await clickButton('Test the key')
     expect(container.querySelector('[data-key-test]')?.textContent).toContain('No key is stored for anthropic')
+  })
+})
+
+/* ------------------------------------------------------------------ */
+/* "What next?" (add-user-led-builder-steps tasks 4.2 + 4.3)            */
+/* ------------------------------------------------------------------ */
+
+async function mountWith(status: BuilderSessionStatus): Promise<void> {
+  vi.mocked(api.builderGetState).mockResolvedValue(replyWith(status))
+  render(<BuilderView onDone={vi.fn()} onDraftReady={vi.fn()} />)
+  await act(async () => {
+    await Promise.resolve()
+    await Promise.resolve()
+  })
+}
+
+const waiting = (overrides: Partial<BuilderSessionStatus> = {}) =>
+  session({ status: 'next-step', steps: ['Open “Billing”', 'Click “Invoices”'], stepCount: 2, say: '', ...overrides })
+
+describe('BuilderView "What next?" pane', () => {
+  beforeEach(() => {
+    vi.mocked(api.builderNextStep).mockResolvedValue(replyWith(session()))
+    vi.mocked(api.builderSuggestStep).mockResolvedValue(replyWith(session()))
+    vi.mocked(api.builderFinish).mockResolvedValue(replyWith(waiting()))
+    vi.mocked(api.builderEndRepeat).mockResolvedValue(replyWith(waiting()))
+    vi.mocked(api.builderPickStart).mockResolvedValue(replyWith(session({ status: 'pick' })))
+  })
+
+  test('lists the confirmed steps, the note that the text is sent to the AI, and sends nothing while it waits', async () => {
+    await mountWith(waiting())
+    expect(container.textContent).toContain('What next?')
+    const steps = Array.from(container.querySelectorAll('[data-confirmed-steps] li')).map((li) => li.textContent)
+    expect(steps).toEqual(['Open “Billing”', 'Click “Invoices”'])
+    expect(container.textContent).toContain('What you write here is sent to the AI')
+    for (const send of [api.builderNextStep, api.builderSuggestStep, api.builderFinish, api.builderEndRepeat, api.builderConfirmStep, api.builderStart]) {
+      expect(send).not.toHaveBeenCalled()
+    }
+  })
+
+  test('"Do this" is off for an empty box and sends the typed text', async () => {
+    await mountWith(waiting())
+    expect(buttonsWith('Do this')[0]?.disabled).toBe(true)
+    await setInput('What should happen next?', '  download the latest invoice ')
+    await clickButton('Do this')
+    expect(api.builderNextStep).toHaveBeenCalledWith('download the latest invoice', undefined)
+  })
+
+  test('"Let me show you" starts pointing', async () => {
+    await mountWith(waiting())
+    await clickButton('Let me show you')
+    expect(api.builderPickStart).toHaveBeenCalledTimes(1)
+  })
+
+  test('"Let AI suggest" with a goal asks for a suggestion at once', async () => {
+    await mountWith(waiting())
+    await clickButton('Let AI suggest')
+    expect(api.builderSuggestStep).toHaveBeenCalledWith(undefined, undefined)
+  })
+
+  test('"Let AI suggest" without a goal asks for it first', async () => {
+    await mountWith(waiting({ goal: '' }))
+    await clickButton('Let AI suggest')
+    expect(api.builderSuggestStep).not.toHaveBeenCalled()
+    expect(container.querySelector('[data-suggest-goal]')?.textContent).toContain('What should the finished workflow do?')
+    const suggest = buttonsWith('Let AI suggest')
+    expect(suggest.at(-1)?.disabled).toBe(true)
+    await act(async () => {
+      const input = container.querySelector<HTMLInputElement>('[data-suggest-goal] input')
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(input, 'get all invoices')
+      input?.dispatchEvent(new Event('input', { bubbles: true }))
+      await Promise.resolve()
+    })
+    await act(async () => {
+      buttonsWith('Let AI suggest').at(-1)?.click()
+      await Promise.resolve()
+    })
+    expect(api.builderSuggestStep).toHaveBeenCalledWith('get all invoices', undefined)
+  })
+
+  test('"That’s everything" sends the finish request and shows the refusal in plain words', async () => {
+    await mountWith(waiting({ notice: 'Not finished yet: the workflow does not save or read anything yet — add a step that downloads a file or reads a value.' }))
+    expect(container.querySelector('[data-next-step-notice]')?.textContent).toContain('does not save or read anything yet')
+    await clickButton('That’s everything')
+    expect(api.builderFinish).toHaveBeenCalledTimes(1)
+  })
+
+  test('an open repeat is named and "Done with this item" ends it', async () => {
+    await mountWith(waiting({ openRepeat: { count: 12 } }))
+    expect(container.querySelector('[data-open-repeat]')?.textContent).toContain('one of 12 items')
+    await clickButton('Done with this item')
+    expect(api.builderEndRepeat).toHaveBeenCalledTimes(1)
+  })
+
+  test('no repeat line without an open repeat', async () => {
+    await mountWith(waiting())
+    expect(container.querySelector('[data-open-repeat]')).toBeNull()
+    expect(buttonsWith('Done with this item')).toHaveLength(0)
+  })
+
+  test('a page moved by hand: the notice offers both ways and the typed text is kept for the answer', async () => {
+    const moved = waiting({ movedByHand: { from: 'https://portal.example/invoices', to: 'https://portal.example/settings' } })
+    vi.mocked(api.builderNextStep).mockResolvedValue(replyWith(moved))
+    await mountWith(moved)
+    expect(container.querySelector('[data-moved-notice]')?.textContent).toContain('would not repeat that move')
+    // The typed text survives the notice; "Do this" waits for the choice.
+    await setInput('What should happen next?', 'download it')
+    expect(buttonsWith('Do this')[0]?.disabled).toBe(true)
+    await clickButton('Go back to that page')
+    expect(api.builderNextStep).toHaveBeenCalledWith('download it', 'go-back')
+    await clickButton('Continue anyway')
+    expect(api.builderNextStep).toHaveBeenLastCalledWith('download it', 'continue')
+  })
+
+  test('a moved page after "Let AI suggest" is answered with the suggestion again, not the typed text', async () => {
+    const moved = waiting({ movedByHand: { from: 'a', to: 'b' } })
+    vi.mocked(api.builderSuggestStep).mockResolvedValue(replyWith(moved))
+    await mountWith(waiting())
+    await setInput('What should happen next?', 'something typed')
+    await clickButton('Let AI suggest')
+    expect(api.builderSuggestStep).toHaveBeenCalledTimes(1)
+    await clickButton('Continue anyway')
+    expect(api.builderSuggestStep).toHaveBeenLastCalledWith(undefined, 'continue')
+    expect(api.builderNextStep).not.toHaveBeenCalled()
+  })
+})
+
+/* ------------------------------------------------------------------ */
+/* The confirm card's choice + "Do something else" (task 4.4)           */
+/* ------------------------------------------------------------------ */
+
+const proposalView = (overrides: Record<string, unknown> = {}) => ({
+  step: 2,
+  kind: 'click',
+  targetId: 'e12',
+  entry,
+  effect: 'auto' as const,
+  ...overrides,
+})
+
+const confirming = (overrides: Partial<BuilderSessionStatus> = {}) =>
+  session({
+    status: 'confirm',
+    instruction: { kind: 'user', text: 'open the first invoice' },
+    stepResult: { step: 2, resultLine: 'Now on “Invoice 1”.', checks: { expectedMet: true, locatorUnique: true, noOpenEffectQuestion: true }, checkNotes: [] },
+    ...overrides,
+  })
+
+describe('BuilderView confirm card: only this one or every item', () => {
+  beforeEach(() => {
+    vi.mocked(api.builderConfirmStep).mockResolvedValue(replyWith(session()))
+    vi.mocked(api.builderDropInstruction).mockResolvedValue(replyWith(waiting()))
+  })
+
+  test('both choices are offered with the count; only this one is preselected and sent', async () => {
+    await mountWith(confirming({ proposal: proposalView({ similar: { count: 12, names: ['A', 'B', 'C'] } }) }))
+    const choice = container.querySelector('[data-similar-choice]')
+    expect(choice?.textContent).toContain('Only this one')
+    expect(choice?.textContent).toContain('All 12 items')
+    const radios = Array.from(container.querySelectorAll<HTMLInputElement>('input[name="builder-similar"]'))
+    expect(radios.map((radio) => radio.checked)).toEqual([true, false])
+    await clickButton('Confirm — keep this step')
+    expect(api.builderConfirmStep).toHaveBeenCalledWith(false, false)
+  })
+
+  test('choosing every item names the repeat and is sent as each: true', async () => {
+    await mountWith(confirming({ proposal: proposalView({ similar: { count: 12, names: ['A', 'B', 'C'] } }) }))
+    await act(async () => {
+      container.querySelectorAll<HTMLInputElement>('input[name="builder-similar"]')[1]?.click()
+      await Promise.resolve()
+    })
+    expect(container.querySelector('[data-similar-choice]')?.textContent).toContain('12 items like this one')
+    await clickButton('Confirm — keep this step')
+    expect(api.builderConfirmStep).toHaveBeenCalledWith(false, true)
+  })
+
+  test('the AI’s understanding preselects every item', async () => {
+    await mountWith(confirming({ proposal: proposalView({ similar: { count: 3, names: [] }, each: { count: 3, names: [] } }) }))
+    const radios = Array.from(container.querySelectorAll<HTMLInputElement>('input[name="builder-similar"]'))
+    expect(radios.map((radio) => radio.checked)).toEqual([false, true])
+    await clickButton('Confirm — keep this step')
+    expect(api.builderConfirmStep).toHaveBeenCalledWith(false, true)
+  })
+
+  test('without similar items there is no choice and no each is sent', async () => {
+    await mountWith(confirming({ proposal: proposalView() }))
+    expect(container.querySelector('[data-similar-choice]')).toBeNull()
+    await clickButton('Confirm — keep this step')
+    expect(api.builderConfirmStep).toHaveBeenCalledWith(false, undefined)
+  })
+
+  test('"Do something else" drops the instruction in every status that allows it', async () => {
+    for (const status of ['approval', 'confirm', 'questions', 'value', 'screenshot', 'error'] as const) {
+      act(() => root.unmount())
+      container.remove()
+      container = document.createElement('div')
+      document.body.appendChild(container)
+      root = createRoot(container)
+      vi.mocked(api.builderDropInstruction).mockClear()
+      await mountWith(
+        confirming({
+          status,
+          proposal: status === 'approval' ? proposalView({ effect: 'needs-approval' }) : null,
+          stepResult: status === 'confirm' ? confirming().stepResult : null,
+          questions: status === 'questions' ? [{ id: 'q1', question: 'Which?' }] : null,
+          pendingValueName: status === 'value' ? 'month' : null,
+          screenshotReason: status === 'screenshot' ? 'icons' : null,
+          error: status === 'error' ? 'It failed.' : null,
+        }),
+      )
+      await clickButton('Do something else')
+      expect(api.builderDropInstruction, status).toHaveBeenCalledTimes(1)
+    }
+  })
+
+  test('it is not offered while the effect question is open, or without an open instruction', async () => {
+    await mountWith(confirming({ status: 'effect-question', stepResult: null, effectQuestionStep: 'click on “Search”' }))
+    expect(buttonsWith('Do something else')).toHaveLength(0)
+    act(() => root.unmount())
+    container.remove()
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    root = createRoot(container)
+    await mountWith(confirming({ instruction: null }))
+    expect(buttonsWith('Do something else')).toHaveLength(0)
+  })
+})
+
+/* ------------------------------------------------------------------ */
+/* The final standing questions (task 4.5)                              */
+/* ------------------------------------------------------------------ */
+
+describe('BuilderView final standing questions', () => {
+  beforeEach(() => {
+    vi.mocked(api.builderStandingAnswers).mockResolvedValue(replyWith(session({ status: 'replay' })))
+  })
+
+  test('a new workflow starts with nothing preselected and needs both answers', async () => {
+    await mountWith(session({ status: 'standing-questions', standingAnswers: null }))
+    expect(container.querySelector('[data-standing-questions]')).not.toBeNull()
+    expect(Array.from(container.querySelectorAll<HTMLInputElement>('.builder-standing input[type="radio"]')).some((radio) => radio.checked)).toBe(false)
+    expect(buttonsWith('Confirm the answers')[0]?.disabled).toBe(true)
+    await act(async () => {
+      container.querySelector<HTMLInputElement>('input[name="builder-nothingFound"][value="succeed_empty"]')?.click()
+      await Promise.resolve()
+    })
+    expect(buttonsWith('Confirm the answers')[0]?.disabled).toBe(true)
+    await act(async () => {
+      container.querySelector<HTMLInputElement>('input[name="builder-several"][value="ask"]')?.click()
+      await Promise.resolve()
+    })
+    await clickButton('Confirm the answers')
+    expect(api.builderStandingAnswers).toHaveBeenCalledWith('succeed_empty', 'ask')
+  })
+
+  test('earlier answers (a second test run, an edit) are preselected', async () => {
+    await mountWith(session({ status: 'standing-questions', standingAnswers: { nothingFound: 'stop', several: 'ask' } }))
+    expect(container.querySelector<HTMLInputElement>('input[name="builder-nothingFound"][value="stop"]')?.checked).toBe(true)
+    expect(container.querySelector<HTMLInputElement>('input[name="builder-several"][value="ask"]')?.checked).toBe(true)
+    expect(buttonsWith('Confirm the answers')[0]?.disabled).toBe(false)
   })
 })

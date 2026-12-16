@@ -9,7 +9,7 @@
 
 import { describe, expect, test } from 'vitest'
 import { parseLocator } from '@bwa/workflow-schema'
-import { computeLocatorCandidates } from './locators'
+import { computeLocatorCandidates, cssPath, isGeneratedId } from './locators'
 
 function docWith(html: string): Document {
   const doc = document.implementation.createHTMLDocument('test')
@@ -165,6 +165,18 @@ describe('css candidates', () => {
     const doc = docWith('<div id="controls"><span><button>Go</button></span></div>')
     const css = computeLocatorCandidates(doc, el(doc, 'button')).find((candidate) => candidate.locator.startsWith('css='))
     expect(css?.locator).toBe('css=#controls > span > button')
+  })
+})
+
+describe('ids made anew on every page load', () => {
+  test('are told from lasting ids', () => {
+    for (const id of ['jobs_list_6b223fdd36ae1_Container', ':r1a:', 'radix-:r3:', 'x-3f2b8c1e-9d4a-4c1b-8a2e-1f2e3d4c5b6a']) expect(isGeneratedId(id), id).toBe(true)
+    for (const id of ['mainContainer', 'item-1069429', 'order_20261216', 'facade', 'feedbacked', 'step2']) expect(isGeneratedId(id), id).toBe(false)
+  })
+
+  test('do not anchor a css path: the path climbs past them', () => {
+    document.body.innerHTML = '<div id="content"><section id="list_6b223fdd36ae1"><button>Go</button></section></div>'
+    expect(cssPath(document.querySelector('button') as Element)).toBe('#content > section > button')
   })
 })
 

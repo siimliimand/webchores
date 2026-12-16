@@ -290,7 +290,7 @@ test.describe('extension sign-in flow', () => {
     await pollFor<string>(
       'the badge title back to the default',
       () => readBadgeTitle(extension.context),
-      (title) => title === 'WebChores: Browser Workflow Automation',
+      (title) => title === 'Open WebChores',
     )
   })
 

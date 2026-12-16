@@ -2,14 +2,15 @@ import { describe, expect, test } from 'vitest'
 import type { WorkflowDocument } from '@bwa/workflow-schema'
 import { EDIT_ANSWER_CONTRACT, GUIDED_ANSWER_CONTRACT } from './guided'
 import {
-  buildDoneRefusedTurn,
   buildEditSessionStart,
   buildGuidedSessionStart,
+  buildNextInstructionTurn,
   buildOutlineTurn,
   buildPickedElementTurn,
   buildQuestionAnswersTurn,
   buildScreenshotOutcomeTurn,
   buildStepResultTurn,
+  buildSuggestTurn,
   type PageOutline,
 } from './guidedPrompt'
 
@@ -86,23 +87,39 @@ function appearsOnlyInside(text: string, needle: string, begin: string, end: str
 
 describe('buildGuidedSessionStart', () => {
   const turn = buildGuidedSessionStart({
+    instruction: 'Open the statements page.',
     goal: 'Download the monthly statement every month as a PDF.',
     outline: HOSTILE_OUTLINE,
-    standingAnswers: { nothingFound: 'succeed_empty', several: 'ask' },
   })
 
-  test('carries the goal, the contract, the rules and the standing answers', () => {
+  test('carries the instruction, the goal as background, the contract and the rules', () => {
     expect(turn.role).toBe('user')
+    expect(turn.content).toContain('Open the statements page.')
     expect(turn.content).toContain('Download the monthly statement every month as a PDF.')
+    expect(turn.content).toContain('background only')
+    expect(turn.content).toContain('Do only what the current instruction asks')
     expect(turn.content).toContain(GUIDED_ANSWER_CONTRACT)
     expect(turn.content).toContain('"target" is an outline id from the LATEST outline')
     expect(turn.content).toContain('never a CSS selector or locator')
     // The contract states the answer shapes and the done rule verbatim.
-    expect(turn.content).toContain('ONLY when the extension\'s goal checks pass')
     expect(turn.content).toContain('at most THREE questions')
     expect(turn.content).toContain('NEVER a literal value')
-    expect(turn.content).toContain('When the item step finds NOTHING: succeed_empty')
-    expect(turn.content).toContain('Do NOT ask about them again')
+    expect(turn.content).toContain('Do NOT ask about that yourself')
+    expect(turn.content).not.toContain('STANDING ANSWERS')
+  })
+
+  test('an empty goal is left out', () => {
+    const noGoal = buildGuidedSessionStart({ instruction: 'Open Billing', goal: '   ', outline: HOSTILE_OUTLINE })
+    expect(noGoal.content).not.toContain('THE OVERALL GOAL')
+    const absent = buildGuidedSessionStart({ instruction: 'Open Billing', outline: HOSTILE_OUTLINE })
+    expect(absent.content).not.toContain('THE OVERALL GOAL')
+  })
+
+  test('with only a goal the model is asked to suggest the first step', () => {
+    const goalOnly = buildGuidedSessionStart({ goal: 'Get the invoices', outline: HOSTILE_OUTLINE })
+    expect(goalOnly.content).toContain('Suggest the FIRST step')
+    expect(goalOnly.content).toContain('Get the invoices')
+    expect(goalOnly.content).not.toContain("THE USER'S INSTRUCTION")
   })
 
   test('the masked outline is quoted as DATA with the injection defense', () => {
@@ -140,7 +157,7 @@ describe('buildOutlineTurn', () => {
     expect(turn.content).toContain('Use only ids from this latest outline')
     expect(turn.content).toContain('"id": "e12"')
     expect(turn.content).toContain('TRUNCATED at the cap')
-    expect(turn.content).toContain('Propose the next step (one action)')
+    expect(turn.content).toContain('Continue the current instruction: propose the next step (one action')
   })
 
   test('fixture: injected outline text stays inside the DATA block', () => {
@@ -169,7 +186,7 @@ describe('buildStepResultTurn', () => {
     expect(turn.content).toContain('- No unanswered effect question: yes')
     expect(turn.content).toContain("One-line result: Now on 'Monthly reports'.")
     expect(turn.content).toContain('The user CONFIRMED the step.')
-    expect(turn.content).toContain('claim done ONLY when the goal checks pass')
+    expect(turn.content).toContain('say "done" when the instruction is finished')
   })
 
   test('a failed check renders as NO and its detail line is carried', () => {
@@ -205,7 +222,7 @@ describe('buildQuestionAnswersTurn', () => {
       { id: 'q1', question: 'Which month format?', answer: 'The last full calendar month' },
     ])
     expect(turn.content).toContain('- [q1] "Which month format?" — answer: "The last full calendar month"')
-    expect(turn.content).toContain('Propose the next step (one action)')
+    expect(turn.content).toContain('Continue the current instruction: propose the next step (one action')
   })
 
   test('empty answers render a placeholder, not a blank section', () => {
@@ -244,16 +261,47 @@ describe('buildScreenshotOutcomeTurn', () => {
   })
 })
 
-describe('buildDoneRefusedTurn', () => {
-  test('names the failed goal checks and keeps the session going', () => {
-    const turn = buildDoneRefusedTurn([
-      'the last step is not a download of the expected type',
-      'the extracted month value is missing',
-    ])
-    expect(turn.content).toContain('the extension\'s goal checks did NOT pass')
-    expect(turn.content).toContain('- the last step is not a download of the expected type')
-    expect(turn.content).toContain('- the extracted month value is missing')
-    expect(turn.content).toContain('Keep building: propose the next step (one action) or ask a question.')
+describe('buildNextInstructionTurn', () => {
+  const turn = buildNextInstructionTurn({
+    held: 'The step ran: click. The user CONFIRMED the step.',
+    instruction: 'Open Billing and download the latest invoice',
+    outline: HOSTILE_OUTLINE,
+  })
+
+  test('is ONE user turn: the held result, the instruction, then a fresh outline', () => {
+    expect(turn.role).toBe('user')
+    const held = turn.content.indexOf('The user CONFIRMED the step.')
+    const instruction = turn.content.indexOf('Open Billing and download the latest invoice')
+    const outline = turn.content.indexOf('--- OUTLINE DATA BEGIN ---')
+    expect(held).toBeGreaterThanOrEqual(0)
+    expect(held).toBeLessThan(instruction)
+    expect(instruction).toBeLessThan(outline)
+    expect(turn.content.split('The user CONFIRMED the step.').length - 1).toBe(1)
+  })
+
+  test('limits the model to the current instruction', () => {
+    expect(turn.content).toContain('Do only what the current instruction asks')
+    expect(turn.content).toContain('"last": true')
+  })
+
+  test('page text stays inside the data markers', () => {
+    expect(appearsOnlyInside(turn.content, INJECTION, '--- OUTLINE DATA BEGIN ---', '--- OUTLINE DATA END ---')).toBe(true)
+  })
+
+  test('without a held result the turn starts with the instruction', () => {
+    const plain = buildNextInstructionTurn({ instruction: 'Open Billing', outline: HOSTILE_OUTLINE })
+    expect(plain.content.startsWith("=== THE USER'S NEXT INSTRUCTION")).toBe(true)
+  })
+})
+
+describe('buildSuggestTurn', () => {
+  test('asks for one step towards the goal and keeps page text in the data block', () => {
+    const turn = buildSuggestTurn({ held: 'The user went back.', goal: 'Get the invoices', outline: HOSTILE_OUTLINE })
+    expect(turn.role).toBe('user')
+    expect(turn.content).toContain('The user went back.')
+    expect(turn.content).toContain('Get the invoices')
+    expect(turn.content).toContain('Propose ONE step towards the goal')
+    expect(appearsOnlyInside(turn.content, INJECTION, '--- OUTLINE DATA BEGIN ---', '--- OUTLINE DATA END ---')).toBe(true)
   })
 })
 

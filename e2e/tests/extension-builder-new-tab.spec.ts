@@ -134,7 +134,7 @@ test.describe('guided builder — the whole session moves to the new tab', () =>
     await page.bringToFront()
     const state = async (): Promise<Status> => (await panelRequest<{ session: Status }>(panel, { type: 'builder-get-state' })).session
     const started = await panelRequest<{ ok: boolean; error?: string }>(panel, {
-      type: 'builder-start', name: 'Invoice', goal: 'download the invoice', provider: 'hosted', standingAnswers: { nothingFound: 'stop', several: 'ask' },
+      type: 'builder-start', name: 'Invoice', instruction: 'open the invoice', goal: 'download the invoice', provider: 'hosted',
     })
     expect(started.ok, started.error).toBe(true)
     await expect.poll(async () => (await state()).status).toBe('first-request')
@@ -273,9 +273,9 @@ test.describe('guided builder — the whole session moves to the new tab', () =>
       return id as string
     }
 
-    await send({ type: 'builder-start', name: 'Invoice', goal: 'download the invoice', provider: 'hosted', standingAnswers: { nothingFound: 'stop', several: 'ask' } })
+    await send({ type: 'builder-start', name: 'Invoice', instruction: 'open the invoice and download it', goal: 'download the invoice', provider: 'hosted' })
     await expect.poll(async () => (await state()).status).toBe('first-request')
-    await script({ say: '', action: { kind: 'click', target: await idOf('View invoice'), expect: { text: 'The invoice', urlIncludes: 'pay-e2e.test' } } }, { say: '', questions: ['Go on?'] })
+    await script({ say: '', action: { kind: 'click', target: await idOf('View invoice'), last: true, expect: { text: 'The invoice', urlIncludes: 'pay-e2e.test' } } })
     await send({ type: 'builder-send-request' })
     if ((await settle()) === 'approval' && (await state()).proposal?.siteUnknown !== true) {
       // A user at the computer has just used the page, so its popup opens;
@@ -289,11 +289,11 @@ test.describe('guided builder — the whole session moves to the new tab', () =>
     await grantOtherSite(sessionExtension)
     await send({ type: 'builder-approve-step', site: 'pay-e2e.test' })
     await send({ type: 'builder-confirm-step' })
-    expect(await settle()).toBe('questions')
+    expect(await state()).toMatchObject({ status: 'next-step', instruction: null })
 
     const download = async (): Promise<void> => {
-    await script({ say: '', action: { kind: 'download', target: await idOf('Download invoice'), expect: { text: 'The file' } } }, { say: '', done: true })
-    await send({ type: 'builder-answer-questions', answers: [{ id: 'q1', question: 'Go on?', answer: 'yes' }] })
+    await script({ say: '', action: { kind: 'download', target: '@id(button|Download invoice)', last: true, expect: { text: 'The file' } } })
+    await send({ type: 'builder-next-step', text: 'download the invoice' })
     if ((await settle()) === 'approval') {
       await send({ type: 'builder-approve-step' })
       await settle()
@@ -301,6 +301,9 @@ test.describe('guided builder — the whole session moves to the new tab', () =>
     expect((await state()).status).toBe('effect-question')
     await send({ type: 'builder-answer-effect', answer: 'show-only' })
     await send({ type: 'builder-confirm-step' })
+    // The last step ends the instruction; "That's everything" asks the two questions.
+    expect(await state(), (await state()).error ?? '').toMatchObject({ status: 'next-step' })
+    await send({ type: 'builder-finish' })
     expect(await settle(), (await state()).error ?? '').toBe('standing-questions')
     }
     await download()
@@ -322,22 +325,18 @@ test.describe('guided builder — the whole session moves to the new tab', () =>
 
     // "Let the AI fix it": back on the start page, the failing click is
     // redone in a new tab and REPLACES the old one.
-    await script({ say: '', questions: ['Ready?'] })
+    await script({ say: '', action: { kind: 'click', target: '@id(button|View invoice)', last: true, expect: { text: 'The invoice', urlIncludes: 'pay-e2e.test' } } })
     await send({ type: 'builder-fix-replay' })
-    expect(await settle()).toBe('questions')
-    expect(await state()).toMatchObject({ stepCount: 0 })
+    expect(await settle(), (await state()).error ?? '').toBe('approval')
+    expect(await state()).toMatchObject({ stepCount: 0, instruction: { kind: 'fix' } })
     const again = context.pages().filter((open) => open.url() === start).at(-1) as Page
     await again.waitForSelector('html[data-ready]')
     await again.getByRole('heading', { name: 'Credits' }).click()
-    await script({ say: '', action: { kind: 'click', target: await idOf('View invoice'), expect: { text: 'The invoice', urlIncludes: 'pay-e2e.test' } } }, { say: '', questions: ['Go on?'] })
-    await send({ type: 'builder-answer-questions', answers: [{ id: 'q1', question: 'Ready?', answer: 'yes' }] })
-    if ((await settle()) === 'approval') {
-      await send({ type: 'builder-approve-step' })
-      await settle()
-    }
+    await send({ type: 'builder-approve-step' })
+    await settle()
     expect((await state()).status, (await state()).error ?? '').toBe('confirm')
     await send({ type: 'builder-confirm-step' })
-    expect(await settle()).toBe('questions')
+    expect(await state()).toMatchObject({ status: 'next-step', instruction: null })
     await download()
 
     const linksBefore = links
@@ -406,7 +405,7 @@ test.describe('guided builder — the whole session moves to the new tab', () =>
     // Approved: the next visit is an empty start form.
     await builder.reload()
     await open.click()
-    await expect(builder.locator('.builder-goal-input')).toBeVisible()
+    await expect(builder.getByRole('heading', { name: 'What should happen first?' })).toBeVisible()
     expect(await state()).toBeNull()
     server.closeAllConnections()
     server.close()

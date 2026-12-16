@@ -50,6 +50,8 @@ export interface GuidedAction {
   expect?: GuidedExpect
   /** Repeat from here: this step and those after it, up to going back, are done for every item of the list the target is in. */
   each?: true
+  /** This step finishes the user's current instruction: confirming it sends no AI request. */
+  last?: true
 }
 
 /** A request for more outline (design decision 4): around an id, or a landmark's region. */
@@ -65,6 +67,7 @@ export type GuidedOutlineRequest =
 export type GuidedAnswer =
   | { type: 'proposal'; say: string; action: GuidedAction }
   | { type: 'questions'; say: string; questions: string[] }
+  /** The current instruction is finished (the user, not the AI, ends the session). */
   | { type: 'done'; say: string }
   /** Go back to the page (and tab) the last page was opened from; ends the repeated steps. */
   | { type: 'back'; say: string }
@@ -101,6 +104,7 @@ export const GUIDED_ANSWER_CONTRACT = [
   '```',
   `- "kind" is one of: ${GUIDED_STEP_KINDS.join(', ')}. To ask the user something, use "questions" — never a step.`,
   '- "target" is an outline id from the page outline, like "e12" — NEVER a CSS selector or locator string.',
+  '- "last": true in "action" marks the step that FINISHES the user\'s current instruction (the extension then waits for the user without asking you again). Leave it out when more steps are still needed for the same instruction.',
   '- ONE step per turn — never two actions and never an "actions" array.',
   '- "value" ONLY on type, select and check steps (an input name or a {{placeholder}} naming it — never a literal value); never on click, navigate or any other step.',
   '- To follow a link, propose a click on it — do not ask the user first. The extension follows the page the click opens (a new tab too), sends you that page\'s outline, and asks the user before it opens another site. Never ask the user to paste an address or to switch tabs: the outline you get is always the page the session is on.',
@@ -108,7 +112,7 @@ export const GUIDED_ANSWER_CONTRACT = [
   '- TO GO BACK to the page you came from (the list): { "say": "...", "back": true }. The extension closes the tab the item opened in, returns to the list and opens it again. Use it when the work on an item page is done; never look for a "back" link. With "each" it also ends the repeated steps: steps after it are done once.',
   '- "expect" always carries "text": the expected result in plain words.',
   '- To ask instead: { "say": "...", "questions": [ "..." ] } — at most THREE questions, never more.',
-  '- To claim done: { "say": "...", "done": true } — ONLY when the extension\'s goal checks pass; the extension refuses "done" when they fail.',
+  '- To say the current instruction is finished: { "say": "...", "done": true } — for example when it was already true on the page or after a step that was not marked "last". It never ends the session; the user does that. Do nothing beyond the current instruction.',
   '- To see more of the page outline: { "outline": "more", "near": "e12" } or { "outline": "region", "landmark": "main" }.',
   '- To ask for a screenshot (the user consents first): { "screenshot": { "reason": "why you need it" } }.',
 ].join('\n')
@@ -231,6 +235,7 @@ function describeAction(raw: unknown): { action: GuidedAction } | { error: strin
   if (raw.each === true && kind !== 'click' && kind !== 'download') {
     return { error: '"each": true belongs to the click that opens one item of a list, or to the download in one of its rows — not to other steps' }
   }
+  if (raw.last !== undefined && typeof raw.last !== 'boolean') return { error: '"last" must be true, or left out' }
   return {
     action: {
       kind: kind as StepType,
@@ -238,6 +243,7 @@ function describeAction(raw: unknown): { action: GuidedAction } | { error: strin
       ...(rawValue !== undefined ? { value: rawValue } : {}),
       ...(expect !== undefined ? { expect } : {}),
       ...(raw.each === true ? { each: true as const } : {}),
+      ...(raw.last === true ? { last: true as const } : {}),
     },
   }
 }
@@ -248,7 +254,7 @@ function describeQuestions(raw: unknown): { questions: string[] } | { error: str
   if (questions.length === 0) {
     return {
       error:
-        '"questions" must list at least one question — propose the next "action" when you have nothing to ask, and claim "done" only when the goal checks pass',
+        '"questions" must list at least one question — propose the next "action" when you have nothing to ask, or say "done" when the instruction is finished',
     }
   }
   // Unlike the one-shot draft parser (which caps silently), a guided turn's
@@ -293,7 +299,7 @@ function describeGuidedAnswer(value: Record<string, unknown>): GuidedAnswer {
   }
   const present = CLAIM_KEYS.filter((key) => key in value)
   if (present.length === 0) {
-    return refused('the reply carried none of "action", "questions", "done" — propose ONE step, ask up to three questions, or claim done', say.say)
+    return refused('the reply carried none of "action", "questions", "done" — propose ONE step, ask up to three questions, or say the instruction is done', say.say)
   }
   if (present.length > 1) {
     return refused(
@@ -313,7 +319,7 @@ function describeGuidedAnswer(value: Record<string, unknown>): GuidedAnswer {
     }
     case 'done':
       if (value.done !== true) {
-        return refused('"done" must be exactly true — claim it only when the extension\'s goal checks pass', say.say)
+        return refused('"done" must be exactly true — say it only when the current instruction is finished', say.say)
       }
       return { type: 'done', say: say.say }
     case 'back':

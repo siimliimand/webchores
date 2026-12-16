@@ -34,6 +34,11 @@ vi.mock('../api', () => {
     builderApproveStep: vi.fn(),
     builderRejectStep: vi.fn(),
     builderConfirmStep: vi.fn(),
+    builderNextStep: vi.fn(),
+    builderSuggestStep: vi.fn(),
+    builderFinish: vi.fn(),
+    builderEndRepeat: vi.fn(),
+    builderDropInstruction: vi.fn(),
     builderAnswerEffect: vi.fn(),
     builderAnswerQuestions: vi.fn(),
     builderPickStart: vi.fn(),
@@ -179,6 +184,11 @@ const editSession = (overrides: Partial<BuilderSessionStatus> = {}): BuilderSess
   draft: null,
   error: null,
   moneyBlocked: null,
+  instruction: null,
+  steps: [],
+  openRepeat: null,
+  movedByHand: null,
+  notice: null,
   ...overrides,
 })
 
@@ -313,5 +323,52 @@ describe('EditView edit-mode start (the contract)', () => {
     expect(container.querySelector('[data-edit-notice]')?.textContent).toContain('Nothing was sent')
     expect(container.querySelector('[data-edit-notice]')?.textContent).toContain('already running')
     expect(onDraftValid).not.toHaveBeenCalled()
+  })
+})
+
+describe('EditView after a continuation (the shared "What next?" pane)', () => {
+  const resumed = (overrides: Partial<BuilderSessionStatus> = {}) =>
+    editSession({
+      status: 'next-step',
+      goal: 'download the PDF instead of the CSV',
+      steps: ['Open “Statements”', 'Download “Statement”'],
+      stepCount: 2,
+      standingAnswers: null,
+      ...overrides,
+    })
+
+  async function mountResumed(session: BuilderSessionStatus): Promise<void> {
+    vi.mocked(loadWorkflowRecord).mockResolvedValue(record())
+    vi.mocked(api.builderGetState).mockResolvedValue(replyWith(session))
+    render(<EditView workflowId={WORKFLOW_ID} onDone={vi.fn()} onDraftValid={vi.fn()} />)
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+  }
+
+  test('the continuation ends with "That’s everything", and the pane has no build-only pointing', async () => {
+    vi.mocked(api.builderFinish).mockResolvedValue(replyWith(resumed({ status: 'standing-questions', standingAnswers: { nothingFound: 'ask', several: 'ask' } })))
+    await mountResumed(resumed())
+    expect(container.querySelector('[data-next-step]')).not.toBeNull()
+    expect(container.textContent).toContain('What next?')
+    expect(Array.from(container.querySelectorAll('[data-confirmed-steps] li')).map((li) => li.textContent)).toEqual(['Open “Statements”', 'Download “Statement”'])
+    expect(buttonsWith('Let me show you')).toHaveLength(0)
+    expect(api.builderFinish).not.toHaveBeenCalled()
+    await clickButton('That’s everything')
+    expect(api.builderFinish).toHaveBeenCalledTimes(1)
+  })
+
+  test('the final questions keep the workflow’s own answers preselected', async () => {
+    await mountResumed(resumed({ status: 'standing-questions', standingAnswers: { nothingFound: 'stop', several: 'ask' } }))
+    expect(container.querySelector<HTMLInputElement>('input[name="builder-nothingFound"][value="stop"]')?.checked).toBe(true)
+    expect(container.querySelector<HTMLInputElement>('input[name="builder-several"][value="ask"]')?.checked).toBe(true)
+  })
+
+  test('the open instruction can be dropped while the edit waits for an answer', async () => {
+    vi.mocked(api.builderDropInstruction).mockResolvedValue(replyWith(resumed()))
+    await mountResumed(resumed({ status: 'questions', instruction: { kind: 'user', text: 'download the PDF instead of the CSV' }, questions: [{ id: 'q1', question: 'Which month?' }] }))
+    await clickButton('Do something else')
+    expect(api.builderDropInstruction).toHaveBeenCalledTimes(1)
   })
 })

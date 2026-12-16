@@ -31,6 +31,15 @@ describe('findSimilarItems', () => {
     expect(similar).toMatchObject({ count: 2, locator: 'role=button[name=View invoice]' })
   })
 
+  test('finds the list again after a reload that gives it a new id', () => {
+    const page = (load: string) =>
+      `<main><section id="jobs_list_${load}_Container">${[1, 2, 3].map((n) => `<article id="jobad_${load}${n}_Container"><a id="jobad_${load}${n}_Url" href="/job-${n}">Job ${n}</a></article>`).join('')}</section></main>`
+    const similar = pick(page('6b2247b0d6229'), 'article a')
+    expect(similar?.count).toBe(3)
+    document.body.innerHTML = page('6b2247b17ec5d')
+    expect(resolveLocatorCandidates(similar?.locator ?? '', document)).toHaveLength(3)
+  })
+
   test('an element that stands alone has no list', () => {
     expect(pick('<main><a id="only" href="/a">Only</a></main>', '#only')).toBeNull()
   })

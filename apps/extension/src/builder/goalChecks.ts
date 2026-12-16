@@ -1,7 +1,9 @@
 /**
- * The done gate (add-guided-builder task 3.5; teaching-loop spec "A session
- * ends only when its goal checks pass"): a `done` claim is accepted ONLY
- * when the session's goal checks pass over the CONFIRMED step log —
+ * The finish gate (add-guided-builder task 3.5; teaching-loop spec "A session
+ * ends only when its goal checks pass"): the user's "That's everything" is
+ * accepted ONLY when the session's goal checks pass over the CONFIRMED step
+ * log (add-user-led-builder-steps: the user, not the AI, ends the session, so
+ * the failed checks are worded for the user and no AI request is sent) —
  *
  * - a DOWNLOAD job: the log contains a download step (the file evidence the
  *   cold replay will verify for real through the download hooks); the
@@ -11,12 +13,11 @@
  *   step that set it (the values themselves are device-side page data and
  *   are never named here — presence is the check, exactly the readiness
  *   list's "extracted values present" evidence);
- * - otherwise ('none'): the session never declared either evidence, so a
- *   done claim is refused — the model must build the step that produces the
- *   goal's result first.
+ * - otherwise ('none'): the session never declared either evidence, so the
+ *   finish is refused — a step that produces the result comes first.
  *
  * PURE: `(log, declaredExpect) => { passed, failedChecks }`; the failed
- * checks feed `buildDoneRefusedTurn` verbatim.
+ * checks are shown to the user verbatim.
  */
 
 import type { BuilderGoalExpect } from './store'
@@ -32,7 +33,7 @@ export interface GoalLogStep {
 
 export interface GoalCheckResult {
   passed: boolean
-  /** Each failed check in plain words — `buildDoneRefusedTurn` names them. */
+  /** Each failed check in plain words for the user. */
   failedChecks: string[]
 }
 
@@ -44,7 +45,7 @@ export function goalChecks(log: ReadonlyArray<GoalLogStep>, declared: BuilderGoa
       if (downloads.length === 0) {
         return {
           passed: false,
-          failedChecks: ['no file is downloaded anywhere in the session — the workflow never downloads anything'],
+          failedChecks: ['the workflow does not save a file yet — no step downloads one'],
         }
       }
       const last = downloads.at(-1)
@@ -52,7 +53,7 @@ export function goalChecks(log: ReadonlyArray<GoalLogStep>, declared: BuilderGoa
         return {
           passed: false,
           failedChecks: [
-            `the last download step declares type ${JSON.stringify(last.expectMime)} where the goal expects ${JSON.stringify(declared.mime)}`,
+            `the last download is of type ${JSON.stringify(last.expectMime)}, but ${JSON.stringify(declared.mime)} was expected`,
           ],
         }
       }
@@ -62,10 +63,10 @@ export function goalChecks(log: ReadonlyArray<GoalLogStep>, declared: BuilderGoa
       const failed: string[] = []
       const setNames = new Set(log.filter((step) => step.type === 'extract' && step.set !== undefined).map((step) => step.set as string))
       for (const name of declared.names) {
-        if (!setNames.has(name)) failed.push(`no step extracts the value "${name}"`)
+        if (!setNames.has(name)) failed.push(`no step reads the value "${name}"`)
       }
       if (declared.names.length === 0) {
-        failed.push('the session declared no extracted value names to check')
+        failed.push('no step reads a value yet')
       }
       return failed.length === 0 ? { passed: true, failedChecks: [] } : { passed: false, failedChecks: failed }
     }
@@ -73,7 +74,7 @@ export function goalChecks(log: ReadonlyArray<GoalLogStep>, declared: BuilderGoa
       return {
         passed: false,
         failedChecks: [
-          'the session produced neither a download nor an extracted value — the goal checks have nothing to accept done on',
+          'the workflow does not save or read anything yet — add a step that downloads a file or reads a value',
         ],
       }
   }

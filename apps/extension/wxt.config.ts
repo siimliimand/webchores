@@ -176,9 +176,11 @@ export default defineConfig({
     name: 'WebChores: Browser Workflow Automation',
     // The badge host surface (task 4.12): WITHOUT an `action` manifest key
     // `chrome.action` is undefined and every applyBadge call is a silent
-    // no-op — found by the e2e runner specs (an empty action shows the
+    // no-op — found by the e2e runner specs (the action shows the
     // default toolbar icon and adds no install warning).
-    action: {},
+    // The title is the tooltip until the first badge call; keep it in step with
+    // IDLE_TITLE in src/lib/badge.ts.
+    action: { default_title: 'Open WebChores' },
     // E2E build only: `downloads` granted at load so the real API exists
     // (see above). The DEFAULT build's required set is EXACTLY the six
     // permissions, pinned by src/manifest.test.ts.

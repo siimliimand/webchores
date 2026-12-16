@@ -46,6 +46,11 @@ import {
   usageOutlineLine,
   usageTotalsLine,
   validateBuilderStart,
+  canDropInstruction,
+  instructionLine,
+  movedNotice,
+  openRepeatLine,
+  similarChoiceView,
 } from './builder-logic'
 import type { PlanPanelState } from './plan-logic'
 
@@ -99,6 +104,11 @@ const session = (overrides: Partial<BuilderSessionStatus> = {}): BuilderSessionS
   draft: null,
   error: null,
   moneyBlocked: null,
+  instruction: null,
+  steps: [],
+  openRepeat: null,
+  movedByHand: null,
+  notice: null,
   ...overrides,
 })
 
@@ -392,13 +402,13 @@ describe('key guide + model check', () => {
 
 describe('validateBuilderStart', () => {
   test('empty name and empty goal refuse with the session’s own wording', () => {
-    expect(validateBuilderStart({ goal: 'x', name: '  ' })).toEqual({ ok: false, error: 'Give the workflow a name first.' })
-    expect(validateBuilderStart({ goal: '   ', name: 'Statement' }).ok).toBe(false)
-    expect(validateBuilderStart({ goal: '   ', name: 'Statement' })).not.toEqual({ ok: true })
+    expect(validateBuilderStart({ instruction: '', goal: 'x', name: '  ' })).toEqual({ ok: false, error: 'Give the workflow a name first.' })
+    expect(validateBuilderStart({ instruction: '  ', goal: '   ', name: 'Statement' }).ok).toBe(false)
+    expect(validateBuilderStart({ instruction: '  ', goal: '   ', name: 'Statement' })).not.toEqual({ ok: true })
   })
 
   test('a named goal passes', () => {
-    expect(validateBuilderStart({ goal: 'download the invoice', name: 'Invoice' })).toEqual({ ok: true })
+    expect(validateBuilderStart({ instruction: '', goal: 'download the invoice', name: 'Invoice' })).toEqual({ ok: true })
   })
 })
 
@@ -540,5 +550,55 @@ describe('builderTrialView from the plan cache', () => {
     expect(view.kind).toBe('used')
     expect(view.line).toContain('Solo plan')
     expect(view.line).toContain('unlimited')
+  })
+})
+
+describe('the user-led helpers (add-user-led-builder-steps)', () => {
+  test('builderPane maps next-step to its own pane', () => {
+    expect(builderPane(session({ status: 'next-step' }))).toBe('next-step')
+  })
+
+  test('the open repeat line names the number of items; none without a repeat', () => {
+    expect(openRepeatLine(session())).toBeNull()
+    expect(openRepeatLine(session({ openRepeat: { count: 12 } }))).toContain('one of 12 items')
+  })
+
+  test('the moved-page notice says the move would not be repeated', () => {
+    expect(movedNotice(session())).toBeNull()
+    expect(movedNotice(session({ movedByHand: { from: 'a', to: 'b' } }))).toContain('would not repeat that move')
+  })
+
+  test('an instruction can be dropped in the statuses that wait for the user, never during the effect question or a run', () => {
+    const open = { kind: 'user' as const, text: 'open Billing' }
+    for (const status of ['approval', 'confirm', 'questions', 'value', 'screenshot', 'error'] as const) {
+      expect(canDropInstruction(session({ status, instruction: open }))).toBe(true)
+    }
+    for (const status of ['effect-question', 'running', 'proposing', 'next-step', 'standing-questions'] as const) {
+      expect(canDropInstruction(session({ status, instruction: open }))).toBe(false)
+    }
+    expect(canDropInstruction(session({ status: 'confirm', instruction: null }))).toBe(false)
+  })
+
+  test('the instruction line says what the AI is doing', () => {
+    expect(instructionLine(session())).toBeNull()
+    expect(instructionLine(session({ instruction: { kind: 'user', text: 'open Billing' } }))).toContain('“open Billing”')
+    expect(instructionLine(session({ instruction: { kind: 'suggest', text: 'x' } }))).toContain('suggesting')
+    expect(instructionLine(session({ instruction: { kind: 'fix', text: 'x' } }))).toContain('fixing')
+  })
+
+  test('the similar choice names the count and preselects only what the AI understood', () => {
+    expect(similarChoiceView(proposal())).toBeNull()
+    const plain = similarChoiceView(proposal({ similar: { count: 12, names: ['A'] } }))
+    expect(plain).toMatchObject({ onlyLabel: 'Only this one', allLabel: 'All 12 items', preselectedAll: false })
+    expect(similarChoiceView(proposal({ similar: { count: 12, names: [] }, each: { count: 12, names: [] } }))?.preselectedAll).toBe(true)
+  })
+
+  test('the standing questions have no preselection without earlier answers', () => {
+    expect(standingQuestionViews(null).map((view) => view.chosen)).toEqual(['', ''])
+  })
+
+  test('the start needs a first step or a goal', () => {
+    expect(validateBuilderStart({ instruction: 'open Billing', goal: '', name: 'x' })).toEqual({ ok: true })
+    expect(validateBuilderStart({ instruction: '', goal: '', name: 'x' }).ok).toBe(false)
   })
 })

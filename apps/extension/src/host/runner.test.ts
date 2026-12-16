@@ -553,7 +553,7 @@ describe('badge recompute points', () => {
     // The APPLIED badge clears text and resets the title (chrome keeps the
     // last colour by design of applyBadge); the derived snapshot is idle.
     expect(wh.badge.current.text).toBeNull()
-    expect(wh.badge.current.title).toBe('WebChores: Browser Workflow Automation')
+    expect(wh.badge.current.title).toBe('Open WebChores')
     const badge = (await wh.host.buildStatusSnapshot()).badge
     expect(badge.text).toBeNull()
     expect(badge.color).toBeNull()

@@ -300,3 +300,27 @@ export function goalLogStepOf(step: RecordingStep): { type: string; set?: string
 export function needsLocators(kind: string): boolean {
   return LOCATOR_STEP_KINDS.has(kind)
 }
+
+const STEP_VERBS: Readonly<Record<string, string>> = {
+  navigate: 'Open',
+  click: 'Click',
+  type: 'Type into',
+  select: 'Choose in',
+  check: 'Tick',
+  extract: 'Read',
+  download: 'Download',
+  save_page: 'Save the page',
+  wait_for: 'Wait for',
+}
+
+/**
+ * One confirmed log step in plain words for the "What next?" list: the
+ * action and the name of what it acted on (masked page text, as the outline
+ * shows it). Never the locators.
+ */
+export function stepLineOf(step: RecordingStep): string {
+  const verb = STEP_VERBS[step.type] ?? step.type
+  const name = step.capture.a11y?.name
+  const base = name !== undefined && name !== '' ? `${verb} “${name}”` : step.type === 'navigate' ? `${verb} a page` : verb
+  return step.capture.each !== undefined ? `${base} (for each item)` : step.capture.endsEach === true ? 'Back to the list' : base
+}

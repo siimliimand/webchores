@@ -436,3 +436,38 @@ describe('fixture: a guided loop over ScriptedDraftingProvider (no network)', ()
     expect(second).toMatchObject({ type: 'proposal', action: { target: 'e1' } })
   })
 })
+
+describe('parseGuidedAnswer — last (the instruction\'s final step)', () => {
+  const proposal = (extra: Record<string, unknown>) =>
+    fenced({ say: 'Opening it', action: { kind: 'click', target: 'e3', ...extra } })
+
+  test('"last": true is kept on the action', () => {
+    const parsed = parseGuidedAnswer(proposal({ last: true }))
+    expect(parsed.type).toBe('proposal')
+    if (parsed.type === 'proposal') expect(parsed.action.last).toBe(true)
+  })
+
+  test('an action without "last" has none', () => {
+    const parsed = parseGuidedAnswer(proposal({}))
+    expect(parsed.type).toBe('proposal')
+    if (parsed.type === 'proposal') expect('last' in parsed.action).toBe(false)
+  })
+
+  test('"last": false reads as absent', () => {
+    const parsed = parseGuidedAnswer(proposal({ last: false }))
+    expect(parsed.type).toBe('proposal')
+    if (parsed.type === 'proposal') expect('last' in parsed.action).toBe(false)
+  })
+
+  test('a non-boolean "last" is refused', () => {
+    const parsed = parseGuidedAnswer(proposal({ last: 'yes' }))
+    expect(parsed.type).toBe('refused')
+    if (parsed.type === 'refused') expect(parsed.reason).toContain('"last"')
+  })
+
+  test('the contract says what "last" and "done" mean', () => {
+    expect(GUIDED_ANSWER_CONTRACT).toContain('"last": true')
+    expect(GUIDED_ANSWER_CONTRACT).toContain('the current instruction is finished')
+    expect(GUIDED_ANSWER_CONTRACT).not.toContain('goal checks pass')
+  })
+})

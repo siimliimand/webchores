@@ -2144,10 +2144,11 @@ async function routePanelMessage(
       // the guided EDIT session (design decision 8); the old build shape
       // passes through unchanged.
       const result = await builder.start({
+        ...(raw.instruction !== undefined ? { instruction: raw.instruction } : {}),
         ...(raw.goal !== undefined ? { goal: raw.goal } : {}),
         name: raw.name,
         provider: raw.provider,
-        standingAnswers: raw.standingAnswers,
+        ...(raw.standingAnswers !== undefined ? { standingAnswers: raw.standingAnswers } : {}),
         ...(raw.workflowId !== undefined ? { workflowId: raw.workflowId } : {}),
         ...(raw.editRequest !== undefined ? { editRequest: raw.editRequest } : {}),
       })
@@ -2177,6 +2178,11 @@ async function routePanelMessage(
     }
     case 'builder-approve-step':
     case 'builder-confirm-step':
+    case 'builder-next-step':
+    case 'builder-suggest-step':
+    case 'builder-finish':
+    case 'builder-end-repeat':
+    case 'builder-drop-instruction':
     case 'builder-answer-effect':
     case 'builder-answer-questions':
     case 'builder-pick-start':
@@ -2249,7 +2255,17 @@ function dispatchBuilderDecision(
     case 'builder-approve-step':
       return builder.approveStep(raw.site)
     case 'builder-confirm-step':
-      return builder.confirmStep(raw.keepAnyway === true)
+      return builder.confirmStep(raw.keepAnyway === true, raw.each)
+    case 'builder-next-step':
+      return builder.nextStep(raw.text, raw.whenMoved)
+    case 'builder-suggest-step':
+      return builder.suggestStep(raw.goal, raw.whenMoved)
+    case 'builder-finish':
+      return builder.finish()
+    case 'builder-end-repeat':
+      return builder.endRepeat()
+    case 'builder-drop-instruction':
+      return builder.dropInstruction()
     case 'builder-answer-effect':
       return builder.answerEffect(raw.answer)
     case 'builder-answer-questions':
@@ -2261,7 +2277,7 @@ function dispatchBuilderDecision(
     case 'builder-pick-stop':
       return builder.pickStop()
     case 'builder-pick-choice':
-      return builder.pickChoice(raw.choice, raw.instruction)
+      return builder.pickChoice(raw.choice, raw.instruction, raw.whenMoved)
     case 'builder-set-value':
       return builder.setValue(raw.value)
     case 'builder-grant-screenshot':
@@ -2352,6 +2368,8 @@ function logHookFailure(hook: string): (error: unknown) => void {
 export default defineBackground(() => {
   // Registered first, synchronously: a click's late new tab is looked up here.
   browser.tabs.onCreated.addListener((created) => createdTabs.record(created))
+  // A left click on the toolbar icon opens (or closes) the side panel (decision 039).
+  void browser.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(logHookFailure('sidePanelBehavior'))
   // Watchdog arms drive the chrome adapter's step pump (see chromeAdapter.ts).
   const observedAlarms = createObservedAlarms(alarms)
 
@@ -2673,7 +2691,19 @@ export default defineBackground(() => {
           // E2E build only (dead code in production): scripted model answers.
           if (typeof E2E_AUTO_GRANT !== 'undefined' && E2E_AUTO_GRANT) {
             const scripted = (globalThis as { __bwa_test_builderAnswers?: string[] }).__bwa_test_builderAnswers
-            if (scripted !== undefined) return { send: async () => scripted.shift() ?? '```json\n{ "say": "", "questions": ["What next?"] }\n```' }
+            if (scripted !== undefined) {
+              return {
+                send: async (turns) => {
+                  // A scripted answer may name an element by what it is, `@id(role|name)`:
+                  // the id is read from the latest outline in the request, as the model would.
+                  const text = turns.at(-1)?.content ?? ''
+                  return (scripted.shift() ?? '```json\n{ "say": "", "questions": ["What next?"] }\n```').replace(/@id\(([^|)]+)\|([^)]+)\)/g, (_match, role: string, name: string) => {
+                    const found = [...text.matchAll(new RegExp(`"id": "(e\\d+)",\\s+"role": "${role}",\\s+"name": "${name}"`, 'g'))][0]?.[1]
+                    return found ?? 'e0'
+                  })
+                },
+              }
+            }
           }
           // Decision 9: route B (own key, purpose build-step) or route A (the
           // hosted relay — the device token is the credential). The context's

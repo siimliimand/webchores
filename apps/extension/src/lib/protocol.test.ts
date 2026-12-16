@@ -360,6 +360,23 @@ describe('the guided-builder session/protocol guards accept the new messages', (
     for (const message of messages) expect(isPanelToBackground(message)).toBe(true)
   })
 
+  test('the user-led builder messages pass isPanelToBackground (add-user-led-builder-steps)', () => {
+    const messages: unknown[] = [
+      { type: 'builder-start', instruction: 'open Billing', name: 'Fetch invoices', provider: 'hosted' },
+      { type: 'builder-start', goal: 'get the invoices', name: 'Fetch invoices', provider: 'hosted' },
+      { type: 'builder-next-step', text: 'download the latest invoice' },
+      { type: 'builder-next-step', text: 'download it', whenMoved: 'go-back' },
+      { type: 'builder-suggest-step' },
+      { type: 'builder-suggest-step', goal: 'get the invoices', whenMoved: 'continue' },
+      { type: 'builder-finish' },
+      { type: 'builder-end-repeat' },
+      { type: 'builder-drop-instruction' },
+      { type: 'builder-confirm-step', each: true },
+      { type: 'builder-pick-choice', choice: 'do-this', instruction: 'this one', whenMoved: 'continue' },
+    ]
+    for (const message of messages) expect(isPanelToBackground(message)).toBe(true)
+  })
+
   test('the drafting-test-key reply passes isBackgroundToPanel; unknown shapes still fail', () => {
     expect(isBackgroundToPanel({ type: 'drafting-test-key-result', ok: true, model: 'claude-sonnet-5-5' })).toBe(true)
     expect(isBackgroundToPanel({ type: 'drafting-test-key-result', ok: false, error: 'Anthropic rejected the API key (401): invalid x-api-key' })).toBe(true)

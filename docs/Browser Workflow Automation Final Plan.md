@@ -436,6 +436,8 @@ The AI builds the workflow from one recording and a short conversation. It is "r
 
 **Superseded in direction by decision-log 024 (Dec 11, 2026):** workflows will be built and edited in a guided AI session on the live page, step by step, instead of from a whole recording. The readiness checklist below stays. See the `add-guided-builder` change.
 
+**Amended by decision-log 038 (Dec 15, 2026):** the user leads the session one instruction at a time and ends it with "That's everything"; the AI no longer plans the whole job or claims it is done. See the `add-user-led-builder-steps` change.
+
 **What a recording contains.** The user's actions, element locators, nearby text, the page's accessibility structure, the URL, whether each action made the page send data, and the user's typed notes. Field values are replaced by typed placeholders on the device, and the mapping stays there. Screenshots are off by default; the AI may ask for one masked screenshot of a step when the structure is ambiguous.
 
 **The loop**

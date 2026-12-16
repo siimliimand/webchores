@@ -47,9 +47,9 @@
 
 ## 7. Release and retirement of routes C and D
 
-- [ ] 7.1 Release criterion met: on the pilot's workflows, the builder reaches a working workflow at least as often as record-then-draft, with no step run against the user's approval; recorded in the decision log
+- [ ] 7.1 Release criterion met: on the pilot's workflows, the builder, led by the user one instruction at a time, reaches a working workflow at least as often as record-then-draft, with no step run against the user's approval; recorded in the decision log
 - [ ] 7.2 Remove route D from the panel and `packages/drafting`; the stand-alone recording entry leaves the panel (the inspect view stays)
 - [ ] 7.3 Remove the connector's drafting tools and the share-recording upload; `CONNECTOR_ENABLED=false` refuses new authorizations; revoke connected apps with an email notice
 - [ ] 7.4 Migration dropping `shared_recordings` after a 7-day notice; export and deletion code updated
 - [ ] 7.5 Privacy policy, subprocessor list, store claims audit and reviewer notes (outline, overlay, pick mode; routes C and D gone)
-- [ ] 7.6 End-to-end on the fixture portal with a scripted fake provider: goal → proposals (one rejected, one picked) → approval of a data-sending step → done refused once → standing answers → cold replay fails once → revised draft passes → approval screen; plus a free-account trial path on the hosted relay
+- [ ] 7.6 End-to-end on the fixture portal with a scripted fake provider: first instruction → proposals (one rejected, one picked) → approval of a data-sending step → "That's everything" refused once → standing answers → cold replay fails once → revised draft passes → approval screen; plus a free-account trial path on the hosted relay

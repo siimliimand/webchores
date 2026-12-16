@@ -65,6 +65,13 @@ export interface BuilderPendingProposal {
   effect: 'auto' | 'needs-approval'
   /** The steps from this one on are done for each of these items. */
   each?: SimilarItems
+  /**
+   * The step is one of several similar items and repeating it for every item
+   * is allowed (no open repeat, no item that moves money): the confirm card
+   * offers "only this one" or "all N items". Kept apart from `each`, which is
+   * the choice (add-user-led-builder-steps design decision 5).
+   */
+  similar?: SimilarItems
 }
 
 /**
@@ -174,8 +181,24 @@ export interface BuilderSessionState {
   pendingValueName: string | null
   /** The effect question's step (plain words) while the data-sent hold is open. */
   effectQuestionStep: string | null
-  /** The standing answers (from the start screen; re-confirmable after done). */
-  standingAnswers: { nothingFound: 'succeed_empty' | 'stop' | 'ask'; several: 'stop' | 'ask' }
+  /** The standing answers: null until the user answers the final questions (edit sessions start with their workflow's). */
+  standingAnswers: { nothingFound: 'succeed_empty' | 'stop' | 'ask'; several: 'stop' | 'ask' } | null
+  /**
+   * The instruction the AI carries out now (add-user-led-builder-steps design
+   * decision 1). Absent on a session stored by the previous version: an open
+   * turn then continues as a user instruction.
+   */
+  instruction?: { kind: 'user' | 'suggest' | 'fix'; text: string } | null
+  /** Text the model has not seen yet (the last step's result, or "went back"); sent once, with the next turn. */
+  heldTurn?: string | null
+  /** The session tab's address where the last confirmed step ended (null/absent: unknown, the moved-page check is skipped). */
+  restUrl?: string | null
+  /** 'next-step': the tab is not at `restUrl`; waiting for "go back" or "continue anyway". */
+  movedByHand?: { from: string; to: string } | null
+  /** The status pick mode was started from ('next-step' returns there on stop). */
+  pickFrom?: BuilderPersistedStatus | null
+  /** A product notice for the panel (never sent to the AI). */
+  notice?: string | null
   /** The stored draft hand-off. */
   draft: { version: number; replayPassed: boolean | null; replayError?: string; changeNote?: string } | null
   /** The honest failure text ('error'/'limit-reached'). */

@@ -32,8 +32,19 @@ import { NOTHING_FOUND_OPTIONS, SEVERAL_OPTIONS } from '../drafting-logic'
 import { UPGRADE_LINK_LABEL, type PlanPanelState } from '../plan-logic'
 import * as api from '../api'
 import {
+  DROP_INSTRUCTION_LABEL,
   FIRST_REQUEST_HEADING,
   FIRST_REQUEST_NOTE,
+  MOVED_CONTINUE_LABEL,
+  MOVED_GO_BACK_LABEL,
+  NEXT_STEP_DO_LABEL,
+  NEXT_STEP_END_REPEAT_LABEL,
+  NEXT_STEP_FINISH_LABEL,
+  NEXT_STEP_HEADING,
+  NEXT_STEP_POINT_LABEL,
+  NEXT_STEP_SENT_NOTE,
+  NEXT_STEP_SUGGEST_GOAL_PROMPT,
+  NEXT_STEP_SUGGEST_LABEL,
   OWN_KEY_OFFER_LINE,
   SENT_TEXT_NOTE,
   builderCounterLine,
@@ -41,12 +52,16 @@ import {
   builderPane,
   builderRouteLabel,
   builderWorking,
+  canDropInstruction,
   canApprove,
   canConfirm,
   capNoticeView,
   draftChangeNote,
   draftReadyLine,
+  instructionLine,
   isEditMode,
+  movedNotice,
+  openRepeatLine,
   outlineEntryLine,
   pendingRequestText,
   pickedLine,
@@ -58,6 +73,8 @@ import {
   narrowStandingAnswers,
   replayLine,
   sentDataLines,
+  similarAllLine,
+  similarChoiceView,
   toCheckView,
   usageOutlineLine,
   usageTotalsLine,
@@ -329,9 +346,13 @@ export function BuilderSessionPane({ controller, onDone, onDraftReady, plan = nu
           {session.origin}
         </span>
       </h1>
-      {session.goal !== '' && (
-        <p className="builder-goal muted">
-          “{session.goal}” · {builderRouteLabel(session.provider)}
+      <p className="builder-goal muted">
+        {session.goal !== '' ? `“${session.goal}” · ` : ''}
+        {builderRouteLabel(session.provider)}
+      </p>
+      {instructionLine(session) !== null && pane !== 'next-step' && (
+        <p className="builder-instruction muted" data-instruction-line>
+          {instructionLine(session)}
         </p>
       )}
       <p className="drafting-counter">{builderCounterLine(session)}</p>
@@ -385,6 +406,10 @@ export function BuilderSessionPane({ controller, onDone, onDraftReady, plan = nu
         </div>
       )}
 
+      {/* "What next?" (add-user-led-builder-steps): nothing runs and nothing
+          is sent while the session waits here. */}
+      {pane === 'next-step' && <NextStepPane session={session} busy={busy} editMode={editMode} run={run} />}
+
       {/* The proposal card (decision 2): the Approve button exists ONLY for
           a needs-approval proposal — an auto proposal never waits here.
           Reject (with optional words) is available BEFORE anything runs. */}
@@ -437,8 +462,8 @@ export function BuilderSessionPane({ controller, onDone, onDraftReady, plan = nu
         <ConfirmPane
           session={session}
           busy={busy}
-          onConfirm={() => void run(() => api.builderConfirmStep())}
-          onKeepAnyway={() => void run(() => api.builderConfirmStep(true))}
+          onConfirm={(each) => void run(() => api.builderConfirmStep(false, each))}
+          onKeepAnyway={(each) => void run(() => api.builderConfirmStep(true, each))}
           onReject={(words) => void run(() => api.builderRejectStep(words))}
         />
       )}
@@ -545,6 +570,7 @@ export function BuilderSessionPane({ controller, onDone, onDraftReady, plan = nu
         </div>
       ) : (
         pane !== 'first-request' &&
+        pane !== 'next-step' &&
         !editMode && (
           <div className="actions builder-pick-entry">
             <button type="button" className="btn btn--small" onClick={() => void run(() => api.builderPickStart())} disabled={busy}>
@@ -592,7 +618,7 @@ export function BuilderSessionPane({ controller, onDone, onDraftReady, plan = nu
         </div>
       )}
 
-      {pane === 'standing-questions' && session.standingAnswers !== null && (
+      {pane === 'standing-questions' && (
         <StandingPane
           answers={session.standingAnswers}
           busy={busy}
@@ -683,6 +709,14 @@ export function BuilderSessionPane({ controller, onDone, onDraftReady, plan = nu
           honest failure. */}
       {pane === 'error' && (
         <ErrorPane session={session} plan={plan} busy={busy} onRetry={() => void run(api.builderRetryTurn)} />
+      )}
+
+      {canDropInstruction(session) && (
+        <div className="actions" data-drop-instruction>
+          <button type="button" className="btn" disabled={busy} onClick={() => void run(api.builderDropInstruction)}>
+            {DROP_INSTRUCTION_LABEL}
+          </button>
+        </div>
       )}
 
       {/* "Show what is sent": the REAL next request's text when the
@@ -789,43 +823,40 @@ function ErrorPane({ session, plan, busy, onRetry }: { session: BuilderSessionSt
   )
 }
 
-/** The standing answers' confirm pane (decision 7 — pre-filled). */
+/**
+ * The two standing questions, asked once at the end (add-user-led-builder-
+ * steps). A new workflow has no answers yet and nothing is preselected;
+ * a second test run and an edit keep the earlier answers preselected.
+ */
 function StandingPane({
   answers,
   busy,
   onConfirm,
 }: {
-  answers: { nothingFound: string; several: string }
+  answers: { nothingFound: string; several: string } | null
   busy: boolean
   onConfirm: (nothingFound: import('@bwa/workflow-schema').NothingFoundAction, several: import('@bwa/workflow-schema').SeveralAction) => void
 }) {
-  const [chosen, setChosen] = useState<{ nothingFound: import('@bwa/workflow-schema').NothingFoundAction; several: import('@bwa/workflow-schema').SeveralAction } | null>(
-    () => narrowStandingAnswers(answers),
-  )
-  const ready = chosen !== null
+  type Nothing = import('@bwa/workflow-schema').NothingFoundAction
+  type Several = import('@bwa/workflow-schema').SeveralAction
+  const [chosen, setChosen] = useState<{ nothingFound: Nothing | null; several: Several | null }>(() => {
+    const narrowed = answers === null ? null : narrowStandingAnswers(answers)
+    return { nothingFound: narrowed?.nothingFound ?? null, several: narrowed?.several ?? null }
+  })
+  const ready = chosen.nothingFound !== null && chosen.several !== null
   return (
-    <div className="card builder-standing">
+    <div className="card builder-standing" data-standing-questions>
       <h2 className="section-title">Two answers before the final test</h2>
-      <p className="muted">These are saved with the workflow and asked again on every run — they are the answers you chose at the start.</p>
-      <StandingChoice<import('@bwa/workflow-schema').NothingFoundAction>
+      <p className="muted">These are saved with the workflow and used on every run. Pick one answer for each question.</p>
+      <StandingChoice<Nothing>
         view={{ name: 'nothingFound', legend: 'What should happen when nothing is found on the page?', options: NOTHING_FOUND_OPTIONS }}
-        chosen={chosen?.nothingFound ?? null}
-        onChoose={(value) =>
-          setChosen((prev) => {
-            const base = prev ?? narrowStandingAnswers(answers)
-            return base !== null ? { ...base, nothingFound: value } : null
-          })
-        }
+        chosen={chosen.nothingFound}
+        onChoose={(value) => setChosen((prev) => ({ ...prev, nothingFound: value }))}
       />
-      <StandingChoice<import('@bwa/workflow-schema').SeveralAction>
+      <StandingChoice<Several>
         view={{ name: 'several', legend: 'What should happen when several items match?', options: SEVERAL_OPTIONS }}
-        chosen={chosen?.several ?? null}
-        onChoose={(value) =>
-          setChosen((prev) => {
-            const base = prev ?? narrowStandingAnswers(answers)
-            return base !== null ? { ...base, several: value } : null
-          })
-        }
+        chosen={chosen.several}
+        onChoose={(value) => setChosen((prev) => ({ ...prev, several: value }))}
       />
       <div className="actions">
         <button
@@ -833,11 +864,137 @@ function StandingPane({
           className="btn btn--primary"
           data-confirm-standing
           disabled={busy || !ready}
-          onClick={() => chosen !== null && onConfirm(chosen.nothingFound, chosen.several)}
+          onClick={() => chosen.nothingFound !== null && chosen.several !== null && onConfirm(chosen.nothingFound, chosen.several)}
         >
           Confirm the answers
         </button>
       </div>
+    </div>
+  )
+}
+
+/**
+ * "What next?": the confirmed steps, the open repeat, the moved-page notice,
+ * the text box ("Do this"), "Let me show you", "Let AI suggest" (asks for a
+ * missing goal first) and "That's everything". The typed text stays while a
+ * notice asks about a moved page.
+ */
+function NextStepPane({
+  session,
+  busy,
+  editMode,
+  run,
+}: {
+  session: BuilderSessionStatus
+  busy: boolean
+  editMode: boolean
+  run: (action: () => Promise<BuilderResultReply | null>) => Promise<void>
+}) {
+  const [text, setText] = useState('')
+  const [goalText, setGoalText] = useState('')
+  const [askGoal, setAskGoal] = useState(false)
+  // Which action the moved-page notice is about (the typed text is kept either way).
+  const [pending, setPending] = useState<'text' | 'suggest'>('text')
+  const moved = movedNotice(session)
+  const repeatLine = openRepeatLine(session)
+  const hasGoal = session.goal.trim() !== ''
+  // The answer to the moved-page notice resends what was typed (or the suggestion).
+  const send = (whenMoved?: 'go-back' | 'continue'): void => {
+    setPending('text')
+    void run(() => api.builderNextStep(text.trim(), whenMoved))
+  }
+  const suggest = (whenMoved?: 'go-back' | 'continue'): void => {
+    setPending('suggest')
+    void run(() => api.builderSuggestStep(hasGoal ? undefined : goalText.trim(), whenMoved))
+  }
+  const pendingSuggest = pending === 'suggest'
+  return (
+    <div className="card builder-next-step" data-next-step>
+      <h2 className="section-title">{NEXT_STEP_HEADING}</h2>
+      {session.steps.length > 0 ? (
+        <ol className="builder-steps" data-confirmed-steps>
+          {session.steps.map((line, index) => (
+            <li key={index}>{line}</li>
+          ))}
+        </ol>
+      ) : (
+        <p className="muted">No step is confirmed yet.</p>
+      )}
+      {repeatLine !== null && (
+        <div data-open-repeat>
+          <p className="notice">{repeatLine}</p>
+          <div className="actions">
+            <button type="button" className="btn" disabled={busy} onClick={() => void run(api.builderEndRepeat)}>
+              {NEXT_STEP_END_REPEAT_LABEL}
+            </button>
+          </div>
+        </div>
+      )}
+      {session.notice !== null && (
+        <p className="notice notice--warn" role="alert" data-next-step-notice>
+          {session.notice}
+        </p>
+      )}
+      {moved !== null && (
+        <div className="notice notice--warn" role="alert" data-moved-notice>
+          <p>{moved}</p>
+          <div className="actions">
+            <button type="button" className="btn btn--primary" disabled={busy} onClick={() => (pendingSuggest ? suggest('go-back') : send('go-back'))}>
+              {MOVED_GO_BACK_LABEL}
+            </button>
+            <button type="button" className="btn" disabled={busy} onClick={() => (pendingSuggest ? suggest('continue') : send('continue'))}>
+              {MOVED_CONTINUE_LABEL}
+            </button>
+          </div>
+        </div>
+      )}
+      <textarea
+        className="field-input"
+        rows={3}
+        aria-label="What should happen next?"
+        placeholder="e.g. open Billing and download the latest invoice"
+        value={text}
+        onChange={(event) => setText(event.target.value)}
+      />
+      <p className="muted">{NEXT_STEP_SENT_NOTE}</p>
+      <div className="actions">
+        <button type="button" className="btn btn--primary" data-do-this disabled={busy || text.trim() === '' || moved !== null} onClick={() => send()}>
+          {NEXT_STEP_DO_LABEL}
+        </button>
+        {!editMode && (
+          <button type="button" className="btn" disabled={busy} onClick={() => void run(() => api.builderPickStart())}>
+            {NEXT_STEP_POINT_LABEL}
+          </button>
+        )}
+        <button
+          type="button"
+          className="btn"
+          data-suggest
+          disabled={busy || moved !== null}
+          onClick={() => {
+            if (hasGoal) suggest()
+            else setAskGoal(true)
+          }}
+        >
+          {NEXT_STEP_SUGGEST_LABEL}
+        </button>
+        <button type="button" className="btn btn--primary" data-finish disabled={busy} onClick={() => void run(api.builderFinish)}>
+          {NEXT_STEP_FINISH_LABEL}
+        </button>
+      </div>
+      {askGoal && !hasGoal && (
+        <div data-suggest-goal>
+          <label>
+            {NEXT_STEP_SUGGEST_GOAL_PROMPT}
+            <input type="text" className="field-input" value={goalText} onChange={(event) => setGoalText(event.target.value)} />
+          </label>
+          <div className="actions">
+            <button type="button" className="btn btn--primary" disabled={busy || goalText.trim() === ''} onClick={() => suggest()}>
+              {NEXT_STEP_SUGGEST_LABEL}
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   )
 }
@@ -895,10 +1052,14 @@ function ConfirmPane({
 }: {
   session: BuilderSessionStatus
   busy: boolean
-  onConfirm: () => void
-  onKeepAnyway: () => void
+  onConfirm: (each: boolean | undefined) => void
+  onKeepAnyway: (each: boolean | undefined) => void
   onReject: (words?: string) => void
 }) {
+  const similar = similarChoiceView(session.proposal)
+  // The AI's understanding of the instruction is the preselection.
+  const [all, setAll] = useState(similar?.preselectedAll === true)
+  const eachChoice = similar === null ? undefined : all
   const check = toCheckView(session.stepResult)
   if (check === null || session.stepResult === null) return null
   const confirmable = canConfirm(session.stepResult)
@@ -907,7 +1068,20 @@ function ConfirmPane({
     <div className="card builder-confirm" data-confirm-card data-confirmable={confirmable ? 'true' : 'false'}>
       <h2 className="section-title">Step {session.stepResult.step} ran</h2>
       <p className="builder-check-line">{check.resultLine}</p>
-      {proposalEachLine(session.proposal) !== null && <p className="notice">{proposalEachLine(session.proposal)}</p>}
+      {similar !== null && session.proposal?.similar !== undefined && (
+        <fieldset className="drafting-standing" data-similar-choice>
+          <legend>This is one of several similar items.</legend>
+          <label className="drafting-option">
+            <input type="radio" name="builder-similar" checked={!all} onChange={() => setAll(false)} />
+            <span>{similar.onlyLabel}</span>
+          </label>
+          <label className="drafting-option">
+            <input type="radio" name="builder-similar" checked={all} onChange={() => setAll(true)} />
+            <span>{similar.allLabel}</span>
+          </label>
+          {all && <p className="notice">{similarAllLine(session.proposal.similar)}</p>}
+        </fieldset>
+      )}
       <ul className="builder-checks">
         {check.chips.map((chip) => (
           <li key={chip.label} className={chip.passed ? 'builder-check builder-check--pass' : 'builder-check builder-check--fail'}>
@@ -932,12 +1106,12 @@ function ConfirmPane({
       )}
       <div className="actions">
         {confirmable && (
-          <button type="button" className="btn btn--primary" onClick={onConfirm} disabled={busy}>
+          <button type="button" className="btn btn--primary" onClick={() => onConfirm(eachChoice)} disabled={busy}>
             Confirm — keep this step
           </button>
         )}
         {keepable && (
-          <button type="button" className="btn btn--primary" data-keep-anyway onClick={onKeepAnyway} disabled={busy}>
+          <button type="button" className="btn btn--primary" data-keep-anyway onClick={() => onKeepAnyway(eachChoice)} disabled={busy}>
             It worked — keep this step anyway
           </button>
         )}

@@ -485,3 +485,34 @@ Revisit trigger: a user who needs a file outside Downloads or XLSX; a user who e
 **Limits:** one page of a list, no paging; no repeat inside a repeat; a list that changes during a run can shift the positions.
 
 Revisit trigger: a user whose list has several pages; a list whose filter is not in its address; a list that reorders while a run works through it.
+
+## 038 — 2026-12-15 — decided (owner asked for it; the details are assumed) — The user leads the guided builder one instruction at a time and ends the session (amends 024 and 037)
+
+**Context:** The guided builder asked for the whole job up front and the AI planned every step towards it. People rarely describe a whole flow in advance but always know the next thing to do. The design is the OpenSpec change `add-user-led-builder-steps`.
+
+**Decision:**
+
+1. **The user leads (amends 024).** The start screen asks what should happen first. The AI carries out that one instruction, the user confirms each step as before, and the panel then waits and asks "What next?". While it waits, no AI request is sent.
+2. **One instruction may take several steps.** The AI marks a step as the instruction's last with `"last": true`; confirming it sends nothing. `"done": true` now means "this instruction is finished", not "the goal is reached".
+3. **The user ends the session (amends 024).** "That's everything" runs the goal checks on the device, without an AI call, and explains a refusal to the user. The AI can no longer claim the work is done.
+4. **"Let AI suggest"** asks for one step towards the overall goal and then waits again. The goal is optional and only a hint.
+5. **The user chooses the repeat (amends 037).** A confirmed click or download that is one of several similar items offers "Only this one" or "All N items" on the confirm card. The AI's `"each": true` only preselects. "Done with this item" ends an open repeat without an AI call.
+6. **An instruction can be dropped;** confirmed steps stay. A page moved by hand while waiting is pointed out before the next instruction is sent.
+7. **The standing questions are asked once,** at the end, before the test run, with nothing preselected for a new workflow.
+
+**Unchanged:** turn caps and ledger (027), the schema, runs and the backend.
+
+Revisit trigger: the token test (`add-guided-builder` 6.2) shows the extra turns of a wrong or missing `last` cost too much; users mostly type one long first instruction and never use "What next?".
+
+## 039 — 2026-12-16 — decided (owner approved) — A left click on the extension icon opens the side panel
+
+**Context:** The icon had no popup and no click behaviour, so a left click did nothing. The panel could only be opened from the icon's right-click menu or Chrome's side panel menu.
+
+**Decision:**
+
+1. **A click on the icon opens the side panel, and a second click closes it.** Chrome does this itself (`openPanelOnActionClick`), set on every worker start.
+2. **No popup.** The side panel is the only interface, and a popup would take over the click.
+3. **No new permission.** The click gives no access to the open site; approval works as before.
+4. **The idle tooltip is "Open WebChores"**, so it says what the click does. Run, sign-in and recording tooltips are unchanged.
+
+Revisit trigger: the icon needs a second action, or a part of the interface moves out of the side panel.

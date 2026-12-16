@@ -364,10 +364,13 @@ export type PanelToBackground =
    */
   | {
       type: 'builder-start'
+      /** The first thing that should happen (add-user-led-builder-steps). Without it the AI suggests the first step towards `goal`. */
+      instruction?: string
       goal?: string
       name: string
       provider: 'hosted' | DraftingProviderId
-      standingAnswers: StandingAnswers
+      /** Edit sessions pass the workflow's answers; a new workflow has none until the final questions. */
+      standingAnswers?: StandingAnswers
       workflowId?: string
       editRequest?: string
     }
@@ -383,7 +386,20 @@ export type PanelToBackground =
    */
   | { type: 'builder-reject-step'; words?: string }
   /** The user CONFIRMED the step that ran and passed its checks. */
-  | { type: 'builder-confirm-step'; keepAnyway?: boolean }
+  | { type: 'builder-confirm-step'; keepAnyway?: boolean; each?: boolean }
+  /**
+   * 'next-step': the user's next instruction. `whenMoved` answers the
+   * moved-page notice: go back to where the last step ended, or continue here.
+   */
+  | { type: 'builder-next-step'; text: string; whenMoved?: 'go-back' | 'continue' }
+  /** 'next-step': the AI suggests the next step towards the goal (`goal` fills in a missing one). */
+  | { type: 'builder-suggest-step'; goal?: string; whenMoved?: 'go-back' | 'continue' }
+  /** 'next-step': the user ends the building part ("That's everything"); the goal checks run on the device. */
+  | { type: 'builder-finish' }
+  /** 'next-step' with an open repeat: go back to the list without an AI request. */
+  | { type: 'builder-end-repeat' }
+  /** Drop the open instruction (confirmed steps stay) and wait for the next one. */
+  | { type: 'builder-drop-instruction' }
   /**
    * The effect question's answer (decision 2's data-sent hold): the step ran
    * and the page sent data — `changes` drops the step from the session log
@@ -404,7 +420,7 @@ export type PanelToBackground =
    * means: `do-this` = do the proposed step on this element, `context` =
    * "this is what I meant". `instruction` carries the user's own words.
    */
-  | { type: 'builder-pick-choice'; choice: 'do-this' | 'context'; instruction: string }
+  | { type: 'builder-pick-choice'; choice: 'do-this' | 'context'; instruction: string; whenMoved?: 'go-back' | 'continue' }
   /** The value the user typed for a proposed step's input name (no captured value exists). */
   | { type: 'builder-set-value'; value: string }
   /** The screenshot request's answer (decision 4: the user consents first). */
@@ -1118,6 +1134,8 @@ export interface BuilderProposalView {
   siteHint?: string
   /** The steps from this one on are done for each item of a list: how many it has now, and the first names. */
   each?: { count: number; names: string[] }
+  /** The step is one of several similar items and every item is allowed: the user may choose "all N items" (preselected when `each` is set). */
+  similar?: { count: number; names: string[] }
 }
 
 /** The three automatic per-step checks + the one-line result (decision 3). */
@@ -1176,13 +1194,15 @@ export interface BuilderSessionStatus {
    * 'replay-failed' it failed: test again, or let the AI fix it ·
    * 'draft-ready' the draft is stored and the replay is decided (approval
    * hand-off) · 'limit-reached' the attempt budget ran out (draft + report
-   * kept) · 'error' an honest failure (the session stays; the next user
+   * kept) · 'next-step' nothing is running: the panel asks "What next?"
+   * and no AI request is sent while it waits · 'error' an honest failure (the session stays; the next user
    * action retries).
    */
   status:
     | 'goal-set'
     | 'first-request'
     | 'proposing'
+    | 'next-step'
     | 'approval'
     | 'running'
     | 'confirm'
@@ -1214,6 +1234,16 @@ export interface BuilderSessionStatus {
   turnsMax?: number
   /** The model's last plain words for the user (may be empty mid-loop). */
   say: string
+  /** The instruction the AI is carrying out now (null while waiting or on an older session). */
+  instruction: { kind: 'user' | 'suggest' | 'fix'; text: string } | null
+  /** The confirmed steps in plain words, in order ("What next?" lists them). */
+  steps: string[]
+  /** A repeat for every item is open: how many items the page has now. */
+  openRepeat: { count: number } | null
+  /** 'next-step': the page is not where the last confirmed step ended (nothing is sent until the user chooses). */
+  movedByHand: { from: string; to: string } | null
+  /** A product notice for the user (a refused "That's everything", a repeat that could not be ended). Never AI text. */
+  notice: string | null
   /**
    * The next model request's text, masked, set every time the session
    * composes a turn to send. In 'first-request' it is HELD with
@@ -1512,6 +1542,11 @@ export interface BackgroundToPanelMap {
   'builder-approve-step': BuilderResultReply
   'builder-reject-step': BuilderResultReply
   'builder-confirm-step': BuilderResultReply
+  'builder-next-step': BuilderResultReply
+  'builder-suggest-step': BuilderResultReply
+  'builder-finish': BuilderResultReply
+  'builder-end-repeat': BuilderResultReply
+  'builder-drop-instruction': BuilderResultReply
   'builder-answer-effect': BuilderResultReply
   'builder-answer-questions': BuilderResultReply
   'builder-pick-start': BuilderResultReply
@@ -1948,6 +1983,11 @@ const PANEL_MESSAGE_TYPES = [
   'builder-approve-step',
   'builder-reject-step',
   'builder-confirm-step',
+  'builder-next-step',
+  'builder-suggest-step',
+  'builder-finish',
+  'builder-end-repeat',
+  'builder-drop-instruction',
   'builder-answer-effect',
   'builder-answer-questions',
   'builder-use-tab',

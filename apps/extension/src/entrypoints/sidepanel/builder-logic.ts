@@ -38,6 +38,8 @@ export type BuilderPane =
   | 'working'
   /** The FIRST request awaits the user's Send (the privacy gate). */
   | 'first-request'
+  /** Nothing runs and nothing is sent: "What next?" (add-user-led-builder-steps). */
+  | 'next-step'
   /** A proposal awaits approve/reject BEFORE anything runs. */
   | 'approval'
   /** The step ran; the check line awaits confirm/reject. */
@@ -52,7 +54,7 @@ export type BuilderPane =
   | 'screenshot'
   /** A proposed step needs a value the user must type. */
   | 'value'
-  /** The done claim passed: the two standing answers await confirmation. */
+  /** "That's everything" passed: the two standing answers are asked. */
   | 'standing-questions'
   /** The cold replay runs. */
   | 'replay'
@@ -78,6 +80,8 @@ export function builderPane(session: BuilderSessionStatus | null): BuilderPane {
       return 'working'
     case 'first-request':
       return 'first-request'
+    case 'next-step':
+      return 'next-step'
     case 'approval':
       return 'approval'
     case 'confirm':
@@ -175,6 +179,39 @@ export function proposalEachLine(proposal: BuilderProposalView | null): string |
   const examples = names.filter((name) => name !== '').map((name) => `“${name}”`)
   const listed = examples.length > 0 ? `: ${examples.join(', ')}${count > names.length ? ', …' : ''}` : ''
   return `The workflow will repeat the steps from here for each of the ${count} items like this one${listed}. You build them once, for this item.`
+}
+
+/** The names of a list of similar items as "“A”, “B”, …" (empty when none are named). */
+function namedExamples(similar: { count: number; names: string[] }): string {
+  const examples = similar.names.filter((name) => name !== '').map((name) => `“${name}”`)
+  return examples.length > 0 ? `${examples.join(', ')}${similar.count > similar.names.length ? ', …' : ''}` : ''
+}
+
+/** The confirm card's choice for a click or download that is one of several similar items (null: not offered). */
+export interface SimilarChoiceView {
+  /** "All 12 items". */
+  allLabel: string
+  onlyLabel: string
+  /** The first names, for the plain line under the choice. */
+  examples: string
+  /** True when the AI understood the instruction as "every item" (the preselection). */
+  preselectedAll: boolean
+}
+
+export function similarChoiceView(proposal: BuilderProposalView | null): SimilarChoiceView | null {
+  if (proposal?.similar === undefined) return null
+  return {
+    onlyLabel: 'Only this one',
+    allLabel: `All ${proposal.similar.count} items`,
+    examples: namedExamples(proposal.similar),
+    preselectedAll: proposal.each !== undefined,
+  }
+}
+
+/** What "all items" means for the workflow, in plain words. */
+export function similarAllLine(similar: { count: number; names: string[] }): string {
+  const examples = namedExamples(similar)
+  return `The workflow will repeat the steps from here for each of the ${similar.count} items like this one${examples !== '' ? `: ${examples}` : ''}. You build them once, for this item.`
 }
 
 /** The target's masked outline entry as the card shows it (never a selector). */
@@ -332,7 +369,8 @@ export const SENT_TEXT_NOTE = 'The exact request text is not shown in this build
 /** The masked page pieces the session sends, in disclosure order. */
 export function sentDataLines(session: BuilderSessionStatus): string[] {
   return [
-    `Your goal, in your words: “${session.goal}”.`,
+    ...(session.instruction?.kind === 'user' ? [`Your instruction, in your words: “${session.instruction.text}”.`] : []),
+    ...(session.goal !== '' ? [`Your goal, in your words: “${session.goal}”.`] : []),
     `The page outline: element roles, names and nearby text — any typed value is replaced by a placeholder like {{v1}} before it leaves the device.`,
     ...(session.proposal?.entry !== undefined && session.proposal.entry !== null
       ? [`The proposed target's outline entry: ${outlineEntryLine(session.proposal.entry)} (${session.proposal.entry.id}).`]
@@ -350,24 +388,24 @@ export interface StandingChoiceView {
   name: 'nothingFound' | 'several'
   legend: string
   options: ReadonlyArray<{ value: string; label: string }>
-  /** The schema value pre-filled from the session. */
+  /** The schema value pre-filled from the session ('' = nothing preselected). */
   chosen: string
 }
 
-/** The two groups, pre-filled from the session's stored answers. */
-export function standingQuestionViews(answers: StandingAnswers): StandingChoiceView[] {
+/** The two groups: pre-filled from earlier answers (a second test run, an edit), empty for a new workflow. */
+export function standingQuestionViews(answers: StandingAnswers | null): StandingChoiceView[] {
   return [
     {
       name: 'nothingFound',
       legend: 'What should happen when nothing is found on the page?',
       options: NOTHING_FOUND_OPTIONS,
-      chosen: answers.nothingFound,
+      chosen: answers?.nothingFound ?? '',
     },
     {
       name: 'several',
       legend: 'What should happen when several items match?',
       options: SEVERAL_OPTIONS,
-      chosen: answers.several,
+      chosen: answers?.several ?? '',
     },
   ]
 }
@@ -520,10 +558,60 @@ export const MODEL_UNTESTED_LINE = UNTESTED_MODEL_WARNING
 /* ------------------------------------------------------------------ */
 
 /** The start form's validation — the session's own rules, mirrored up front. */
-export function validateBuilderStart(input: { goal: string; name: string }): { ok: true } | { ok: false; error: string } {
+export function validateBuilderStart(input: { instruction: string; goal: string; name: string }): { ok: true } | { ok: false; error: string } {
   if (input.name.trim() === '') return { ok: false, error: 'Give the workflow a name first.' }
-  if (input.goal.trim() === '') return { ok: false, error: 'Describe the job in your own words — the goal is the session’s target.' }
+  if (input.instruction.trim() === '' && input.goal.trim() === '') {
+    return { ok: false, error: 'Say what should happen first, or describe what the finished workflow should do.' }
+  }
   return { ok: true }
+}
+
+/* ------------------------------------------------------------------ */
+/* "What next?" (add-user-led-builder-steps)                            */
+/* ------------------------------------------------------------------ */
+
+export const NEXT_STEP_HEADING = 'What next?'
+export const NEXT_STEP_SENT_NOTE = 'What you write here is sent to the AI, so leave out anything private. Nothing is sent while you decide.'
+export const NEXT_STEP_DO_LABEL = 'Do this'
+export const NEXT_STEP_POINT_LABEL = 'Let me show you'
+export const NEXT_STEP_SUGGEST_LABEL = 'Let AI suggest'
+export const NEXT_STEP_FINISH_LABEL = 'That’s everything'
+export const NEXT_STEP_END_REPEAT_LABEL = 'Done with this item'
+export const NEXT_STEP_SUGGEST_GOAL_PROMPT = 'What should the finished workflow do? The AI needs this to suggest a step.'
+export const DROP_INSTRUCTION_LABEL = 'Do something else'
+export const MOVED_GO_BACK_LABEL = 'Go back to that page'
+export const MOVED_CONTINUE_LABEL = 'Continue anyway'
+
+/** The open repeat's line, or null when no repeat is open. */
+export function openRepeatLine(session: BuilderSessionStatus): string | null {
+  if (session.openRepeat === null) return null
+  return `You are doing this for one of ${session.openRepeat.count} items. The steps you add now are repeated for every item.`
+}
+
+/** The moved-page notice's words (null while the page is where the last step ended). */
+export function movedNotice(session: BuilderSessionStatus): string | null {
+  if (session.movedByHand === null) return null
+  return 'You moved to another page by hand since the last step. The workflow would not repeat that move. Go back to the page where the last step ended, or continue from here.'
+}
+
+/** Statuses in which an open instruction can be dropped ("Do something else"). */
+export function canDropInstruction(session: BuilderSessionStatus): boolean {
+  if (session.instruction === null) return false
+  return ['approval', 'confirm', 'questions', 'value', 'screenshot', 'error'].includes(session.status)
+}
+
+/** Why the AI is working, in plain words (null when nothing specific applies). */
+export function instructionLine(session: BuilderSessionStatus): string | null {
+  const instruction = session.instruction
+  if (instruction === null) return null
+  switch (instruction.kind) {
+    case 'user':
+      return `Carrying out: “${instruction.text}”`
+    case 'suggest':
+      return 'The AI is suggesting one step.'
+    case 'fix':
+      return 'The AI is fixing the failed test run.'
+  }
 }
 
 /* ------------------------------------------------------------------ */

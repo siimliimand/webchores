@@ -69,7 +69,7 @@ export function PairingPage() {
       )}
       {issued !== null && countdown !== null && (
         <section className="pairing-card">
-          <p className="muted">Enter this code in the extension&rsquo;s side panel (Chrome → the automation panel → Pair):</p>
+          <p className="muted">Click the WebChores icon in Chrome&rsquo;s toolbar, open Settings → Account and enter this code under &ldquo;Pair this device&rdquo;:</p>
           <p className="pairing-code" aria-live="polite">
             {issued.code}
           </p>

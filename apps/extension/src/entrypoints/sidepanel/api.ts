@@ -862,8 +862,39 @@ export async function builderRejectStep(words?: string): Promise<BuilderResultRe
 }
 
 /** Confirm the step that ran and passed its checks. */
-export async function builderConfirmStep(keepAnyway = false): Promise<BuilderResultReply | null> {
-  return replyOf<BuilderResultReply>(await send({ type: 'builder-confirm-step', ...(keepAnyway ? { keepAnyway: true } : {}) }), 'builder-result')
+export async function builderConfirmStep(keepAnyway = false, each?: boolean): Promise<BuilderResultReply | null> {
+  return replyOf<BuilderResultReply>(
+    await send({ type: 'builder-confirm-step', ...(keepAnyway ? { keepAnyway: true } : {}), ...(each !== undefined ? { each } : {}) }),
+    'builder-result',
+  )
+}
+
+/** "What next?": the user's next instruction (`whenMoved` answers the moved-page notice). */
+export async function builderNextStep(text: string, whenMoved?: 'go-back' | 'continue'): Promise<BuilderResultReply | null> {
+  return replyOf<BuilderResultReply>(await send({ type: 'builder-next-step', text, ...(whenMoved !== undefined ? { whenMoved } : {}) }), 'builder-result')
+}
+
+/** "Let AI suggest": one step towards the goal (`goal` fills in a missing one). */
+export async function builderSuggestStep(goal?: string, whenMoved?: 'go-back' | 'continue'): Promise<BuilderResultReply | null> {
+  return replyOf<BuilderResultReply>(
+    await send({ type: 'builder-suggest-step', ...(goal !== undefined ? { goal } : {}), ...(whenMoved !== undefined ? { whenMoved } : {}) }),
+    'builder-result',
+  )
+}
+
+/** "That's everything": the goal checks run on the device, no AI request. */
+export async function builderFinish(): Promise<BuilderResultReply | null> {
+  return replyOf<BuilderResultReply>(await send({ type: 'builder-finish' }), 'builder-result')
+}
+
+/** "Done with this item": back to the list, no AI request. */
+export async function builderEndRepeat(): Promise<BuilderResultReply | null> {
+  return replyOf<BuilderResultReply>(await send({ type: 'builder-end-repeat' }), 'builder-result')
+}
+
+/** "Do something else": drop the open instruction; confirmed steps stay. */
+export async function builderDropInstruction(): Promise<BuilderResultReply | null> {
+  return replyOf<BuilderResultReply>(await send({ type: 'builder-drop-instruction' }), 'builder-result')
 }
 
 /** The effect question's answer after a step made the page send data. */
@@ -892,8 +923,8 @@ export async function builderPickStop(): Promise<BuilderResultReply | null> {
 }
 
 /** What a picked element means, in the user's own words. */
-export async function builderPickChoice(choice: 'do-this' | 'context', instruction: string): Promise<BuilderResultReply | null> {
-  return replyOf<BuilderResultReply>(await send({ type: 'builder-pick-choice', choice, instruction }), 'builder-result')
+export async function builderPickChoice(choice: 'do-this' | 'context', instruction: string, whenMoved?: 'go-back' | 'continue'): Promise<BuilderResultReply | null> {
+  return replyOf<BuilderResultReply>(await send({ type: 'builder-pick-choice', choice, instruction, ...(whenMoved !== undefined ? { whenMoved } : {}) }), 'builder-result')
 }
 
 /** The value the user typed for a proposed step's input name. */

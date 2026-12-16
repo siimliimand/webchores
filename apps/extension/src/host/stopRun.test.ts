@@ -143,7 +143,7 @@ describe('stopping a waiting run (tasks 1.1 + 1.2)', () => {
     // The run-sourced request had no other joined runs → closed; badge idle.
     expect(await loadSignInRequests()).toHaveLength(0)
     expect(wh.badge.current.text).toBeNull()
-    expect(wh.badge.current.title).toBe('WebChores: Browser Workflow Automation') // idle
+    expect(wh.badge.current.title).toBe('Open WebChores') // idle
   })
 
   test('stopping the ONLY run waiting on a site closes the request and clears its badge contribution (last-run case)', async () => {

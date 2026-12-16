@@ -281,7 +281,18 @@ function textCandidate(doc: Document, target: Element): LocatorCandidate | null 
 }
 
 /**
- * The css candidate: a structural path. Climbs until a unique id or the
+ * An id the site makes anew on every page load (`jobs_list_6b223fdd36ae1`,
+ * React's `:r1a:`): a path anchored at it finds nothing the next time. Told
+ * by a part that is a long hex run with both letters and digits; a plain
+ * number is usually a record's own, lasting id.
+ */
+export function isGeneratedId(id: string): boolean {
+  if (/:r[0-9a-z]+:/.test(id)) return true
+  return id.split(/[^A-Za-z0-9]+/).some((part) => /^[0-9a-f]{8,}$/i.test(part) && /\d/.test(part) && /[a-f]/i.test(part))
+}
+
+/**
+ * The css candidate: a structural path. Climbs until a lasting id or the
  * root; `nth-of-type` disambiguates same-tag siblings. A shadow-internal
  * target yields a path RELATIVE TO ITS TREE (plain querySelectorAll cannot
  * cross shadow boundaries, so such a path matches within the shadow tree
@@ -295,7 +306,7 @@ export function cssPath(target: Element): string {
     const tag = node.tagName.toLowerCase()
     if (tag === 'html' || tag === 'body') break
     const id = node.getAttribute('id')
-    if (id !== null && id !== '') {
+    if (id !== null && id !== '' && !isGeneratedId(id)) {
       parts.unshift(/^[A-Za-z_][A-Za-z0-9_-]*$/.test(id) ? `#${id}` : `[id="${cssEscape(id)}"]`)
       break
     }

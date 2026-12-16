@@ -83,6 +83,12 @@ export function deriveBadge(input: BadgeInput): DerivedBadge {
   return { kind: 'idle', state: { text: null, color: null, title: null } }
 }
 
+/**
+ * The icon's tooltip when there is nothing to report. It names what a click
+ * does. Keep in step with `action.default_title` in wxt.config.ts.
+ */
+export const IDLE_TITLE = 'Open WebChores'
+
 /** The slice of `chrome.action` the applier needs (testable without a browser). */
 export interface BadgeApplier {
   setBadgeText(details: { text: string }): Promise<void>
@@ -99,6 +105,6 @@ export async function applyBadge(action: BadgeApplier, state: BadgeState): Promi
   if (state.title !== null) {
     await action.setTitle({ title: state.title })
   } else {
-    await action.setTitle({ title: 'WebChores: Browser Workflow Automation' })
+    await action.setTitle({ title: IDLE_TITLE })
   }
 }

@@ -22,7 +22,7 @@ describe('goalChecks — download jobs', () => {
   test('no download step names the missing download (spec scenario: premature done)', () => {
     const result = goalChecks([step({ type: 'click' }), step({ type: 'type', set: undefined })], { kind: 'download' })
     expect(result.passed).toBe(false)
-    expect(result.failedChecks.join(' ')).toContain('no file is downloaded')
+    expect(result.failedChecks.join(' ')).toContain('does not save a file yet')
   })
 
   test('a declared mime mismatch names both types', () => {
@@ -62,7 +62,7 @@ describe('goalChecks — extract jobs', () => {
   test('a declared empty names list is an honest fail, not a pass', () => {
     const result = goalChecks([step({ type: 'extract', set: 'x' })], { kind: 'extract', names: [] })
     expect(result.passed).toBe(false)
-    expect(result.failedChecks.join(' ')).toContain('declared no extracted value names')
+    expect(result.failedChecks.join(' ')).toContain('no step reads a value yet')
   })
 })
 
@@ -70,6 +70,6 @@ describe('goalChecks — nothing declared', () => {
   test('a done claim with no goal evidence is refused', () => {
     const result = goalChecks([step({ type: 'click' })], { kind: 'none' })
     expect(result.passed).toBe(false)
-    expect(result.failedChecks.join(' ')).toContain('neither a download nor an extracted value')
+    expect(result.failedChecks.join(' ')).toContain('does not save or read anything yet')
   })
 })

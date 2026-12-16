@@ -64,6 +64,7 @@ interface ManifestJson {
   readonly host_permissions?: unknown;
   readonly optional_host_permissions?: unknown;
   readonly externally_connectable?: { readonly matches?: unknown };
+  readonly action?: { readonly default_title?: unknown; readonly default_popup?: unknown };
   readonly side_panel?: { readonly default_path?: unknown };
 }
 
@@ -164,6 +165,11 @@ describe(`built ${STORE_THIN ? "chrome-mv3-store" : "chrome-mv3"} manifest`, () 
 
   test("side panel is registered", () => {
     expect(manifest.side_panel?.default_path).toBe("sidepanel.html");
+  });
+
+  test("the icon has a tooltip and no popup (a popup would stop the click from opening the panel)", () => {
+    expect(manifest.action?.default_title).toBe("Open WebChores");
+    expect(manifest.action?.default_popup).toBeUndefined();
   });
 
   test("name", () => {

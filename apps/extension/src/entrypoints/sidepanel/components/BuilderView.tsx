@@ -19,12 +19,11 @@
 
 import { useState } from 'react'
 import type { DraftingProviderId } from '@bwa/drafting'
-import type { NothingFoundAction, SeveralAction } from '@bwa/workflow-schema'
 import * as api from '../api'
 import { validateBuilderStart } from '../builder-logic'
 import type { PlanPanelState } from '../plan-logic'
 import { BuilderSessionPane, useBuilderSession, type Feedback } from './BuilderSessionPane'
-import { BuilderKeySettings, BuilderRoutePicker, BuilderStandingChoices, useDraftingKeys, type BuilderRouteChoice } from './BuilderStartControls'
+import { BuilderKeySettings, BuilderRoutePicker, useDraftingKeys, type BuilderRouteChoice } from './BuilderStartControls'
 
 export interface BuilderViewProps {
   /** Back to the status view (App refreshes). */
@@ -45,11 +44,10 @@ export function BuilderView({ onDone, onDraftReady, plan = null }: BuilderViewPr
   const { keys, reload: reloadKeys } = useDraftingKeys()
 
   // Start screen state.
+  const [instruction, setInstruction] = useState('')
   const [goal, setGoal] = useState('')
   const [name, setName] = useState('')
   const [route, setRoute] = useState<BuilderRouteChoice | null>(null)
-  const [nothingFound, setNothingFound] = useState<NothingFoundAction | null>(null)
-  const [several, setSeveral] = useState<SeveralAction | null>(null)
 
   // Key settings state (saving goes through the background so the origin
   // permission stays in the click; the key is never echoed back).
@@ -59,13 +57,20 @@ export function BuilderView({ onDone, onDraftReady, plan = null }: BuilderViewPr
   const [keyNotice, setKeyNotice] = useState<Feedback | null>(null)
 
   const startSession = async (): Promise<void> => {
-    if (route === null || nothingFound === null || several === null) return
-    const valid = validateBuilderStart({ goal, name })
+    if (route === null) return
+    const valid = validateBuilderStart({ instruction, goal, name })
     if (!valid.ok) {
       setNotice({ kind: 'error', text: valid.error })
       return
     }
-    await run(() => api.builderStart({ goal: goal.trim(), name: name.trim(), provider: route, standingAnswers: { nothingFound, several } }))
+    await run(() =>
+      api.builderStart({
+        ...(instruction.trim() !== '' ? { instruction: instruction.trim() } : {}),
+        ...(goal.trim() !== '' ? { goal: goal.trim() } : {}),
+        name: name.trim(),
+        provider: route,
+      }),
+    )
   }
 
   const saveKey = async (): Promise<void> => {
@@ -157,7 +162,7 @@ export function BuilderView({ onDone, onDraftReady, plan = null }: BuilderViewPr
         )}
       </p>
     )
-  const started = route !== null && nothingFound !== null && several !== null
+  const started = route !== null
 
   return (
     <section className="builder" aria-label="Build a workflow">
@@ -166,17 +171,27 @@ export function BuilderView({ onDone, onDraftReady, plan = null }: BuilderViewPr
       </button>
       <h1 className="approval-title">Build a workflow</h1>
       <p className="muted">
-        Describe the job in your own words. The AI proposes one step at a time on this page, you approve each one, and at the end the steps become a workflow
-        you review and approve.
+        You lead, one instruction at a time. The AI carries out each one on this page, you confirm every step, and when you say that is everything the steps
+        become a workflow you review and approve.
       </p>
       {topNotice}
 
-      <h2 className="section-title">The goal</h2>
+      <h2 className="section-title">What should happen first?</h2>
       <textarea
         className="field-input builder-goal-input"
         rows={3}
-        aria-label="What should the workflow do?"
-        placeholder="e.g. download last month’s invoice PDF"
+        aria-label="What should happen first?"
+        placeholder="e.g. open Billing and download the latest invoice"
+        value={instruction}
+        onChange={(event) => setInstruction(event.target.value)}
+      />
+      <p className="muted">What you write here is sent to the AI, so leave out anything private.</p>
+      <h2 className="section-title">The goal (optional)</h2>
+      <textarea
+        className="field-input builder-goal-input"
+        rows={2}
+        aria-label="What should the finished workflow do? (optional)"
+        placeholder="e.g. download last month’s invoice PDF — a hint for the AI, and what “Let AI suggest” works towards"
         value={goal}
         onChange={(event) => setGoal(event.target.value)}
       />
@@ -208,21 +223,18 @@ export function BuilderView({ onDone, onDraftReady, plan = null }: BuilderViewPr
         onRemoveKey={(provider) => void removeKey(provider)}
       />
 
-      <h2 className="section-title">Two questions before we start</h2>
-      <BuilderStandingChoices nothingFound={nothingFound} several={several} onNothingFound={setNothingFound} onSeveral={setSeveral} />
-
       <div className="actions">
         <button
           type="button"
           className="btn btn--primary"
           data-start-builder
           onClick={() => void startSession()}
-          disabled={busy || !started || goal.trim() === '' || name.trim() === ''}
+          disabled={busy || !started || (instruction.trim() === '' && goal.trim() === '') || name.trim() === ''}
         >
           Start the session
         </button>
       </div>
-      {!started && <p className="muted">Pick a route and answer both questions above to start.</p>}
+      {!started && <p className="muted">Pick a route above to start.</p>}
     </section>
   )
 }

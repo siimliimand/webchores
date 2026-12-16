@@ -19,6 +19,7 @@ interface Status {
   status: string
   pendingRequest: { text: string } | null
   proposal: { each?: { count: number; names: string[] } } | null
+  openRepeat?: { count: number } | null
   error: string | null
   draft: { replayPassed: boolean | null; replayError?: string } | null
   stepCount?: number
@@ -83,35 +84,43 @@ test('the work done for one item is repeated for every item, and item tabs are c
     expect(id, text.slice(-2000)).toBeDefined()
     return id as string
   }
-  const ask = { say: '', questions: ['Go on?'] }
-  const goOn = () => send({ type: 'builder-answer-questions', answers: [{ id: 'q1', question: 'Go on?', answer: 'yes' }] })
-  const confirm = async (): Promise<void> => {
+  // Every step is its own instruction: the AI marks it "last", the user confirms it
+  // (choosing "all items" on the first click) and the panel waits at "What next?".
+  const confirm = async (each?: boolean): Promise<void> => {
     expect(await settle(), JSON.stringify(await state())).toBe('confirm')
-    await send({ type: 'builder-confirm-step' })
-    expect(await settle(), (await state()).error ?? '').toBe('questions')
+    await send({ type: 'builder-confirm-step', ...(each !== undefined ? { each } : {}) })
+    expect(await state(), (await state()).error ?? '').toMatchObject({ status: 'next-step', instruction: null })
   }
 
-  await send({ type: 'builder-start', name: 'Data sheets', goal: 'get the sheet of every item', provider: 'hosted', standingAnswers: { nothingFound: 'stop', several: 'stop' } })
+  await send({ type: 'builder-start', name: 'Data sheets', instruction: 'open the second item', goal: 'get the sheet of every item', provider: 'hosted' })
   await expect.poll(async () => (await state()).status).toBe('first-request')
 
   // The SECOND item, so "the first link" would be wrong.
-  await script({ say: '', action: { kind: 'click', target: await idOf('link', 'Pine chair'), each: true, expect: { text: 'The item', textVisible: 'Pine chair' } } }, ask)
+  await script({ say: '', action: { kind: 'click', target: await idOf('link', 'Pine chair'), each: true, last: true, expect: { text: 'The item', textVisible: 'Pine chair' } } })
   await send({ type: 'builder-send-request' })
   expect(await settle()).toBe('confirm')
   expect((await state()).proposal?.each).toEqual({ count: ITEMS.length, names: ITEMS.slice(0, 3) })
   expect(context.pages().some((open) => open.url().endsWith('/item/1'))).toBe(true)
-  await confirm()
+  await confirm(true)
+  expect((await state()).openRepeat).toEqual({ count: ITEMS.length })
 
-  await script({ say: '', action: { kind: 'extract', target: await idOf('heading', 'Pine chair'), value: 'title', expect: { text: 'The title' } } }, ask)
-  await goOn()
-  await confirm()
-  await script({ say: '', action: { kind: 'download', target: await idOf('link', 'Data sheet'), expect: { text: 'The file' } } }, ask)
-  await goOn()
-  await confirm()
+  // The item's page is read from here on: each answer names its element by what it is.
+  const next = async (text: string, action: object): Promise<void> => {
+    await script({ say: '', action: { ...action, last: true } })
+    await send({ type: 'builder-next-step', text })
+    if ((await settle()) === 'approval') {
+      await send({ type: 'builder-approve-step' })
+      await settle()
+    }
+    await confirm()
+  }
+  await next('read the title', { kind: 'extract', target: '@id(heading|Pine chair)', value: 'title', expect: { text: 'The title' } })
+  await next('save the data sheet', { kind: 'download', target: '@id(link|Data sheet)', expect: { text: 'The file' } })
 
-  // Back: the item's tab is closed and the list is in front.
-  await script({ say: '', back: true }, { say: '', done: true })
-  await goOn()
+  // "Done with this item": the item's tab is closed and the list is in front.
+  await send({ type: 'builder-end-repeat' })
+  expect(await state()).toMatchObject({ status: 'next-step', openRepeat: null })
+  await send({ type: 'builder-finish' })
   expect(await settle(), (await state()).error ?? '').toBe('standing-questions')
   expect(context.pages().some((open) => open.url().includes('/item/'))).toBe(false)
   expect((await state()).stepCount).toBe(4)
