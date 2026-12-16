@@ -121,6 +121,8 @@ import { isOffscreenToBackground, type BuilderGroupInfo, type BuilderGroupReport
 import { allChecksPass, evaluateStepChecks } from './checks'
 import { classifyEffect, moneyBlockNotice } from './effectGate'
 import { goalChecks } from './goalChecks'
+import { MAIN_TAB, MAX_TABS, tabNamePattern } from '@bwa/workflow-schema'
+import { currentTabName, openedTabNames, tabLogStep, tabNameAt } from './tabs'
 import { goalLogStepOf, rowLogStep, sessionRecordingFrom, stepFromRanStep } from './log'
 import { formatResultLine } from './resultLine'
 import { ownKeyCostMicroUsd, recordBuilderUsage, type BuilderUsageOutline, type BuilderUsagePurpose } from './usage'
@@ -670,6 +672,10 @@ export interface BuilderSession {
   setConditionChoice(choice: { join?: 'all' | 'any'; otherwise?: 'skip' | 'path' }): Promise<BuilderOutcome>
   /** "Find one that goes this way": looks through the list for an item that leads to the open path, and keeps it open (no download, no row, no new step). */
   findPathItem(): Promise<BuilderOutcome>
+  /** Opens a named tab from an address, or from the tab the user is looking at (`site`), and goes on in it. No AI request. */
+  openTab(input: { name: string; url?: string; site?: string }): Promise<BuilderOutcome>
+  /** Goes to a tab opened before and goes on in it. No AI request. */
+  goToTab(name: string): Promise<BuilderOutcome>
   /** Ends the open path: the way back is added when it ended on another page, and the next path (or the common steps) begin. */
   endPath(): Promise<BuilderOutcome>
   /** Removes one confirmed step; a step that opens a page or starts a repeat takes the later ones, after the user agrees ('yes'). */
@@ -741,6 +747,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
       ...(session.edit !== undefined ? { changeRequest: session.edit.editRequest } : {}),
       ...(session.status === 'replay-failed' ? { replayRemoves: titlesFrom(session.log, failedIndex(session, session.lastReport?.stepId)) } : {}),
       openCondition: openConditionView(session),
+      tabs: openedTabNames(session.log).length > 1 ? { names: openedTabNames(session.log), active: currentTabName(session.log) } : null,
       openPath:
         session.openPath === undefined || session.openPath === null
           ? null
@@ -2264,6 +2271,33 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
       step = stepFromRanStep({ step: stepNumber, kind: 'navigate', locators: [], entry: null, url: opened.url, dataSent: false, navigateUrl: opened.url, endsEach: true })
     }
     return step === null ? { ok: false, reason: 'The end of the repeat could not become a step.' } : { ok: true, step }
+  }
+
+  /**
+   * Goes to the tab opened under `name` and adds the `tab` step for it (a step of the open path when one is open).
+   * The tab being left is remembered with the browser tab it is in now, which an opened item may have changed.
+   */
+  async function switchToTab(session: BuilderSessionState, name: string): Promise<{ ok: true } | { ok: false; reason: string }> {
+    const registry = session.namedTabs ?? [{ name: MAIN_TAB, tabId: session.tabId }]
+    const current = currentTabName(session.log)
+    const remembered = registry.map((tab) => (tab.name === current ? { ...tab, tabId: session.tabId } : tab))
+    const target = remembered.find((tab) => tab.name === name)
+    if (target === undefined) return { ok: false, reason: `There is no tab called “${name}”.` }
+    const alive = await deps.tabs.get(target.tabId).then(() => true, () => false)
+    if (!alive) return { ok: false, reason: `The tab “${name}” was closed. Open it again with “Open another tab…”.` }
+    await disarm(session)
+    const previous = session.tabId
+    session.tabId = target.tabId
+    await deps.tabs.update(target.tabId, { active: true }).catch(() => {})
+    if (!(await waitForFrame(session))) {
+      session.tabId = previous
+      return { ok: false, reason: `The tab “${name}” could not be read. Reload it and try again.` }
+    }
+    const here = await pageUrl(session)
+    const open = session.openPath
+    session.log = [...session.log, tabLogStep({ step: session.log.length + 1, name, pageUrl: here ?? session.startUrl, ...(open !== undefined && open !== null ? { path: open } : {}) })]
+    session.namedTabs = remembered
+    return { ok: true }
   }
 
   /** Moves the session into a tab a click on the list opened; the list's tab is remembered for the way back. */
@@ -4144,6 +4178,91 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
       })
     },
 
+    async openTab(input) {
+      return thisStep(async (session) => {
+        if (!isWaiting(session)) return { ok: false, error: NOT_WAITING }
+        const name = input.name.trim().replace(/\s+/g, ' ')
+        if (!tabNamePattern.test(name)) return { ok: false, error: 'Name the tab with letters, digits, spaces, “-” or “_”, up to 30 characters.' }
+        const names = openedTabNames(session.log)
+        if (names.some((known) => known.toLowerCase() === name.toLowerCase())) return { ok: false, error: `A tab called “${name}” is open already. Use “Go to ${name}”.` }
+        if (names.length >= MAX_TABS) return { ok: false, error: `${MAX_TABS} tabs are the most one workflow uses.` }
+        // Where the new tab comes from: an address, or the tab the user is looking at.
+        let address: string
+        let fromTab: number | null = null
+        if (input.url !== undefined && input.url.trim() !== '') {
+          let parsed: URL
+          try {
+            parsed = new URL(input.url.trim().includes('://') ? input.url.trim() : `https://${input.url.trim()}`)
+          } catch {
+            return { ok: false, error: 'That is not an address. Type it like https://shop.example/prices.' }
+          }
+          if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return { ok: false, error: 'Only http:// and https:// addresses can be opened.' }
+          if (!(await deps.permissions.contains({ origins: builderOriginPatterns(parsed.hostname) }))) {
+            return { ok: false, error: `Access to ${parsed.hostname} was not allowed. Allow it, or stay in this tab.` }
+          }
+          address = parsed.toString()
+        } else if (input.site !== undefined) {
+          const front = (await deps.tabs.query({ active: true, lastFocusedWindow: true }).catch(() => []))[0]
+          if (front?.id === undefined) return { ok: false, error: 'There is no tab in front to use.' }
+          if (front.id === session.tabId || (session.namedTabs ?? []).some((tab) => tab.tabId === front.id)) {
+            return { ok: false, error: 'Look at the other tab in the browser first, then choose this again.' }
+          }
+          const named = await readNamedTab(front.id, input.site)
+          if ('error' in named) return { ok: false, error: named.error }
+          address = named.url
+          fromTab = front.id
+        } else {
+          return { ok: false, error: 'Give an address, or look at the tab that should be opened.' }
+        }
+        if (fromTab === null && deps.tabs.create === undefined) return { ok: false, error: 'This browser cannot open a tab here.' }
+        await disarm(session)
+        session.notice = null
+        session.looseEnds = null
+        session.removeQuestion = null
+        const registry = (session.namedTabs ?? [{ name: MAIN_TAB, tabId: session.tabId }]).map((tab) => (tab.name === currentTabName(session.log) ? { ...tab, tabId: session.tabId } : tab))
+        const previous = session.tabId
+        let created: number | null = null
+        if (fromTab === null) {
+          created = (await deps.tabs.create?.({ url: address, active: true }).catch(() => null))?.id ?? null
+          if (created === null) return { ok: false, error: 'The tab could not be opened.' }
+        }
+        session.tabId = fromTab ?? (created as number)
+        await deps.tabs.update(session.tabId, { active: true }).catch(() => {})
+        if (!(await waitForFrame(session))) {
+          session.tabId = previous
+          if (created !== null) await deps.tabs.remove?.(created).catch(() => {})
+          await waitForElement(session)
+          session.notice = 'The new tab could not be read. Try again when its page has loaded.'
+          return { ok: true, stop: true }
+        }
+        const here = (await pageUrl(session)) ?? address
+        const open = session.openPath
+        session.log = [...session.log, tabLogStep({ step: session.log.length + 1, name, url: address, pageUrl: here, ...(open !== undefined && open !== null ? { path: open } : {}) })]
+        session.namedTabs = [...registry, { name, tabId: session.tabId }]
+        await finishInstruction(session, {})
+        return { ok: true, stop: true }
+      })
+    },
+
+    async goToTab(name) {
+      return thisStep(async (session) => {
+        if (!isWaiting(session)) return { ok: false, error: NOT_WAITING }
+        if (!openedTabNames(session.log).includes(name)) return { ok: false, error: `There is no tab called “${name}”.` }
+        if (currentTabName(session.log) === name) return { ok: false, error: `You are in “${name}” already.` }
+        session.notice = null
+        session.looseEnds = null
+        session.removeQuestion = null
+        const went = await switchToTab(session, name)
+        if (!went.ok) {
+          session.notice = went.reason
+          await waitForElement(session)
+          return { ok: true, stop: true }
+        }
+        await finishInstruction(session, {})
+        return { ok: true, stop: true }
+      })
+    },
+
     async endPath() {
       return thisStep(async (session) => {
         if (!isWaiting(session)) return { ok: false, error: NOT_WAITING }
@@ -4157,6 +4276,16 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
         session.notice = null
         // Both paths end where the condition was checked, so the steps behind them have one known starting page.
         const condition = session.log.find((entry) => entry.id === open.condition)
+        // A path ends in the tab the condition was checked in.
+        const conditionTab = condition === undefined ? MAIN_TAB : tabNameAt(session.log, session.log.indexOf(condition))
+        if (currentTabName(session.log) !== conditionTab) {
+          const back = await switchToTab(session, conditionTab)
+          if (!back.ok) {
+            session.notice = `${back.reason} The path “${pathName(open.side)}” stays open.`
+            await waitForElement(session)
+            return { ok: true, stop: true }
+          }
+        }
         const here = await pageUrl(session)
         // Only a path that left the page needs the way back: inside a repeat that opens each item, the page is the item's
         // own, so the other items' addresses differ and the first item's address is never written (design decision 6).
@@ -4203,6 +4332,30 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
         const step = session.log[index]
         if (step === undefined) return { ok: false, error: 'That step is not in the workflow any more.' }
         session.notice = null
+        if (step.type === 'tab') {
+          if (index !== session.log.length - 1) {
+            session.notice = 'The steps after this one are made in this tab. Remove them first, or leave the tab as it is.'
+            return { ok: true, stop: true }
+          }
+          // The last step: the tab is left, and a tab it opened is closed.
+          const previousName = tabNameAt(session.log, index)
+          const registry = session.namedTabs ?? []
+          const opened = step.url !== undefined ? registry.find((tab) => tab.name === step.name) : undefined
+          const back = registry.find((tab) => tab.name === previousName)
+          session.log = session.log.slice(0, index)
+          if (opened !== undefined) {
+            session.namedTabs = registry.filter((tab) => tab.name !== step.name)
+            await deps.tabs.remove?.(opened.tabId).catch(() => {})
+          }
+          if (back !== undefined) {
+            session.tabId = back.tabId
+            await deps.tabs.update(back.tabId, { active: true }).catch(() => {})
+          }
+          await disarm(session)
+          await waitForFrame(session)
+          await finishInstruction(session, {})
+          return { ok: true, stop: true }
+        }
         const later = session.log.slice(index + 1)
         const repeats = repeatsOf(session.log)
         const endedRepeat = step.capture.endsEach === true ? repeats.find((repeat) => repeat.steps.some((other) => other.id === stepId)) : undefined
@@ -4523,6 +4676,16 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
         }
         session.notice = null
         session.trial = null
+        // An item ends in the tab its list is in: the way back goes there first.
+        const listTab = tabNameAt(session.log, session.log.findIndex((entry) => entry.id === repeat.firstId))
+        if (currentTabName(session.log) !== listTab) {
+          const there = await switchToTab(session, listTab)
+          if (!there.ok) {
+            session.notice = `${there.reason} The repeat stays open.`
+            await waitForElement(session)
+            return { ok: true, stop: true }
+          }
+        }
         await disarm(session)
         const back = await wayBack(session, repeat)
         if (!back.ok) {

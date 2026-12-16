@@ -11,6 +11,15 @@ import type { BuilderPathBlock, BuilderStepBlock, BuilderStepView } from '../lib
 import { comparisonSentence, conditionSentence, toCondition } from './condition'
 import { canBeTried, repeatsOf } from './repeat'
 
+/** The site of an address, for the muted line. */
+function hostOf(url: string): string {
+  try {
+    return new URL(url).hostname
+  } catch {
+    return url
+  }
+}
+
 /** The longest name a title holds; a longer one goes to the muted line below it. */
 const NAME_IN_TITLE = 40
 
@@ -42,6 +51,8 @@ function viewOf(step: RecordingStep, number: number, opensItem: boolean): Builde
     return { ...base, kind: step.type === 'download' ? 'download' : 'open', title, ...(name !== '' ? { detail: name } : {}) }
   }
   switch (step.type) {
+    case 'tab':
+      return step.url !== undefined ? { ...base, kind: 'tab', title: `Open the tab “${step.name}”`, detail: hostOf(step.url) } : { ...base, kind: 'tab', title: `Go to the tab “${step.name}”` }
     case 'navigate':
       return named('open', 'Open', 'Open a page')
     case 'click':

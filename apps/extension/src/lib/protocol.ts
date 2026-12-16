@@ -429,6 +429,10 @@ export type PanelToBackground =
   | { type: 'builder-condition-choice'; join?: 'all' | 'any'; otherwise?: 'skip' | 'path' }
   /** Ends the open path: "If yes" goes on to "Otherwise", "Otherwise" to the steps both share. */
   | { type: 'builder-end-path' }
+  /** Opens a named tab from an address, or from the tab the user is looking at (`site` names its site). Needs no AI request. */
+  | { type: 'builder-open-tab'; name: string; url?: string; site?: string }
+  /** Goes to a tab opened before. */
+  | { type: 'builder-go-to-tab'; name: string }
   /** "Find one that goes this way": looks through the open repeat's list for an item that leads to the open path. */
   | { type: 'builder-find-path-item' }
   /** 'next-step': takes one confirmed step out; a step that opens a page or starts a repeat takes the later ones too, after the user agrees. */
@@ -1216,7 +1220,7 @@ export interface BuilderStepView {
   id: string
   /** Its number in the list, from 1. */
   number: number
-  kind: 'open' | 'click' | 'download' | 'read' | 'condition' | 'comparison' | 'row' | 'type' | 'choose' | 'tick' | 'wait' | 'save'
+  kind: 'tab' | 'open' | 'click' | 'download' | 'read' | 'condition' | 'comparison' | 'row' | 'type' | 'choose' | 'tick' | 'wait' | 'save'
   /** What the step does, verb first, without the element's long name. */
   title: string
   /** The element's name, when the title does not say it. */
@@ -1348,6 +1352,8 @@ export interface BuilderSessionStatus {
   /** The condition that can still take comparisons, or its join and choice changed. */
   openCondition?: BuilderOpenCondition | null
   /** The path the next step belongs to (two paths are being built). */
+  /** The tabs of the session once a second one was opened: the names, `main` first, and the one being worked in. */
+  tabs?: { names: string[]; active: string } | null
   openPath?: { side: 'then' | 'else'; name: string; steps: number; /** Whether the page shown leads to this path (null: not known yet). */ fits?: boolean | null; /** A list is open and the page shown does not fit: "Find one that goes this way" can look through it. */ canFind?: boolean } | null
   /** An edit session's change request, in the user's words. */
   changeRequest?: string
@@ -1689,6 +1695,8 @@ export interface BackgroundToPanelMap {
   'builder-edit-condition': BuilderResultReply
   'builder-condition-choice': BuilderResultReply
   'builder-end-path': BuilderResultReply
+  'builder-open-tab': BuilderResultReply
+  'builder-go-to-tab': BuilderResultReply
   'builder-find-path-item': BuilderResultReply
   'builder-remove-last-step': BuilderResultReply
   'builder-remove-step': BuilderResultReply
@@ -2248,6 +2256,8 @@ const PANEL_MESSAGE_TYPES = [
   'builder-edit-condition',
   'builder-condition-choice',
   'builder-end-path',
+  'builder-open-tab',
+  'builder-go-to-tab',
   'builder-find-path-item',
   'builder-remove-step',
   'builder-try-repeat',

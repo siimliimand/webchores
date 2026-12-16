@@ -262,6 +262,8 @@ export interface BuilderSessionState {
    * decision 4): the condition's log step and the side. Null or absent: no path is open.
    */
   openPath?: { condition: string; side: 'then' | 'else' } | null
+  /** The tabs the user opened by name, with the browser tab of each (add-condition-paths-tabs-and-google-files, group 5). `main` is the session's first tab. */
+  namedTabs?: Array<{ name: string; tabId: number }>
   /** What each open condition read (condition id → read id → value). Device only: it goes to the panel and into no turn. */
   conditionValues?: Record<string, Record<string, string>>
   /** The two paths of these conditions were not shown to work (no fitting page): named in the test result and at approval. */

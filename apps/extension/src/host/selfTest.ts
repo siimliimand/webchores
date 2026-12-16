@@ -236,20 +236,29 @@ export function collectSelfTestObservations(doc: WorkflowDocument, run: Pick<Run
   // Each tab keeps its own page: a step runs on the page of the tab the run is in.
   const urlOfTab = new Map<string, string>()
   let activeTab = 'main'
+  // A click leads to a page that is unknown here, in the tab it was made in only.
+  const clickedInTab = new Set<string>()
   let lastUrl: string | null = null
   let clickedSince = false
   for (const step of doc.steps) {
     const resolved = resolvedNavigateUrl(step, values)
-    if (step.type === 'tab') activeTab = step.name
+    if (step.type === 'tab') {
+      clickedSince = clickedInTab.has(step.name)
+      activeTab = step.name
+    }
     if (resolved !== null) {
       urlOfTab.set(activeTab, resolved)
       clickedSince = false
+      clickedInTab.delete(activeTab)
     }
     lastUrl = urlOfTab.get(activeTab) ?? null
     const observation: SelfTestObservation = {}
     if (lastUrl !== null) observation.url = lastUrl
     if (clickedSince) observation.clickedSince = true
-    if (step.type === 'click') clickedSince = true
+    if (step.type === 'click') {
+      clickedSince = true
+      clickedInTab.add(activeTab)
+    }
     const entry = logByStep.get(step.id)
     if (entry !== undefined) observation.log = entry
     else if (passable.has(step.id)) {

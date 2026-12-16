@@ -8,6 +8,7 @@
 
 import { useState } from 'react'
 import type { BuilderPathBlock, BuilderResultReply, BuilderSessionStatus, BuilderStepBlock, BuilderStepView } from '../../../lib/protocol'
+import { siteFromInput } from '../../../lib/siteInput'
 import * as api from '../api'
 import {
   ADD_ROW_LABEL,
@@ -15,6 +16,11 @@ import {
   AFTER_CONDITION_SKIP_LABEL,
   END_PATH_LABEL,
   FIND_PATH_ITEM_LABEL,
+  OPEN_TAB_LABEL,
+  OPEN_TAB_SUBMIT_LABEL,
+  goToTabLabel,
+  hostOfAddress,
+  workingInTabLine,
   pathDoesNotFitLine,
   isPathBlock,
   END_REPEAT_LABEL,
@@ -41,6 +47,7 @@ import { Icon, type IconName } from './Icon'
 export type RunBuilderAction = (action: () => Promise<BuilderResultReply | null>) => Promise<void>
 
 const STEP_ICONS: Record<BuilderStepView['kind'], IconName> = {
+  tab: 'open',
   open: 'open',
   click: 'pointer',
   download: 'download',
@@ -79,6 +86,7 @@ export function BuilderSteps({ session, busy, run }: { session: BuilderSessionSt
         {!inBlock && next}
       </ol>
       <ConditionChoice session={session} busy={busy} run={run} />
+      <TabControls session={session} busy={busy} run={run} />
       {session.removeQuestion != null && (
         <div className="notice notice--warn" role="group" aria-label="Remove steps" data-remove-question>
           <p>{removeQuestionLine(session.removeQuestion)}</p>
@@ -183,6 +191,75 @@ export function ConditionChoice({ session, busy, run }: { session: BuilderSessio
           <input type="radio" name="otherwise" checked={open.otherwise === 'path'} disabled={busy} onChange={() => void run(() => api.builderConditionChoice({ otherwise: 'path' }))} /> {AFTER_CONDITION_PATH_LABEL}
         </label>
       </fieldset>
+    </section>
+  )
+}
+
+/** Which tab is being worked in, the way to the other tabs, and "Open another tab…". Only while the session waits for an element. */
+export function TabControls({ session, busy, run }: { session: BuilderSessionStatus; busy: boolean; run: RunBuilderAction }) {
+  const [form, setForm] = useState<'closed' | 'address' | 'front'>('closed')
+  const [name, setName] = useState('')
+  const [text, setText] = useState('')
+  if (!isWaitingForElement(session)) return null
+  const tabs = session.tabs
+  const host = form === 'address' ? hostOfAddress(text) : form === 'front' ? siteFromInput(text) : null
+  const submit = (): void => {
+    if (host === null) return
+    // The permission prompt FIRST, before any await (it needs the live click).
+    const access = api.requestBuilderSiteAccess(host)
+    void access.then(() => {
+      setForm('closed')
+      setName('')
+      setText('')
+      return run(() => api.builderOpenTab(form === 'address' ? { name, url: text.trim() } : { name, site: text.trim() }))
+    })
+  }
+  return (
+    <section className="build-steps" aria-label="Tabs" data-tab-controls>
+      {tabs != null && (
+        <p data-active-tab>
+          {workingInTabLine(tabs.active)}
+          {tabs.names
+            .filter((other) => other !== tabs.active)
+            .map((other) => (
+              <button key={other} type="button" className="btn btn--small" data-go-to-tab={other} disabled={busy} onClick={() => void run(() => api.builderGoToTab(other))}>
+                {goToTabLabel(other)}
+              </button>
+            ))}
+        </p>
+      )}
+      {form === 'closed' ? (
+        <button type="button" className="btn btn--small" data-open-tab disabled={busy} onClick={() => setForm('address')}>
+          {OPEN_TAB_LABEL}
+        </button>
+      ) : (
+        <div data-open-tab-form>
+          <label>
+            Name of the tab
+            <input type="text" className="field-input" placeholder="Prices" value={name} onChange={(event) => setName(event.target.value)} />
+          </label>
+          <fieldset>
+            <label>
+              <input type="radio" name="tab-from" checked={form === 'address'} onChange={() => setForm('address')} /> From an address
+            </label>
+            <label>
+              <input type="radio" name="tab-from" checked={form === 'front'} onChange={() => setForm('front')} /> From the tab I am looking at
+            </label>
+          </fieldset>
+          <label>
+            {form === 'address' ? 'Address' : 'The tab’s site (see its address bar)'}
+            <input type="text" className="field-input" placeholder={form === 'address' ? 'https://shop.example/prices' : 'shop.example'} value={text} onChange={(event) => setText(event.target.value)} />
+          </label>
+          <div className="actions">
+            <button type="button" className="btn btn--primary" data-open-tab-submit disabled={busy || host === null || name.trim() === ''} onClick={submit}>
+              {host !== null ? `${OPEN_TAB_SUBMIT_LABEL} (allow ${host})` : OPEN_TAB_SUBMIT_LABEL}
+            </button>
+            <button type="button" className="btn" disabled={busy} onClick={() => setForm('closed')}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
     </section>
   )
 }

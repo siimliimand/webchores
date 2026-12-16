@@ -2254,6 +2254,8 @@ async function routePanelMessage(
     case 'builder-edit-condition':
     case 'builder-condition-choice':
     case 'builder-end-path':
+    case 'builder-open-tab':
+    case 'builder-go-to-tab':
     case 'builder-find-path-item':
     case 'builder-remove-step':
     case 'builder-try-repeat':
@@ -2356,6 +2358,10 @@ function dispatchBuilderDecision(
       return builder.setConditionChoice({ ...(raw.join !== undefined ? { join: raw.join } : {}), ...(raw.otherwise !== undefined ? { otherwise: raw.otherwise } : {}) })
     case 'builder-end-path':
       return builder.endPath()
+    case 'builder-open-tab':
+      return builder.openTab({ name: raw.name, ...(raw.url !== undefined ? { url: raw.url } : {}), ...(raw.site !== undefined ? { site: raw.site } : {}) })
+    case 'builder-go-to-tab':
+      return builder.goToTab(raw.name)
     case 'builder-find-path-item':
       return builder.findPathItem()
     case 'builder-remove-step':

@@ -743,6 +743,24 @@ export const AFTER_CONDITION_SKIP_LABEL = 'Only go on if this is true'
 export const AFTER_CONDITION_PATH_LABEL = 'Do something else otherwise'
 export const ADD_COMPARISON_LABEL = 'Add another comparison'
 export const END_PATH_LABEL = 'End this path'
+
+/** Tabs (add-condition-paths-tabs-and-google-files, group 5). */
+export const OPEN_TAB_LABEL = 'Open another tab…'
+export const OPEN_TAB_SUBMIT_LABEL = 'Open the tab'
+export const goToTabLabel = (name: string): string => `Go to ${name}`
+export const workingInTabLine = (name: string): string => `Working in the tab “${name}”`
+
+/** The host of an address typed in the tab form, or null when it is none. */
+export function hostOfAddress(text: string): string | null {
+  const trimmed = text.trim()
+  if (trimmed === '') return null
+  try {
+    const url = new URL(trimmed.includes('://') ? trimmed : `https://${trimmed}`)
+    return url.protocol === 'http:' || url.protocol === 'https:' ? url.hostname : null
+  } catch {
+    return null
+  }
+}
 export const FIND_PATH_ITEM_LABEL = 'Find one that goes this way'
 
 /** The page shown does not lead to the path being built. */

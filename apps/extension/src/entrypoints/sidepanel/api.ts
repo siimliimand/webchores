@@ -961,6 +961,16 @@ export async function builderConditionChoice(choice: { join?: 'all' | 'any'; oth
   return replyOf<BuilderResultReply>(await send({ type: 'builder-condition-choice', ...choice }), 'builder-result')
 }
 
+/** Opens a named tab from an address, or from the tab the user is looking at. */
+export async function builderOpenTab(input: { name: string; url?: string; site?: string }): Promise<BuilderResultReply | null> {
+  return replyOf<BuilderResultReply>(await send({ type: 'builder-open-tab', ...input }), 'builder-result')
+}
+
+/** Goes to a tab opened before. */
+export async function builderGoToTab(name: string): Promise<BuilderResultReply | null> {
+  return replyOf<BuilderResultReply>(await send({ type: 'builder-go-to-tab', name }), 'builder-result')
+}
+
 /** "Find one that goes this way": looks through the list for an item that leads to the open path. */
 export async function builderFindPathItem(): Promise<BuilderResultReply | null> {
   return replyOf<BuilderResultReply>(await send({ type: 'builder-find-path-item' }), 'builder-result')

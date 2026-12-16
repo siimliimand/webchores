@@ -1808,6 +1808,22 @@ describe('for each item of a list', () => {
     return { h, closed }
   }
 
+  test('an item ended in another tab: the way back goes to the tab of the list first (tabs 5.2)', async () => {
+    const { h, closed } = listHarness(SIMILAR)
+    h.answers = [proposalAnswer('e1', 'click', 'Open one')]
+    await startSession(h)
+    await waitForState((s) => s?.status === 'confirm', 'the item tab')
+    await h.service.confirmStep(false, true)
+    await waitForState((s) => s?.status === 'pick' && s.log.length === 1, 'pointing')
+    expect((await h.service.openTab({ name: 'Prices', url: 'https://shop.example/prices' })).ok).toBe(true)
+    expect(((await loadBuilderSession()) as BuilderSessionState).tabId).toBe(42)
+    expect((await h.service.endRepeat()).ok).toBe(true)
+    const state = await waitForState((s) => s?.status === 'pick', 'done')
+    expect(state.log.map((step) => (step.type === 'tab' ? `tab ${step.name}` : step.type))).toEqual(['click', 'tab Prices', 'tab main', 'navigate'])
+    expect(state.tabId).toBe(7)
+    expect(closed).toContain(99)
+  })
+
   test('the item opens in a new tab; going back closes it, returns to the list and the draft repeats the steps', async () => {
     const { h, closed } = listHarness(SIMILAR)
     h.answers = [proposalAnswer('e1', 'click', 'Open one'), proposalAnswer('e1', 'download')]
@@ -3791,6 +3807,33 @@ describe('conditions with several comparisons and two paths (add-condition-paths
     expect((await loadBuilderSession())?.openPath).toEqual({ condition: 's1', side: 'else' })
   })
 
+  test('a path that went to another tab ends in the tab of the condition, and the way back is part of the path', async () => {
+    const h = readsHarness(['1 299,00 €'])
+    await confirmedPrice(h)
+    await h.service.confirmStep()
+    await waitForState((s) => s?.status === 'pick', 'the wait')
+    await h.service.setConditionChoice({ otherwise: 'path' })
+    expect((await h.service.openTab({ name: 'Prices', url: 'https://shop.example/prices' })).ok).toBe(true)
+    await pointAt(h, { id: 'e8', role: 'generic', name: 'Title', nearby: '' })
+    await h.service.pickAction({ action: 'read', name: 'title' })
+    await waitForState((s) => s?.status === 'confirm', 'the read')
+    await h.service.confirmStep()
+    await waitForState((s) => s?.status === 'pick' && s.log.length === 3, 'the wait')
+    // The fake has one page for every tab: main shows the page of the condition again.
+    const conditionUrl = ((await loadBuilderSession()) as BuilderSessionState).log[0]?.capture.url as string
+    h.deps.tabs.get = async (tabId) => ({ id: tabId, url: conditionUrl, windowId: 3 })
+    h.page.url = conditionUrl
+    expect((await h.service.endPath()).ok).toBe(true)
+    const steps = ((await loadBuilderSession()) as BuilderSessionState).log
+    expect(steps.map((step) => [step.type, step.capture.path?.side ?? null, step.type === 'tab' ? step.name : null])).toEqual([
+      ['extract', null, null],
+      ['tab', 'then', 'Prices'],
+      ['extract', 'then', null],
+      ['tab', 'then', 'main'],
+    ])
+    expect((await h.service.state())?.tabs?.active).toBe('main')
+  })
+
   test('no condition can start while a path is open', async () => {
     const h = readsHarness(['1 299,00 €'])
     await confirmedPrice(h)
@@ -3968,3 +4011,108 @@ describe('conditions with several comparisons and two paths (add-condition-paths
     })
   })
 })
+
+describe('tabs (add-condition-paths-tabs-and-google-files 5.1, 5.2)', () => {
+  async function started(overrides: Partial<BuilderSessionDeps> = {}) {
+    const h = harness(overrides)
+    await h.service.start({ ...startInput(), goal: 'compare the prices' })
+    await waitForState((s) => s?.status === 'pick', 'pointing')
+    return h
+  }
+  const tabSteps = async () => ((await loadBuilderSession()) as BuilderSessionState).log.filter((step) => step.type === 'tab')
+
+  test('"Open another tab…" from an address: the tab opens, a step is added, pointing goes on there, and no AI request is made', async () => {
+    const created: unknown[] = []
+    const h = await started({ tabs: { query: async () => [{ id: 7, url: START_URL, windowId: 3 }], get: async (tabId) => ({ id: tabId, url: START_URL, windowId: 3 }), update: async () => ({}), create: async (properties) => { created.push(properties); return { id: 55 } } } })
+    const turns = h.sentTurnLists.length
+    const result = await h.service.openTab({ name: 'Prices', url: 'https://shop.example/prices' })
+    expect(result.ok).toBe(true)
+    expect(created).toEqual([{ url: 'https://shop.example/prices', active: true }])
+    const state = (await loadBuilderSession()) as BuilderSessionState
+    expect(state.tabId).toBe(55)
+    expect(state.status).toBe('pick')
+    expect(await tabSteps()).toMatchObject([{ name: 'Prices', url: 'https://shop.example/prices' }])
+    expect((await h.service.state())?.tabs).toEqual({ names: ['main', 'Prices'], active: 'Prices' })
+    expect(h.sentTurnLists.length).toBe(turns)
+  })
+
+  test('a site the user did not allow is refused, and nothing opens', async () => {
+    const created: unknown[] = []
+    let allowed = true
+    const h = await started({ permissions: { contains: async () => allowed }, tabs: { query: async () => [{ id: 7, url: START_URL, windowId: 3 }], get: async (tabId) => ({ id: tabId, url: START_URL }), update: async () => ({}), create: async (p) => { created.push(p); return { id: 55 } } } })
+    allowed = false
+    const result = await h.service.openTab({ name: 'Prices', url: 'https://shop.example/prices' })
+    expect(result.ok).toBe(false)
+    expect((result as { error?: string }).error).toContain('shop.example')
+    expect(created).toEqual([])
+    expect(await tabSteps()).toEqual([])
+  })
+
+  test('names: a taken name, "main", a bad name and the sixth tab are refused', async () => {
+    const h = await started()
+    expect((await h.service.openTab({ name: 'main', url: 'https://shop.example/a' })).ok).toBe(false)
+    expect((await h.service.openTab({ name: '!', url: 'https://shop.example/a' })).ok).toBe(false)
+    for (const name of ['A', 'B', 'C', 'D']) expect((await h.service.openTab({ name, url: `https://shop.example/${name}` })).ok).toBe(true)
+    expect(((await h.service.openTab({ name: 'a', url: 'https://shop.example/x' })) as { error?: string }).error).toContain('open already')
+    expect(((await h.service.openTab({ name: 'E', url: 'https://shop.example/e' })) as { error?: string }).error).toContain('5 tabs')
+  })
+
+  test('"Go to main" switches back, adds a step, and the next step is made in the tab it was left in', async () => {
+    const updates: number[] = []
+    const h = await started({ tabs: { query: async () => [{ id: 7, url: START_URL, windowId: 3 }], get: async (tabId) => ({ id: tabId, url: START_URL, windowId: 3 }), update: async (tabId) => { updates.push(tabId); return {} }, create: async () => ({ id: 55 }) } })
+    await h.service.openTab({ name: 'Prices', url: 'https://shop.example/prices' })
+    expect((await h.service.goToTab('main')).ok).toBe(true)
+    const state = (await loadBuilderSession()) as BuilderSessionState
+    expect(state.tabId).toBe(7)
+    expect(updates.at(-1)).toBe(7)
+    expect((await tabSteps()).map((step) => (step.type === 'tab' ? [step.name, step.url ?? null] : null))).toEqual([['Prices', 'https://shop.example/prices'], ['main', null]])
+    expect((await h.service.state())?.tabs?.active).toBe('main')
+    expect((await h.service.goToTab('main')).ok).toBe(false)
+    expect((await h.service.goToTab('Nope')).ok).toBe(false)
+  })
+
+  test('from the tab in front: its site must be allowed and it must be another tab', async () => {
+    let front = 7
+    const h = await started({ tabs: { query: async () => [{ id: front, url: front === 7 ? START_URL : 'https://shop.example/p', windowId: 3 }], get: async (tabId) => ({ id: tabId, url: tabId === 61 ? 'https://shop.example/p' : START_URL, windowId: 3 }), update: async () => ({}), create: async () => ({ id: 55 }) } })
+    front = 61
+    expect((await h.service.openTab({ name: 'Prices', site: 'other.example' })).ok).toBe(false)
+    expect((await h.service.openTab({ name: 'Prices', site: 'shop.example' })).ok).toBe(true)
+    expect(((await loadBuilderSession()) as BuilderSessionState).tabId).toBe(61)
+    expect(await tabSteps()).toMatchObject([{ name: 'Prices', url: 'https://shop.example/p' }])
+  })
+
+  test('a tab that was closed cannot be gone to: the notice says so and the session stays', async () => {
+    let closed = false
+    const h = await started({ tabs: { query: async () => [{ id: 7, url: START_URL, windowId: 3 }], get: async (tabId) => { if (closed && tabId === 7) throw new Error('gone'); return { id: tabId, url: START_URL } }, update: async () => ({}), create: async () => ({ id: 55 }) } })
+    await h.service.openTab({ name: 'Prices', url: 'https://shop.example/prices' })
+    closed = true
+    await h.service.goToTab('main')
+    const state = (await loadBuilderSession()) as BuilderSessionState
+    expect(state.notice).toContain('was closed')
+    expect(state.tabId).toBe(55)
+    expect(await tabSteps()).toHaveLength(1)
+  })
+
+  test('removing the last tab step leaves the tab and closes the one it opened', async () => {
+    const removed: number[] = []
+    const h = await started({ tabs: { query: async () => [{ id: 7, url: START_URL, windowId: 3 }], get: async (tabId) => ({ id: tabId, url: START_URL }), update: async () => ({}), create: async () => ({ id: 55 }), remove: async (id) => { removed.push(id) } } })
+    await h.service.openTab({ name: 'Prices', url: 'https://shop.example/prices' })
+    const id = (await tabSteps())[0]?.id as string
+    expect((await h.service.removeStep(id, 'ask')).ok).toBe(true)
+    expect(removed).toEqual([55])
+    expect(await tabSteps()).toEqual([])
+    expect(((await loadBuilderSession()) as BuilderSessionState).tabId).toBe(7)
+    expect((await h.service.state())?.tabs).toBeNull()
+  })
+
+  test('a tab step with steps after it is not removed alone', async () => {
+    const h = await started()
+    await h.service.openTab({ name: 'Prices', url: 'https://shop.example/prices' })
+    await h.service.goToTab('main')
+    const first = (await tabSteps())[0]?.id as string
+    await h.service.removeStep(first, 'ask')
+    expect(((await loadBuilderSession()) as BuilderSessionState).notice).toContain('Remove them first')
+    expect(await tabSteps()).toHaveLength(2)
+  })
+})
+

@@ -139,6 +139,8 @@ export const AI_REQUEST_TYPES: readonly PanelToBackground['type'][] = [
   'builder-edit-condition',
   'builder-condition-choice',
   'builder-end-path',
+  'builder-open-tab',
+  'builder-go-to-tab',
   'builder-find-path-item',
   'builder-remove-step',
   'builder-try-repeat',

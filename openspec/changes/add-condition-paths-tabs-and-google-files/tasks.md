@@ -43,10 +43,10 @@ Phase 3 "AI teaching" for groups 2 to 5, then the narrow piece of phase 5 "Write
 
 ## 5. Tabs: builder
 
-- [ ] 5.1 "Open another tab…" from an address or an open tab, with the question for access to a new site, and "Go to …"; verify with session tests including a refused permission and that no AI request is sent
-- [ ] 5.2 Session keeps the tab of each step, follows the user's own switching, and returns to the right tab at the end of items and paths; verify with session tests
-- [ ] 5.3 Show tabs in the step list and which tab is being worked in; verify with component tests
-- [ ] 5.4 End-to-end test: a repeat in `main` that reads a value in a second tab for each item and goes on in `main`, then a third tab; verify the rows, and that closing the second tab leads to a continued run
+- [x] 5.1 "Open another tab…" from an address or an open tab, with the question for access to a new site, and "Go to …"; verify with session tests including a refused permission and that no AI request is sent
+- [x] 5.2 Session keeps the tab of each step, follows the user's own switching, and returns to the right tab at the end of items and paths; verify with session tests
+- [x] 5.3 Show tabs in the step list and which tab is being worked in; verify with component tests
+- [x] 5.4 End-to-end test: a repeat in `main` that reads a value in a second tab for each item and goes on in `main`, then a third tab; verify the rows, and that closing the second tab leads to a continued run
 
 ## 6. Google: access and file
 

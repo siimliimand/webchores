@@ -250,6 +250,24 @@ describe('repeats with conditions and result pages', () => {
   })
 })
 
+describe('tabs (add-condition-paths-tabs-and-google-files 5.4)', () => {
+  test('a click in main leads to a page that is unknown also after a visit to another tab', () => {
+    const doc = makeDraft()
+    doc.steps = [
+      { id: 'go', type: 'navigate', url: `https://${HOST}/list` },
+      { id: 'open', type: 'click', target: { locators: ['css=a'] } },
+      { id: 'prices', type: 'tab', name: 'Prices', url: `https://${HOST}/prices`, expect: {} },
+      { id: 'read', type: 'extract', target: { locators: ['css=p'] }, set: 'p' },
+      { id: 'back', type: 'tab', name: 'main', expect: {} },
+    ] as never
+    const observations = collectSelfTestObservations(doc, { resolvedInputs: {}, vars: {}, log: [] } as never)
+    expect(observations.prices?.clickedSince).toBeUndefined()
+    expect(observations.read?.url).toBe(`https://${HOST}/prices`)
+    expect(observations.back?.clickedSince).toBe(true)
+    expect(observations.back?.url).toBe(`https://${HOST}/list`)
+  })
+})
+
 describe('conditions with two paths (add-condition-paths-tabs-and-google-files 3.8)', () => {
   const run = (ran: string[]) => {
     const doc = makeDraft()

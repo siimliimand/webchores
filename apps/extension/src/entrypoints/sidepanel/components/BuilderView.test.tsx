@@ -45,6 +45,9 @@ vi.mock('../api', () => ({
   builderEditCondition: vi.fn(),
   builderConditionChoice: vi.fn(),
   builderEndPath: vi.fn(),
+  builderOpenTab: vi.fn(),
+  builderGoToTab: vi.fn(),
+  requestBuilderSiteAccess: vi.fn(async () => true),
   builderRemoveStep: vi.fn(),
   builderTryRepeat: vi.fn(),
   requestDownloadsAccess: vi.fn(async () => true),
@@ -617,7 +620,10 @@ describe('BuilderView: suggested actions for the picked element (add-point-first
   test('a link offers open, download and read; a button the same', async () => {
     await showPick({ id: 'e1', role: 'link', name: 'Reports', nearby: '' })
     expect(labels()).toEqual(['Open', 'Download', 'Read the value', 'Add a condition…'])
-    await clickButton('Open')
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-pick-actions] button')?.click()
+      await Promise.resolve()
+    })
     expect(api.builderPickAction).toHaveBeenCalledWith('open')
   })
 
@@ -1627,3 +1633,48 @@ describe('BuilderView conditions with paths (add-condition-paths-tabs-and-google
     expect(container.querySelector('[data-remove-question]')?.textContent).toContain('3 more steps')
   })
 })
+
+describe('BuilderView tabs (add-condition-paths-tabs-and-google-files 5.3)', () => {
+  const view = (id: string, number: number, title: string, kind: BuilderStepView['kind'], detail?: string) => ({ id, number, kind, title, ...(detail !== undefined ? { detail } : {}) })
+
+  test('the list shows the tab steps, and the panel names the tab being worked in with the way to the others', async () => {
+    vi.mocked(api.builderGoToTab).mockResolvedValue(replyWith(session({ status: 'pick' })))
+    await showSession(
+      session({
+        status: 'pick',
+        stepList: [view('s1', 1, 'Open the tab “Prices”', 'tab', 'shop.example'), view('s2', 2, 'Read price', 'read')],
+        tabs: { names: ['main', 'Prices'], active: 'Prices' },
+      }),
+    )
+    expect(container.querySelector('[data-step="s1"]')?.textContent).toContain('Open the tab “Prices”')
+    expect(container.querySelector('[data-active-tab]')?.textContent).toContain('Working in the tab “Prices”')
+    await clickButton('Go to main')
+    expect(api.builderGoToTab).toHaveBeenCalledWith('main')
+  })
+
+  test('"Open another tab…" asks for a name and an address, asks for access first and opens without an AI request', async () => {
+    vi.mocked(api.builderOpenTab).mockResolvedValue(replyWith(session({ status: 'pick' })))
+    await showSession(session({ status: 'pick', stepList: [view('s1', 1, 'Read price', 'read')] }))
+    expect(container.querySelector('[data-active-tab]')).toBeNull()
+    await clickButton('Open another tab…')
+    await setInput('Name of the tab', 'Prices')
+    await setInput('Address', 'https://shop.example/prices')
+    await clickButton('Open the tab')
+    expect(api.requestBuilderSiteAccess).toHaveBeenCalledWith('shop.example')
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(api.builderOpenTab).toHaveBeenCalledWith({ name: 'Prices', url: 'https://shop.example/prices' })
+  })
+
+  test('the button waits for a name and a real address', async () => {
+    await showSession(session({ status: 'pick', stepList: [view('s1', 1, 'Read price', 'read')] }))
+    await clickButton('Open another tab…')
+    const submit = (): HTMLButtonElement | undefined => buttonsWith('Open the tab')[0] as HTMLButtonElement | undefined
+    expect(submit()?.disabled).toBe(true)
+    await setInput('Name of the tab', 'Prices')
+    await setInput('Address', 'not an address with spaces')
+    expect(submit()?.disabled).toBe(true)
+  })
+})
+
