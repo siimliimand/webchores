@@ -1,6 +1,8 @@
 import type { $ZodIssue } from 'zod/v4/core'
 import { effectiveCatchUp, isTimeRelativeDefault } from './catchUp'
 import { extractPlaceholderNames } from './interpolate'
+import { readNumber } from './numberReader'
+import { pathBlocks } from './paths'
 import { recordingDocumentSchema, type RecordingDocument } from './recording'
 import {
   ACTING_STEP_TYPES,
@@ -10,6 +12,7 @@ import {
   workflowDocumentSchema,
   type CollectStep,
   type CompareStep,
+  type Comparison,
   type WorkflowDocument,
   type WorkflowStep,
 } from './schema'
@@ -77,6 +80,7 @@ export const VALIDATION_CODES = {
   LOOP_PAGES_INVALID: 'LOOP_PAGES_INVALID',
   TARGET_ITEM_INVALID: 'TARGET_ITEM_INVALID',
   BRANCH_INVALID: 'BRANCH_INVALID',
+  PATHS_INVALID: 'PATHS_INVALID',
   STEP_REF_UNKNOWN: 'STEP_REF_UNKNOWN',
   CASES_ITEM_INVALID: 'CASES_ITEM_INVALID',
   DOMAIN_MISMATCH: 'DOMAIN_MISMATCH',
@@ -373,19 +377,245 @@ function reservedVariableIssues(doc: WorkflowDocument): ValidationIssue[] {
   return issues
 }
 
-/** BRANCH_INVALID: `ignoreCase` only where comparing text makes sense. */
+/**
+ * BRANCH_INVALID: `ignoreCase` only where comparing text makes sense, a number
+ * comparison only with operators that compare values and a fixed right side that
+ * is a number, `decimal` only with `as`, and never "all" together with "any".
+ */
 function branchIssues(doc: WorkflowDocument): ValidationIssue[] {
   const issues: ValidationIssue[] = []
   doc.steps.forEach((step, index) => {
-    if (step.type === 'branch' && step.ignoreCase === true && !['==', '!=', 'contains'].includes(step.op)) {
-      issues.push({
-        code: 'BRANCH_INVALID',
-        path: `steps[${index}].ignoreCase`,
-        stepId: step.id,
-        message: `Branch step "${step.id}" ignores case but compares with "${step.op}"; case is only ignored with ==, != and contains.`,
-      })
+    if (step.type !== 'branch') return
+    const fail = (path: string, message: string): void => {
+      issues.push({ code: 'BRANCH_INVALID', path: `steps[${index}]${path}`, stepId: step.id, message })
+    }
+    if (step.all !== undefined && step.any !== undefined) {
+      fail('.any', `Branch step "${step.id}" joins its comparisons with "all" and with "any"; a condition uses one of them.`)
+    }
+    const comparisons: { at: string; c: Comparison }[] = [
+      { at: '', c: step },
+      ...(step.all ?? []).map((c, i) => ({ at: `.all[${i}]`, c })),
+      ...(step.any ?? []).map((c, i) => ({ at: `.any[${i}]`, c })),
+    ]
+    for (const { at, c } of comparisons) {
+      const label = at === '' ? 'its comparison' : `its comparison ${at.slice(1)}`
+      if (c.ignoreCase === true && !['==', '!=', 'contains', 'not_contains'].includes(c.op)) {
+        fail(`${at}.ignoreCase`, `Branch step "${step.id}" ignores case but compares with "${c.op}"; case is only ignored with ==, !=, contains and not_contains.`)
+      }
+      if (c.decimal !== undefined && c.as !== 'number') {
+        fail(`${at}.decimal`, `Branch step "${step.id}" gives a decimal sign in ${label} without comparing as a number.`)
+      }
+      if (c.as === 'number') {
+        if (c.op === 'contains' || c.op === 'not_contains') {
+          fail(`${at}.op`, `Branch step "${step.id}" compares as a number in ${label} but uses "${c.op}"; a number is compared with ==, !=, >, <, >= or <=.`)
+        }
+        if (c.ignoreCase === true) {
+          fail(`${at}.ignoreCase`, `Branch step "${step.id}" ignores case in ${label}, which compares numbers.`)
+        }
+        if (!c.right.includes('{{') && !readNumber(c.right, c.decimal ?? '.').ok) {
+          fail(`${at}.right`, `Branch step "${step.id}" compares as a number in ${label} with "${c.right}", which is not a number.`)
+        }
+      }
     }
   })
+  return issues
+}
+
+/** Where a step's templates are read, and whether an empty text is fine there (a saved row, a comparison). */
+function templateSurfaces(step: WorkflowStep): { path: string; template: string; allowsEmpty: boolean }[] {
+  const out: { path: string; template: string; allowsEmpty: boolean }[] = []
+  const add = (path: string, template: string | undefined, allowsEmpty = false): void => {
+    if (template !== undefined) out.push({ path, template, allowsEmpty })
+  }
+  if (step.type === 'navigate') add('.url', step.url)
+  if (step.type === 'type' || step.type === 'select' || step.type === 'check') add('.value', step.value)
+  if (step.type === 'download' || step.type === 'save_page') add('.saveAs', step.saveAs)
+  if (step.type === 'collect') {
+    add('.saveAs', step.saveAs)
+    for (const [column, template] of Object.entries(step.values ?? {})) add(`.values.${column}`, template, true)
+  }
+  if (step.type === 'output') {
+    add('.subject', step.subject)
+    add('.path', step.path)
+  }
+  if (step.type === 'branch') {
+    add('.left', step.left, true)
+    add('.right', step.right, true)
+    for (const join of ['all', 'any'] as const) {
+      ;(step[join] ?? []).forEach((c, i) => {
+        add(`.${join}[${i}].left`, c.left, true)
+        add(`.${join}[${i}].right`, c.right, true)
+      })
+    }
+  }
+  if (step.type === 'loop' && step.while !== undefined) {
+    add('.while.left', step.while.left, true)
+    add('.while.right', step.while.right, true)
+  }
+  if (step.type === 'transform') {
+    for (const [key, arg] of Object.entries(step.args)) add(`.args.${key}`, typeof arg === 'string' ? arg : undefined)
+  }
+  const expect = 'expect' in step ? step.expect : undefined
+  if (expect !== undefined) {
+    add('.expect.textVisible', expect.textVisible)
+    add('.expect.fieldEquals', expect.fieldEquals)
+    add('.expect.elementPresent', expect.elementPresent)
+  }
+  return out
+}
+
+/** The variable a step sets, if any. */
+function setVariable(step: WorkflowStep): string | undefined {
+  if (step.type === 'extract' || step.type === 'transform') return step.set
+  return undefined
+}
+
+/**
+ * PATHS_INVALID (task 2.4 of add-condition-paths-tabs-and-google-files, design
+ * decision 3): the two paths of a branch are contiguous blocks directly behind
+ * it, share no step, hold no other branch with paths, stay inside the repeat
+ * that holds the branch, and no jump enters them from outside. A value that
+ * only one path sets may be used afterwards only where an empty text is fine.
+ */
+function pathsIssues(doc: WorkflowDocument): ValidationIssue[] {
+  const issues: ValidationIssue[] = []
+  const indexOf = new Map(doc.steps.map((step, index) => [step.id, index]))
+  const loops = doc.steps.flatMap((step, index) => (step.type === 'loop' ? [{ step, index }] : []))
+  const blocksOf = new Map<number, ReturnType<typeof pathBlocks>>()
+
+  doc.steps.forEach((step, index) => {
+    if (step.type !== 'branch' || step.paths === undefined) return
+    const fail = (path: string, message: string): void => {
+      issues.push({ code: 'PATHS_INVALID', path: `steps[${index}]${path}`, stepId: step.id, message })
+    }
+    const thenIds = step.paths.then
+    const elseIds = step.paths.else ?? []
+    const seen = new Set<string>()
+    let listsFine = true
+    for (const [side, ids] of [['then', thenIds], ['else', elseIds]] as const) {
+      ids.forEach((id, at) => {
+        if (!indexOf.has(id)) {
+          fail(`.paths.${side}[${at}]`, `Branch step "${step.id}" lists unknown step "${id}" in its "${side}" path.`)
+          listsFine = false
+        } else if (seen.has(id)) {
+          const other = thenIds.includes(id) && elseIds.includes(id) ? 'both paths' : 'its paths twice'
+          fail(`.paths.${side}[${at}]`, `Branch step "${step.id}" lists step "${id}" in ${other}; a step belongs to one path only.`)
+          listsFine = false
+        }
+        seen.add(id)
+      })
+    }
+    if (!listsFine) return
+    const blocks = pathBlocks(doc, index)
+    blocksOf.set(index, blocks)
+    if (blocks === undefined) {
+      fail('.paths', `Branch step "${step.id}" lists path steps that do not directly follow it in order: first the "then" path, then the "else" path.`)
+      return
+    }
+    if (step.thenStep !== thenIds[0]) {
+      fail('.thenStep', `Branch step "${step.id}" jumps to "${step.thenStep}" but its first path starts with "${thenIds[0]}".`)
+    }
+    if (elseIds.length > 0 && step.elseStep !== elseIds[0]) {
+      fail('.elseStep', `Branch step "${step.id}" must jump to "${elseIds[0]}", the first step of its other path.`)
+    }
+    if (elseIds.length === 0 && step.elseStep !== undefined) {
+      fail('.elseStep', `Branch step "${step.id}" has no other path but jumps to "${step.elseStep}" when the condition is not met.`)
+    }
+    const inside = new Set([...thenIds, ...elseIds])
+    // A repeat that holds the branch holds its paths too.
+    for (const { step: loop } of loops) {
+      if (loop.steps.includes(step.id)) {
+        const outside = [...inside].find((id) => !loop.steps.includes(id))
+        if (outside !== undefined) {
+          fail('.paths', `Branch step "${step.id}" is in the repeat "${loop.id}" but its path step "${outside}" is not.`)
+        }
+      } else if (inside.has(loop.id) || loop.steps.some((id) => inside.has(id))) {
+        // A repeat inside a path: wholly inside one block, and not inside another repeat.
+        const whole = [thenIds, elseIds].some((ids) => ids.includes(loop.id) && loop.steps.every((id) => ids.includes(id)))
+        if (!whole) {
+          fail('.paths', `Branch step "${step.id}" has a path that holds only a part of the repeat "${loop.id}".`)
+        }
+        if (loops.some(({ step: outer }) => outer.steps.includes(step.id))) {
+          fail('.paths', `Branch step "${step.id}" has a repeat ("${loop.id}") in a path inside another repeat; a run holds one repeat at a time.`)
+        }
+      }
+    }
+  })
+
+  // No branch with paths inside a path, and no jump into a path.
+  const entries = [...blocksOf.entries()].flatMap(([branchIndex, blocks]) => (blocks === undefined ? [] : [{ branchIndex, blocks }]))
+  for (const { branchIndex, blocks } of entries) {
+    const first = branchIndex + 1
+    const last = blocks.exit - 1
+    doc.steps.forEach((other, otherIndex) => {
+      if (other.type !== 'branch') return
+      if (other.paths !== undefined && otherIndex >= first && otherIndex <= last) {
+        issues.push({
+          code: 'PATHS_INVALID',
+          path: `steps[${otherIndex}].paths`,
+          stepId: other.id,
+          message: `Branch step "${other.id}" has two paths inside a path of "${(doc.steps[branchIndex] as { id: string }).id}"; a condition with two paths cannot sit inside another one.`,
+        })
+      }
+      if (otherIndex === branchIndex) return
+      for (const key of ['thenStep', 'elseStep'] as const) {
+        const target = other[key]
+        const targetIndex = target === undefined ? undefined : indexOf.get(target)
+        if (targetIndex === undefined || targetIndex < first || targetIndex > last) continue
+        const sameBlock = (blockRange: [number, number] | undefined): boolean =>
+          blockRange !== undefined &&
+          otherIndex >= blockRange[0] && otherIndex <= blockRange[1] &&
+          targetIndex >= blockRange[0] && targetIndex <= blockRange[1]
+        if (!sameBlock(blocks.thenRange) && !sameBlock(blocks.elseRange)) {
+          issues.push({
+            code: 'PATHS_INVALID',
+            path: `steps[${otherIndex}].${key}`,
+            stepId: other.id,
+            message: `Branch step "${other.id}" jumps to "${target}", which is inside a path of "${(doc.steps[branchIndex] as { id: string }).id}"; a path is entered only through its condition.`,
+          })
+        }
+      }
+    })
+  }
+
+  // A value only one path sets is empty after the other: fine in a row or a comparison, nowhere else.
+  for (const { branchIndex, blocks } of entries) {
+    const branch = doc.steps[branchIndex] as { id: string }
+    const setsIn = (range: [number, number] | undefined): Set<string> => {
+      const names = new Set<string>()
+      if (range === undefined) return names
+      for (let i = range[0]; i <= range[1]; i++) {
+        const name = setVariable(doc.steps[i] as WorkflowStep)
+        if (name !== undefined) names.add(name)
+      }
+      return names
+    }
+    const before = new Set<string>()
+    for (let i = 0; i < branchIndex; i++) {
+      const name = setVariable(doc.steps[i] as WorkflowStep)
+      if (name !== undefined) before.add(name)
+    }
+    const fromThen = setsIn(blocks.thenRange)
+    const fromElse = setsIn(blocks.elseRange)
+    const onlyOne = new Set([...fromThen, ...fromElse].filter((name) => !before.has(name) && !(fromThen.has(name) && fromElse.has(name))))
+    for (let i = blocks.exit; i < doc.steps.length && onlyOne.size > 0; i++) {
+      const later = doc.steps[i] as WorkflowStep
+      for (const surface of templateSurfaces(later)) {
+        if (surface.allowsEmpty) continue
+        for (const name of extractPlaceholderNames(surface.template)) {
+          if (!onlyOne.has(name)) continue
+          issues.push({
+            code: 'PATHS_INVALID',
+            path: `steps[${i}]${surface.path}`,
+            stepId: later.id,
+            message: `Step "${later.id}" uses {{${name}}}, which only one path of "${branch.id}" sets; after the paths it may be empty, so it can only be used in a saved row or a comparison.`,
+          })
+        }
+      }
+      const name = setVariable(later)
+      if (name !== undefined) onlyOne.delete(name)
+    }
+  }
   return issues
 }
 
@@ -619,6 +849,12 @@ function placeholderIssues(doc: WorkflowDocument): ValidationIssue[] {
     if (step.type === 'branch') {
       scan(step.left, at('.left'), step.id, available)
       scan(step.right, at('.right'), step.id, available)
+      for (const join of ['all', 'any'] as const) {
+        ;(step[join] ?? []).forEach((c, i) => {
+          scan(c.left, at(`.${join}[${i}].left`), step.id, available)
+          scan(c.right, at(`.${join}[${i}].right`), step.id, available)
+        })
+      }
     }
     if (step.type === 'loop' && step.while !== undefined) {
       scan(step.while.left, at('.while.left'), step.id, available)
@@ -1093,6 +1329,7 @@ function semanticIssues(doc: WorkflowDocument): ValidationIssue[] {
     ...loopPagesIssues(doc),
     ...targetItemIssues(doc),
     ...branchIssues(doc),
+    ...pathsIssues(doc),
     ...reservedVariableIssues(doc),
     ...stepRefIssues(doc),
     ...attachIssues(doc),

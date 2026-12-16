@@ -112,15 +112,18 @@
 import {
   ACTING_STEP_TYPES,
   defaultTimeoutMs,
+  evaluateComparison,
   compareFingerprint,
   interpolate,
   isTableSource,
   parseItemLocator,
   PlaceholderResolutionError,
+  stepAfterPath,
   resolveCollectSource,
   resolveCompareSource,
   validateWorkflow,
   type BranchOp,
+  type Comparison,
   type Expectations,
   type NothingFoundAction,
   type SeveralAction,
@@ -2053,31 +2056,9 @@ export function addCollected(pending: CollectedRows[] | undefined, added: Collec
 // Bundled executors: control flow, output, questions (tasks 3.6, 3.7)
 // ---------------------------------------------------------------------------
 
-/** The comparison vocabulary of `branch` and `loop.while` (no expression language). */
+/** The comparison vocabulary of `loop.while` (no expression language); `branch` uses `evaluateComparison` too. */
 function evalCompare(left: string, right: string, op: BranchOp): boolean {
-  switch (op) {
-    case '==':
-      return left === right
-    case '!=':
-      return left !== right
-    case 'contains':
-      return left.includes(right)
-    default: {
-      // Numeric when both sides parse as numbers, lexicographic otherwise.
-      const ln = left === '' ? Number.NaN : Number(left)
-      const rn = right === '' ? Number.NaN : Number(right)
-      if (Number.isFinite(ln) && Number.isFinite(rn)) {
-        if (op === '>') return ln > rn
-        if (op === '<') return ln < rn
-        if (op === '>=') return ln >= rn
-        return ln <= rn
-      }
-      if (op === '>') return left > right
-      if (op === '<') return left < right
-      if (op === '>=') return left >= right
-      return left <= right
-    }
-  }
+  return evaluateComparison(left, right, { op }).met
 }
 
 function interpolatedOperand(ctx: StepContext, side: 'left' | 'right', raw: string): { ok: true; value: string } | { ok: false; outcome: StepOutcome } {
@@ -2105,15 +2086,27 @@ async function branchExecutor(ctx: StepContext): Promise<StepOutcome> {
   if (step.type !== 'branch') {
     return { kind: 'failed', code: FAILURE_CODES.STEP_FAILED, message: `branch executor invoked for step "${step.id}" of type "${step.type}"` }
   }
-  const left = interpolatedOperand(ctx, 'left', step.left)
-  if (!left.ok) return left.outcome
-  const right = interpolatedOperand(ctx, 'right', step.right)
-  if (!right.ok) return right.outcome
-
-  const condition =
-    step.ignoreCase === true
-      ? evalCompare(left.value.toLowerCase(), right.value.toLowerCase(), step.op)
-      : evalCompare(left.value, right.value, step.op)
+  const comparisons: Comparison[] = [
+    { left: step.left, op: step.op, right: step.right, ignoreCase: step.ignoreCase, as: step.as, decimal: step.decimal },
+    ...(step.all ?? step.any ?? []),
+  ]
+  const results: boolean[] = []
+  for (const [position, comparison] of comparisons.entries()) {
+    const left = interpolatedOperand(ctx, 'left', comparison.left)
+    if (!left.ok) return left.outcome
+    const right = interpolatedOperand(ctx, 'right', comparison.right)
+    if (!right.ok) return right.outcome
+    const result = evaluateComparison(left.value, right.value, comparison)
+    if (result.unreadable !== undefined) {
+      // Name the comparison and the side, never the value.
+      const which = comparisons.length > 1 ? ` ${position + 1}` : ''
+      ctx.logger.note(
+        `branch comparison${which}: the ${result.unreadable} side has ${result.reason === 'several' ? 'more than one number' : result.reason === 'unclear' ? 'a number that cannot be read' : 'no number'}, so it is not met`,
+      )
+    }
+    results.push(result.met)
+  }
+  const condition = step.any !== undefined ? results.some(Boolean) : results.every(Boolean)
   ctx.logger.note(`branch evaluated to ${condition ? 'then' : 'else'}`)
   if (condition) return { kind: 'jump', stepId: step.thenStep }
   if (step.elseStep !== undefined) return { kind: 'jump', stepId: step.elseStep }
@@ -3234,8 +3227,19 @@ async function runCurrentStep(
     if (step.type === 'loop') {
       while (step.steps.includes(doc.steps[nextIndex]?.id ?? '')) nextIndex += 1
     }
+    // Paths (design decision 3 of add-condition-paths-tabs-and-google-files):
+    // after the first path, or a condition with no other path, the run goes on
+    // behind both. Computed from the document, so a resumed run needs no state.
+    const flatNext = nextIndex
+    nextIndex = stepAfterPath(doc, state.stepIndex, nextIndex)
     if (frame !== undefined && step.id === frame.bodyIds[frame.bodyPos]) {
-      const nextPos = frame.bodyPos + 1
+      let nextPos = frame.bodyPos + 1
+      if (nextIndex !== flatNext) {
+        const exitId = doc.steps[nextIndex]?.id
+        const exitPos = exitId === undefined ? -1 : frame.bodyIds.indexOf(exitId)
+        // Behind both paths: the next body step, or the end of the item when none is left.
+        nextPos = exitPos >= 0 ? exitPos : frame.bodyIds.length
+      }
       if (nextPos < frame.bodyIds.length) {
         const target = stepIndexById(doc, frame.bodyIds[nextPos] ?? '')
         if (target !== undefined) {

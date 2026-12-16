@@ -1,0 +1,16 @@
+{
+  "id": "wf_branch_both",
+  "schema": "1.0",
+  "version": 1,
+  "name": "Both joins",
+  "kind": "fetch",
+  "permissions": { "domains": ["shop.example"], "writes": false },
+  "inputs": {},
+  "steps": [
+    { "id": "r1", "type": "navigate", "url": "https://shop.example/list", "expect": { "textVisible": "Ads" } },
+    { "id": "r2", "type": "branch", "left": "a", "op": "==", "right": "a",
+      "all": [ { "left": "b", "op": "==", "right": "b" } ],
+      "any": [ { "left": "c", "op": "==", "right": "c" } ],
+      "thenStep": "r1" }
+  ]
+}

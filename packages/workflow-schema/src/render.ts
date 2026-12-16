@@ -1,3 +1,4 @@
+import type { Comparison } from "./schema"
 import {
   parseItemLocator,
   parseLocator,
@@ -274,7 +275,7 @@ function bodyConditions(loop: LoopStep, doc: WorkflowDocument): string[] {
   const body = loop.steps.map((id) => doc.steps.find((candidate) => candidate.id === id))
   const out: string[] = []
   for (const step of body) {
-    if (step === undefined || step.type !== 'branch') continue
+    if (step === undefined || step.type !== 'branch' || step.paths !== undefined) continue
     const variable = /^\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}$/.exec(step.left.trim())?.[1]
     const read = variable === undefined ? undefined : body.find((candidate) => candidate?.type === 'extract' && candidate.set === variable)
     let what = quote(step.left, doc)
@@ -317,6 +318,48 @@ function renderEachLoop(step: LoopStep, doc: WorkflowDocument): string {
   return parts.join(' ')
 }
 
+const OP_WORDS: Record<string, string> = {
+  '==': 'is',
+  '!=': 'is not',
+  '>': 'is larger than',
+  '>=': 'is at least',
+  '<': 'is less than',
+  '<=': 'is at most',
+  contains: 'contains',
+  not_contains: 'does not contain',
+}
+
+/** One comparison in words: `"Hind" is less than "1500" (as numbers, decimal comma)`. */
+function comparisonPhrase(c: Comparison, doc: WorkflowDocument): string {
+  const left = quote(c.left, doc)
+  if (c.as !== 'number' && c.right === '' && (c.op === '==' || c.op === '!=')) {
+    return `${left} ${c.op === '==' ? 'is empty' : 'is not empty'}`
+  }
+  const sign = c.as === 'number' ? ` (as numbers, decimal ${c.decimal === ',' ? 'comma' : 'point'})` : c.ignoreCase === true ? ' (ignoring upper and lower case)' : ''
+  return `${left} ${OP_WORDS[c.op] ?? c.op} ${quote(c.right, doc)}${sign}`
+}
+
+/** The condition of a branch: one comparison, or all / any of several. */
+function conditionPhrase(comparisons: Comparison[], any: boolean, doc: WorkflowDocument): string {
+  const phrases = comparisons.map((c) => comparisonPhrase(c, doc))
+  if (phrases.length === 1) return `If ${phrases[0]}`
+  return `If ${any ? 'any' : 'all'} of these ${any ? 'is' : 'are'} true: ${phrases.join('; ')}`
+}
+
+/** The path a step belongs to, as a lead-in: "If yes: " or "Otherwise: ". */
+function pathLeadIn(step: WorkflowStep, doc: WorkflowDocument): string {
+  for (const branch of doc.steps) {
+    if (branch.type !== 'branch' || branch.paths === undefined) continue
+    if (branch.paths.then.includes(step.id)) return 'If yes: '
+    if ((branch.paths.else ?? []).includes(step.id)) return 'Otherwise: '
+  }
+  return ''
+}
+
+function renderStepInPath(step: WorkflowStep, doc: WorkflowDocument): string {
+  return `${pathLeadIn(step, doc)}${renderStep(step, doc)}`
+}
+
 function renderStep(step: WorkflowStep, doc: WorkflowDocument): string {
   const expect = 'expect' in step ? step.expect : undefined
   const target = 'target' in step ? step.target : undefined
@@ -342,10 +385,20 @@ function renderStep(step: WorkflowStep, doc: WorkflowDocument): string {
     case 'assert':
       return expectText === '' ? `Check ${describeTarget(target, doc)}.` : `Check that ${expectText}.`
     case 'branch': {
+      const comparisons: Comparison[] = [step, ...(step.all ?? step.any ?? [])]
+      if (step.paths !== undefined) {
+        const thenIds = step.paths.then.map((id) => `"${id}"`).join(', ')
+        const elseIds = (step.paths.else ?? []).map((id) => `"${id}"`).join(', ')
+        const elseText = elseIds === '' ? 'otherwise do nothing' : `otherwise do the steps ${elseIds}`
+        return `${conditionPhrase(comparisons, step.any !== undefined, doc)}, do the steps ${thenIds}; ${elseText}. Then go on with the steps after both.`
+      }
       const otherwise =
         step.elseStep !== undefined ? `, otherwise continue at step "${step.elseStep}"` : ', otherwise continue'
-      const caseNote = step.ignoreCase === true ? ' (ignoring upper and lower case)' : ''
-      return `If ${quote(step.left, doc)} ${step.op} ${quote(step.right, doc)}${caseNote}, continue at step "${step.thenStep}"${otherwise}.`
+      if (comparisons.length === 1 && step.as === undefined && step.op !== 'not_contains') {
+        const caseNote = step.ignoreCase === true ? ' (ignoring upper and lower case)' : ''
+        return `If ${quote(step.left, doc)} ${step.op} ${quote(step.right, doc)}${caseNote}, continue at step "${step.thenStep}"${otherwise}.`
+      }
+      return `${conditionPhrase(comparisons, step.any !== undefined, doc)}, continue at step "${step.thenStep}"${otherwise}.`
     }
     case 'loop': {
       if (step.each !== undefined) return renderEachLoop(step, doc)
@@ -474,7 +527,7 @@ export function renderWorkflow(doc: WorkflowDocument): RenderedWorkflow {
       answers.push(`If several match: ${SEVERAL_ANSWERS[cases.several]}`)
     }
   }
-  return { summary, steps: doc.steps.map((step) => renderStep(step, doc)), sites, answers, memory: renderMemory(doc) }
+  return { summary, steps: doc.steps.map((step) => renderStepInPath(step, doc)), sites, answers, memory: renderMemory(doc) }
 }
 // ---------------------------------------------------------------------------
 // Change sentences (add-version-history-and-diff, design decisions 2 and 3):
@@ -601,6 +654,26 @@ function describeStepField(
       return after === 'semicolon' ? 'the file now separates cells with semicolons' : 'the file now separates cells with commas'
     case 'values':
       return 'the values it saves in each row changed'
+    case 'all':
+    case 'any': {
+      const word = field === 'all' ? 'all' : 'any'
+      if (after === undefined) return `it no longer also needs ${word} of further comparisons`
+      return before === undefined
+        ? `it now also needs ${word} of ${Array.isArray(after) ? after.length : 'further'} more comparison${Array.isArray(after) && after.length === 1 ? '' : 's'}`
+        : `the further comparisons it needs ${word} of changed`
+    }
+    case 'as':
+      return after === 'number' ? 'it now compares the values as numbers' : 'it now compares the values as text'
+    case 'decimal':
+      return after === ',' ? 'numbers are now read with a decimal comma' : after === '.' ? 'numbers are now read with a decimal point' : 'numbers are now read with the default decimal point'
+    case 'paths':
+      return after === undefined ? 'it no longer has two paths' : before === undefined ? 'it now has two paths: one for when the condition is met and one for otherwise' : 'the steps of its two paths changed'
+    case 'thenStep':
+      return `when the condition is met it now continues at step "${textOf(after)}"`
+    case 'elseStep':
+      return after === undefined ? 'when the condition is not met it now just continues' : `when the condition is not met it now continues at step "${textOf(after)}"`
+    case 'ignoreCase':
+      return after === true ? 'it now ignores upper and lower case' : 'it no longer ignores upper and lower case'
     case 'includeChanges': {
       // Design decision 7 of add-watch-workflows: the approval screen must
       // disclose that declared changed lines leave the device.
@@ -774,7 +847,7 @@ export function describeChange(change: WorkflowChange, doc: WorkflowDocument): s
     case 'site-removed':
       return `It no longer opens "${change.host}".`
     case 'step-added':
-      return `It adds a step: ${renderStep(change.step, doc)}`
+      return `It adds a step: ${renderStepInPath(change.step, doc)}`
     case 'step-removed':
       return `It removes the step "${change.id}".`
     case 'step-moved':

@@ -27,7 +27,7 @@ context: |
   - The device is the source of truth; the server copy is a backup.
   - No workflow version runs until the user approves it on the device. Approval screens
     are built by the extension from the workflow document itself, never from server text.
-  - Version 1 is read-only: the interpreter refuses any write step. No payments, ever.
+  - Version 1 is read-only on websites: the interpreter refuses any write step. The one exception is adding rows to a Google Sheet or Doc that the user picked, at the end of a run and never changing existing content (decision-log 045, `add-condition-paths-tabs-and-google-files`). No payments, ever.
   - No AI at run time. AI is used only for setup (drafting) and repair.
   - No secrets in workflows. Recorded values are masked into placeholders on the device.
   - No silent failures: every scheduled run ends in a backend-confirmed terminal state.

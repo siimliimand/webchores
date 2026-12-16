@@ -638,6 +638,18 @@ still placeholder skeletons.
   `add-repair-flow` (self-service repair, the Final Plan 2.15 launch
   requirement), the review fixes `a874684`.
 
+## 10. Google files (`add-condition-paths-tabs-and-google-files`)
+
+Only the Google part waits for these. Conditions and tabs (groups 2 to 5) do not.
+
+- [ ] **10.1 Google Cloud project and consent screen** [YOU] — source: `add-condition-paths-tabs-and-google-files` 1.4, design decision 10. Create one project, enable the Sheets, Docs, Drive and Picker APIs, set up the consent screen with the single scope `drive.file`, and note the project number. **Blocks:** every Google task (groups 6 to 8) and the spike 1.1.
+- [ ] **10.2 One OAuth client per extension id** [YOU] — source: same, design decision 10. Chrome-extension clients for the development id and the store id; give the client ids to the build as a setting. **Blocks:** connecting an account in the dev and store builds.
+- [ ] **10.3 Google app verification** [YOU, CALENDAR] — source: same, risk list. Start early: it takes weeks. Until it passes, Google shows a warning and limits users. **Blocks:** releasing the Google part to anyone outside the test users.
+- [ ] **10.4 Approve the new privacy, terms, listing and reviewer texts** [YOU] — source: same 8.1, `docs/store/claims-audit.md`. They now say "read-only" of websites and name the exception. **Blocks:** the Web Store release of the Google part.
+- [ ] **10.5 Test Google account for the manual pass** [YOU] — source: same 9.2. **Blocks:** the final hand check.
+
+---
+
 ## 9. Things that look like owner tasks but are NOT
 
 - Paddle **production** keys: the same steps as §3.1, done only at §3.3.

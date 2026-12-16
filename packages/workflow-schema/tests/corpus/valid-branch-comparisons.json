@@ -1,0 +1,18 @@
+{
+  "id": "wf_branch_comparisons",
+  "schema": "1.0",
+  "version": 1,
+  "name": "Cheap ads that are not defective",
+  "kind": "fetch",
+  "permissions": { "domains": ["shop.example"], "writes": false },
+  "inputs": {},
+  "steps": [
+    { "id": "r1", "type": "navigate", "url": "https://shop.example/list", "expect": { "textVisible": "Ads" } },
+    { "id": "r2", "type": "extract", "set": "price", "optional": true, "target": { "locators": ["beside=Hind"] }, "expect": {} },
+    { "id": "r3", "type": "extract", "set": "kind", "optional": true, "target": { "locators": ["beside=Seisukord"] }, "expect": {} },
+    { "id": "r4", "type": "branch", "left": "{{price}}", "op": "<", "right": "1 500", "as": "number", "decimal": ",",
+      "all": [ { "left": "{{kind}}", "op": "not_contains", "right": "defekt", "ignoreCase": true } ],
+      "thenStep": "r5", "elseStep": "r5" },
+    { "id": "r5", "type": "navigate", "url": "https://shop.example/list", "expect": {} }
+  ]
+}

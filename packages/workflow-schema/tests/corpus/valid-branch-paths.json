@@ -1,0 +1,18 @@
+{
+  "id": "wf_branch_paths",
+  "schema": "1.0",
+  "version": 1,
+  "name": "Two paths",
+  "kind": "fetch",
+  "permissions": { "domains": ["shop.example"], "writes": false },
+  "inputs": {},
+  "steps": [
+    { "id": "r1", "type": "navigate", "url": "https://shop.example/list", "expect": { "textVisible": "Ads" } },
+    { "id": "r2", "type": "extract", "set": "price", "optional": true, "target": { "locators": ["beside=Hind"] }, "expect": {} },
+    { "id": "r3", "type": "branch", "left": "{{price}}", "op": "<", "right": "1500", "as": "number", "thenStep": "r4", "elseStep": "r5",
+      "paths": { "then": ["r4"], "else": ["r5"] } },
+    { "id": "r4", "type": "navigate", "url": "https://shop.example/cheap", "expect": {} },
+    { "id": "r5", "type": "navigate", "url": "https://shop.example/dear", "expect": {} },
+    { "id": "r6", "type": "navigate", "url": "https://shop.example/list", "expect": {} }
+  ]
+}

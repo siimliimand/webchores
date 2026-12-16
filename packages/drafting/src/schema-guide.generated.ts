@@ -35,7 +35,7 @@ STEP TYPES — each step is an object with id (string, unique) and type set to e
 - extract: required target (object); optional set (string, matching a fixed pattern), optional (boolean), expect (object), onFail ("request_sign_in" | "ask_human" | "stop")
 - transform: required set (string, matching a fixed pattern), fn ("format_date" | "parse_number" | "regex" | "table_lookup"), args (object mapping names to string or number or boolean); optional onFail ("request_sign_in" | "ask_human" | "stop")
 - assert: optional target (object), expect (object), onFail ("request_sign_in" | "ask_human" | "stop")
-- branch: required left (string), op ("==" | "!=" | ">" | "<" | ">=" | "<=" | "contains"), right (string), thenStep (string, at least 1 character); optional ignoreCase (boolean), elseStep (string, at least 1 character), onFail ("request_sign_in" | "ask_human" | "stop")
+- branch: required left (string), op ("==" | "!=" | ">" | "<" | ">=" | "<=" | "contains" | "not_contains"), right (string), thenStep (string, at least 1 character); optional ignoreCase (boolean), as (exactly "number"), decimal ("." | ","), all (array of object, at least 1 item, at most 9 items), any (array of object, at least 1 item, at most 9 items), elseStep (string, at least 1 character), paths (object), onFail ("request_sign_in" | "ask_human" | "stop")
 - loop: required steps (array of string, at least 1 character, at least 1 item); optional over (string), while (object), each (array of string, at least 1 character, at least 1 item), pages (object), maxIterations (integer (at least 1, at most 1000)), onFail ("request_sign_in" | "ask_human" | "stop")
 - download: required target (object); optional effect ("read" | "write"), saveAs (string), expect (object), onFail ("request_sign_in" | "ask_human" | "stop")
 - save_page: optional kind ("html" | "text"), target (object), saveAs (string), expect (object), onFail ("request_sign_in" | "ask_human" | "stop")
@@ -56,8 +56,13 @@ ENUMS — exact allowed values:
 - steps[].onFail: "request_sign_in" | "ask_human" | "stop"
 - steps[].effect: "read" | "write"
 - steps[].fn: "format_date" | "parse_number" | "regex" | "table_lookup"
-- steps[].op: "==" | "!=" | ">" | "<" | ">=" | "<=" | "contains"
-- steps[].while.op: "==" | "!=" | ">" | "<" | ">=" | "<=" | "contains"
+- steps[].op: "==" | "!=" | ">" | "<" | ">=" | "<=" | "contains" | "not_contains"
+- steps[].decimal: "." | ","
+- steps[].all[].op: "==" | "!=" | ">" | "<" | ">=" | "<=" | "contains" | "not_contains"
+- steps[].all[].decimal: "." | ","
+- steps[].any[].op: "==" | "!=" | ">" | "<" | ">=" | "<=" | "contains" | "not_contains"
+- steps[].any[].decimal: "." | ","
+- steps[].while.op: "==" | "!=" | ">" | "<" | ">=" | "<=" | "contains" | "not_contains"
 - steps[].pages.by: "link" | "number"
 - steps[].kind: "html" | "text"
 - steps[].report: "new" | "new_and_removed"
@@ -96,7 +101,8 @@ RULES — the validator rejects the document when any of these fail:
 - LOOP_EACH_INVALID: a loop over the items of a page list names them in "each" (locators that match every item), without "over" or "while", and a step it repeats targets the current item with "nth={{<loop id>_item}}|<list locator>"
 - LOOP_PAGES_INVALID: result pages ("pages") belong to a loop over a page list ("each"), declare the most pages ("max", 2 to 100), name the pager, and the last body step must open {{<loop id>_page_url}}, not a fixed address
 - TARGET_ITEM_INVALID: target.item names a loop over a list on the page that repeats the step, and is not combined with "within" or an "nth=" locator
-- BRANCH_INVALID: a branch may ignore case ("ignoreCase") only with ==, != or contains
+- BRANCH_INVALID: a branch may ignore case ("ignoreCase") only with ==, !=, contains or not_contains; a number comparison ("as": "number") uses ==, !=, >, <, >= or <= with a number on the right; "all" and "any" are never both in one branch
+- PATHS_INVALID: a branch "paths" ({"then": [ids], "else": [ids]}) lists the steps of its two paths directly behind the branch (first "then", then "else"), starts them with thenStep/elseStep, shares no step, never sits inside another path, stays inside its repeat, and a value only one path sets is used afterwards only in a saved row or a comparison
 - STEP_REF_UNKNOWN: branch thenStep/elseStep and loop steps entries must name step ids that exist
 - CASES_ITEM_INVALID: cases.item must name an existing download, extract or click step
 - DOMAIN_MISMATCH: every navigate URL's host must be covered by permissions.domains (lowercase hostnames, no scheme, path or port)

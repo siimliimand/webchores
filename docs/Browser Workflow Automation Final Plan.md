@@ -704,6 +704,7 @@ Public launch is roughly five to seven months of one developer's work after a su
 5. **Which AI vendor** for the hosted route (2.13 route A), with EU data processing. **Decided:** users can also bring their own AI: an API key, a chat connector in Claude, ChatGPT or Gemini, or copy and paste (decision-log 011).
 8. **The free-plan upgrade threshold** (2.15), fixed before public launch.
 6. **Decided: runs pause when the computer is off, no cloud browser, normal profile by default** (decision-log 006 and 007).
+7a. **Decided: one narrow exception to read-only (decision-log 045, `add-condition-paths-tabs-and-google-files`).** Steps on websites stay read-only. Collected rows may be added, at the end of a run and never changing existing content, to a Google Sheet or Doc the user picked. No token or row passes our server.
 7. **Bookkeepers with many clients on the same portal.** One browser profile holds one session per site, so this group would need a way to switch accounts. Ask about it in the interviews before promising anything to them.
 
 ---

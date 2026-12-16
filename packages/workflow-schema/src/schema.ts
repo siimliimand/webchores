@@ -73,7 +73,7 @@ export type Effect = (typeof EFFECTS)[number]
 export const ON_FAIL_ACTIONS = ['request_sign_in', 'ask_human', 'stop'] as const
 export type OnFailAction = (typeof ON_FAIL_ACTIONS)[number]
 
-export const BRANCH_OPS = ['==', '!=', '>', '<', '>=', '<=', 'contains'] as const
+export const BRANCH_OPS = ['==', '!=', '>', '<', '>=', '<=', 'contains', 'not_contains'] as const
 export type BranchOp = (typeof BRANCH_OPS)[number]
 
 export const TRANSFORM_FNS = ['format_date', 'parse_number', 'regex', 'table_lookup'] as const
@@ -285,6 +285,25 @@ const branchOperandSchema = z.strictObject({
 })
 export type BranchOperand = z.infer<typeof branchOperandSchema>
 
+/**
+ * One further comparison of a `branch` (task 2.1 of
+ * add-condition-paths-tabs-and-google-files). `as: 'number'` compares both sides
+ * as numbers, `decimal` is the page's decimal sign (default "."). The rules the
+ * JSON Schema cannot express are `BRANCH_INVALID`.
+ */
+export const DECIMAL_SIGNS = ['.', ','] as const
+export const comparisonSchema = z.strictObject({
+  left: z.string(),
+  op: z.enum(BRANCH_OPS),
+  right: z.string(),
+  ignoreCase: z.boolean().optional(),
+  as: z.literal('number').optional(),
+  decimal: z.enum(DECIMAL_SIGNS).optional(),
+})
+export type Comparison = z.infer<typeof comparisonSchema>
+/** The most further comparisons next to the first (ten in all). */
+export const MAX_FURTHER_COMPARISONS = 9
+
 const stepIdSchema = z.string().min(1)
 
 // ---------------------------------------------------------------------------
@@ -380,6 +399,19 @@ const assertStepSchema = z.strictObject({
   onFail: onFailSchema,
 })
 
+/**
+ * The steps of a condition's two paths (task 2.4 of
+ * add-condition-paths-tabs-and-google-files, design decision 3). Both lists
+ * stand directly behind the branch in the flat step list, first `then`, then
+ * `else`; the steps behind both are the common part. The rules a JSON Schema
+ * cannot express are `PATHS_INVALID`.
+ */
+export const branchPathsSchema = z.strictObject({
+  then: z.array(stepIdSchema).min(1),
+  else: z.array(stepIdSchema).optional(),
+})
+export type BranchPaths = z.infer<typeof branchPathsSchema>
+
 const branchStepSchema = z.strictObject({
   id: stepIdSchema,
   type: z.literal('branch'),
@@ -388,8 +420,18 @@ const branchStepSchema = z.strictObject({
   right: z.string(),
   /** Compare without regard to upper and lower case; only with `==`, `!=` and `contains` (BRANCH_INVALID). */
   ignoreCase: z.boolean().optional(),
+  /** Compare both sides as numbers; not with `contains` / `not_contains`, and a fixed right side must be a number (BRANCH_INVALID). */
+  as: z.literal('number').optional(),
+  /** The page's decimal sign for `as: 'number'`; absent means ".". */
+  decimal: z.enum(DECIMAL_SIGNS).optional(),
+  /** Further comparisons, all of which must be met. Never together with `any`. */
+  all: z.array(comparisonSchema).min(1).max(MAX_FURTHER_COMPARISONS).optional(),
+  /** Further comparisons, one of which (or the first) is enough. Never together with `all`. */
+  any: z.array(comparisonSchema).min(1).max(MAX_FURTHER_COMPARISONS).optional(),
   thenStep: stepIdSchema,
   elseStep: stepIdSchema.optional(),
+  /** The two paths as blocks of the flat list; absent for a branch that only jumps. */
+  paths: branchPathsSchema.optional(),
   onFail: onFailSchema,
 })
 
