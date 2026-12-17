@@ -6,7 +6,7 @@ import path from 'node:path'
 
 import type { Page } from 'playwright'
 
-import { builderDriver } from '../support/builder.js'
+import { answers, builderDriver } from '../support/builder.js'
 import { expect, seedOnboardingSeen, test } from '../support/fixtures.js'
 import { E2E_PORTAL_HOSTNAME } from '../support/harness.js'
 import { openSidePanel } from '../support/runner.js'
@@ -59,7 +59,7 @@ test('items below a price give one file, items above another, and every item one
   await expect(page.getByRole('link')).toHaveCount(ADS.length)
   const panel = await openSidePanel(context, runnerExtension.extensionId)
   await page.bringToFront()
-  const { state, send, point, confirm, finish } = builderDriver(panel, background)
+  const { state, send, point, ask, confirm, finish } = builderDriver(panel, background)
   const openAd = (index: number): Page => context.pages().find((open) => open.url().endsWith(`/ad/${index}`)) as Page
 
   await send({ type: 'builder-start', name: 'Sheets by price', goal: 'get the sheet that fits the price of every ad', provider: 'hosted' })
@@ -67,13 +67,13 @@ test('items below a price give one file, items above another, and every item one
   // The first ad is opened for all of them.
   await point(page.getByRole('link', { name: 'Ad 1' }))
   await send({ type: 'builder-pick-group', mode: 'all' })
-  await send({ type: 'builder-pick-action', action: 'open' })
+  await ask('open every ad', answers.open(true))
   await confirm()
   expect((await state()).openRepeat).toEqual({ count: ADS.length })
 
   // The condition: the price, read as a number with a decimal comma, is less than 1500.
   await point(openAd(0).locator('.price'))
-  await send({ type: 'builder-pick-action', action: 'condition', is: 'less', text: '1500', as: 'number', decimal: ',' })
+  await ask('only when the price is below 1500', { condition: { target: '@picked', is: 'less', text: '1500', as: 'number', decimal: ',' } })
   expect((await state()).stepResult).toMatchObject({ conditionMatched: true })
   await confirm()
   await send({ type: 'builder-condition-choice', otherwise: 'path' })
@@ -81,7 +81,7 @@ test('items below a price give one file, items above another, and every item one
 
   // "If yes": the short sheet.
   await point(openAd(0).getByRole('link', { name: 'Short sheet' }))
-  await send({ type: 'builder-pick-action', action: 'download' })
+  await ask('save this file', answers.download())
   await confirm()
   await send({ type: 'builder-end-path' })
   expect((await state()).openPath).toMatchObject({ side: 'else', fits: false, canFind: true })
@@ -90,14 +90,14 @@ test('items below a price give one file, items above another, and every item one
   await send({ type: 'builder-find-path-item' })
   expect((await state()).notice ?? '').toContain('Item 2')
   await point(openAd(1).getByRole('link', { name: 'Full sheet' }))
-  await send({ type: 'builder-pick-action', action: 'download' })
+  await ask('save this file', answers.download())
   await confirm()
   await send({ type: 'builder-end-path' })
   expect((await state()).openPath, (await state()).notice ?? '').toBeNull()
 
   // Behind both paths: the title, which every ad gives, and one row for each ad.
   await point(openAd(1).getByRole('heading', { name: 'Ad 2' }))
-  await send({ type: 'builder-pick-action', action: 'read', name: 'title' })
+  await ask('read this as title', answers.read('title'))
   await confirm()
   await send({ type: 'builder-add-row', file: 'ads.csv', address: false })
   await confirm()

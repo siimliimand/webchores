@@ -25,7 +25,6 @@ vi.mock('../api', () => ({
   builderPickResize: vi.fn(),
   builderAddRow: vi.fn(),
   builderFixReplay: vi.fn(),
-  builderPickAction: vi.fn(),
   builderPickCaption: vi.fn(),
   builderStart: vi.fn(),
   builderStartEdit: vi.fn(),
@@ -34,6 +33,10 @@ vi.mock('../api', () => ({
   builderApproveStep: vi.fn(),
   builderRejectStep: vi.fn(),
   builderConfirmStep: vi.fn(),
+  builderCancelStep: vi.fn(),
+  builderChangeStep: vi.fn(),
+  builderChangeAnswer: vi.fn(),
+  builderEditStep: vi.fn(),
   builderFinish: vi.fn(),
   builderEndRepeat: vi.fn(),
   builderAnswerEffect: vi.fn(),
@@ -377,6 +380,67 @@ describe('BuilderView proposal (approval pane)', () => {
   })
 })
 
+describe('BuilderView: a step the AI judged to move money (add-ai-judged-steps 2.3)', () => {
+  test('shows the reason beside the pointing card', async () => {
+    vi.mocked(api.builderGetState).mockResolvedValue(replyWith(session({ status: 'pick', notice: 'This step was not made, because the AI judged that it moves money: “It starts a transfer.” Nothing ran.' })))
+    render(<BuilderView onDone={vi.fn()} onDraftReady={vi.fn()} />)
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    const notice = container.querySelector('[data-session-notice]')
+    expect(notice?.getAttribute('role')).toBe('alert')
+    expect(notice?.textContent).toContain('It starts a transfer.')
+  })
+})
+
+describe('BuilderView: the name of a value on the card (add-ai-judged-steps 3.5)', () => {
+  async function showRead(): Promise<void> {
+    vi.mocked(api.builderConfirmStep).mockResolvedValue(replyWith(session({ status: 'pick' })))
+    vi.mocked(api.builderGetState).mockResolvedValue(
+      replyWith(
+        session({
+          status: 'confirm',
+          stepList: [{ id: 's1', number: 1, kind: 'read', title: 'Read title', value: 'title' }],
+          proposal: { step: 2, kind: 'extract', targetId: 'e2', value: 'text', entry: { id: 'e2', role: 'caption', name: 'Price', nearby: '' }, effect: 'auto' },
+          stepResult: { step: 2, resultLine: 'Read.', checks: { expectedMet: true, locatorUnique: true, noOpenEffectQuestion: true }, checkNotes: [] },
+        }),
+      ),
+    )
+    render(<BuilderView onDone={vi.fn()} onDraftReady={vi.fn()} />)
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+  }
+  const field = () => container.querySelector('[data-value-name] input') as HTMLInputElement
+  const type = async (value: string) => {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(field(), value)
+      field().dispatchEvent(new Event('input', { bubbles: true }))
+      await Promise.resolve()
+    })
+  }
+
+  test('starts with the AI’s name and confirms with the user’s', async () => {
+    await showRead()
+    expect(field().value).toBe('text')
+    await type('price')
+    await clickButton('Confirm — keep this step')
+    expect(api.builderConfirmStep).toHaveBeenCalledWith(false, undefined, 'price')
+  })
+
+  test('a name that is taken or not allowed cannot be confirmed, and the card says why', async () => {
+    await showRead()
+    await type('title')
+    expect(container.querySelector('[data-value-name]')?.textContent).toContain('taken')
+    expect((container.querySelector('[data-confirm-step]') as HTMLButtonElement).disabled).toBe(true)
+    await type('two words')
+    expect(container.querySelector('[data-value-name]')?.textContent).toContain('letters, digits')
+    expect((container.querySelector('[data-confirm-step]') as HTMLButtonElement).disabled).toBe(true)
+  })
+})
+
 /* ------------------------------------------------------------------ */
 /* Confirm: check-failed suppression                                   */
 /* ------------------------------------------------------------------ */
@@ -448,7 +512,7 @@ describe('BuilderView confirm pane', () => {
     expect(container.querySelector('[data-keep-anyway]')).not.toBeNull()
     vi.mocked(api.builderConfirmStep).mockResolvedValue(replyWith(session({ status: 'confirm', stepResult: { step: 3, resultLine: 'The heading did not appear.', checks: { expectedMet: false, locatorUnique: true, noOpenEffectQuestion: true }, checkNotes: ['The heading “Monthly reports” is not on the page.'] } })))
     await clickButton('It worked — keep this step anyway')
-    expect(api.builderConfirmStep).toHaveBeenCalledWith(true, undefined)
+    expect(api.builderConfirmStep).toHaveBeenCalledWith(true, undefined, undefined)
     // Leaving it out needs no words: the user points again.
     vi.mocked(api.builderRejectStep).mockResolvedValue(replyWith(session({ status: 'pick' })))
     await clickButton('Not right')
@@ -587,10 +651,10 @@ describe('BuilderView: the group chosen while pointing (add-point-first-building
     expect(container.querySelector('[data-group-choice]')?.textContent).toContain('add it, or one in the group to take it out')
   })
 
-  test('cannot choose all when one of them moves money or a repeat is open', async () => {
-    await showPick({ pickedGroup: { ...group, choosable: false, blocked: 'money' } })
+  test('cannot choose all while a repeat is open', async () => {
+    await showPick({ pickedGroup: { ...group, choosable: false, blocked: 'repeat-open' } })
     expect(radio('All 30 similar')?.disabled).toBe(true)
-    expect(container.querySelector('[data-group-choice]')?.textContent).toContain('moves money')
+    expect(container.querySelector('[data-group-choice]')?.textContent).toContain('already repeated')
   })
 
   test('says that the elements cannot be told apart when the last click fitted no rule', async () => {
@@ -605,67 +669,26 @@ describe('BuilderView: the group chosen while pointing (add-point-first-building
   })
 })
 
-describe('BuilderView: suggested actions for the picked element (add-point-first-building 4.2)', () => {
-  async function showPick(picked: { id: string; role: string; name: string; nearby: string }, overrides: Partial<BuilderSessionStatus> = {}): Promise<void> {
-    vi.mocked(api.builderGetState).mockResolvedValue(replyWith(session({ status: 'pick', picked, ...overrides })))
-    vi.mocked(api.builderPickAction).mockResolvedValue(replyWith(session({ status: 'confirm' })))
+describe('BuilderView: a picked element is described in words (add-ai-judged-steps 4.3)', () => {
+  async function showPick(overrides: Partial<BuilderSessionStatus> = {}): Promise<void> {
+    vi.mocked(api.builderGetState).mockResolvedValue(replyWith(session({ status: 'pick', picked: { id: 'e1', role: 'link', name: 'Billing', nearby: '' }, ...overrides })))
+    vi.mocked(api.builderPickChoice).mockResolvedValue(replyWith(session({ status: 'proposing' })))
     render(<BuilderView onDone={vi.fn()} onDraftReady={vi.fn()} />)
     await act(async () => {
       await Promise.resolve()
       await Promise.resolve()
     })
   }
-  const labels = (): string[] => [...container.querySelectorAll('[data-pick-actions] button')].map((button) => button.textContent ?? '')
 
-  test('a link offers open, download and read; a button the same', async () => {
-    await showPick({ id: 'e1', role: 'link', name: 'Reports', nearby: '' })
-    expect(labels()).toEqual(['Open', 'Download', 'Read the value', 'Add a condition…'])
-    await act(async () => {
-      container.querySelector<HTMLButtonElement>('[data-pick-actions] button')?.click()
-      await Promise.resolve()
-    })
-    expect(api.builderPickAction).toHaveBeenCalledWith('open')
+  test('a picked link shows the description field and no ready-made action', async () => {
+    await showPick()
+    expect(container.querySelector('.builder-describe textarea')).not.toBeNull()
+    for (const label of ['Open', 'Download', 'Read the value', 'Add a condition…', 'Repeat for all result pages']) expect(buttonsWith(label).filter((button) => button.textContent === label), label).toHaveLength(0)
   })
 
-  test('a text offers only reading, with the caption as the name to change', async () => {
-    await showPick({ id: 'e5', role: 'generic', name: 'täistööaeg', nearby: '' }, { pickedCaption: 'Töö tüüp' })
-    expect(labels()).toEqual(['Read the value', 'Add a condition…'])
-    await clickButton('Read the value')
-    const input = container.querySelector<HTMLInputElement>('input[aria-label="Name of the value"]')
-    expect(input?.value).toBe('too_tuup')
-    await setInput('Name of the value', 'type')
-    await clickButton('Read it')
-    expect(api.builderPickAction).toHaveBeenCalledWith('read', { name: 'type' })
-  })
-
-  test('with no caption the name stays empty and reading cannot be sent', async () => {
-    await showPick({ id: 'e5', role: 'generic', name: '42 EUR', nearby: '' }, { pickedCaption: null })
-    await clickButton('Read the value')
-    expect(container.querySelector<HTMLInputElement>('input[aria-label="Name of the value"]')?.value).toBe('')
-    expect(buttonsWith('Read it')[0]?.disabled).toBe(true)
-  })
-
-  test('a condition is offered for a read, inside a repeat or not', async () => {
-    await showPick({ id: 'e5', role: 'generic', name: 'täistööaeg', nearby: '' }, { openRepeat: { count: 30 }, stepList: [block([stepView(1, 'Open the item', { kind: 'open' })])] })
-    expect(labels()).toEqual(['Read the value', 'Add a condition…'])
-    await clickButton('Add a condition…')
-    await setInput('Value the page is compared with', 'osaline')
-    await clickButton('Add the condition')
-    expect(api.builderPickAction).toHaveBeenCalledWith('condition', { text: 'osaline', is: 'contains' })
-  })
-
-  test('a form field offers nothing and asks the user to describe it', async () => {
-    await showPick({ id: 'e4', role: 'textbox', name: 'Query', nearby: '' })
-    expect(labels()).toEqual([])
-    expect(container.querySelector('[data-pick-actions]')?.textContent).toContain('Describe what to do')
-  })
-
-  test('a name that is already in use is shown as the error the extension gives', async () => {
-    await showPick({ id: 'e5', role: 'generic', name: 'täistööaeg', nearby: '' }, { pickedCaption: 'Töö tüüp' })
-    vi.mocked(api.builderPickAction).mockResolvedValue(replyWith(session({ status: 'pick' }), false, 'The name “too_tuup” is already used in this workflow. Choose another.'))
-    await clickButton('Read the value')
-    await clickButton('Read it')
-    expect(container.textContent).toContain('already used')
+  test('the example in the field fits what is picked', async () => {
+    await showPick({ pickedPager: true })
+    expect(container.querySelector('.builder-describe textarea')?.getAttribute('placeholder')).toContain('all result pages')
   })
 })
 
@@ -1396,13 +1419,6 @@ describe('BuilderView: pointing at the next element', () => {
     expect(api.builderPickStart).toHaveBeenCalledTimes(1)
   })
 
-  test('a pager after an ended repeat can be repeated for all result pages', async () => {
-    vi.mocked(api.builderPickAction).mockResolvedValue(replyWith(null))
-    await mountWith(waiting({ picked: { id: 'e9', role: 'link', name: '2', nearby: '' }, pickedPager: true }))
-    await clickButton('Repeat for all result pages')
-    expect(api.builderPickAction).toHaveBeenCalledWith('next-pages')
-  })
-
   test('"That’s everything" sends the finish request and the refusal shows in plain words', async () => {
     await mountWith(waiting({ notice: 'Not finished yet: the workflow does not save or read anything yet.' }))
     expect(container.querySelector('[data-session-notice]')?.textContent).toContain('does not save or read anything yet')
@@ -1434,7 +1450,7 @@ describe('BuilderView: pointing at the next element', () => {
 })
 
 /* ------------------------------------------------------------------ */
-/* The confirm card's choice + "Point at something else" (task 4.4)           */
+/* The confirm card's choice + "Cancel this step"                            */
 /* ------------------------------------------------------------------ */
 
 const proposalView = (overrides: Record<string, unknown> = {}) => ({
@@ -1468,7 +1484,7 @@ describe('BuilderView confirm card: only this one or every item', () => {
     const radios = Array.from(container.querySelectorAll<HTMLInputElement>('input[name="builder-similar"]'))
     expect(radios.map((radio) => radio.checked)).toEqual([true, false])
     await clickButton('Confirm — keep this step')
-    expect(api.builderConfirmStep).toHaveBeenCalledWith(false, false)
+    expect(api.builderConfirmStep).toHaveBeenCalledWith(false, false, undefined)
   })
 
   test('choosing every item names the repeat and is sent as each: true', async () => {
@@ -1479,7 +1495,7 @@ describe('BuilderView confirm card: only this one or every item', () => {
     })
     expect(container.querySelector('[data-similar-choice]')?.textContent).toContain('12 items like this one')
     await clickButton('Confirm — keep this step')
-    expect(api.builderConfirmStep).toHaveBeenCalledWith(false, true)
+    expect(api.builderConfirmStep).toHaveBeenCalledWith(false, true, undefined)
   })
 
   test('the AI’s understanding preselects every item', async () => {
@@ -1487,50 +1503,61 @@ describe('BuilderView confirm card: only this one or every item', () => {
     const radios = Array.from(container.querySelectorAll<HTMLInputElement>('input[name="builder-similar"]'))
     expect(radios.map((radio) => radio.checked)).toEqual([false, true])
     await clickButton('Confirm — keep this step')
-    expect(api.builderConfirmStep).toHaveBeenCalledWith(false, true)
+    expect(api.builderConfirmStep).toHaveBeenCalledWith(false, true, undefined)
   })
 
   test('without similar items there is no choice and no each is sent', async () => {
     await mountWith(confirming({ proposal: proposalView() }))
     expect(container.querySelector('[data-similar-choice]')).toBeNull()
     await clickButton('Confirm — keep this step')
-    expect(api.builderConfirmStep).toHaveBeenCalledWith(false, undefined)
+    expect(api.builderConfirmStep).toHaveBeenCalledWith(false, undefined, undefined)
   })
 
-  test('"Point at something else" drops the instruction in every status that allows it', async () => {
-    for (const status of ['approval', 'confirm', 'questions', 'value', 'screenshot', 'error'] as const) {
-      act(() => root.unmount())
-      container.remove()
-      container = document.createElement('div')
-      document.body.appendChild(container)
-      root = createRoot(container)
-      vi.mocked(api.builderPickStart).mockClear()
-      await mountWith(
-        confirming({
-          status,
-          proposal: status === 'approval' ? proposalView({ effect: 'needs-approval' }) : null,
-          stepResult: status === 'confirm' ? confirming().stepResult : null,
-          questions: status === 'questions' ? [{ id: 'q1', question: 'Which?' }] : null,
-          pendingValueName: status === 'value' ? 'month' : null,
-          screenshotReason: status === 'screenshot' ? 'icons' : null,
-          error: status === 'error' ? 'It failed.' : null,
-        }),
-      )
-      await clickButton('Point at something else')
-      expect(api.builderPickStart, status).toHaveBeenCalledTimes(1)
-    }
-  })
-
-  test('it is not offered while the effect question is open, or without an open instruction', async () => {
-    await mountWith(confirming({ status: 'effect-question', stepResult: null, effectQuestionStep: 'click on “Search”' }))
-    expect(buttonsWith('Point at something else')).toHaveLength(0)
+  const remount = (): void => {
     act(() => root.unmount())
     container.remove()
     container = document.createElement('div')
     document.body.appendChild(container)
     root = createRoot(container)
-    await mountWith(confirming({ instruction: null }))
-    expect(buttonsWith('Point at something else')).toHaveLength(0)
+  }
+  const cancelButton = () => container.querySelector<HTMLButtonElement>('[data-cancel-step]')
+
+  test('"Cancel this step" is on every card of an open step', async () => {
+    for (const status of ['pick', 'first-request', 'proposing', 'approval', 'confirm', 'effect-question', 'questions', 'value', 'screenshot', 'error'] as const) {
+      remount()
+      vi.mocked(api.builderCancelStep).mockClear()
+      vi.mocked(api.builderCancelStep).mockResolvedValue(replyWith(session({ status: 'pick' })))
+      await mountWith(
+        confirming({
+          status,
+          picked: status === 'pick' ? { id: 'e1', role: 'link', name: 'Billing', nearby: '' } : null,
+          proposal: status === 'approval' ? proposalView({ effect: 'needs-approval' }) : null,
+          stepResult: status === 'confirm' ? confirming().stepResult : null,
+          questions: status === 'questions' ? [{ id: 'q1', question: 'Which?' }] : null,
+          pendingValueName: status === 'value' ? 'month' : null,
+          effectQuestionStep: status === 'effect-question' ? 'click on “Search”' : null,
+          screenshotReason: status === 'screenshot' ? 'icons' : null,
+          error: status === 'error' ? 'It failed.' : null,
+        }),
+      )
+      expect(cancelButton()?.textContent, status).toBe('Cancel this step')
+      await clickButton('Cancel this step')
+      expect(api.builderCancelStep, status).toHaveBeenCalledTimes(1)
+    }
+  })
+
+  test('it waits while something is done on the page', async () => {
+    await mountWith(confirming({ status: 'running', stepResult: null }))
+    expect(cancelButton()?.disabled).toBe(true)
+  })
+
+  test('it is not shown when no step is open', async () => {
+    for (const status of ['pick', 'next-step', 'standing-questions', 'draft-ready'] as const) {
+      remount()
+      await mountWith(confirming({ status, picked: null, stepResult: null, instruction: null }))
+      expect(cancelButton(), status).toBeNull()
+      if (status === 'pick') expect(buttonsWith('Stop the session')).toHaveLength(1)
+    }
   })
 })
 
@@ -1703,3 +1730,88 @@ describe('BuilderView tabs (add-condition-paths-tabs-and-google-files 5.3)', () 
   })
 })
 
+describe('changing an earlier step (add-ai-judged-steps 6.6)', () => {
+  const list = [
+    stepView(1, 'Open “Billing”', { kind: 'open', canChange: true }),
+    stepView(2, 'Read “Price” as text', { value: 'text', canChange: true, edit: { name: 'text' } }),
+    stepView(3, 'Only if it is less than 1500', { kind: 'condition', canChange: true, edit: { comparison: { is: 'less', value: '1500', as: 'number' } } }),
+    stepView(4, 'Save a row to ads.csv', { kind: 'row', edit: { file: 'ads.csv' } }),
+    stepView(5, 'Go to the tab “main”', { kind: 'tab' }),
+  ]
+  const shown = async (overrides: Partial<BuilderSessionStatus> = {}): Promise<void> => {
+    const status = session({ status: 'pick', stepList: list, stepCount: 5, ...overrides })
+    for (const call of [api.builderChangeStep, api.builderChangeAnswer, api.builderEditStep]) vi.mocked(call).mockResolvedValue(replyWith(status))
+    await mountWith(status)
+  }
+  const press = async (selector: string): Promise<void> => {
+    const button = container.querySelector<HTMLButtonElement>(selector)
+    expect(button, selector).not.toBeNull()
+    await act(async () => {
+      button?.click()
+      await Promise.resolve()
+    })
+  }
+
+  test('each step that can be changed has a named button, and a step without an element or a name has none', async () => {
+    await shown()
+    const names = [...container.querySelectorAll('[data-change-step]')].map((button) => button.getAttribute('aria-label'))
+    expect(names).toEqual(['Change: Step 1: Open “Billing”', 'Change: Step 2: Read “Price” as text', 'Change: Step 3: Only if it is less than 1500', 'Change: Step 4: Save a row to ads.csv'])
+    expect(container.querySelector('[data-step="s5"] [data-remove-step]')).not.toBeNull()
+    await press('[data-change-step="s1"]')
+    expect(api.builderChangeStep).toHaveBeenCalledWith('s1')
+  })
+
+  test('a name is changed in place; a taken one is refused before it is sent', async () => {
+    await shown({ stepList: [...list, stepView(6, 'Read “Town” as town', { value: 'town', canChange: true, edit: { name: 'town' } })] })
+    await press('[data-change-step="s2"]')
+    expect(container.querySelector('[data-change-step="s2"]')?.getAttribute('aria-expanded')).toBe('true')
+    const save = () => container.querySelector<HTMLButtonElement>('[data-edit-save]')
+    expect(save()?.disabled).toBe(true)
+    await setInput('Name of this value', 'town')
+    expect(save()?.disabled).toBe(true)
+    expect(container.querySelector('[data-edit-step] [role="alert"]')?.textContent).toContain('taken')
+    await setInput('Name of this value', 'price')
+    await press('[data-edit-save]')
+    expect(api.builderEditStep).toHaveBeenCalledWith('s2', { name: 'price' })
+    expect(container.querySelector('[data-edit-step]')).toBeNull()
+  })
+
+  test('the limit of a condition, the file of a row, and the way to another element', async () => {
+    await shown()
+    await press('[data-change-step="s3"]')
+    expect([...container.querySelectorAll('[data-edit-step] option')].slice(0, 10).map((option) => option.textContent)).toEqual([
+      'contains', 'does not contain', 'equals', 'does not equal', 'is less than', 'is at most', 'is more than', 'is at least', 'is empty', 'is not empty',
+    ])
+    await setInput('The value to compare with', '1200')
+    await press('[data-edit-save]')
+    expect(api.builderEditStep).toHaveBeenLastCalledWith('s3', { is: 'less', text: '1200', as: 'number' })
+    await press('[data-change-step="s4"]')
+    expect(container.querySelector('[data-show-again]')).toBeNull()
+    await setInput('File name', 'all.csv')
+    await press('[data-edit-save]')
+    expect(api.builderEditStep).toHaveBeenLastCalledWith('s4', { file: 'all.csv' })
+    await press('[data-change-step="s2"]')
+    await press('[data-show-again]')
+    expect(api.builderChangeStep).toHaveBeenCalledWith('s2')
+  })
+
+  test('while a step is changed the list only shows, the change is named and can be cancelled', async () => {
+    await shown({ change: { stepId: 's2', number: 2, title: 'Read “Price” as text', broken: null } })
+    expect(container.querySelectorAll('[data-change-step], [data-remove-step], [data-finish], [data-open-tab]')).toHaveLength(0)
+    expect(container.querySelector('[data-changing]')?.textContent).toContain('step 2: Read “Price” as text')
+    expect(container.querySelector('[data-pointing] h2')?.textContent).toBe('Point at the new element')
+    expect(container.querySelector('[data-next-mark]')?.textContent).toContain('step 2')
+    expect(buttonsWith('Cancel this step')).toHaveLength(1)
+  })
+
+  test('later steps that do not work are named, and go only when the user says so', async () => {
+    await shown({ status: 'next-step', change: { stepId: 's1', number: 1, title: 'Open “Billing”', broken: ['Save a row to ads.csv', 'Go to the tab “main”'] } })
+    const question = container.querySelector('[data-change-question]')
+    expect([...(question?.querySelectorAll('li') ?? [])].map((item) => item.textContent)).toEqual(['Save a row to ads.csv', 'Go to the tab “main”'])
+    expect(container.querySelector('[data-resume-pointing]')).toBeNull()
+    await press('[data-change-keep-old]')
+    expect(api.builderChangeAnswer).toHaveBeenLastCalledWith('keep-old')
+    await press('[data-change-remove]')
+    expect(api.builderChangeAnswer).toHaveBeenLastCalledWith('remove')
+  })
+})

@@ -14,13 +14,13 @@ function entry(overrides: Partial<OutlineEntry> = {}): OutlineEntry {
 
 describe('classifyEffect (decision 2)', () => {
   test('the always-auto kinds run without asking', () => {
-    for (const kind of ['navigate', 'wait_for', 'extract', 'save_page', 'download']) {
+    for (const kind of ['navigate', 'wait_for', 'extract', 'save_page']) {
       expect(classifyEffect({ kind }, entry({ role: 'textbox', name: 'anything' }))).toBe('auto')
     }
   })
 
   test('a click on a link, tab or menu target runs without asking', () => {
-    expect(classifyEffect({ kind: 'click' }, entry({ role: 'link', name: 'Reports' }))).toBe('auto')
+    expect(classifyEffect({ kind: 'click' }, entry({ role: 'link', name: 'Reports' }), true)).toBe('auto')
     expect(classifyEffect({ kind: 'click' }, entry({ role: 'tab', name: 'Monthly' }))).toBe('auto')
     expect(classifyEffect({ kind: 'click' }, entry({ role: 'menuitem', name: 'Export' }))).toBe('auto')
   })
@@ -28,6 +28,12 @@ describe('classifyEffect (decision 2)', () => {
   test('a click on a disclosure (expanded/collapsed state) runs without asking', () => {
     expect(classifyEffect({ kind: 'click' }, entry({ role: 'button', name: 'Filters', state: 'expanded' }))).toBe('auto')
     expect(classifyEffect({ kind: 'click' }, entry({ role: 'button', name: 'Filters', state: 'collapsed' }))).toBe('auto')
+  })
+
+  test('a download by a button, and a link that runs the page’s code, are asked about', () => {
+    expect(classifyEffect({ kind: 'download' }, entry({ role: 'button', name: 'Maksa arve' }))).toBe('needs-approval')
+    expect(classifyEffect({ kind: 'download' }, entry({ role: 'link', name: 'Statement' }), true)).toBe('auto')
+    expect(classifyEffect({ kind: 'click' }, entry({ role: 'link', name: 'Maksa arve' }))).toBe('needs-approval')
   })
 
   test('any other click needs approval', () => {
@@ -44,13 +50,26 @@ describe('classifyEffect (decision 2)', () => {
     expect(classifyEffect({ kind: 'check' }, entry({ role: 'checkbox', name: 'Notify', state: 'unchecked' }))).toBe('needs-approval')
   })
 
-  test('money wording on the entry name blocks the step outright — even for an auto kind', () => {
-    expect(classifyEffect({ kind: 'click' }, entry({ role: 'link', name: 'Payment history' }))).toBe('blocked-money')
-    expect(classifyEffect({ kind: 'download' }, entry({ role: 'link', name: 'Statement', nearby: 'pay now' }))).toBe('blocked-money')
+  test('a clear payment button is blocked for every step that clicks, also one called a download', () => {
+    expect(classifyEffect({ kind: 'click' }, entry({ role: 'button', name: 'Pay now' }))).toBe('blocked-money')
+    expect(classifyEffect({ kind: 'download' }, entry({ role: 'button', name: 'Place order' }))).toBe('blocked-money')
   })
 
-  test('money wording never fires on unrelated shared substrings (whole-phrase matching)', () => {
-    expect(classifyEffect({ kind: 'click' }, entry({ role: 'button', name: 'Payload viewer' }))).toBe('needs-approval')
+  test('a link to a web address is not blocked; a "#" link runs a script and counts as a button', () => {
+    const link = entry({ role: 'link', name: 'Pay now' })
+    expect(classifyEffect({ kind: 'click' }, link, true)).toBe('auto')
+    expect(classifyEffect({ kind: 'click' }, link, false)).toBe('blocked-money')
+  })
+
+  test('reading and waiting press nothing, so a payment name does not block them', () => {
+    expect(classifyEffect({ kind: 'extract' }, entry({ name: 'Pay now' }))).toBe('auto')
+    expect(classifyEffect({ kind: 'wait_for' }, entry({ name: 'Pay now' }))).toBe('auto')
+  })
+
+  test('text near the element and a money word in a longer name do not block', () => {
+    expect(classifyEffect({ kind: 'click' }, entry({ name: 'Download PDF', nearby: 'Payment due | Pay now' }))).toBe('needs-approval')
+    expect(classifyEffect({ kind: 'click' }, entry({ name: 'Payment history' }))).toBe('needs-approval')
+    expect(classifyEffect({ kind: 'download' }, entry({ role: 'link', name: 'Statement', nearby: 'pay now' }), true)).toBe('auto')
   })
 
   test('a null entry gives the conservative verdict (auto kinds stay auto)', () => {
@@ -70,12 +89,8 @@ describe('marksNavigation', () => {
 })
 
 describe('moneyBlockNotice', () => {
-  test('names the target when the entry carries a name', () => {
-    expect(moneyBlockNotice(entry({ name: 'Pay now' }))).toContain('“Pay now”')
-    expect(moneyBlockNotice(entry({ name: 'Pay now' }))).toContain('money-moving')
-  })
-  test('stays honest without a name', () => {
-    expect(moneyBlockNotice(null)).toContain('money-moving')
-    expect(moneyBlockNotice(entry({ name: '' }))).not.toContain('“”')
+  test('names the button and says that payment buttons are not pressed', () => {
+    expect(moneyBlockNotice('Pay now')).toContain('“Pay now”')
+    expect(moneyBlockNotice('Pay now')).toContain('does not press payment buttons')
   })
 })

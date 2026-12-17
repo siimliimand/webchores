@@ -17,6 +17,12 @@ export interface CapturedAction {
   /** Every locator candidate class for the target, ranked (task 2.3). */
   locators: Array<{ locator: string; matches: number; within?: string }>
   a11y?: { role?: string; name?: string; nearbyText?: string[] }
+  /**
+   * Clicks only: the click would press a clear payment button, as the page
+   * side sees it now (its own words, never a link to a web address). It
+   * decides the money lock and is not stored.
+   */
+  paymentButton?: boolean
   /** RAW value (final field value / selected option / checked state) — the session masks it before storage (task 2.7). Absent for plain clicks. */
   value?: string
   /** True when the target was a password field — the session drops the whole action (task 2.7). */

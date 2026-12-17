@@ -13,6 +13,7 @@ import {
   SCREENSHOT_PROMPT,
   effectAnnotationFor,
   effectByStepFromRecording,
+  effectQuestionFor,
   isMaskedValue,
   isStructureAmbiguous,
   needsEffectAnswer,
@@ -67,6 +68,22 @@ describe('needsEffectAnswer', () => {
 
   test('a money-locked step NEVER gets the question (task 3.3) — even unanswered and data-sent', () => {
     expect(needsEffectAnswer(clickStep({ dataSent: true, moneyLocked: true }))).toBe(false)
+  })
+
+  test('a money word in the own name asks, also when nothing was sent, with words that fit', () => {
+    const step = clickStep({ a11y: { role: 'button', name: 'Payment history' } })
+    expect(needsEffectAnswer(step)).toBe(true)
+    expect(effectQuestionFor(step)).toBe('“Payment history” sounds like it has to do with money. Does it change anything, or only show results?')
+    expect(effectQuestionFor(clickStep({ dataSent: true, a11y: { role: 'button', name: 'Payment history' } }))).toBe(EFFECT_QUESTION)
+    expect(needsEffectAnswer(clickStep({ a11y: { role: 'button', name: 'Payment history' }, effectAnswer: 'show-only', effect: 'read' }))).toBe(false)
+  })
+
+  test('links, text near the element and steps that only read are not asked about because of a name', () => {
+    expect(needsEffectAnswer(clickStep({ a11y: { role: 'link', name: 'Payment specialist' } }))).toBe(false)
+    expect(needsEffectAnswer(clickStep({ a11y: { role: 'link', name: 'Payment specialist' }, dataSent: true }))).toBe(true)
+    expect(needsEffectAnswer(clickStep({ a11y: { role: 'button', name: 'Download PDF', nearbyText: ['Payment due'] } }))).toBe(false)
+    const read = { ...clickStep({ a11y: { role: 'cell', name: 'Payment due' } }), type: 'extract' } as unknown as RecordingStep
+    expect(needsEffectAnswer(read)).toBe(false)
   })
 })
 
@@ -268,11 +285,11 @@ describe('effectByStepFromRecording / effectAnnotationFor (task 3.2)', () => {
     expect(effectAnnotationFor('search', undefined)).toBeNull()
   })
 
-  test('a dataSent=false entry with an answer annotates nothing (only data-sent steps speak)', () => {
+  test('a dataSent=false entry with an answer tells the answer without claiming that data was sent', () => {
     const step: RecordingStep = { ...answered, id: 's_quiet', capture: { ...answered.capture, dataSent: false } }
     const map = effectByStepFromRecording(recording([step]))
     expect(map.s_quiet).toEqual({ answer: 'show-only' })
-    expect(effectAnnotationFor('s_quiet', map)).toBeNull()
+    expect(effectAnnotationFor('s_quiet', map)).toBe('You answered: this action only shows results.')
   })
 })
 

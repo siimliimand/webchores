@@ -1,4 +1,4 @@
-import { builderDriver } from '../support/builder.js'
+import { answers, builderDriver } from '../support/builder.js'
 import { expect, test } from '../support/fixtures.js'
 import { portalUrl } from '../support/harness.js'
 import { openSidePanel, panelRequest } from '../support/runner.js'
@@ -8,7 +8,7 @@ import { openSidePanel, panelRequest } from '../support/runner.js'
  * fixture portal in a real Chromium with the real extension. Only the model's
  * answers are scripted. One session walks through: a refused "That's
  * everything", an element the AI needs no step for, a step from a description,
- * a step from a button, pausing, a page moved by hand and the way back, the
+ * a second one, pausing, a page moved by hand and the way back, the
  * two standing questions and a passing test run.
  */
 
@@ -21,7 +21,7 @@ test('the user points at one element at a time, to a workflow that passes its te
   await expect(page.getByRole('table', { name: 'Notices' })).toBeVisible()
   const panel = await openSidePanel(context, runnerExtension.extensionId)
   await page.bringToFront()
-  const { state, send, script, point, describe, confirm, finish } = builderDriver(panel, background)
+  const { state, send, script, point, describe, ask, confirm, finish } = builderDriver(panel, background)
   const heading = page.getByRole('heading', { name: 'Notices', exact: true })
 
   // 1. Starting sends nothing and points at once. Finishing now is refused in plain words.
@@ -49,11 +49,11 @@ test('the user points at one element at a time, to a workflow that passes its te
   await expect.poll(async () => (await state()).status).toBe('pick')
   expect(await state()).toMatchObject({ stepCount: 1, turnsUsed: 2 })
 
-  // 5. A button makes a step without the AI.
+  // 5. The next element, the next description.
   await point(heading)
-  await send({ type: 'builder-pick-action', action: 'read', name: 'again' })
+  await ask('read this as again', answers.read('again'))
   await confirm()
-  expect(await state()).toMatchObject({ stepCount: 2, turnsUsed: 2 })
+  expect(await state()).toMatchObject({ stepCount: 2, turnsUsed: 3 })
 
   // 6. Esc pauses, so the page works again; a page moved by hand is asked about, and "Go back" returns.
   await page.keyboard.press('Escape')

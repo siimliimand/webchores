@@ -3,17 +3,22 @@
  * proposed action is classified BEFORE it runs, purely from the action and
  * the outline entry it targets — no model call, no DOM. Three verdicts:
  *
- * - 'auto'            → runs without asking: navigate, wait_for, extract,
- *                       save_page and download, and a click/select whose
- *                       outline entry marks NAVIGATION (link, tab, menu
- *                       item, disclosure — the entry's role/state).
+ * - 'auto'            → runs without asking: navigate, wait_for, extract and
+ *                       save_page, a download by a link to a web address, and
+ *                       a click/select whose outline entry marks NAVIGATION
+ *                       (link, tab, menu item, disclosure — the entry's
+ *                       role/state). A link that leads to no address runs the
+ *                       page's code, so it is asked about like a button, and
+ *                       so is a button called a download: an unlisted payment
+ *                       button must not run on the AI's word alone
+ *                       (add-ai-judged-steps, review of the money check).
  * - 'needs-approval'  → every other click/select and every form control
  *                       (type, check): the panel approves first.
- * - 'blocked-money'   → money wording (recorder/moneyWording.ts) on the
- *                       entry's name/nearby blocks the step OUTRIGHT, as in
- *                       the recorder — the notice is the recorder review
- *                       screen's MONEY_LOCK_NOTICE wording so the two
- *                       surfaces say the same thing.
+ * - 'blocked-money'   → the step would CLICK a button whose own name is a
+ *                       clear payment phrase (lib/paymentNames.ts): refused
+ *                       OUTRIGHT, whatever the AI judged. Reading, waiting,
+ *                       links to a web address and text near the element are
+ *                       never blocked (add-ai-judged-steps decision 2).
  *
  * The classifier is PURE: `(action, entry) => verdict`. The data-sent hold
  * is a SECOND gate applied after an action ran (decision 2): the runner
@@ -24,14 +29,16 @@
  */
 
 import type { OutlineEntry } from '../content/outline'
-import { matchesMoneyWording } from '../recorder/moneyWording'
-import { MONEY_LOCK_NOTICE } from '../recorder/review'
+import { isClearPaymentName } from '../lib/paymentNames'
 
 /** The verdict for one proposed action (decision 2). */
 export type EffectVerdict = 'auto' | 'needs-approval' | 'blocked-money'
 
 /** The step kinds that never ask (decision 2's first bullet). */
-const ALWAYS_AUTO_KINDS: ReadonlySet<string> = new Set(['navigate', 'wait_for', 'extract', 'save_page', 'download'])
+const ALWAYS_AUTO_KINDS: ReadonlySet<string> = new Set(['navigate', 'wait_for', 'extract', 'save_page'])
+
+/** The step kinds that press what they are aimed at. */
+const CLICKING_KINDS: ReadonlySet<string> = new Set(['click', 'download'])
 
 /**
  * Outline roles that mark a navigation target: activating the element moves
@@ -47,12 +54,15 @@ const DISCLOSURE_STATES = ['expanded', 'collapsed'] as const
 /**
  * Classifies one proposed action against its outline entry (null for a
  * target whose entry is unavailable — the conservative verdict applies).
- * Money wording is checked FIRST: a money-named target is blocked whatever
- * its role, exactly like the recorder's capture-time lock.
+ * The fixed list of payment buttons is checked FIRST, for every step that
+ * clicks — calling a payment button a "download" does not get around it.
+ * `webLink`: the target is a link that leads to a web address.
  */
-export function classifyEffect(action: { kind: string }, entry: OutlineEntry | null): EffectVerdict {
-  if (entry !== null && matchesMoneyWording(moneyTextsOf(entry))) return 'blocked-money'
+export function classifyEffect(action: { kind: string }, entry: OutlineEntry | null, webLink = false): EffectVerdict {
+  if (entry !== null && CLICKING_KINDS.has(action.kind) && !webLink && isClearPaymentName(entry.name)) return 'blocked-money'
   if (ALWAYS_AUTO_KINDS.has(action.kind)) return 'auto'
+  if (action.kind === 'download') return webLink ? 'auto' : 'needs-approval'
+  if (action.kind === 'click' && entry?.role === 'link') return webLink ? 'auto' : 'needs-approval'
   if (action.kind === 'click' || action.kind === 'select') {
     if (entry !== null && marksNavigation(entry)) return 'auto'
     return 'needs-approval'
@@ -62,14 +72,6 @@ export function classifyEffect(action: { kind: string }, entry: OutlineEntry | n
   return 'needs-approval'
 }
 
-/** The texts the money-wording matcher sees: the entry's name + nearby. */
-function moneyTextsOf(entry: OutlineEntry): string[] {
-  const texts: string[] = []
-  if (entry.name !== '') texts.push(entry.name)
-  if (entry.nearby !== '') texts.push(entry.nearby)
-  return texts
-}
-
 /** True when the entry's role/state marks the target as navigation. */
 export function marksNavigation(entry: OutlineEntry): boolean {
   if (NAVIGATION_ROLES.has(entry.role)) return true
@@ -77,8 +79,7 @@ export function marksNavigation(entry: OutlineEntry): boolean {
   return DISCLOSURE_STATES.some((word) => state.split(/[\s,]+/).includes(word))
 }
 
-/** The money block notice, with the entry's name where the recorder names the capture. */
-export function moneyBlockNotice(entry: OutlineEntry | null): string {
-  const named = entry !== null && entry.name !== '' ? ` (“${entry.name}”)` : ''
-  return `${MONEY_LOCK_NOTICE}${named} The step was refused and nothing ran.`
+/** What the user is told when a step would press a clear payment button. */
+export function moneyBlockNotice(name: string): string {
+  return `WebChores does not press payment buttons, and “${name}” is one. The step was refused and nothing ran.`
 }

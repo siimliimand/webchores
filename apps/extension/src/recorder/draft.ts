@@ -113,7 +113,9 @@ export function draftBlockers(recording: RecordingDocument): string[] {
       )
     } else if (needsEffectAnswer(step)) {
       errors.push(
-        `Step "${step.id}" made the page send data but the effect question is unanswered — answer whether this action changes anything on the review screen first; the draft is refused until it is answered.`,
+        step.capture.dataSent !== true
+          ? `Step "${step.id}" (${captureContextWords(capture)}) sounds like it has to do with money, but the effect question is unanswered — answer whether this action changes anything on the review screen first; the draft is refused until it is answered.`
+          : `Step "${step.id}" made the page send data but the effect question is unanswered — answer whether this action changes anything on the review screen first; the draft is refused until it is answered.`,
       )
     }
   }

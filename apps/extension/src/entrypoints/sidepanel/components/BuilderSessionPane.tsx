@@ -39,7 +39,7 @@ import {
   NUMBER_QUESTION_LINE,
   FIRST_REQUEST_HEADING,
   FIX_REPLAY_LABEL,
-  POINT_ELSE_LABEL,
+  CANCEL_STEP_LABEL,
   FIRST_REQUEST_NOTE,
   OWN_KEY_OFFER_LINE,
   SENT_TEXT_NOTE,
@@ -58,7 +58,11 @@ import {
   pagesCardLine,
   rowColumnLines,
   specialCardOf,
-  canDropInstruction,
+  CHANGE_KEEP_OLD_LABEL,
+  CHANGE_REMOVE_LABEL,
+  brokenStepsLine,
+  canCancelStep,
+  changingLine,
   canApprove,
   canConfirm,
   capNoticeView,
@@ -79,6 +83,7 @@ import {
   similarAllLine,
   similarChoiceView,
   toCheckView,
+  valueNameProblem,
   usageOutlineLine,
   usageTotalsLine,
   USAGE_SCOPE_NOTE,
@@ -380,6 +385,31 @@ export function BuilderSessionPane({ controller, onDone, onDraftReady, plan = nu
 
       <BuilderSteps session={session} busy={busy} run={run} />
 
+      {session.change != null && session.change.broken === null && (
+        <p className="notice" role="status" data-changing>
+          {changingLine(session.change)}
+        </p>
+      )}
+      {session.change?.broken != null && (
+        <div className="card" role="alert" data-change-question>
+          <h2 className="section-title">Later steps do not fit</h2>
+          <p>{brokenStepsLine(session.change)}</p>
+          <ul>
+            {session.change.broken.map((line, index) => (
+              <li key={index}>{line}</li>
+            ))}
+          </ul>
+          <div className="actions">
+            <button type="button" className="btn btn--primary" data-change-keep-old disabled={busy} onClick={() => void run(() => api.builderChangeAnswer('keep-old'))}>
+              {CHANGE_KEEP_OLD_LABEL}
+            </button>
+            <button type="button" className="btn" data-change-remove disabled={busy} onClick={() => void run(() => api.builderChangeAnswer('remove'))}>
+              {CHANGE_REMOVE_LABEL}
+            </button>
+          </div>
+        </div>
+      )}
+
       {session.tabMove !== undefined && (
         <div className="card builder-proposal" data-tab-move>
           <h2 className="section-title">Continue in the tab you are looking at?</h2>
@@ -475,15 +505,7 @@ export function BuilderSessionPane({ controller, onDone, onDraftReady, plan = nu
               )}
             </div>
           )}
-          {proposal.userMade === true ? (
-            <div className="actions">
-              <button type="button" className="btn" data-reject="pre-run" disabled={busy} onClick={() => void run(() => api.builderRejectStep())}>
-                Don’t run it
-              </button>
-            </div>
-          ) : (
-            <RejectControl busy={busy} onReject={(words) => void run(() => api.builderRejectStep(words))} />
-          )}
+          <RejectControl busy={busy} onReject={(words) => void run(() => api.builderRejectStep(words))} />
         </div>
       )}
 
@@ -491,8 +513,8 @@ export function BuilderSessionPane({ controller, onDone, onDraftReady, plan = nu
         <ConfirmPane
           session={session}
           busy={busy}
-          onConfirm={(each) => void run(() => api.builderConfirmStep(false, each))}
-          onKeepAnyway={(each) => void run(() => api.builderConfirmStep(true, each))}
+          onConfirm={(each, name) => void run(() => api.builderConfirmStep(false, each, name))}
+          onKeepAnyway={(each, name) => void run(() => api.builderConfirmStep(true, each, name))}
           onReject={() => void run(() => api.builderRejectStep())}
           onPointAgain={() => void run(() => api.builderPickStart())}
           run={run}
@@ -558,7 +580,7 @@ export function BuilderSessionPane({ controller, onDone, onDraftReady, plan = nu
       )}
 
       {/* Waiting for the user's next element: the only way to a new step. */}
-      {(pane === 'pick' || pane === 'next-step') && <BuilderPointing key={session.picked?.id ?? 'none'} session={session} busy={busy} run={run} />}
+      {(pane === 'pick' || pane === 'next-step') && session.change?.broken == null && <BuilderPointing key={session.picked?.id ?? 'none'} session={session} busy={busy} run={run} />}
 
       {pane === 'screenshot' && (
         <div className="card builder-screenshot" role="alert">
@@ -701,10 +723,10 @@ export function BuilderSessionPane({ controller, onDone, onDraftReady, plan = nu
         <ErrorPane session={session} plan={plan} busy={busy} onRetry={() => void run(api.builderRetryTurn)} />
       )}
 
-      {canDropInstruction(session) && (
+      {canCancelStep(session) && (
         <div className="actions">
-          <button type="button" className="btn" data-point-else disabled={busy} onClick={() => void run(() => api.builderPickStart())}>
-            {POINT_ELSE_LABEL}
+          <button type="button" className="btn" data-cancel-step disabled={busy || session.status === 'running'} onClick={() => void run(api.builderCancelStep)}>
+            {CANCEL_STEP_LABEL}
           </button>
         </div>
       )}
@@ -765,7 +787,7 @@ export function BuilderSessionPane({ controller, onDone, onDraftReady, plan = nu
 
       {pane !== 'draft-ready' && (
         <div className="actions">
-          <button type="button" className="btn btn--hold" onClick={() => void cancelSession()} disabled={busy}>
+          <button type="button" className="btn btn--link btn--hold" onClick={() => void cancelSession()} disabled={busy}>
             Stop the session
           </button>
         </div>
@@ -1049,8 +1071,8 @@ function ConfirmPane({
 }: {
   session: BuilderSessionStatus
   busy: boolean
-  onConfirm: (each: boolean | undefined) => void
-  onKeepAnyway: (each: boolean | undefined) => void
+  onConfirm: (each: boolean | undefined, valueName: string | undefined) => void
+  onKeepAnyway: (each: boolean | undefined, valueName: string | undefined) => void
   onReject: () => void
   /** Drops this step and points again. */
   onPointAgain: () => void
@@ -1061,6 +1083,11 @@ function ConfirmPane({
   // The AI's understanding of the instruction is the preselection.
   const [all, setAll] = useState(similar?.preselectedAll === true)
   const eachChoice = similar === null ? undefined : all
+  // A value that was read: its name is the AI's suggestion, and the user's to change.
+  const readName = special === null && session.proposal?.kind === 'extract' ? (session.proposal.value ?? '') : null
+  const [name, setName] = useState(readName ?? '')
+  const nameProblem = readName === null ? null : valueNameProblem(session, name.trim(), session.change?.stepId)
+  const valueName = readName === null ? undefined : name.trim()
   const check = toCheckView(session.stepResult)
   if (check === null || session.stepResult === null) return null
   const confirmable = canConfirm(session.stepResult)
@@ -1072,6 +1099,26 @@ function ConfirmPane({
       <h2 className="section-title">{special === null ? `Step ${session.stepResult.step} ran` : `Step ${session.stepResult.step}`}</h2>
       {special === null && <p className="builder-check-line">{check.resultLine}</p>}
       {special !== null && <SpecialCardBody session={session} kind={special} busy={busy} run={run} />}
+      {readName !== null && (
+        <div data-value-name>
+          <label>
+            Name of this value
+            <input
+              type="text"
+              className="field-input"
+              value={name}
+              aria-invalid={nameProblem !== null}
+              aria-describedby={nameProblem !== null ? 'value-name-problem' : undefined}
+              onChange={(event) => setName(event.target.value)}
+            />
+          </label>
+          {nameProblem !== null && (
+            <p id="value-name-problem" className="notice notice--warn" role="alert">
+              {nameProblem}
+            </p>
+          )}
+        </div>
+      )}
       {similar !== null && session.proposal?.similar !== undefined && (
         <fieldset className="drafting-standing" data-similar-choice>
           <legend>This is one of several similar items.</legend>
@@ -1115,12 +1162,12 @@ function ConfirmPane({
           </button>
         )}
         {confirmable && (
-          <button type="button" className={missed ? 'btn' : 'btn btn--primary'} data-confirm-step onClick={() => onConfirm(eachChoice)} disabled={busy}>
+          <button type="button" className={missed ? 'btn' : 'btn btn--primary'} data-confirm-step onClick={() => onConfirm(eachChoice, valueName)} disabled={busy || nameProblem !== null}>
             {missed ? CONDITION_KEEP_LABEL : 'Confirm — keep this step'}
           </button>
         )}
         {keepable && (
-          <button type="button" className="btn btn--primary" data-keep-anyway onClick={() => onKeepAnyway(eachChoice)} disabled={busy}>
+          <button type="button" className="btn btn--primary" data-keep-anyway onClick={() => onKeepAnyway(eachChoice, valueName)} disabled={busy || nameProblem !== null}>
             It worked — keep this step anyway
           </button>
         )}

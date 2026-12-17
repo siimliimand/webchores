@@ -359,3 +359,20 @@ describe('read-page + dispatch-event with a within scope', () => {
     expect(clicked).toEqual(['first'])
   })
 })
+
+describe('a payment button in a run (add-ai-judged-steps 7.1)', () => {
+  test('the click is refused with the name, and is not tried again when the button changes its name', async () => {
+    const runtime = new FakeRuntime()
+    document.body.innerHTML = '<button id="pay">Pay now</button>'
+    const button = document.getElementById('pay') as HTMLElement
+    let clicks = 0
+    button.addEventListener('click', () => (clicks += 1))
+    startInpage(runtime, document)
+    const { reply } = runtime.receive({ type: 'dispatch-event', runId: 'r', stepId: 's', locator: 'css=#pay', event: { kind: 'click' } })
+    expect(reply).toMatchObject({ type: 'dispatch-event-result', ok: false, paymentButton: 'Pay now' })
+    button.textContent = 'Please wait'
+    await new Promise((resolve) => setTimeout(resolve, 1_300))
+    expect(clicks).toBe(0)
+    document.body.innerHTML = ''
+  })
+})

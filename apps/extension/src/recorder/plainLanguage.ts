@@ -102,10 +102,11 @@ function describeLocator(locator: string): string | null {
 
 /** Task 3.3: the money lock notice — exactly what the review screen shows. */
 export const MONEY_LOCK_SENTENCE =
-  '“pay/transfer/…” wording marks this as a money-moving action — version 1 cannot repeat it, and the read-only answer is not available.'
+  'This is a payment button, so it is a money-moving action — version 1 cannot repeat it, and the read-only answer is not available.'
 
 /** The effect answer in plain words (task 3.2). */
-export function effectAnswerSentence(answer: 'changes' | 'show-only'): string {
+export function effectAnswerSentence(answer: 'changes' | 'show-only', dataSent: boolean): string {
+  if (!dataSent) return answer === 'changes' ? 'You said this action changes something.' : 'You said this action only shows results.'
   return answer === 'changes'
     ? 'The page sent data; you said this action changes something.'
     : 'The page sent data; you said this action only shows results.'
@@ -115,7 +116,7 @@ export function effectAnswerSentence(answer: 'changes' | 'show-only'): string {
 export function captureContextSentences(capture: CaptureMeta): string[] {
   const lines: string[] = []
   if (capture.moneyLocked === true) lines.push(MONEY_LOCK_SENTENCE)
-  else if (capture.effectAnswer !== undefined) lines.push(effectAnswerSentence(capture.effectAnswer))
+  else if (capture.effectAnswer !== undefined) lines.push(effectAnswerSentence(capture.effectAnswer, capture.dataSent === true))
   if (capture.note !== undefined && capture.note !== '') lines.push(`Note: ${capture.note}`)
   return lines
 }

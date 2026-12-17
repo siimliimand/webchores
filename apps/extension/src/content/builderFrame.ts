@@ -42,6 +42,7 @@ import { computeLocatorCandidates } from '../recorder/locators'
 import { findGroup, findListAgain, type Group } from './similarItems'
 import { captionOfValue, captionsAround } from './captions'
 import { rowAround } from './rows'
+import { isWebLink, paymentButtonName } from './paymentButton'
 
 /** The step-execution request the `builder-run-step` command carries. */
 interface RunStepPayload {
@@ -153,10 +154,12 @@ export function createBuilderFrame(deps: BuilderFrameDeps = {}): BuilderFrameCon
   }
   let pointed: Pointed | null = null
   let pickMode: 'only' | 'all' = 'only'
+  /** What was pointed at when pointing last ended, so a refused group step can go on from there. */
+  let lastPointed: Pointed | null = null
   /** The smaller elements "Larger area" went past, the last one first ("Smaller area" goes back through them). */
   let smaller: Element[] = []
 
-  const infoOf = (group: Group | null): BuilderGroupInfo | null => (group === null ? null : { locator: group.locator, count: group.count, names: group.names })
+  const infoOf = (group: Group | null): BuilderGroupInfo | null => (group === null ? null : { locator: group.locator, count: group.count, names: group.names, paymentButtons: group.paymentButtons })
 
   /** The overlay as pick mode sees it: hover goes on top of the group's outlines instead of replacing them. */
   function pickOverlay(): { setPickHover(element: Element | null): void; clear(): void } {
@@ -273,9 +276,23 @@ export function createBuilderFrame(deps: BuilderFrameDeps = {}): BuilderFrameCon
     })
   }
 
+  /** Goes on with the group chosen before, so that a click takes an element out of it; null when it is gone. */
+  function resumePick(): { entry: NonNullable<ReturnType<typeof entryForPick>>; group: BuilderGroupInfo } | null {
+    const before = lastPointed
+    if (before === null || before.found === null || !before.picked.isConnected || outlineBuild === null) return null
+    const entry = entryForPick(outlineBuild, before.picked)
+    const found = findGroup(doc, { include: before.included, exclude: before.excluded, previous: before.found.elements })
+    if (entry === null || found === null) return null
+    pointed = { ...before, found }
+    pickMode = 'all'
+    showGroup()
+    return { entry, group: infoOf(found) as BuilderGroupInfo }
+  }
+
   function stopPick(): void {
     pick?.stop()
     pick = null
+    if (pointed !== null) lastPointed = pointed
     pointed = null
     overlay?.clear()
   }
@@ -381,19 +398,20 @@ export function createBuilderFrame(deps: BuilderFrameDeps = {}): BuilderFrameCon
       default: {
         // click / type / select / check / download / save_page / wait_for:
         // resolve → plain event (the run adapter's exact DOM semantics),
-        // then the expect wait. download/save_page dispatch the target's
-        // click (the browser starts the transfer); the cold replay verifies
-        // the file for real through the download hooks.
+        // then the expect wait. download dispatches the target's click (the
+        // browser starts the transfer); the cold replay verifies the file for
+        // real through the download hooks. wait_for and save_page press
+        // nothing, as in a run.
         const applied =
           payload.kind === 'type'
             ? applyEvent(acted, { kind: 'input', text: payload.value ?? '' })
             : payload.kind === 'select' || payload.kind === 'check'
               ? applyEvent(acted, { kind: 'change', value: payload.value ?? '' })
-              : payload.kind === 'wait_for'
+              : payload.kind === 'wait_for' || payload.kind === 'save_page'
                 ? { ok: true as const }
                 : applyEvent(acted, { kind: 'click' })
         if (!applied.ok) {
-          return { type: 'builder-run-step-result', ok: false, error: applied.error ?? 'the action could not be applied' }
+          return { type: 'builder-run-step-result', ok: false, error: applied.error ?? 'the action could not be applied', ...(applied.paymentButton !== undefined ? { paymentButton: applied.paymentButton } : {}) }
         }
         const checks = await evaluateExpect(payload.expect)
         const failed = checks.find((result) => !result.passed)
@@ -470,7 +488,7 @@ export function createBuilderFrame(deps: BuilderFrameDeps = {}): BuilderFrameCon
         const anchor = element.closest('a[href]')
         const href = anchor instanceof HTMLAnchorElement && anchor.href !== '' ? anchor.href : undefined
         const group = command.kind === 'click' || command.kind === 'download' ? findGroup(doc, { include: [element] }) : null
-        const similar = group !== null ? { locator: group.locator, count: group.count, names: group.names } : null
+        const similar = infoOf(group)
         return {
           type: 'builder-highlight-proposal-result',
           ok: true,
@@ -481,6 +499,8 @@ export function createBuilderFrame(deps: BuilderFrameDeps = {}): BuilderFrameCon
             ...(candidate.within !== undefined ? { within: candidate.within } : {}),
           })),
           ...(href !== undefined ? { href } : {}),
+          webLink: isWebLink(element),
+          paymentName: paymentButtonName(element),
           ...(similar !== null ? { similar } : {}),
         }
       }
@@ -488,6 +508,17 @@ export function createBuilderFrame(deps: BuilderFrameDeps = {}): BuilderFrameCon
         const matches = resolveLocatorCandidates(command.locator, doc)
         overlayOf().setMultipleMatches(matches.slice(0, 8))
         return { type: 'builder-highlight-locator-result', matched: matches.length > 0, matches: matches.length }
+      }
+      case 'builder-find-element': {
+        // In the rows of a list the field is looked for row by row: the first row that has it.
+        const roots: ParentNode[] = command.rows === undefined ? [doc] : resolveLocatorCandidates(command.rows, doc)
+        let found: Element | undefined
+        for (const root of roots) {
+          found = resolveFor(command.locators, root).element
+          if (found !== undefined) break
+        }
+        if (command.mark === true) overlayOf().setOld(found ?? null)
+        return { type: 'builder-find-element-result', found: found !== undefined }
       }
       case 'builder-find-list': {
         const list = findListAgain(doc, command.itemLocators)
@@ -509,7 +540,8 @@ export function createBuilderFrame(deps: BuilderFrameDeps = {}): BuilderFrameCon
       }
       case 'builder-next-page': {
         const found = findNextPageControl(doc, command.spec, command.currentPage)
-        const control = found.control
+        // A payment button is no way to the next page, whatever the pager says.
+        const control = found.control !== null && paymentButtonName(found.control) === null ? found.control : null
         if (command.act === 'open' && control !== null) {
           // After the answer has left: the click may take the page away.
           setTimeout(() => applyEvent(control, { kind: 'click' }), 50)
@@ -534,10 +566,12 @@ export function createBuilderFrame(deps: BuilderFrameDeps = {}): BuilderFrameCon
           if (indexed !== null && indexed.rebuilt) fresh = indexed.build
         }
         startPick(command.sessionId)
+        const resumed = command.resume === true ? resumePick() : null
         return {
           type: 'builder-pick-start-result',
           ok: true,
           ...(fresh !== null ? { outline: fresh.outline, masking: fresh.masking } : {}),
+          ...(resumed !== null ? { resumed } : {}),
         }
       }
       case 'builder-pick-stop': {

@@ -48,8 +48,16 @@ function outlineEntries() {
     { id: 'e2', role: 'button', name: 'Search', nearby: 'Invoices | {{v1}}' },
     { id: 'e3', role: 'link', name: 'Payment history', nearby: '' },
     { id: 'e4', role: 'textbox', name: 'Query', nearby: '{{v1}}' },
+    { id: 'e5', role: 'button', name: 'Pay now', nearby: '' },
   ]
 }
+
+/** Elements the page has but the (short) scripted outline does not list: a pick of one is found like any other. */
+const FURTHER_ENTRIES = [
+  { id: 'e7', role: 'generic', name: 'Tartu', nearby: '' },
+  { id: 'e8', role: 'generic', name: 'note', nearby: '' },
+]
+const entryOf = (id: string) => [...outlineEntries(), ...FURTHER_ENTRIES].find((entry) => entry.id === id)
 
 /** What the scripted frame answers, per command type. */
 interface FrameScript {
@@ -60,6 +68,8 @@ interface FrameScript {
 }
 
 function proposalAnswer(target: string, kind: string, say = 'Proposing', extra = ''): string {
+  // Every click and download carries the AI's judgement about money.
+  if ((kind === 'click' || kind === 'download') && !extra.includes('"money"')) extra = `${extra}, "money": { "moves": false, "why": "It only shows a page" }`
   return ['```json', `{ "say": "${say}", "action": { "kind": "${kind}", "target": "${target}"${extra}} }`, '```'].join('\n')
 }
 
@@ -151,7 +161,7 @@ function harness(overrides: Partial<BuilderSessionDeps> = {}, frame: FrameScript
             masking: [{ placeholderName: 'v1', type: 'text', value: 'Acme Ltd' }],
             url: START_URL,
             // The frame keeps the picked element in the new outline.
-            ...(message.keep !== undefined ? { kept: outlineEntries().find((entry) => entry.id === message.keep) ?? null } : {}),
+            ...(message.keep !== undefined ? { kept: entryOf(message.keep) ?? null } : {}),
           }
         case 'builder-outline-more':
         case 'builder-outline-region':
@@ -159,11 +169,13 @@ function harness(overrides: Partial<BuilderSessionDeps> = {}, frame: FrameScript
         case 'builder-highlight-proposal': {
           if (frame.highlightMissing.includes(message.id)) return { type: 'builder-highlight-proposal-result', ok: false, reason: 'unknown-id' }
           const entries = outlineEntries()
-          const entry = entries.find((candidate) => candidate.id === message.id) ?? entries[0]
+          const entry = entryOf(message.id) ?? entries[0]
           return {
             type: 'builder-highlight-proposal-result',
             ok: true,
             entry,
+            // As the frame answers: the links of this page lead to addresses.
+            webLink: entry?.role === 'link',
             locators: [{ locator: `css=#${message.id}`, matches: 1 }],
             ...(frame.hrefs[message.id] !== undefined ? { href: frame.hrefs[message.id] } : message.id === 'e1' ? { href: 'https://portal.example/reports' } : {}),
           }
@@ -254,6 +266,41 @@ async function describeStep(h: Harness, text: string, id = 'e1', service = h.ser
   return service.pickChoice(text)
 }
 
+/** What a step does, as the AI's scripted answer says it. */
+interface Described {
+  action: 'open' | 'download' | 'read' | 'read-rows' | 'condition' | 'next-pages'
+  name?: string
+  is?: string
+  text?: string
+  as?: 'number'
+  decimal?: '.' | ','
+  more?: boolean
+}
+
+/** Describes the picked element; the AI (scripted) answers with the step. Ends when the session waits again. */
+async function doStep(h: Harness, input: Described, service = h.service) {
+  const before = (await loadBuilderSession()) as BuilderSessionState
+  const target = before.picked?.id ?? 'e1'
+  const each = before.pickedGroup?.chosen === true || input.action === 'read-rows' ? ', "each": true' : ''
+  const compare = [`"target": "${target}"`, `"is": "${input.is ?? 'contains'}"`, ...(input.text !== undefined ? [`"text": "${input.text}"`] : []), ...(input.as !== undefined ? ['"as": "number"'] : []), ...(input.decimal !== undefined ? [`"decimal": "${input.decimal}"`] : []), ...(input.more === true ? ['"further": true'] : [])].join(', ')
+  const answer =
+    input.action === 'open'
+      ? proposalAnswer(target, 'click', 'Open', each)
+      : input.action === 'download'
+        ? proposalAnswer(target, 'download', 'Download', each)
+        : input.action === 'condition'
+          ? ['```json', `{ "say": "Checking", "condition": { ${compare} } }`, '```'].join('\n')
+          : input.action === 'next-pages'
+            ? ['```json', `{ "say": "All pages", "nextPages": { "target": "${target}" } }`, '```'].join('\n')
+            : proposalAnswer(target, 'extract', 'Read', `, "value": "${input.name ?? 'value'}"${each}`)
+  if (input.action === 'read-rows' && before.pickedGroup?.chosen !== true) await service.pickGroup('all')
+  h.answers.unshift(answer)
+  let outcome = await service.pickChoice(`${input.action} ${input.text ?? ''}`)
+  if ((await loadBuilderSession())?.status === 'first-request') outcome = await service.sendRequest()
+  if (outcome.ok) await settled()
+  return outcome
+}
+
 async function startSession(h: Harness, text = 'open the reports page', id = 'e1'): Promise<void> {
   const result = await h.service.start(startInput())
   expect(result.ok).toBe(true)
@@ -311,7 +358,7 @@ describe('start (the start-page session, teaching-loop spec)', () => {
     await h.service.start(startInput())
     await describeStep(h, 'open the reports page')
     const state = await waitForState((s) => s?.status === 'first-request', 'the first request')
-    expect(state.outline?.entries.map((entry) => entry.id)).toEqual(['e1', 'e2', 'e3', 'e4'])
+    expect(state.outline?.entries.map((entry) => entry.id)).toEqual(['e1', 'e2', 'e3', 'e4', 'e5'])
     expect(state.turns[0]?.content).toContain('download last month’s invoice PDF')
     expect(state.turns[0]?.content).toContain('open the reports page')
     expect(state.turns[0]?.content).toContain('PICKED ELEMENT DATA')
@@ -458,6 +505,7 @@ describe('the loop — proposal → auto-run → checks → confirm (decisions 1
         message.type === 'builder-highlight-proposal'
           ? {
               type: 'builder-highlight-proposal-result',
+              webLink: true,
               ok: true,
               entry: { id: 'e1', role: 'link', name: 'Reports', nearby: '' },
               locators: [{ locator: 'css=a', matches: 3 }],
@@ -561,15 +609,28 @@ describe('the loop — proposal → auto-run → checks → confirm (decisions 1
     await settled()
   })
 
-  test('a money-worded target is blocked outright (decision 2)', async () => {
+  test('a button that became a payment button after it was approved is refused with the same words', async () => {
     const h = harness()
-    h.answers = [proposalAnswer('e3', 'click'), QUESTIONS_ANSWER]
-    await startSession(h, 'open it', 'e3')
-    const state = await waitForState((s) => typeof s?.moneyBlocked === 'string' && s.turns.length > 2, 'the money block')
+    h.answers = [proposalAnswer('e1', 'click')]
+    h.service = h.rebuild({ runStep: async () => ({ ok: false, error: 'refused', paymentButton: 'Pay now' }) })
+    await startSession(h)
+    const state = await waitForState((s) => s?.status === 'pick' && typeof s.moneyBlocked === 'string', 'the refusal')
+    expect(state.moneyBlocked).toContain('“Pay now”')
+    expect(state.log).toEqual([])
+    expect(h.sentTurnLists).toHaveLength(1)
+    await settled()
+  })
+
+  test('a clear payment button is blocked outright (decision 2)', async () => {
+    const h = harness()
+    h.answers = [proposalAnswer('e5', 'click'), QUESTIONS_ANSWER]
+    await startSession(h, 'open it', 'e5')
+    const state = await waitForState((s) => s?.status === 'pick' && typeof s.moneyBlocked === 'string', 'the money block')
     expect(h.runCalls).toHaveLength(0)
-    expect(state.moneyBlocked).toContain('money-moving')
-    const feedback = state.turns.find((turn) => turn.content.includes('REFUSED before it ran'))
-    expect(feedback).toBeDefined()
+    expect(state.moneyBlocked).toContain('does not press payment buttons')
+    // The AI is not asked for a way around it; it hears of it with the next instruction.
+    expect(h.sentTurnLists).toHaveLength(1)
+    expect(state.heldTurn).toContain('REFUSED before it ran')
   await settled()
   })
 })
@@ -1011,18 +1072,14 @@ describe('the turn cap (decision-log 027)', () => {
     const h = harness()
     await h.service.start(startInput())
     await point(h)
-    await h.service.pickAction({ action: 'open' })
+    await doStep(h, { action: 'open' })
     await waitForState((s) => s?.status === 'confirm', 'confirm')
     await h.service.confirmStep()
-    expect(((await loadBuilderSession()) as BuilderSessionState).turnsUsed ?? 0).toBe(0)
+    expect(((await loadBuilderSession()) as BuilderSessionState).turnsUsed).toBe(1)
     h.answers = [QUESTIONS_ANSWER]
     await describeStep(h, 'go on')
-    // The first description of the session is also its first request, after a step made by pointing.
-    const held = await waitForState((s) => s?.status === 'first-request', 'the first request')
-    expect(held.turns[0]?.content).toContain('made the following step by pointing')
-    await h.service.sendRequest()
     const state = await waitForState((s) => s?.status === 'questions', 'questions')
-    expect(state.turnsUsed).toBe(1)
+    expect(state.turnsUsed).toBe(2)
     await settled()
   })
 })
@@ -1849,14 +1906,6 @@ describe('for each item of a list', () => {
     expect(validateWorkflow(doc).ok).toBe(true)
   })
 
-  test('one money-moving item blocks the whole list', async () => {
-    const { h } = listHarness({ ...SIMILAR, names: ['Reports', 'Pay now', 'Orders'] })
-    h.answers = [proposalAnswer('e1', 'click', 'Open one', ', "each": true'), QUESTIONS_ANSWER]
-    await startSession(h)
-    await waitForState((s) => s?.status === 'questions', 'the refusal')
-    expect(h.runCalls).toEqual([])
-  })
-
 })
 
 describe('conditions and rows for each item (add-builder-conditions-and-paging)', () => {
@@ -1886,15 +1935,14 @@ describe('conditions and rows for each item (add-builder-conditions-and-paging)'
   async function openFirstAd(h: ReturnType<typeof adHarness>): Promise<void> {
     await h.service.start({ ...startInput(), goal })
     await point(h)
-    await h.service.pickAction({ action: 'open' })
+    await doStep(h, { action: 'open' })
     await waitForState((s) => s?.status === 'confirm', 'the ad')
     expect((await h.service.confirmStep(false, true)).ok).toBe(true)
   }
-  /** The first description of the session, so its request is sent too. */
   async function describeFirst(h: Harness, text: string, id: string): Promise<void> {
     await describeStep(h, text, id)
-    await waitForState((s) => s?.status === 'first-request', 'the first request')
-    await h.service.sendRequest()
+    // The first description of the session waits for "Send".
+    if ((await loadBuilderSession())?.status === 'first-request') await h.service.sendRequest()
   }
   const WANTED = 'keep the ads whose type contains osaline'
 
@@ -1957,7 +2005,7 @@ describe('conditions and rows for each item (add-builder-conditions-and-paging)'
     const h = adHarness('Osaline')
     await openFirstAd(h)
     await point(h, 'e4')
-    await h.service.pickAction({ action: 'read', name: 'title' })
+    await doStep(h, { action: 'read', name: 'title' })
     await waitForState((s) => s?.status === 'confirm' && s.pendingProposal?.action.kind === 'extract', 'the title')
     await h.service.confirmStep()
     expect((await h.service.addRow('ads.csv', true)).ok).toBe(true)
@@ -2002,7 +2050,7 @@ describe('conditions and rows for each item (add-builder-conditions-and-paging)'
     const h = adHarness('Osaline')
     await openFirstAd(h)
     await point(h, 'e4')
-    await h.service.pickAction({ action: 'read', name: 'title' })
+    await doStep(h, { action: 'read', name: 'title' })
     await waitForState((s) => s?.status === 'confirm' && s.pendingProposal?.action.kind === 'extract', 'the title')
     await h.service.confirmStep()
     expect((await h.service.addRow('Job ads', true, 'google_sheet')).ok).toBe(true)
@@ -2026,7 +2074,7 @@ describe('conditions and rows for each item (add-builder-conditions-and-paging)'
     const h = adHarness('Osaline')
     await openFirstAd(h)
     await point(h, 'e4')
-    await h.service.pickAction({ action: 'read', name: 'title' })
+    await doStep(h, { action: 'read', name: 'title' })
     await waitForState((s) => s?.status === 'confirm' && s.pendingProposal?.action.kind === 'extract', 'the title')
     await h.service.confirmStep()
     expect((await h.service.addRow('ads.csv', true)).ok).toBe(true)
@@ -2070,11 +2118,11 @@ describe('conditions and rows for each item (add-builder-conditions-and-paging)'
     expect((await h.service.addRow('ads.csv', true)).ok).toBe(false) // no repeat
     // A value read before the repeat belongs to no item.
     await point(h, 'e4')
-    await h.service.pickAction({ action: 'read', name: 'heading' })
+    await doStep(h, { action: 'read', name: 'heading' })
     await waitForState((s) => s?.status === 'confirm', 'the heading')
     await h.service.confirmStep()
     await point(h)
-    await h.service.pickAction({ action: 'open' })
+    await doStep(h, { action: 'open' })
     await waitForState((s) => s?.status === 'confirm', 'the ad')
     await h.service.confirmStep(false, true)
     expect((await h.service.addRow('ads.csv', false)).ok).toBe(false) // nothing to save
@@ -2120,11 +2168,11 @@ describe('result pages (add-builder-conditions-and-paging)', () => {
   async function closeTheRepeat(h: Harness): Promise<void> {
     await h.service.start(startInput())
     await point(h)
-    await h.service.pickAction({ action: 'open' })
+    await doStep(h, { action: 'open' })
     await waitForState((s) => s?.status === 'confirm', 'the item')
     await h.service.confirmStep(false, true)
     await point(h)
-    await h.service.pickAction({ action: 'download' })
+    await doStep(h, { action: 'download' })
     await waitForState((s) => s?.status === 'confirm' && s.log.length === 1, 'the download')
     await h.service.confirmStep()
     expect((await h.service.endRepeat()).ok).toBe(true)
@@ -2133,7 +2181,7 @@ describe('result pages (add-builder-conditions-and-paging)', () => {
   async function addPages(h: Harness): Promise<void> {
     const picked = await point(h, 'e2')
     expect(picked.pickedPager).toBe(true)
-    expect((await h.service.pickAction({ action: 'next-pages' })).ok).toBe(true)
+    expect((await doStep(h, { action: 'next-pages' })).ok).toBe(true)
   }
 
   test('a numbers-only pager: page 2 is opened and counted, the session comes back to page 1, the draft carries the pages', async () => {
@@ -2149,7 +2197,7 @@ describe('result pages (add-builder-conditions-and-paging)', () => {
     const state = await waitForState((s) => s?.status === 'pick', 'the pages are kept')
     expect(state.log.at(-1)?.capture.pages).toEqual({ by: 'number', count: 4 })
     expect(state.heldTurn).toContain('covers ALL result pages')
-    expect(h.sentTurnLists).toHaveLength(0)
+    expect(h.sentTurnLists.at(-1)?.at(-1)?.content).toContain('part of the pager')
 
     await finishBuilding(h)
     await h.service.setStandingAnswers('stop', 'stop')
@@ -2190,7 +2238,12 @@ describe('result pages (add-builder-conditions-and-paging)', () => {
     const { h } = pagesHarness()
     await h.service.start(startInput())
     expect((await point(h, 'e2')).pickedPager).not.toBe(true)
-    expect((await h.service.pickAction({ action: 'next-pages' })).ok).toBe(false)
+    const runs = h.runCalls.length
+    await doStep(h, { action: 'next-pages' })
+    const state = await waitForState((s) => s?.status === 'questions', 'the refusal and the next answer')
+    expect(state.turns.some((turn) => turn.content.includes('right after a repeat was ended'))).toBe(true)
+    expect(h.sentTurnLists[0]?.at(-1)?.content).not.toContain('part of the pager')
+    expect(h.runCalls).toHaveLength(runs)
     expect((await h.service.state())?.stepList).toEqual([])
   })
 })
@@ -2626,18 +2679,6 @@ describe('pausing and correcting the pick', () => {
     expect(asked).toEqual(['larger', 'smaller'])
   })
 
-  test('pointing can be dropped for a step of the user’s own, and the AI hears nothing of it', async () => {
-    const h = harness()
-    await h.service.start(startInput())
-    await point(h, 'e2')
-    await h.service.pickAction({ action: 'open' })
-    await waitForState((s) => s?.status === 'approval', 'approval')
-    expect((await h.service.rejectStep()).ok).toBe(true)
-    const state = await waitForState((s) => s?.status === 'pick', 'pointing again')
-    expect(state.heldTurn ?? null).toBeNull()
-    expect(state.log).toEqual([])
-    expect(h.sentTurnLists).toHaveLength(0)
-  })
 })
 
 describe('a failed test run and edit continuations (2.9)', () => {
@@ -2728,7 +2769,7 @@ describe('every item of a list is the user\'s choice (3.1, 3.2)', () => {
   /** Something is done on the opened item, so the repeat can be ended. */
   async function readOnItem(h: Harness): Promise<void> {
     await point(h)
-    await h.service.pickAction({ action: 'read', name: 'title' })
+    await doStep(h, { action: 'read', name: 'title' })
     await waitForState((s) => s?.status === 'confirm', 'the read')
     await h.service.confirmStep()
   }
@@ -3021,13 +3062,41 @@ describe('a group chosen while pointing (add-point-first-building 3.1 to 3.3)', 
     await settled()
   })
 
-  test('a "Pay now" in the group allows only this one', async () => {
+  test('30 ads with "Payment specialist" among them can all be chosen and opened', async () => {
     const h = harness()
-    await pointedAt(h, { ...GROUP, names: ['Reports', 'Pay now', 'Orders'] })
-    expect((await h.service.state())?.pickedGroup).toEqual({ count: 3, chosen: false, choosable: false, blocked: 'money' })
-    const refused = await h.service.pickGroup('all')
-    expect(refused.ok).toBe(false)
-    expect(((await loadBuilderSession()) as BuilderSessionState).pickedGroup?.chosen).toBe(false)
+    const names = Array.from({ length: 30 }, (_, index) => (index === 4 ? 'Payment specialist' : `Ad ${index + 1}`))
+    await pointedAt(h, { ...GROUP, count: 30, names }, [proposalAnswer('e1', 'click', 'Open', ', "each": true')])
+    expect((await h.service.state())?.pickedGroup).toEqual({ count: 30, chosen: false, choosable: true })
+    expect((await h.service.pickGroup('all')).ok).toBe(true)
+    await h.service.pickChoice('Open each')
+    const card = await waitForState((s) => s?.status === 'confirm', 'the confirm card')
+    expect(card.pendingProposal?.each?.count).toBe(30)
+    await settled()
+  })
+
+  test('a step that clicks is refused when a payment button is in the group; taking it out allows the step', async () => {
+    const base = harness()
+    const withButton = { ...GROUP, names: ['Reports', 'Pay now', 'Orders'], paymentButtons: ['Pay now'] }
+    const h = base
+    h.service = h.rebuild({
+      sendToTab: async (tab, message) =>
+        message.type === 'builder-pick-start' && message.resume === true
+          ? (h.sent.push(message), { type: 'builder-pick-start-result', ok: true, resumed: { entry: E1, group: withButton } })
+          : h.deps.sendToTab(tab, message),
+    })
+    const picked = await pointedAt(h, withButton, [proposalAnswer('e1', 'click', 'Open', ', "each": true'), proposalAnswer('e1', 'click', 'Open', ', "each": true')])
+    expect((await h.service.pickGroup('all')).ok).toBe(true)
+    await h.service.pickChoice('Open each')
+    const refused = await waitForState((s) => s?.status === 'pick' && typeof s.notice === 'string', 'the refusal')
+    expect(h.runCalls).toEqual([])
+    expect(refused.notice).toContain('“Pay now”')
+    expect(refused.notice).toContain('take it out of the group')
+    // The group is still chosen, so a click on the button takes it out.
+    expect(refused.pickedGroup).toMatchObject({ chosen: true, count: 3 })
+    await h.service.handleGroupReport({ type: 'builder-group', sessionId: picked.sessionId, change: 'removed', entry: null, group: { ...GROUP, count: 2, names: ['Reports', 'Orders'], paymentButtons: [] } })
+    await h.service.pickChoice('Open each')
+    const card = await waitForState((s) => s?.status === 'confirm', 'the confirm card')
+    expect(card.pendingProposal?.each?.count).toBe(2)
     await settled()
   })
 
@@ -3061,148 +3130,106 @@ describe('a group chosen while pointing (add-point-first-building 3.1 to 3.3)', 
   })
 })
 
-describe('steps made by pointing, without an AI request (add-point-first-building 4.1, 4.3)', () => {
+describe('every step on the page is described to the AI (add-ai-judged-steps)', () => {
   type Entry = { id: string; role: string; name: string; nearby: string }
   const LINK: Entry = { id: 'e1', role: 'link', name: 'Reports', nearby: '' }
   const BUTTON: Entry = { id: 'e2', role: 'button', name: 'Search', nearby: 'Invoices | {{v1}}' }
-  const MONEY: Entry = { id: 'e3', role: 'link', name: 'Payment history', nearby: '' }
+  const PAY: Entry = { id: 'e5', role: 'button', name: 'Pay now', nearby: '' }
+  const MOVES = ', "money": { "moves": true, "why": "It starts a transfer" }'
 
-  async function pointedAtEntry(h: Harness, entry: Entry, caption?: string): Promise<BuilderSessionState> {
-    h.answers = [QUESTIONS_ANSWER]
-    await startSession(h)
-    await waitForState((s) => s?.status === 'questions', 'questions')
-    await h.service.pickStart()
-    await waitForState((s) => s?.status === 'pick', 'pick')
+  async function pointedAtEntry(h: Harness, entry: Entry): Promise<void> {
+    await h.service.start(startInput())
     const state = (await loadBuilderSession()) as BuilderSessionState
     await h.service.handlePickedReport(entry, state.sessionId)
-    const picked = await waitForState((s) => s?.picked?.id === entry.id, 'the pick')
-    void caption
-    return picked
+  }
+  async function describeWith(h: Harness, answers: string[], text = 'do it'): Promise<void> {
+    h.answers = answers
+    await h.service.pickChoice(text)
+    if ((await loadBuilderSession())?.status === 'first-request') await h.service.sendRequest()
+    await settled()
   }
 
-  test('"Open" on a link runs, checks and holds for confirm, and no request is sent', async () => {
-    const h = harness()
-    await pointedAtEntry(h, LINK)
-    const requests = h.sentTurnLists.length
-    expect((await h.service.pickAction({ action: 'open' })).ok).toBe(true)
-    const card = await waitForState((s) => s?.status === 'confirm', 'confirm')
-    expect(h.runCalls.map((call) => call.kind)).toEqual(['click'])
-    expect(card.ranStep?.checks.locatorUnique).toBe(true)
-    expect(card.pendingProposal?.userMade).toBe(true)
-    expect(h.sentTurnLists).toHaveLength(requests)
-    // Confirming ends the instruction; still no request.
-    await h.service.confirmStep()
-    const waiting = await waitForState((s) => s?.status === 'pick', 'the wait')
-    expect(waiting.log).toHaveLength(1)
-    expect(h.sentTurnLists).toHaveLength(requests)
-    await settled()
-  })
-
-  test('a button still needs approval, as for an AI step', async () => {
+  test('a button needs approval', async () => {
     const h = harness()
     await pointedAtEntry(h, BUTTON)
-    await h.service.pickAction({ action: 'open' })
-    await waitForState((s) => s?.status === 'approval', 'approval')
+    await doStep(h, { action: 'open' })
+    expect((await loadBuilderSession())?.status).toBe('approval')
     expect(h.runCalls).toHaveLength(0)
-    await settled()
   })
 
-  test('a money-moving element is blocked outright and the AI hears nothing', async () => {
+  test('a step judged to move money ends the instruction with the reason, and nothing runs', async () => {
     const h = harness()
-    await pointedAtEntry(h, MONEY)
-    const requests = h.sentTurnLists.length
-    const outcome = await h.service.pickAction({ action: 'open' })
-    expect(outcome.ok).toBe(true)
-    expect(h.runCalls).toHaveLength(0)
+    await pointedAtEntry(h, BUTTON)
+    await describeWith(h, [proposalAnswer('e2', 'click', 'Click', MOVES), proposalAnswer('e2', 'click')])
     const state = (await loadBuilderSession()) as BuilderSessionState
-    expect(state.notice).toContain('money-moving')
     expect(state.status).toBe('pick')
-    expect(state.turns.some((turn) => turn.content.includes('REFUSED before it ran'))).toBe(false)
-    expect(h.sentTurnLists).toHaveLength(requests)
-    await settled()
+    expect(state.notice).toContain('It starts a transfer')
+    expect(state.log).toEqual([])
+    expect(state.instruction).toBeNull()
+    expect(h.runCalls).toHaveLength(0)
+    // The AI is not asked again.
+    expect(h.sentTurnLists).toHaveLength(1)
   })
 
-  test('"Read" needs a fresh name made of letters, digits and underscores', async () => {
+  test('the judgement also stops a link, which would open by itself', async () => {
     const h = harness()
     await pointedAtEntry(h, LINK)
-    expect((await h.service.pickAction({ action: 'read', name: '' })).ok).toBe(false)
-    expect((await h.service.pickAction({ action: 'read', name: 'Töö tüüp' })).ok).toBe(false)
-    expect((await h.service.pickAction({ action: 'read', name: 'title' })).ok).toBe(true)
-    await waitForState((s) => s?.status === 'confirm', 'confirm')
-    expect(h.runCalls.map((call) => call.kind)).toEqual(['extract'])
-    await h.service.confirmStep()
-    await waitForState((s) => s?.status === 'pick', 'the wait')
-    // The name is taken now.
-    await h.service.pickStart()
-    const state = (await loadBuilderSession()) as BuilderSessionState
-    await h.service.handlePickedReport(LINK, state.sessionId)
-    await waitForState((s) => s?.picked?.id === 'e1', 'the pick')
-    const again = await h.service.pickAction({ action: 'read', name: 'title' })
-    expect(again.ok).toBe(false)
-    if (!again.ok) expect(again.error).toContain('already used')
-    await settled()
+    await describeWith(h, [proposalAnswer('e1', 'click', 'Open', MOVES)])
+    expect(h.runCalls).toHaveLength(0)
+    expect((await loadBuilderSession())?.notice).toContain('It starts a transfer')
   })
 
-  test('the AI hears of two steps made by pointing with the next instruction', async () => {
+  test('the fixed list wins over a wrong "harmless"', async () => {
+    const h = harness()
+    await pointedAtEntry(h, PAY)
+    await describeWith(h, [proposalAnswer('e5', 'click'), proposalAnswer('e5', 'download')])
+    const state = (await loadBuilderSession()) as BuilderSessionState
+    expect(h.runCalls).toHaveLength(0)
+    expect(state.moneyBlocked).toContain('does not press payment buttons')
+    expect(state.log).toEqual([])
+  })
+
+  test('a click without a judgement is sent back and nothing runs', async () => {
     const h = harness()
     await pointedAtEntry(h, LINK)
-    await h.service.pickAction({ action: 'open' })
-    await waitForState((s) => s?.status === 'confirm', 'confirm')
-    await h.service.confirmStep()
-    await waitForState((s) => s?.status === 'pick', 'the wait')
-    await h.service.pickStart()
-    const state = (await loadBuilderSession()) as BuilderSessionState
-    await h.service.handlePickedReport(LINK, state.sessionId)
-    await waitForState((s) => s?.picked?.id === 'e1', 'the pick')
-    await h.service.pickAction({ action: 'read', name: 'title' })
-    await waitForState((s) => s?.status === 'confirm', 'confirm')
-    await h.service.confirmStep()
-    await waitForState((s) => s?.status === 'pick', 'the wait')
-    h.answers = [QUESTIONS_ANSWER]
-    await describeStep(h, 'and then look at the page')
-    await waitForState((s) => s?.status === 'questions' && s.turns.length > 1, 'the turn')
-    const turn = h.sentTurnLists.at(-1)?.at(-1)?.content ?? ''
-    expect(turn.match(/made the following step by pointing/g)?.length).toBe(2)
-    expect(turn).toContain('look at the page')
-    await settled()
+    await describeWith(h, [['```json', '{ "say": "", "action": { "kind": "click", "target": "e1" } }', '```'].join('\n'), QUESTIONS_ANSWER])
+    expect(h.runCalls).toHaveLength(0)
+    expect(h.sentTurnLists.at(-1)?.at(-1)?.content).toContain('needs "money"')
   })
 
-  test('inside an open repeat a condition becomes the usual condition card, without a request', async () => {
+  test('the name of a value is the user’s to change; an invalid or taken one is not confirmed', async () => {
     const h = harness()
-    h.answers = [QUESTIONS_ANSWER]
-    await startSession(h)
-    await waitForState((s) => s?.status === 'questions', 'questions')
-    await h.service.pickStart()
-    await waitForState((s) => s?.status === 'pick', 'pick')
+    await pointedAtEntry(h, LINK)
+    await doStep(h, { action: 'read', name: 'text' })
+    expect((await h.service.confirmStep(false, undefined, 'two words')).ok).toBe(false)
+    expect((await loadBuilderSession())?.status).toBe('confirm')
+    expect((await h.service.confirmStep(false, undefined, 'price')).ok).toBe(true)
+    const state = (await loadBuilderSession()) as BuilderSessionState
+    expect(state.log[0]).toMatchObject({ type: 'extract', set: 'price' })
+    expect(state.goalExpect).toEqual({ kind: 'extract', names: ['price'] })
+    expect(state.heldTurn).toContain('with value price')
+    await h.service.handlePickedReport(LINK, state.sessionId)
+    await doStep(h, { action: 'read', name: 'price' })
+    const taken = await h.service.confirmStep()
+    expect(taken.ok).toBe(false)
+    if (!taken.ok) expect(taken.error).toContain('already used')
+    expect(((await loadBuilderSession()) as BuilderSessionState).log).toHaveLength(1)
+    expect((await h.service.confirmStep(false, undefined, 'price_2')).ok).toBe(true)
+  })
+
+  test('inside an open repeat a condition becomes the usual condition card', async () => {
+    const h = harness()
+    await h.service.start(startInput())
     const first = (await loadBuilderSession()) as BuilderSessionState
     await h.service.handlePickedReport(LINK, first.sessionId, { locator: 'css=ul > li > a', count: 3, names: ['Reports', 'Bills', 'Orders'] })
-    await waitForState((s) => s?.picked?.id === 'e1', 'the pick')
     await h.service.pickGroup('all')
-    await h.service.pickAction({ action: 'open' })
-    await waitForState((s) => s?.status === 'confirm', 'confirm')
+    await doStep(h, { action: 'open' })
     await h.service.confirmStep()
-    await waitForState((s) => s?.status === 'pick', 'the wait')
     expect((await h.service.state())?.openRepeat).toEqual({ count: 3 })
-    const requests = h.sentTurnLists.length
-    await h.service.pickStart()
-    const second = (await loadBuilderSession()) as BuilderSessionState
-    await h.service.handlePickedReport({ id: 'e2', role: 'generic', name: 'Search', nearby: '' }, second.sessionId)
-    await waitForState((s) => s?.picked?.id === 'e2', 'the pick')
-    expect((await h.service.pickAction({ action: 'condition', text: 'osaline' })).ok).toBe(true)
+    await h.service.handlePickedReport({ id: 'e2', role: 'generic', name: 'Search', nearby: '' }, first.sessionId)
+    await doStep(h, { action: 'condition', text: 'osaline' })
     const card = await waitForState((s) => s?.status === 'confirm', 'confirm')
     expect(card.pendingProposal?.condition).toMatchObject({ join: 'all', otherwise: 'skip', comparisons: [{ is: 'contains', value: 'osaline' }] })
-    expect(h.sentTurnLists).toHaveLength(requests)
-    await settled()
-  })
-
-  test('a condition needs the user\'s value, and a number comparison a number', async () => {
-    const h = harness()
-    await pointedAtEntry(h, LINK)
-    expect((await h.service.pickAction({ action: 'condition', text: '' })).ok).toBe(false)
-    const outcome = await h.service.pickAction({ action: 'condition', is: 'less', as: 'number', text: 'cheap' })
-    expect(outcome.ok).toBe(false)
-    if (!outcome.ok) expect(outcome.error).toContain('number')
-    await settled()
   })
 })
 
@@ -3322,17 +3349,15 @@ describe('reading inside the rows of the list the page shows (add-point-first-bu
 
   const found = (fields: string[], position = 1, presentIn = 17): Record<string, unknown> => ({ ok: true, rows: ROWS, position, fields, presentIn })
 
-  test('"Read it in each row" runs inside the row pointed at, opens the repeat over the rows, and sends no request', async () => {
+  test('a read of the chosen group runs inside the row pointed at and opens the repeat over the rows', async () => {
     const { h, rowAsks } = rowHarness(() => found(['css=span.price'], 4))
     await point(h, PRICE)
-    const requests = h.sentTurnLists.length
-    expect((await h.service.pickAction({ action: 'read-rows', name: 'price' })).ok).toBe(true)
+    expect((await doStep(h, { action: 'read-rows', name: 'price' })).ok).toBe(true)
     const card = await waitForState((s) => s?.status === 'confirm', 'confirm')
     expect(rowAsks).toEqual([{ id: 'e1' }])
     expect(card.pendingProposal?.each).toMatchObject({ locator: ROWS.locator, count: 20 })
     expect(card.pendingProposal?.inRow).toEqual({ rows: ROWS, position: 4, presentIn: 17 })
     expect(h.runCalls.at(-1)).toMatchObject({ kind: 'extract', locators: ['css=span.price'] })
-    expect(h.sentTurnLists).toHaveLength(requests)
     await h.service.confirmStep()
     await waitForState((s) => s?.status === 'pick', 'the wait')
     const log = ((await loadBuilderSession()) as BuilderSessionState).log
@@ -3344,50 +3369,64 @@ describe('reading inside the rows of the list the page shows (add-point-first-bu
   test('a further field is looked for in the repeat\'s own rows, and a field outside them is refused with a plain reason', async () => {
     const { h, rowAsks } = rowHarness((message) => (message.id === 'e4' ? { ok: false, reason: 'not-in-row' } : found(['css=h3'], 4)))
     await point(h, PRICE)
-    await h.service.pickAction({ action: 'read-rows', name: 'price' })
+    await doStep(h, { action: 'read-rows', name: 'price' })
     await waitForState((s) => s?.status === 'confirm', 'confirm')
     await h.service.confirmStep()
     await waitForState((s) => s?.status === 'pick', 'the wait')
 
     await point(h, TITLE)
-    expect((await h.service.pickAction({ action: 'read', name: 'title' })).ok).toBe(true)
+    expect((await doStep(h, { action: 'read', name: 'title' })).ok).toBe(true)
     await waitForState((s) => s?.status === 'confirm', 'confirm')
     expect(rowAsks.at(-1)).toEqual({ id: 'e2', rows: ROWS.locator })
     await h.service.confirmStep()
     await waitForState((s) => s?.status === 'pick', 'the wait')
 
     await point(h, HEADING)
-    const requests = h.sentTurnLists.length
-    const refused = await h.service.pickAction({ action: 'read', name: 'heading' })
-    expect(refused.ok).toBe(true)
+    await doStep(h, { action: 'read', name: 'heading' })
     expect((await h.service.state())?.notice).toContain('not inside one of the rows')
     expect(((await loadBuilderSession()) as BuilderSessionState).log).toHaveLength(2)
-    expect(h.sentTurnLists).toHaveLength(requests)
     await settled()
   })
 
   test('rows that cannot be told apart are said so, and nothing is added', async () => {
     const { h } = rowHarness(() => ({ ok: false, reason: 'no-rows' }))
     await point(h, PRICE)
-    const outcome = await h.service.pickAction({ action: 'read-rows', name: 'price' })
+    const outcome = await doStep(h, { action: 'read-rows', name: 'price' })
     expect(outcome.ok).toBe(true)
     expect((await h.service.state())?.notice).toContain('could not be told apart')
     expect(((await loadBuilderSession()) as BuilderSessionState).log).toHaveLength(0)
     await settled()
   })
 
-  test('an element without look-alikes has no rows to read in', async () => {
+  test('"Only this one": one value is read and no repeat starts, whatever the AI says', async () => {
     const { h, rowAsks } = rowHarness(() => found(['css=span.price']))
-    await point(h, PRICE, { locator: '', count: 1, names: [] })
-    expect((await h.service.pickAction({ action: 'read-rows', name: 'price' })).ok).toBe(false)
+    await point(h, PRICE)
+    h.answers = [proposalAnswer('e1', 'extract', 'Read', ', "value": "price", "each": true'), proposalAnswer('e1', 'extract', 'Read', ', "value": "price"')]
+    await h.service.pickChoice('read the price')
+    const card = await waitForState((s) => s?.status === 'confirm', 'the card')
+    expect(card.turns.some((turn) => turn.content.includes('did not choose all similar elements'))).toBe(true)
+    expect(card.pendingProposal?.each).toBeUndefined()
+    expect(card.pendingProposal?.inRow).toBeUndefined()
     expect(rowAsks).toHaveLength(0)
+    await settled()
+  })
+
+  test('an AI that leaves the rows out is told once; then the user\'s choice stands', async () => {
+    const { h } = rowHarness(() => found(['css=span.price'], 4))
+    await point(h, PRICE)
+    await h.service.pickGroup('all')
+    h.answers = [proposalAnswer('e1', 'extract', 'Read', ', "value": "price"'), proposalAnswer('e1', 'extract', 'Read', ', "value": "price"')]
+    await h.service.pickChoice('read the price')
+    const card = await waitForState((s) => s?.status === 'confirm', 'the card')
+    expect(card.turns.filter((turn) => turn.content.includes('answer again with "each": true'))).toHaveLength(1)
+    expect(card.pendingProposal?.inRow?.rows.count).toBe(20)
     await settled()
   })
 
   test('"Done with this item" ends the repeat on the same page: the list is checked, nothing is loaded', async () => {
     const { h } = rowHarness(() => found(['css=span.price'], 4))
     await point(h, PRICE)
-    await h.service.pickAction({ action: 'read-rows', name: 'price' })
+    await doStep(h, { action: 'read-rows', name: 'price' })
     await waitForState((s) => s?.status === 'confirm', 'confirm')
     await h.service.confirmStep()
     await waitForState((s) => s?.status === 'pick', 'the wait')
@@ -3429,12 +3468,12 @@ describe('trying the open repeat on other items (add-point-first-building 7.1)',
     h.answers = [QUESTIONS_ANSWER]
     await startSession(h)
     await waitForState((s) => s?.status === 'questions', 'questions')
-    const read = async (entry: typeof PRICE, action: Parameters<typeof h.service.pickAction>[0]): Promise<void> => {
+    const read = async (entry: typeof PRICE, action: Described): Promise<void> => {
       await h.service.pickStart()
       const state = (await loadBuilderSession()) as BuilderSessionState
       await h.service.handlePickedReport(entry, state.sessionId, { locator: 'css=.price', count: 20, names: [] })
       await waitForState((s) => s?.picked?.id === entry.id, 'the pick')
-      expect((await h.service.pickAction(action)).ok).toBe(true)
+      expect((await doStep(h, action)).ok).toBe(true)
       await waitForState((s) => s?.status === 'confirm', 'confirm')
       await h.service.confirmStep()
       await waitForState((s) => s?.status === 'pick', 'the wait')
@@ -3570,7 +3609,7 @@ describe('removing any step, and loose ends (add-point-first-building 7.3, 7.4)'
       const state = (await loadBuilderSession()) as BuilderSessionState
       await h.service.handlePickedReport(READ_A, state.sessionId)
       await waitForState((s) => s?.picked?.id === 'e1', 'the pick')
-      expect((await h.service.pickAction({ action: 'read', name })).ok).toBe(true)
+      expect((await doStep(h, { action: 'read', name })).ok).toBe(true)
       await waitForState((s) => s?.status === 'confirm', 'confirm')
       await h.service.confirmStep()
       await waitForState((s) => s?.status === 'pick', 'the wait')
@@ -3594,14 +3633,14 @@ describe('removing any step, and loose ends (add-point-first-building 7.3, 7.4)'
     const state = (await loadBuilderSession()) as BuilderSessionState
     await h.service.handlePickedReport(READ_A, state.sessionId)
     await waitForState((s) => s?.picked?.id === 'e1', 'the pick')
-    await h.service.pickAction({ action: 'open' })
+    await doStep(h, { action: 'open' })
     await waitForState((s) => s?.status === 'confirm', 'confirm')
     await h.service.confirmStep()
     await waitForState((s) => s?.status === 'pick', 'the wait')
     await h.service.pickStart()
     await h.service.handlePickedReport(READ_A, state.sessionId)
     await waitForState((s) => s?.picked?.id === 'e1', 'the pick')
-    await h.service.pickAction({ action: 'read', name: 'later' })
+    await doStep(h, { action: 'read', name: 'later' })
     await waitForState((s) => s?.status === 'confirm', 'confirm')
     await h.service.confirmStep()
     await waitForState((s) => s?.status === 'pick', 'the wait')
@@ -3705,7 +3744,7 @@ describe('conditions with several comparisons and two paths (add-condition-paths
   /** The first comparison, confirmed. */
   async function confirmedPrice(h: Harness, decimal: '.' | ',' | null = ','): Promise<void> {
     await pointAt(h, PRICE, true)
-    expect((await h.service.pickAction({ action: 'condition', is: 'less', text: '1500', as: 'number', ...(decimal !== null ? { decimal } : {}) })).ok).toBe(true)
+    expect((await doStep(h, { action: 'condition', is: 'less', text: '1500', as: 'number', ...(decimal !== null ? { decimal } : {}) })).ok).toBe(true)
     await waitForState((s) => s?.status === 'confirm', 'the card')
   }
 
@@ -3740,8 +3779,47 @@ describe('conditions with several comparisons and two paths (add-condition-paths
   test('a number comparison with a word is refused', async () => {
     const h = readsHarness(['1299'])
     await pointAt(h, PRICE, true)
-    const outcome = await h.service.pickAction({ action: 'condition', is: 'less', text: 'cheap', as: 'number' })
-    expect(outcome.ok).toBe(false)
+    await doStep(h, { action: 'condition', is: 'less', text: 'cheap', as: 'number' })
+    const state = await waitForState((s) => s?.status === 'questions', 'the refusal and the next answer')
+    expect(state.turns.some((turn) => turn.content.includes('is not in anything the user wrote'))).toBe(true)
+    expect(h.runCalls.filter((call) => call.kind === 'extract')).toEqual([])
+  })
+
+  test('a further comparison without an open condition, or after a step, is sent back', async () => {
+    const h = readsHarness(['1 299,00 €', 'x'])
+    await pointAt(h, TOWN, true)
+    await doStep(h, { action: 'condition', is: 'equals', text: 'Tartu', more: true })
+    const first = await waitForState((s) => s?.status === 'questions', 'the refusal')
+    expect(first.turns.some((turn) => turn.content.includes('no condition is open'))).toBe(true)
+    expect(h.sentTurnLists.at(-2)?.at(-1)?.content).not.toContain('A condition is OPEN')
+    await h.service.pickStart()
+    await pointAt(h, PRICE)
+    await doStep(h, { action: 'condition', is: 'less', text: '1500', as: 'number', decimal: ',' })
+    expect((await h.service.confirmStep()).ok).toBe(true)
+    await pointAt(h, NOTE)
+    await doStep(h, { action: 'read', name: 'note' })
+    expect((await h.service.confirmStep()).ok).toBe(true)
+    await pointAt(h, TOWN)
+    h.answers = []
+    await doStep(h, { action: 'condition', is: 'equals', text: 'Tartu', more: true })
+    const after = await waitForState((s) => s?.status === 'questions', 'the second refusal')
+    expect(after.log).toHaveLength(2)
+    expect(after.turns.at(-2)?.content).toContain('a step follows it already')
+  })
+
+  test('ten comparisons are the most', async () => {
+    const h = readsHarness(['1 299,00 €', 'Tartu'])
+    await confirmedPrice(h)
+    await h.service.confirmStep()
+    const state = (await loadBuilderSession()) as BuilderSessionState
+    const condition = state.log[0]?.capture.condition as { comparisons: unknown[] }
+    condition.comparisons = Array.from({ length: 10 }, () => condition.comparisons[0])
+    await saveBuilderSession(state)
+    await pointAt(h, TOWN)
+    h.answers = []
+    await doStep(h, { action: 'condition', is: 'equals', text: 'Tartu', more: true })
+    const after = await waitForState((s) => s?.status === 'questions', 'the refusal')
+    expect(after.turns.at(-2)?.content).toContain('at most 10 comparisons')
   })
 
   test('a further comparison joins the condition: all of these, with a result for each', async () => {
@@ -3751,8 +3829,9 @@ describe('conditions with several comparisons and two paths (add-condition-paths
     await waitForState((s) => s?.status === 'pick' && s.log.length === 1, 'the wait')
     expect((await h.service.state())?.openCondition).toMatchObject({ id: 's1', join: 'all', otherwise: 'skip', canChange: true, canAddMore: true })
     await pointAt(h, TOWN)
-    const more = await h.service.pickAction({ action: 'condition', is: 'equals', text: 'Tartu', more: true })
+    const more = await doStep(h, { action: 'condition', is: 'equals', text: 'Tartu', more: true })
     expect(more).toMatchObject({ ok: true })
+    expect(h.sentTurnLists.at(-1)?.at(-1)?.content).toContain('A condition is OPEN')
     await waitForState((s) => s?.status === 'confirm', 'the second card')
     const card = await h.service.state()
     expect(card?.stepResult?.comparisons?.map((entry) => entry.met)).toEqual([true, false])
@@ -3781,7 +3860,7 @@ describe('conditions with several comparisons and two paths (add-condition-paths
     expect((await h.service.state())?.notice).toContain('at least one step')
 
     await pointAt(h, NOTE)
-    await h.service.pickAction({ action: 'read', name: 'yes_value' })
+    await doStep(h, { action: 'read', name: 'yes_value' })
     await waitForState((s) => s?.status === 'confirm', 'the step in the first path')
     await h.service.confirmStep()
     await waitForState((s) => s?.status === 'pick' && s.log.length === 2, 'the wait')
@@ -3798,7 +3877,7 @@ describe('conditions with several comparisons and two paths (add-condition-paths
     expect((await h.service.state())?.notice).toContain('still open')
 
     await pointAt(h, NOTE)
-    await h.service.pickAction({ action: 'read', name: 'no_value' })
+    await doStep(h, { action: 'read', name: 'no_value' })
     await waitForState((s) => s?.status === 'confirm', 'the step in the second path')
     await h.service.confirmStep()
     await waitForState((s) => s?.status === 'pick' && s.log.at(-1)?.type === 'extract' && s.log.at(-1)?.capture.path?.side === 'else', 'the wait')
@@ -3818,7 +3897,7 @@ describe('conditions with several comparisons and two paths (add-condition-paths
     await waitForState((s) => s?.status === 'pick', 'the wait')
     await h.service.setConditionChoice({ otherwise: 'path' })
     await pointAt(h, { id: 'e1', role: 'link', name: 'Reports', nearby: '' })
-    await h.service.pickAction({ action: 'open' })
+    await doStep(h, { action: 'open' })
     await waitForState((s) => s?.status === 'confirm', 'the opened page')
     // The click led to another page.
     h.page.url = 'https://portal.example/reports'
@@ -3839,7 +3918,7 @@ describe('conditions with several comparisons and two paths (add-condition-paths
     await h.service.setConditionChoice({ otherwise: 'path' })
     expect((await h.service.openTab({ name: 'Prices', url: 'https://shop.example/prices' })).ok).toBe(true)
     await pointAt(h, { id: 'e8', role: 'generic', name: 'Title', nearby: '' })
-    await h.service.pickAction({ action: 'read', name: 'title' })
+    await doStep(h, { action: 'read', name: 'title' })
     await waitForState((s) => s?.status === 'confirm', 'the read')
     await h.service.confirmStep()
     await waitForState((s) => s?.status === 'pick' && s.log.length === 3, 'the wait')
@@ -3865,9 +3944,11 @@ describe('conditions with several comparisons and two paths (add-condition-paths
     await waitForState((s) => s?.status === 'pick', 'the wait')
     await h.service.setConditionChoice({ otherwise: 'path' })
     await pointAt(h, TOWN)
-    const outcome = await h.service.pickAction({ action: 'condition', is: 'equals', text: 'Tartu' })
-    expect(outcome.ok).toBe(false)
-    if (!outcome.ok) expect(outcome.error).toContain('End it')
+    h.answers = []
+    await doStep(h, { action: 'condition', is: 'equals', text: 'Tartu' })
+    const state = await waitForState((s) => s?.status === 'questions', 'the refusal')
+    expect(state.turns.some((turn) => turn.content.includes('a path is open'))).toBe(true)
+    expect(state.log).toHaveLength(1)
   })
 
   test('removing a condition names the steps that go with it and removes them after a yes; ids and paths follow', async () => {
@@ -3877,7 +3958,7 @@ describe('conditions with several comparisons and two paths (add-condition-paths
     await waitForState((s) => s?.status === 'pick', 'the wait')
     await h.service.setConditionChoice({ otherwise: 'path' })
     await pointAt(h, NOTE)
-    await h.service.pickAction({ action: 'read', name: 'yes_value' })
+    await doStep(h, { action: 'read', name: 'yes_value' })
     await waitForState((s) => s?.status === 'confirm', 'the step in the path')
     await h.service.confirmStep()
     await waitForState((s) => s?.status === 'pick' && s.log.length >= 2, 'the wait')
@@ -3898,7 +3979,7 @@ describe('conditions with several comparisons and two paths (add-condition-paths
     await h.service.confirmStep()
     await waitForState((s) => s?.status === 'pick', 'the wait')
     await pointAt(h, TOWN)
-    await h.service.pickAction({ action: 'condition', is: 'equals', text: 'Tartu', more: true })
+    await doStep(h, { action: 'condition', is: 'equals', text: 'Tartu', more: true })
     await waitForState((s) => s?.status === 'confirm', 'the second card')
     await h.service.confirmStep()
     await waitForState((s) => s?.status === 'pick' && s.log.length === 2, 'the wait')
@@ -3976,18 +4057,18 @@ describe('conditions with several comparisons and two paths (add-condition-paths
     async function otherwiseIsNext(h: Harness): Promise<void> {
       await h.service.start({ ...startInput(), goal: 'keep the ads whose type contains osaline' })
       await point(h)
-      await h.service.pickAction({ action: 'open' })
+      await doStep(h, { action: 'open' })
       await waitForState((s) => s?.status === 'confirm', 'the ad')
       await h.service.confirmStep(false, true)
       await waitForState((s) => s?.status === 'pick' && s.log.length === 1, 'the wait')
       await pointAt(h, { id: 'e4', role: 'generic', name: 'Osaline', nearby: '' })
-      expect((await h.service.pickAction({ action: 'condition', is: 'contains', text: 'osaline' })).ok).toBe(true)
+      expect((await doStep(h, { action: 'condition', is: 'contains', text: 'osaline' })).ok).toBe(true)
       await waitForState((s) => s?.status === 'confirm', 'the condition card')
       await h.service.confirmStep()
       await waitForState((s) => s?.status === 'pick' && s.log.length === 2, 'the wait')
       await h.service.setConditionChoice({ otherwise: 'path' })
       await pointAt(h, { id: 'e8', role: 'generic', name: 'Title', nearby: '' })
-      await h.service.pickAction({ action: 'read', name: 'title' })
+      await doStep(h, { action: 'read', name: 'title' })
       await waitForState((s) => s?.status === 'confirm', 'the first path step')
       await h.service.confirmStep()
       await waitForState((s) => s?.status === 'pick' && s.log.at(-1)?.capture.path?.side === 'then', 'the wait')
@@ -4140,3 +4221,666 @@ describe('tabs (add-condition-paths-tabs-and-google-files 5.1, 5.2)', () => {
   })
 })
 
+describe('cancelling the open step (add-ai-judged-steps 5.1, 5.2, 5.4)', () => {
+  /** The AI answers only when the test lets it: each send waits for its own release. */
+  function slowHarness() {
+    const h = harness()
+    const pending: Array<{ answer: (text: string) => void; fail: (error: Error) => void }> = []
+    h.service = h.rebuild({
+      createProvider: async () => ({
+        send: (turns) => {
+          h.sentTurnLists.push(turns.map((turn) => ({ ...turn })))
+          return new Promise<string>((resolve, reject) => pending.push({ answer: resolve, fail: reject }))
+        },
+      }),
+    })
+    const sends = async (count: number): Promise<void> => {
+      const deadline = Date.now() + 2_000
+      while (pending.length < count) {
+        if (Date.now() > deadline) throw new Error(`only ${pending.length} requests were sent`)
+        await new Promise((resolve) => setTimeout(resolve, 5))
+      }
+    }
+    return { h, pending, sends }
+  }
+  const idle = () => new Promise((resolve) => setTimeout(resolve, 40))
+  const stored = async () => (await loadBuilderSession()) as BuilderSessionState
+
+  /** One confirmed step, then the element of the next one is picked. */
+  async function withOneStep(h: Harness): Promise<void> {
+    await h.service.start(startInput())
+    await point(h)
+    await doStep(h, { action: 'read', name: 'first' })
+    expect((await h.service.confirmStep()).ok).toBe(true)
+  }
+  async function cancelled(h: Harness): Promise<BuilderSessionState> {
+    const requests = h.sentTurnLists.length
+    expect((await h.service.cancelStep()).ok).toBe(true)
+    await idle()
+    const state = await stored()
+    expect(state.log.map((step) => step.id)).toEqual(['s1'])
+    expect(state).toMatchObject({ status: 'pick', picked: null, instruction: null, pendingProposal: null, ranStep: null, pendingQuestions: null })
+    expect(h.sentTurnLists).toHaveLength(requests)
+    return state
+  }
+
+  test('a late answer changes nothing, and the next description is sent and answered', async () => {
+    const { h, pending, sends } = slowHarness()
+    await h.service.start(startInput())
+    await describeStep(h, 'open the reports')
+    await h.service.sendRequest()
+    await sends(1)
+    expect((await h.service.cancelStep()).ok).toBe(true)
+    expect((await stored()).turns).toEqual([])
+    // Described again while the old answer is still on its way: no second "Send", and nothing is sent yet.
+    await describeStep(h, 'search for it', 'e2')
+    expect((await stored()).status).toBe('proposing')
+    pending[0]?.answer(proposalAnswer('e1', 'click'))
+    await sends(2)
+    expect(h.runCalls).toEqual([])
+    const sent = h.sentTurnLists[1] ?? []
+    expect(sent).toHaveLength(1)
+    expect(sent[0]?.content).toContain('search for it')
+    expect(sent[0]?.content).not.toContain('open the reports')
+    expect(sent[0]?.content).toContain('GUIDED ANSWER FORMAT')
+    pending[1]?.answer(proposalAnswer('e2', 'click'))
+    const state = await waitForState((s) => s?.status === 'approval', 'the answer to the new description')
+    expect(state.turnsUsed).toBe(2) // the cancelled request counts
+  })
+
+  test('a late error changes nothing', async () => {
+    const { h, pending, sends } = slowHarness()
+    await h.service.start(startInput())
+    await describeStep(h, 'open the reports')
+    await h.service.sendRequest()
+    await sends(1)
+    await h.service.cancelStep()
+    pending[0]?.fail(new Error('too late'))
+    await idle()
+    expect(await stored()).toMatchObject({ status: 'pick', error: null })
+    // The loop is free again.
+    await describeStep(h, 'search for it', 'e2')
+    await sends(2)
+    pending[1]?.answer(QUESTIONS_ANSWER)
+    await waitForState((s) => s?.status === 'questions', 'the next answer')
+  })
+
+  test('what was held for the cancelled request goes out with the next one', async () => {
+    const { h, pending, sends } = slowHarness()
+    await h.service.start(startInput())
+    const state = await stored()
+    await saveBuilderSession({ ...state, heldTurn: 'The user CONFIRMED something.' })
+    await describeStep(h, 'open the reports')
+    await h.service.sendRequest()
+    await sends(1)
+    await h.service.cancelStep()
+    expect((await stored()).heldTurn).toBe('The user CONFIRMED something.')
+    pending[0]?.answer(QUESTIONS_ANSWER)
+    await idle()
+    await describeStep(h, 'search for it', 'e2')
+    await sends(2)
+    expect(h.sentTurnLists[1]?.at(-1)?.content).toContain('The user CONFIRMED something.')
+    pending[1]?.answer(QUESTIONS_ANSWER)
+    await waitForState((s) => s?.status === 'questions', 'the answer')
+  })
+
+  test('a session stored without a request id goes on when it is sent again', async () => {
+    const { h, pending, sends } = slowHarness()
+    await h.service.start(startInput())
+    await describeStep(h, 'open the reports')
+    await h.service.sendRequest()
+    await sends(1)
+    const old = await stored()
+    delete old.requestId
+    await saveBuilderSession(old)
+    const restarted = h.rebuild({ createProvider: async () => ({ send: async () => QUESTIONS_ANSWER }) })
+    await restarted.reattach()
+    await waitForState((s) => s?.status === 'questions', 'the answer after the restart')
+    pending[0]?.answer(QUESTIONS_ANSWER)
+    await idle()
+  })
+
+  test('a picked element is let go', async () => {
+    const h = harness()
+    await withOneStep(h)
+    const before = (await stored()).heldTurn
+    await point(h, 'e2')
+    const state = await cancelled(h)
+    expect(state.heldTurn).toBe(before)
+  })
+
+  test('the first request before it is sent', async () => {
+    const h = harness()
+    await h.service.start(startInput())
+    await describeStep(h, 'open the reports')
+    expect((await stored()).status).toBe('first-request')
+    expect((await h.service.cancelStep()).ok).toBe(true)
+    expect(await stored()).toMatchObject({ status: 'pick', turns: [], pendingRequest: null, log: [] })
+    expect(h.sentTurnLists).toHaveLength(0)
+  })
+
+  test('while the AI works', async () => {
+    const { h, pending, sends } = slowHarness()
+    const quick = h.rebuild()
+    const slow = h.service
+    h.service = quick
+    await withOneStep(h)
+    h.service = slow
+    await describeStep(h, 'search', 'e2')
+    await sends(1)
+    expect((await stored()).status).toBe('proposing')
+    await cancelled(h)
+    pending[0]?.answer(proposalAnswer('e2', 'click'))
+    await idle()
+    expect((await stored()).status).toBe('pick')
+  })
+
+  const states: Array<[string, (h: Harness) => Promise<void>]> = [
+    ['approval', async (h) => void (await point(h, 'e2'), await doStep(h, { action: 'open' }))],
+    ['confirm', async (h) => void (await point(h, 'e2'), await doStep(h, { action: 'read', name: 'second' }))],
+    [
+      'effect-question',
+      async (h) => {
+        h.frame.dataSent = [true]
+        await point(h, 'e1')
+        await doStep(h, { action: 'open' })
+      },
+    ],
+    [
+      'questions',
+      async (h) => {
+        h.answers = [QUESTIONS_ANSWER]
+        await describeStep(h, 'search', 'e2')
+        await settled()
+      },
+    ],
+    [
+      'value',
+      async (h) => {
+        h.answers = [proposalAnswer('e4', 'type', 'Type', ', "value": "month"')]
+        await describeStep(h, 'type the month', 'e4')
+        await settled()
+      },
+    ],
+  ]
+  for (const [status, open] of states) {
+    test(`at "${status}": confirmed steps stay, nothing is added and no request is sent`, async () => {
+      const h = harness()
+      await withOneStep(h)
+      await open(h)
+      expect((await stored()).status).toBe(status)
+      await cancelled(h)
+    })
+  }
+
+  test('at "screenshot" (older sessions only) and at "error"', async () => {
+    const h = harness()
+    await withOneStep(h)
+    h.answers = [QUESTIONS_ANSWER]
+    await describeStep(h, 'search', 'e2')
+    await settled()
+    await saveBuilderSession({ ...(await stored()), status: 'screenshot', pendingQuestions: null, screenshotReason: 'icons' })
+    await cancelled(h)
+    h.service = h.rebuild({ createProvider: async () => ({ send: async () => Promise.reject(new Error('no network')) }) })
+    await describeStep(h, 'search', 'e2')
+    await waitForState((s) => s?.status === 'error', 'the error')
+    const state = await cancelled(h)
+    expect(state.error).toBeNull()
+    expect(state.turns.at(-1)?.role).toBe('assistant')
+  })
+
+  test('after a click that opened another page, the panel says so and offers the way back', async () => {
+    const h = harness()
+    await withOneStep(h)
+    await saveBuilderSession({ ...(await stored()), restUrl: START_URL })
+    h.page.url = START_URL
+    await point(h, 'e1')
+    await doStep(h, { action: 'open' })
+    expect(h.page.url).toBe('https://portal.example/reports')
+    expect((await h.service.cancelStep()).ok).toBe(true)
+    const state = await stored()
+    expect(state.log).toHaveLength(1)
+    expect(state.movedByHand).toEqual({ from: START_URL, to: 'https://portal.example/reports' })
+    expect((await h.service.pickStart(false, 'go-back')).ok).toBe(true)
+    expect(h.page.url).toBe(START_URL)
+    expect((await stored()).status).toBe('pick')
+  })
+
+  test('with no open step there is nothing to cancel', async () => {
+    const h = harness()
+    await h.service.start(startInput())
+    expect((await h.service.cancelStep()).ok).toBe(false)
+  })
+
+  test('the panel hears that something is done on the page', async () => {
+    const h = harness()
+    await h.service.start(startInput())
+    await point(h)
+    await doStep(h, { action: 'open' })
+    expect(h.statuses.map((status) => (status as { status: string }).status)).toContain('running')
+    expect((await h.service.state())?.status).toBe('confirm')
+  })
+})
+
+describe('changing a confirmed step (add-ai-judged-steps 6.1 to 6.5)', () => {
+  const HOME = START_URL
+  const AD = 'https://portal.example/ad/1'
+
+  /**
+   * A site with several browser tabs: each has its own address, `links` says
+   * where a click on a locator leads, `missing` what the page does not have,
+   * `text` what a read gives.
+   */
+  function site(options: { links?: Record<string, string>; missing?: string[]; text?: Record<string, string> } = {}) {
+    const base = harness()
+    const pages = new Map<number, string>([[7, HOME]])
+    const links: Record<string, string> = { 'css=#e1': 'https://portal.example/reports', ...options.links }
+    const missing = new Set(options.missing ?? [])
+    const text = options.text ?? {}
+    const closed: number[] = []
+    const runs: Array<{ tab: number; kind: string; locator: string; url?: string }> = []
+    const looked: string[] = []
+    let next = 100
+    const overrides: Partial<BuilderSessionDeps> = {
+      retryMs: 0,
+      tabs: {
+        query: async () => [{ id: 7, url: HOME, windowId: 3 }],
+        get: async (id) => {
+          if (!pages.has(id)) throw new Error('no such tab')
+          return { id, url: pages.get(id) as string, windowId: 3 }
+        },
+        update: async (id) => {
+          if (!pages.has(id)) throw new Error('no such tab')
+          return {}
+        },
+        create: async ({ url }) => {
+          next += 1
+          pages.set(next, url)
+          return { id: next }
+        },
+        remove: async (id: number) => {
+          pages.delete(id)
+          closed.push(id)
+        },
+      },
+      runStep: async (session, request) => {
+        const locator = request.locators.find((candidate) => !missing.has(candidate)) ?? ''
+        runs.push({ tab: session.tabId, kind: request.kind, locator, ...(request.url !== undefined ? { url: request.url } : {}) })
+        if (request.kind === 'navigate') pages.set(session.tabId, request.url as string)
+        else if (locator === '') return { ok: false, error: 'not-found' }
+        if (request.kind === 'click' && links[locator] !== undefined) pages.set(session.tabId, links[locator] as string)
+        return {
+          ok: true,
+          matchCount: 1,
+          url: pages.get(session.tabId) as string,
+          checks: [],
+          ...(request.kind === 'extract' && request.extractName !== undefined ? { extracted: [{ name: request.extractName, value: text[locator] ?? 'some text' }] } : {}),
+        }
+      },
+      sendToTab: async (tab, message) => {
+        if (!pages.has(tab.tabId)) return null
+        if (message.type === 'builder-page-status') return { type: 'builder-page-status-result', url: pages.get(tab.tabId) as string, ready: true, picking: false }
+        if (message.type === 'builder-find-element') {
+          base.sent.push(message)
+          looked.push(message.locators.join(' '))
+          return { type: 'builder-find-element-result', found: message.locators.some((locator) => !missing.has(locator)) }
+        }
+        return base.deps.sendToTab(tab, message)
+      },
+    }
+    base.service = createBuilderSession({ ...base.deps, ...overrides })
+    const restart = (): void => {
+      base.service = createBuilderSession({ ...base.deps, ...overrides })
+    }
+    return { h: base, pages, missing, closed, runs, looked, links, text, restart }
+  }
+  type Site = ReturnType<typeof site>
+
+  const stored = async () => (await loadBuilderSession()) as BuilderSessionState
+  /** Points at any element of the scripted page. */
+  const pointAt = async (h: Harness, id: string): Promise<void> => {
+    const state = await waitForState((current) => current?.status === 'pick', 'pointing')
+    await h.service.handlePickedReport(entryOf(id) ?? null, state.sessionId)
+  }
+  /** The described step, with the approval a button needs. */
+  const make = async (h: Harness, step: Described): Promise<void> => {
+    await doStep(h, step)
+    if ((await stored()).status === 'approval') await h.service.approveStep()
+  }
+  const add = async (s: Site, id: string, step: Described, each?: boolean): Promise<void> => {
+    await pointAt(s.h, id)
+    await make(s.h, step)
+    expect(await s.h.service.confirmStep(false, each)).toMatchObject({ ok: true })
+  }
+  const shape = (log: BuilderSessionState['log']) => log.map((step) => `${step.id} ${step.type} ${step.capture.a11y?.name ?? ''}${step.type === 'extract' ? ` as ${step.set}` : ''}`)
+
+  /** Open Reports, read e2 as first, read e3 as second, read e4 as third. */
+  async function fourSteps(s: Site): Promise<void> {
+    await s.h.service.start(startInput())
+    await add(s, 'e1', { action: 'open' })
+    await add(s, 'e2', { action: 'read', name: 'first' })
+    await add(s, 'e3', { action: 'read', name: 'second' })
+    await add(s, 'e4', { action: 'read', name: 'third' })
+  }
+
+  test('another element is read: the step keeps its place and its name, the others are unchanged', async () => {
+    const s = site()
+    await fourSteps(s)
+    const before = await stored()
+    const requests = s.h.sentTurnLists.length
+    s.runs.length = 0
+    expect((await s.h.service.changeStep('s3')).ok).toBe(true)
+    let state = await stored()
+    expect(state).toMatchObject({ status: 'pick', tabId: 101, restUrl: 'https://portal.example/reports' })
+    // Getting there runs the click only, in a tab of its own, and asks the AI nothing.
+    expect(s.runs).toEqual([{ tab: 101, kind: 'click', locator: 'css=#e1' }])
+    expect(s.h.sentTurnLists).toHaveLength(requests)
+    expect(s.h.sent.at(-1)).toMatchObject({ type: 'builder-find-element', locators: ['css=#e3'], mark: true })
+    // Until it is confirmed the panel shows the old steps.
+    let status = await s.h.service.state()
+    expect(status).toMatchObject({ stepCount: 4, change: { stepId: 's3', number: 3, broken: null } })
+    expect(status?.stepList.map((entry) => ('title' in entry ? entry.title : ''))[2]).toBe('Read “Payment history” as second')
+
+    await pointAt(s.h, 'e2')
+    await make(s.h, { action: 'read', name: 'something_else' })
+    const turn = s.h.sentTurnLists.at(-1)?.at(-1)?.content ?? ''
+    expect(turn).toContain('CHANGING a confirmed step')
+    expect(turn).toContain('REPLACES')
+    status = await s.h.service.state()
+    expect(status?.proposal?.value).toBe('second')
+    expect((await s.h.service.confirmStep()).ok).toBe(true)
+    state = await stored()
+    expect(shape(state.log)).toEqual(['s1 click Reports', 's2 extract Search as first', 's3 extract Search as second', 's4 extract Query as third'])
+    expect(state.log.filter((_, at) => at !== 2)).toEqual(before.log.filter((_, at) => at !== 2))
+    expect(state.change ?? null).toBeNull()
+    expect(state).toMatchObject({ status: 'pick', tabId: 101 })
+    expect(state.heldTurn).toContain('REPLACED')
+    expect(s.h.sentTurnLists).toHaveLength(requests + 1)
+  })
+
+  test('the name is free to change, and a name of another step is refused', async () => {
+    const s = site()
+    await fourSteps(s)
+    await s.h.service.changeStep('s2')
+    await pointAt(s.h, 'e3')
+    await make(s.h, { action: 'read', name: 'x' })
+    const refused = await s.h.service.confirmStep(false, undefined, 'third')
+    expect(refused).toMatchObject({ ok: false })
+    expect((await s.h.service.confirmStep(false, undefined, 'price')).ok).toBe(true)
+    expect(shape((await stored()).log)[1]).toBe('s2 extract Payment history as price')
+  })
+
+  test('cancelled before and after the new step ran: everything is as it was, in the tab that was left', async () => {
+    for (const ran of [false, true]) {
+      const s = site()
+      await fourSteps(s)
+      const before = await stored()
+      await s.h.service.changeStep('s1')
+      if (ran) {
+        await pointAt(s.h, 'e3')
+        await make(s.h, { action: 'open' })
+        expect((await stored()).status).toBe('confirm')
+      }
+      expect((await s.h.service.cancelStep()).ok).toBe(true)
+      const state = await stored()
+      expect(state.log).toEqual(before.log)
+      expect(state).toMatchObject({ status: 'pick', tabId: 7, restUrl: before.restUrl, goalExpect: before.goalExpect })
+      expect(state.change ?? null).toBeNull()
+      expect(state.movedByHand ?? null).toBeNull()
+      expect(s.closed).toEqual([101])
+      if (ran) expect(state.heldTurn).toContain('gave up changing')
+      else expect(state.heldTurn).toBe(before.heldTurn)
+    }
+  })
+
+  test('the tab that was left is closed meanwhile: cancelling goes to the end again', async () => {
+    const s = site()
+    await fourSteps(s)
+    const before = await stored()
+    await s.h.service.changeStep('s1')
+    s.pages.delete(7)
+    expect((await s.h.service.cancelStep()).ok).toBe(true)
+    const state = await stored()
+    expect(state.log).toEqual(before.log)
+    expect(state.status).toBe('pick')
+    expect(s.pages.get(state.tabId)).toBe('https://portal.example/reports')
+  })
+
+  test('a page that cannot be reached: the step that stopped is named and nothing is changed', async () => {
+    const s = site()
+    await fourSteps(s)
+    const before = await stored()
+    s.missing.add('css=#e1')
+    expect((await s.h.service.changeStep('s3')).ok).toBe(true)
+    const state = await stored()
+    expect(state.log).toEqual(before.log)
+    expect(state.change ?? null).toBeNull()
+    expect(state.notice).toContain('Reports')
+    expect(state.notice).toContain('No step was changed')
+    expect(state).toMatchObject({ status: 'pick', tabId: 7 })
+  })
+
+  test('a worker restart in the middle of a change', async () => {
+    const s = site()
+    await fourSteps(s)
+    const before = await stored()
+    await s.h.service.changeStep('s3')
+    s.restart()
+    await s.h.service.reattach()
+    expect(await s.h.service.state()).toMatchObject({ stepCount: 4, change: { stepId: 's3' } })
+    await pointAt(s.h, 'e2')
+    await make(s.h, { action: 'read', name: 'x' })
+    s.restart()
+    expect((await s.h.service.confirmStep()).ok).toBe(true)
+    expect((await stored()).log).toHaveLength(before.log.length)
+  })
+
+  test('a changed link: later steps are checked in order, looked up and never read or downloaded', async () => {
+    const s = site({ links: { 'css=#e3': 'https://portal.example/invoices', 'css=#e2': 'https://portal.example/detail' } })
+    await s.h.service.start(startInput())
+    await add(s, 'e1', { action: 'open' })
+    await add(s, 'e2', { action: 'open' })
+    await add(s, 'e4', { action: 'read', name: 'total' })
+    await add(s, 'e2', { action: 'download' })
+    await s.h.service.changeStep('s1')
+    await pointAt(s.h, 'e3')
+    await make(s.h, { action: 'open' })
+    s.runs.length = 0
+    s.looked.length = 0
+    expect((await s.h.service.confirmStep()).ok).toBe(true)
+    expect(s.runs).toEqual([{ tab: 101, kind: 'click', locator: 'css=#e2' }])
+    expect(s.looked).toEqual(['css=#e4', 'css=#e2'])
+    const state = await stored()
+    expect(shape(state.log)).toEqual(['s1 click Payment history', 's2 click Search', 's3 extract Query as total', 's4 download Search'])
+    expect(state.notice).toContain('still work')
+  })
+
+  /** Six steps, where the fourth is not possible once the second was changed. */
+  async function sixStepsFourthFails(s: Site): Promise<BuilderSessionState> {
+    await s.h.service.start(startInput())
+    await add(s, 'e1', { action: 'open' })
+    await add(s, 'e2', { action: 'open' })
+    await add(s, 'e3', { action: 'read', name: 'a' })
+    await add(s, 'e7', { action: 'read', name: 'b' })
+    await add(s, 'e4', { action: 'read', name: 'c' })
+    await add(s, 'e8', { action: 'read', name: 'd' })
+    const before = await stored()
+    await s.h.service.changeStep('s2')
+    await pointAt(s.h, 'e3')
+    await make(s.h, { action: 'open' })
+    s.missing.add('css=#e7')
+    expect((await s.h.service.confirmStep()).ok).toBe(true)
+    return before
+  }
+
+  test('the fourth step does not work any more: it and the later ones are named and go only after a yes', async () => {
+    const s = site()
+    const before = await sixStepsFourthFails(s)
+    const status = await s.h.service.state()
+    expect(status).toMatchObject({ status: 'next-step', stepCount: 6 })
+    expect(status?.change?.broken).toEqual(['Read “Tartu” as b', 'Read “Query” as c', 'Read “note” as d'])
+    // Nothing else is possible until the user chose.
+    expect((await s.h.service.pickStart()).ok).toBe(false)
+    expect((await s.h.service.finish()).ok).toBe(false)
+    expect((await s.h.service.removeStep('s1', 'yes')).ok).toBe(false)
+    s.restart()
+    expect((await s.h.service.answerChange('remove')).ok).toBe(true)
+    const state = await stored()
+    expect(shape(state.log)).toEqual(['s1 click Reports', 's2 click Payment history', 's3 extract Payment history as a'])
+    expect(state.log).toHaveLength(before.log.length - 3)
+    expect(state.goalExpect).toEqual({ kind: 'extract', names: ['a'] })
+    expect(state.status).toBe('pick')
+    expect(state.heldTurn).toContain('REMOVED')
+  })
+
+  test('the old step is kept: all six are as they were', async () => {
+    const s = site()
+    const before = await sixStepsFourthFails(s)
+    expect((await s.h.service.answerChange('keep-old')).ok).toBe(true)
+    const state = await stored()
+    expect(state.log).toEqual(before.log)
+    expect(state).toMatchObject({ status: 'pick', tabId: 7 })
+    expect((await s.h.service.answerChange('remove')).ok).toBe(false)
+  })
+
+  /** The similar-items offer on the confirm card, as the frame reports it for e1. */
+  function withList(s: Site): void {
+    const inner = s.h.deps.sendToTab
+    s.h.deps.sendToTab = async (tab, message) => {
+      const reply = await inner(tab, message)
+      return message.type === 'builder-highlight-proposal' && message.kind === 'click' ? { ...(reply as object), similar: { locator: 'css=a.ad', count: 3, names: ['Ad 1', 'Ad 2', 'Ad 3'] } } : reply
+    }
+  }
+
+  async function adsWithRow(s: Site): Promise<void> {
+    withList(s)
+    await s.h.service.start(startInput())
+    await add(s, 'e1', { action: 'open' }, true)
+    await add(s, 'e2', { action: 'read', name: 'text' })
+    expect((await s.h.service.addRow('ads.csv', true)).ok).toBe(true)
+    expect((await s.h.service.confirmStep()).ok).toBe(true)
+  }
+
+  test('a step inside a repeat: the item it was built on is opened, without downloads, rows or an AI request', async () => {
+    const s = site({ links: { 'css=#e1': AD } })
+    await adsWithRow(s)
+    await add(s, 'e4', { action: 'download' })
+    await add(s, 'e8', { action: 'read', name: 'note' })
+    const requests = s.h.sentTurnLists.length
+    s.runs.length = 0
+    await s.h.service.changeStep('s5')
+    const state = await stored()
+    expect(s.runs).toEqual([{ tab: 101, kind: 'click', locator: 'css=#e1' }])
+    expect(state.restUrl).toBe(AD)
+    expect(s.h.sentTurnLists).toHaveLength(requests)
+  })
+
+  test('a repeat given up: its later steps are the ones that go, without being tried', async () => {
+    const s = site({ links: { 'css=#e1': AD } })
+    await adsWithRow(s)
+    await s.h.service.changeStep('s1')
+    await pointAt(s.h, 'e1')
+    await make(s.h, { action: 'open' })
+    s.looked.length = 0
+    expect((await s.h.service.confirmStep(false, false)).ok).toBe(true)
+    expect(s.looked).toEqual([])
+    expect((await s.h.service.state())?.change?.broken).toEqual(['Read “Search” as text', 'Save a row to ads.csv'])
+    await s.h.service.answerChange('remove')
+    expect(shape((await stored()).log)).toEqual(['s1 click Reports'])
+  })
+
+  test('a read whose value is saved in a row cannot become a click, and the row step is named', async () => {
+    const s = site({ links: { 'css=#e1': AD } })
+    await adsWithRow(s)
+    const before = await stored()
+    await s.h.service.changeStep('s2')
+    await pointAt(s.h, 'e3')
+    s.runs.length = 0
+    await make(s.h, { action: 'open' })
+    const state = await stored()
+    expect(state.notice).toContain('Save a row for each item')
+    expect(s.runs).toEqual([])
+    expect(state.status).toBe('pick')
+    await s.h.service.cancelStep()
+    expect((await stored()).log).toEqual(before.log)
+  })
+
+  test('a step in the "Otherwise" path: the other path is not taken on the way there', async () => {
+    const s = site({ text: { 'css=#e7': 'Tartu' } })
+    await s.h.service.start(startInput())
+    await add(s, 'e7', { action: 'condition', text: 'Tallinn' })
+    await s.h.service.setConditionChoice({ otherwise: 'path' })
+    await add(s, 'e2', { action: 'open' })
+    await s.h.service.endPath()
+    await add(s, 'e3', { action: 'read', name: 'other' })
+    await s.h.service.endPath()
+    await add(s, 'e4', { action: 'read', name: 'shared' })
+    const before = await stored()
+    s.runs.length = 0
+    await s.h.service.changeStep('s3')
+    expect(s.runs.filter((run) => run.kind === 'click')).toEqual([])
+    expect((await stored()).openPath).toEqual({ condition: 's1', side: 'else' })
+    await pointAt(s.h, 'e8')
+    await make(s.h, { action: 'read', name: 'x' })
+    expect((await s.h.service.confirmStep()).ok).toBe(true)
+    const state = await stored()
+    expect(shape(state.log)).toEqual(['s1 extract Tartu as ' + (before.log[0] as { set: string }).set, 's2 click Search', 's3 extract note as other', 's4 extract Query as shared'])
+    expect(state.log[2]?.capture.path).toEqual({ condition: 's1', side: 'else' })
+    expect(state.log[0]?.capture.condition).toEqual(before.log[0]?.capture.condition)
+    expect(state.openPath ?? null).toBeNull()
+  })
+
+  test('a step without an element cannot be changed', async () => {
+    const s = site({ links: { 'css=#e1': AD } })
+    await adsWithRow(s)
+    expect((await s.h.service.changeStep('s3')).ok).toBe(false)
+    const list = (await s.h.service.state())?.stepList ?? []
+    const steps = list.flatMap((entry) => ('steps' in entry ? entry.steps : [entry]))
+    expect(steps.map((step) => step.canChange ?? false)).toEqual([true, true, false])
+    expect(steps[2]?.edit).toEqual({ file: 'ads.csv' })
+  })
+
+  describe('in place, without the page or the AI', () => {
+    test('a renamed value is renamed in the row that saves it; a name in use is refused', async () => {
+      const s = site({ links: { 'css=#e1': AD } })
+      await adsWithRow(s)
+      const requests = s.h.sentTurnLists.length
+      s.runs.length = 0
+      expect((await s.h.service.editStep('s2', { name: 'price' })).ok).toBe(true)
+      let state = await stored()
+      expect(state.log[1]).toMatchObject({ set: 'price' })
+      expect(state.log[2]).toMatchObject({ values: { URL: '{{page_url}}', price: '{{price}}' } })
+      expect(s.runs).toEqual([])
+      expect(s.h.sentTurnLists).toHaveLength(requests)
+      expect(state.status).toBe('pick')
+      await add(s, 'e3', { action: 'read', name: 'other' })
+      expect((await s.h.service.editStep('s4', { name: 'price' })).ok).toBe(false)
+      expect((await s.h.service.editStep('s4', { name: 'no good' })).ok).toBe(false)
+      expect((await s.h.service.editStep('s3', { file: 'all ads' })).ok).toBe(true)
+      state = await stored()
+      expect((state.log[2] as { saveAs: string }).saveAs).toMatch(/^all ads.*csv$/)
+    })
+
+    test('another limit: the condition uses it, and the repeat counts as not tried', async () => {
+      const s = site({ links: { 'css=#e1': AD }, text: { 'css=#e7': '1300' } })
+      withList(s)
+      await s.h.service.start(startInput())
+      await add(s, 'e1', { action: 'open' }, true)
+      await pointAt(s.h, 'e7')
+      await make(s.h, { action: 'condition', is: 'less', text: '1500', as: 'number' })
+      expect((await s.h.service.confirmStep()).ok).toBe(true)
+      await add(s, 'e2', { action: 'read', name: 'text' })
+      await saveBuilderSession({ ...(await stored()), triedRepeats: ['s1'] })
+      const list = (await s.h.service.state())?.stepList.flatMap((entry) => ('steps' in entry ? entry.steps : [entry])) ?? []
+      expect(list[1]?.edit).toEqual({ comparison: { is: 'less', value: '1500', as: 'number' } })
+      expect((await s.h.service.editStep('s2', { text: '' })).ok).toBe(false)
+      expect((await s.h.service.editStep('s2', { text: '1200' })).ok).toBe(true)
+      const state = await stored()
+      expect(state.log[1]?.capture.condition).toMatchObject({ comparisons: [{ read: 's2', is: 'less', value: '1200', as: 'number' }] })
+      expect(state.triedRepeats).toEqual([])
+      expect(state.shownMatched).toBe(false)
+      const block = (await s.h.service.state())?.stepList.find((entry) => 'repeatId' in entry)
+      expect(block).toMatchObject({ tried: false, triable: true })
+    })
+  })
+})

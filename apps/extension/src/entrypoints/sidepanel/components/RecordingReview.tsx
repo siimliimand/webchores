@@ -23,7 +23,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { INPUT_TYPES, type InputType, type RecordingDocument, type RecordingStep } from '@bwa/workflow-schema'
 import {
-  EFFECT_QUESTION,
+  effectQuestionFor,
   MONEY_LOCK_NOTICE,
   SCREENSHOT_CAPTURED,
   SCREENSHOT_PROMPT,
@@ -354,7 +354,7 @@ function ReviewStep({ step, declaredInputType, busy, feedback, onOpenWhatVersion
         </p>
       ) : needsEffectAnswer(step) ? (
         <div className="review-question">
-          <p>{EFFECT_QUESTION}</p>
+          <p>{effectQuestionFor(step)}</p>
           <div className="row-actions">
             <button type="button" className="btn btn--small" onClick={() => onAnswerEffect('changes')} disabled={busy}>
               It changes something

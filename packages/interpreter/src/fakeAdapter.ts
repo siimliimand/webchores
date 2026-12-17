@@ -49,6 +49,7 @@
  * timestamps and drive events themselves.
  */
 
+import { PaymentButtonError } from './adapter'
 import type {
   ArmToken,
   ItemIdentityRead,
@@ -142,6 +143,8 @@ export interface FakeElement {
   /** The element's link address; an element that goes somewhere (`onEvent.goto`) has that one by default. */
   href?: string
   onEvent?: FakeReaction
+  /** The page side takes it for a clear payment button of this name: a click is refused, as in the real page. */
+  paymentButton?: string
   /**
    * The element is absent until this many ms after the session opened
    * (deferred content): `read` does not match it and waits do not see it
@@ -306,6 +309,7 @@ class FakePageSession implements PageSession {
     if (element === undefined) {
       throw new Error(`FakePageSession: no scripted element answers locator "${locator}"`)
     }
+    if (event.kind === 'click' && element.paymentButton !== undefined) throw new PaymentButtonError(element.paymentButton)
     // Plain events have plain effects: typing and change events land in the
     // field value, which is what `fieldEquals` checks observe.
     if (event.kind === 'input') this.state.fieldValue = event.text
@@ -351,6 +355,7 @@ class FakePageSession implements PageSession {
     await this.adapter.gate('dispatch', this.state.script)
     const { control } = this.nextPageControl(spec, currentPage)
     if (control === undefined) throw new Error('FakePageSession: no next-page control to open')
+    if (control.paymentButton !== undefined) throw new PaymentButtonError(control.paymentButton)
     this.react(control)
   }
 
@@ -1000,7 +1005,10 @@ export function fakeDownloadHooks(
 ): DownloadHooks & {
   armedMethods: DownloadMethod[][]
   armedOptions: (import('./adapter').DownloadArmOptions | undefined)[]
+  /** Arms let go of without a download. */
+  cancelled: string[]
 } {
+  const cancelled: string[] = []
   const armedMethods: DownloadMethod[][] = []
   const armedOptions: (import('./adapter').DownloadArmOptions | undefined)[] = []
   return {
@@ -1012,5 +1020,9 @@ export function fakeDownloadHooks(
       return { id: 'arm-1' }
     },
     awaitDownload: async (): Promise<DownloadOutcome> => outcome,
+    cancelled,
+    cancelDownload: async (token) => {
+      cancelled.push(token.id)
+    },
   }
 }

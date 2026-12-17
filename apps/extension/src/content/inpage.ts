@@ -33,6 +33,7 @@ import {
   waitForInDocument,
   type DownloadCommand,
 } from './inpageCore'
+import { paymentButtonName } from './paymentButton'
 import { clickUntilAlive } from './deadClick'
 import { OPEN_IN_TAB_EVENT } from './openInTab'
 import { BLOB_CAPTURE_EVENT, type BlobCaptureDetail } from './blobCatch'
@@ -218,6 +219,7 @@ export function startInpage(runtime: InpageRuntime, doc: Document = document): (
                 doc.dispatchEvent(new Event(OPEN_IN_TAB_EVENT))
                 const outcome = applyEvent(target, event)
                 if ((clicks += 1) === 1) applied = outcome
+                return outcome.paymentButton === undefined
               },
             },
             element,
@@ -302,6 +304,11 @@ export function startInpage(runtime: InpageRuntime, doc: Document = document): (
           sendResponse(base)
           return false
         }
+        const paymentButton = paymentButtonName(found.control)
+        if (paymentButton !== null) {
+          sendResponse({ ...base, ok: false, paymentButton })
+          return false
+        }
         const { spec, currentPage } = command
         void clickUntilAlive(
           {
@@ -309,7 +316,7 @@ export function startInpage(runtime: InpageRuntime, doc: Document = document): (
             find: () => findNextPageControl(doc, spec, currentPage).control,
             click: (target) => {
               doc.dispatchEvent(new Event(OPEN_IN_TAB_EVENT))
-              applyEvent(target, { kind: 'click' })
+              return applyEvent(target, { kind: 'click' }).paymentButton === undefined
             },
           },
           found.control,

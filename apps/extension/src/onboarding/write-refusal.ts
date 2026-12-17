@@ -62,6 +62,10 @@ const WRITE_REFUSAL_MARKERS: readonly WriteRefusalMarker[] = [
     source: 'apps/extension/src/recorder/draft.ts draftBlockers — unanswered effect question',
   },
   {
+    marker: 'sounds like it has to do with money, but the effect question is unanswered',
+    source: 'apps/extension/src/recorder/draft.ts draftBlockers — unanswered effect question of a step with a money word',
+  },
+  {
     marker: 'Recording contains a write step',
     source: 'apps/extension/src/host/replay.ts replayRefusalMessage — write',
   },

@@ -10,6 +10,7 @@
  * No react, no `chrome.*`, no messaging.
  */
 
+import { matchesMoneyWording } from './moneyWording'
 import {
   ACTING_STEP_TYPES,
   INPUT_TYPES,
@@ -28,9 +29,15 @@ import {
 /** Task 3.1: the effect question, asked once per data-sent step without an answer. */
 export const EFFECT_QUESTION = 'This action made the page send data. Does it change anything, or only show results?'
 
+/** The same question for a step asked about only because its name holds a money word. */
+export function effectQuestionFor(step: RecordingStep): string {
+  if (step.capture.dataSent === true) return EFFECT_QUESTION
+  return `“${step.capture.a11y?.name ?? ''}” sounds like it has to do with money. Does it change anything, or only show results?`
+}
+
 /** Task 3.3: the money lock notice shown INSTEAD of the question on money steps. */
 export const MONEY_LOCK_NOTICE =
-  '“pay/transfer/…” wording marks this as a money-moving action — version 1 cannot repeat it, and the read-only answer is not available.'
+  'This is a payment button, so it is a money-moving action — version 1 cannot repeat it, and the read-only answer is not available.'
 
 /** Task 2.9: the screenshot consent prompt, shown only when the structure is ambiguous. */
 export const SCREENSHOT_PROMPT = 'Capture a masked screenshot of this page? (only the structure is unclear)'
@@ -44,7 +51,8 @@ export const SCREENSHOT_CAPTURED = 'screenshot captured'
 
 /**
  * True when the step must render the effect question: the data-sent
- * heuristic fired, the step is NOT money-locked (task 3.3 — the question
+ * heuristic fired or the own name of something that is no link holds a money
+ * word (add-ai-judged-steps design decision 5), the step is NOT money-locked (task 3.3 — the question
  * must not offer the read-only answer for money steps, and never renders
  * for them) and the user has not answered yet.
  *
@@ -57,7 +65,19 @@ export const SCREENSHOT_CAPTURED = 'screenshot captured'
  * that is asked can never pass as read-only unanswered.
  */
 export function needsEffectAnswer(step: RecordingStep): boolean {
-  return step.capture.dataSent === true && step.capture.moneyLocked !== true && step.capture.effectAnswer === undefined
+  if (step.capture.moneyLocked === true || step.capture.effectAnswer !== undefined) return false
+  return step.capture.dataSent === true || soundsLikeMoney(step)
+}
+
+/**
+ * An acting step whose own name holds a money word of the wide list, with
+ * nobody having said yet that it only reads. The builder settles `effect`
+ * itself: there the AI judged the step and the user confirmed it.
+ */
+export function soundsLikeMoney(step: RecordingStep): boolean {
+  if (!(ACTING_STEP_TYPES as readonly string[]).includes(step.type) || step.capture.effect !== undefined) return false
+  const a11y = step.capture.a11y
+  return a11y?.role !== 'link' && matchesMoneyWording([a11y?.name ?? ''])
 }
 
 /* ------------------------------------------------------------------ */
@@ -188,7 +208,7 @@ export function recordOriginPair(host: string): string[] {
 export interface StepEffectInfo {
   /** The user's answer to the effect question (task 3.1), when given. */
   answer?: 'changes' | 'show-only'
-  /** Money wording locked the effect to `write` (task 3.3). */
+  /** A clear payment button locked the effect to `write` (task 3.3). */
   moneyLocked?: boolean
   /** The data-sent heuristic fired while this step was captured (task 2.5). */
   dataSent?: boolean
@@ -245,13 +265,16 @@ export function unsettledEffectSteps(steps: readonly WorkflowStep[], recorded: E
  * The honest annotation line for one step on the approval screen (task
  * 3.2), or null when there is nothing to say: no map (approvals opened from
  * the workflow list), no entry for the step, or a step where nothing was
- * sent. The money lock wins over an answer — money steps never carry one.
+ * sent and nothing was asked. The money lock wins over an answer — money steps never carry one.
  */
 export function effectAnnotationFor(stepId: string, map: EffectByStep | undefined): string | null {
   const info = map?.[stepId]
   if (info === undefined) return null
   if (info.moneyLocked === true) return MONEY_LOCK_NOTICE
-  if (info.dataSent !== true) return null
+  if (info.dataSent !== true) {
+    if (info.answer === undefined) return null
+    return info.answer === 'changes' ? 'You answered: this action changes something.' : 'You answered: this action only shows results.'
+  }
   if (info.answer === 'changes') return 'The page sent data when this ran — you answered: this action changes something.'
   if (info.answer === 'show-only') return 'The page sent data when this ran — you answered: this action only shows results.'
   return 'The page sent data when this ran — the effect question is unanswered.'

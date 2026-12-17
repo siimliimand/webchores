@@ -1,7 +1,16 @@
+import path from 'node:path'
+
 import type { Locator, Page, Worker } from 'playwright'
 
 import { expect } from './fixtures.js'
 import { panelRequest } from './runner.js'
+
+export interface BuilderStep {
+  id: string
+  kind: string
+  value?: string
+  canChange?: boolean
+}
 
 /** What the builder tests read of the session (the panel's own view of it). */
 export interface BuilderStatus {
@@ -12,18 +21,19 @@ export interface BuilderStatus {
   stepResult: { checks: { expectedMet: boolean }; conditionMatched?: boolean; readText?: string } | null
   picked: { id: string; name: string } | null
   pickedGroup: { count: number; chosen: boolean; choosable: boolean; lastClick?: string } | null
-  pickedCaption?: string | null
   pickedPager?: boolean
+  change?: { stepId: string; title: string; broken: unknown } | null
   openRepeat?: { count: number } | null
   tabs?: { names: string[]; active: string } | null
   openPath?: { side: 'then' | 'else'; name: string; steps: number; fits?: boolean | null; canFind?: boolean } | null
   trial?: { items: Array<{ item: number; values: unknown[]; matched: boolean | null; failed?: unknown }>; ended: string } | null
-  stepList: unknown[]
+  stepList: Array<BuilderStep | { steps: BuilderStep[] }>
   stepCount?: number
   replayRemoves?: string[]
   movedByHand: { from: string; to: string } | null
   tabMove?: { site: string }
   notice: string | null
+  moneyBlocked: string | null
   error: string | null
   draft: { replayPassed: boolean | null; replayError?: string } | null
   standingAnswers: unknown
@@ -40,11 +50,21 @@ export function builderDriver(panel: Page, background: Worker) {
     await expect.poll(async () => (await state()).status, { timeout: 60_000 }).not.toMatch(/proposing|running/)
     return (await state()).status
   }
+  /** Every click and download says whether it moves money; the scripted ones do not, unless the test says so. */
+  const withMoney = (answer: object): object => {
+    const action = (answer as { action?: { kind: string; money?: object } }).action
+    if (action === undefined || action.money !== undefined || !['click', 'download'].includes(action.kind)) return answer
+    return { ...answer, action: { ...action, money: { moves: false, why: 'It only opens or shows something.' } } }
+  }
   /** In an answer, `@picked` is the element the user pointed at, `@id(role|name)` one of the outline. */
-  const script = (...answers: object[]): Promise<void> =>
+  const script = (...answers: object[]): Promise<void> => scriptRaw(answers.map(fenced))
+  const fenced = (answer: object): string => '```json\n' + JSON.stringify(withMoney(answer)) + '\n```'
+  /** The answer comes after `ms`, like from a slow model. */
+  const scriptSlow = (ms: number, answer: object): Promise<void> => scriptRaw([`@wait(${ms})${fenced(answer)}`])
+  const scriptRaw = (texts: string[]): Promise<void> =>
     background.evaluate((values) => {
       ;(globalThis as unknown as { __bwa_test_builderAnswers: string[] }).__bwa_test_builderAnswers = values
-    }, answers.map((answer) => '```json\n' + JSON.stringify(answer) + '\n```'))
+    }, texts)
   /** Clicks an element on the page while the session points; the page never gets the click. */
   const point = async (element: Locator): Promise<void> => {
     await expect.poll(async () => (await state()).status, { timeout: 30_000 }).toBe('pick')
@@ -59,6 +79,11 @@ export function builderDriver(panel: Page, background: Worker) {
       await settle()
     }
     return (await state()).status
+  }
+  /** The user's words about the picked element and the model's scripted answer to them. */
+  const ask = async (instruction: string, answer: object): Promise<string> => {
+    await script({ say: '', ...answer })
+    return describe(instruction)
   }
   const approveIfAsked = async (): Promise<string> => {
     if ((await settle()) !== 'approval') return (await state()).status
@@ -78,5 +103,28 @@ export function builderDriver(panel: Page, background: Worker) {
     await expect.poll(async () => (await state()).status, { timeout: 100_000 }).toMatch(/draft-ready|replay-failed|error/)
     return state()
   }
-  return { state, send, settle, script, point, describe, approveIfAsked, confirm, finish }
+  return { state, send, settle, script, scriptSlow, point, describe, ask, approveIfAsked, confirm, finish }
+}
+
+/** The answers a model gives for the usual steps on the picked element. */
+export const answers = {
+  open: (each = false): object => ({ action: { kind: 'click', target: '@picked', ...(each ? { each: true } : {}), expect: { text: 'The page it leads to' } } }),
+  read: (value: string, each = false): object => ({ action: { kind: 'extract', target: '@picked', value, ...(each ? { each: true } : {}), expect: { text: 'The value' } } }),
+  download: (): object => ({ action: { kind: 'download', target: '@picked', expect: { text: 'The file' } } }),
+}
+
+/** Pictures of the panel for the eye: set BWA_SHOTS to a folder. */
+export async function screenshots(panel: Page, name: string): Promise<void> {
+  const folder = process.env.BWA_SHOTS
+  if (folder === undefined) return
+  const before = panel.viewportSize()
+  for (const colorScheme of ['light', 'dark'] as const) {
+    for (const width of [320, 420]) {
+      await panel.emulateMedia({ colorScheme })
+      await panel.setViewportSize({ width, height: 900 })
+      await panel.screenshot({ path: path.join(folder, `${name}-${colorScheme}-${width}.png`), fullPage: true })
+    }
+  }
+  await panel.emulateMedia({ colorScheme: 'light' })
+  if (before !== null) await panel.setViewportSize(before)
 }

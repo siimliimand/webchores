@@ -1,13 +1,14 @@
 /**
  * The card the user works in while the session waits (add-pointing-led-steps):
- * point at one element, then choose an action for it or describe what should
- * happen. Nothing can be asked for without an element.
+ * point at one element, then describe what should happen with it.
+ * Nothing can be asked for without an element.
  */
 
-import { useEffect, useState } from 'react'
-import type { BuilderConditionIs, BuilderResultReply, BuilderSessionStatus } from '../../../lib/protocol'
+import { useState } from 'react'
+import type { BuilderResultReply, BuilderSessionStatus } from '../../../lib/protocol'
 import * as api from '../api'
 import {
+  describeExample,
   DESCRIBE_LABEL,
   DESCRIBE_NOTE,
   DESCRIBE_SEND_LABEL,
@@ -18,6 +19,8 @@ import {
   LOOSE_GO_BACK_LABEL,
   MOVED_CONTINUE_LABEL,
   MOVED_GO_BACK_LABEL,
+  POINT_CHANGE_HEADING,
+  POINT_CHANGE_HINT,
   POINT_FIRST_HEADING,
   POINT_HINT,
   POINT_NEXT_HEADING,
@@ -29,32 +32,16 @@ import {
   SMALLER_LABEL,
   TRY_REPEAT_LABEL,
   movedNotice,
-  pickActionsFor,
   pickedGroupChoiceView,
   pickedLine,
-  suggestedValueName,
-  type PickActionView,
 } from '../builder-logic'
 import type { RunBuilderAction } from './BuilderSteps'
-
-const COMPARISON_CHOICES: Array<[BuilderConditionIs, string]> = [
-  ['contains', 'contains'],
-  ['not_contains', 'does not contain'],
-  ['equals', 'equals'],
-  ['not_equals', 'does not equal'],
-  ['less', 'is less than'],
-  ['less_or_equal', 'is at most'],
-  ['greater', 'is more than'],
-  ['greater_or_equal', 'is at least'],
-  ['empty', 'is empty'],
-  ['not_empty', 'is not empty'],
-]
 
 export function BuilderPointing({ session, busy, run }: { session: BuilderSessionStatus; busy: boolean; run: RunBuilderAction }) {
   const moved = movedNotice(session)
   const picked = session.status === 'pick' ? session.picked : null
   const pointing = session.status === 'pick'
-  const heading = moved !== null ? 'The page has changed' : picked !== null ? 'What should happen with it?' : !pointing ? POINT_PAUSED_HEADING : session.stepList.length === 0 ? POINT_FIRST_HEADING : POINT_NEXT_HEADING
+  const heading = moved !== null ? 'The page has changed' : picked !== null ? 'What should happen with it?' : !pointing ? POINT_PAUSED_HEADING : session.change != null ? POINT_CHANGE_HEADING : session.stepList.length === 0 ? POINT_FIRST_HEADING : POINT_NEXT_HEADING
   return (
     <div className="card builder-pick" data-pointing={pointing ? 'on' : 'paused'}>
       <h2 className="section-title">{heading}</h2>
@@ -80,7 +67,7 @@ export function BuilderPointing({ session, busy, run }: { session: BuilderSessio
         <PickedElement session={session} busy={busy} run={run} />
       ) : (
         <>
-          <p className="muted">{pointing ? POINT_HINT : POINT_PAUSED_HINT}</p>
+          <p className="muted">{!pointing ? POINT_PAUSED_HINT : session.change != null ? POINT_CHANGE_HINT : POINT_HINT}</p>
           <div className="actions">
             {pointing ? (
               <>
@@ -100,7 +87,7 @@ export function BuilderPointing({ session, busy, run }: { session: BuilderSessio
         </>
       )}
 
-      {session.stepList.length > 0 && picked === null && moved === null && (
+      {session.change == null && session.stepList.length > 0 && picked === null && moved === null && (
         <div className="builder-finish">
           <LooseEnds session={session} busy={busy} run={run} />
           <div className="actions">
@@ -138,10 +125,9 @@ function PickedElement({ session, busy, run }: { session: BuilderSessionStatus; 
       {!question && (
         <>
           <PickedGroupChoice session={session} busy={busy} run={run} />
-          <PickedActions session={session} busy={busy} run={run} />
           <label className="builder-describe">
-            Or describe it. {DESCRIBE_LABEL}
-            <textarea className="field-input" rows={2} placeholder="e.g. open the latest invoice" value={text} onChange={(event) => setText(event.target.value)} />
+            {DESCRIBE_LABEL}
+            <textarea className="field-input" rows={2} placeholder={describeExample(session)} value={text} onChange={(event) => setText(event.target.value)} />
           </label>
           <p className="muted">{DESCRIBE_NOTE}</p>
           <div className="actions">
@@ -247,100 +233,6 @@ function PickedGroupChoice({
         </p>
       )}
     </fieldset>
-  )
-}
-
-/**
- * What fits the picked element (add-point-first-building 4.2): the step is made
- * on the device and goes through the same approval and checks as the AI's.
- */
-function PickedActions({
-  session,
-  busy,
-  run,
-}: {
-  session: BuilderSessionStatus
-  busy: boolean
-  run: RunBuilderAction
-}) {
-  const [mode, setMode] = useState<'read' | 'read-rows' | 'condition' | 'condition-more' | null>(null)
-  const [name, setName] = useState('')
-  const [text, setText] = useState('')
-  const [is, setIs] = useState<BuilderConditionIs>('contains')
-  const [asNumber, setAsNumber] = useState(false)
-  const picked = session.picked
-  const actions = pickActionsFor(picked, session.openRepeat !== null, session.pickedGroup?.count ?? 0, session.pickedPager === true, session.openCondition?.canAddMore === true)
-  const suggested = suggestedValueName(session.pickedCaption)
-  useEffect(() => {
-    setMode(null)
-    setName(suggested)
-    setText('')
-  }, [picked?.id, suggested])
-  if (picked === null) return null
-  if (actions.length === 0) {
-    return (
-      <p className="muted" data-pick-actions>
-        Nothing can be done with this one by itself. Describe what to do below.
-      </p>
-    )
-  }
-  const choose = (kind: PickActionView['kind']): void => {
-    if (kind === 'read' || kind === 'read-rows' || kind === 'condition' || kind === 'condition-more') setMode(kind)
-    else void run(() => api.builderPickAction(kind))
-  }
-  return (
-    <div className="builder-actions" data-pick-actions>
-      <p className="muted">Choose what to do with it. No AI request is sent:</p>
-      <div className="actions">
-        {actions.map((action) => (
-          <button key={action.kind} type="button" className="btn btn--small" disabled={busy} aria-pressed={mode === action.kind} onClick={() => choose(action.kind)}>
-            {action.label}
-          </button>
-        ))}
-      </div>
-      {(mode === 'read' || mode === 'read-rows') && (
-        <div className="actions">
-          <input type="text" className="field-input" aria-label="Name of the value" placeholder="Name, e.g. price" value={name} onChange={(event) => setName(event.target.value)} />
-          <button type="button" className="btn btn--primary btn--small" disabled={busy || name.trim() === ''} onClick={() => void run(() => api.builderPickAction(mode, { name }))}>
-            Read it
-          </button>
-        </div>
-      )}
-      {(mode === 'condition' || mode === 'condition-more') && (
-        <div className="actions" data-condition-form>
-          <select
-            className="field-input"
-            aria-label="Comparison"
-            value={is}
-            onChange={(event) => {
-              const next = event.target.value as BuilderConditionIs
-              setIs(next)
-              if (['less', 'less_or_equal', 'greater', 'greater_or_equal'].includes(next)) setAsNumber(true)
-            }}
-          >
-            {COMPARISON_CHOICES.map(([value, label]) => (
-              <option key={value} value={value}>
-                {label}
-              </option>
-            ))}
-          </select>
-          {is !== 'empty' && is !== 'not_empty' && <input type="text" className="field-input" aria-label="Value the page is compared with" value={text} onChange={(event) => setText(event.target.value)} />}
-          {is !== 'empty' && is !== 'not_empty' && !['contains', 'not_contains'].includes(is) && (
-            <label>
-              <input type="checkbox" checked={asNumber} onChange={(event) => setAsNumber(event.target.checked)} /> Compare as numbers
-            </label>
-          )}
-          <button
-            type="button"
-            className="btn btn--primary btn--small"
-            disabled={busy || (is !== 'empty' && is !== 'not_empty' && text.trim() === '')}
-            onClick={() => void run(() => api.builderPickAction('condition', { text, is, ...(asNumber && !['contains', 'not_contains', 'empty', 'not_empty'].includes(is) ? { as: 'number' as const } : {}), ...(mode === 'condition-more' ? { more: true } : {}) }))}
-          >
-            {mode === 'condition-more' ? 'Add the comparison' : 'Add the condition'}
-          </button>
-        </div>
-      )}
-    </div>
   )
 }
 

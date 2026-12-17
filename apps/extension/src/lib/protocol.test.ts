@@ -369,7 +369,6 @@ describe('the guided-builder session/protocol guards accept the new messages', (
       { type: 'builder-confirm-step', each: true },
       { type: 'builder-pick-start', whenMoved: 'go-back' },
       { type: 'builder-pick-resize', direction: 'larger' },
-      { type: 'builder-pick-action', action: 'next-pages' },
       { type: 'builder-pick-choice', instruction: 'open this one' },
       { type: 'builder-try-repeat', repeatId: 's1' },
     ]

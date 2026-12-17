@@ -322,13 +322,34 @@ describe('recordAction', () => {
     expect(await loadMappingEntries('wf_mask')).toEqual({ v1: { value: '2026-03', type: 'month' } })
   })
 
-  test('money wording locks the effect to write (task 3.3)', async () => {
-    await started(harness, 'wf_money')
-    await harness.session.recordAction(capturedAction({ a11y: { role: 'button', name: 'Pay now' } }), 11)
-    const session = await loadRecorderSession()
-    const click = session?.steps.at(-1)
+  async function recordedClick(workflowId: string, overrides: Partial<CapturedAction>) {
+    await started(harness, workflowId)
+    await harness.session.recordAction(capturedAction(overrides), 11)
+    return (await loadRecorderSession())?.steps.at(-1)
+  }
+
+  test.each(['Pay now', 'Submit payment', 'Place order'])('a button named "%s" locks the effect to write', async (name) => {
+    const click = await recordedClick('wf_money', { a11y: { role: 'button', name } })
     expect(click?.capture.effect).toBe('write')
     expect(click?.capture.moneyLocked).toBe(true)
+  })
+
+  test('the page side decides for what only it can see: a link that runs code, a link to an address', async () => {
+    const code = await recordedClick('wf_code', { a11y: { role: 'link', name: 'Buy now' }, paymentButton: true })
+    expect(code?.capture.moneyLocked).toBe(true)
+    // What decided the lock is not stored: the recording format is unchanged.
+    expect(JSON.stringify(code)).not.toContain('paymentButton')
+  })
+
+  test.each([
+    ['another money word', { a11y: { role: 'button', name: 'Payment history' } }],
+    ['payment text near the button', { a11y: { role: 'button', name: 'Download PDF', nearbyText: ['Payment due'] } }],
+    ['a link to an address', { a11y: { role: 'link', name: 'Buy now' }, paymentButton: false }],
+    ['typing into a field', { kind: 'type', value: '12', a11y: { role: 'textbox', name: 'Payment' } }],
+  ] as Array<[string, Partial<CapturedAction>]>)('%s does not lock', async (_what, overrides) => {
+    const step = await recordedClick('wf_free', overrides)
+    expect(step?.capture.moneyLocked).toBeUndefined()
+    expect(step?.capture.effect).toBeUndefined()
   })
 
   test('a sensitive action is dropped ENTIRELY — the secret reaches NO storage key (design 6)', async () => {

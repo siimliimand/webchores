@@ -24,6 +24,7 @@
 
 import { accessibleName, resolveLocatorCandidates } from '@bwa/interpreter'
 import { parseLocator } from '@bwa/workflow-schema'
+import { paymentButtonName } from './paymentButton'
 import { computeLocatorCandidates, cssPath, isGeneratedId } from '../recorder/locators'
 
 export interface SimilarItems {
@@ -32,10 +33,13 @@ export interface SimilarItems {
   count: number
   /** The items' names, in page order (capped in number and length). */
   names: string[]
+  /** The names of the items that are clear payment buttons (links to a web address are none): no step may click them. */
+  paymentButtons?: string[]
 }
 
 /** A found group, with the elements the rule answers on this page (never sent as a message). */
 export interface Group extends SimilarItems {
+  paymentButtons: string[]
   elements: Element[]
 }
 
@@ -49,6 +53,7 @@ export interface GroupQuery {
 
 const MAX_NAMES = 200
 const NAME_MAX_LENGTH = 80
+const MAX_PAYMENT_NAMES = 5
 /** How far up from the element a repeated ancestor is looked for. */
 const MAX_LEVELS = 10
 const SHARED_ATTRIBUTES = ['data-testid', 'data-test', 'data-cy', 'data-qa']
@@ -171,6 +176,17 @@ function namesOf(doc: Document, elements: readonly Element[]): string[] {
   })
 }
 
+/** Every item is checked, also those past the named ones; a few names are enough to say which. */
+function paymentButtonsOf(elements: readonly Element[]): string[] {
+  const found: string[] = []
+  for (const element of elements) {
+    const name = paymentButtonName(element)
+    if (name !== null) found.push(name.slice(0, NAME_MAX_LENGTH))
+    if (found.length >= MAX_PAYMENT_NAMES) break
+  }
+  return found
+}
+
 function distance(found: readonly Element[], previous: readonly Element[]): number {
   const before = new Set(previous)
   const now = new Set(found)
@@ -218,7 +234,7 @@ export function findGroup(doc: Document, query: GroupQuery, now: () => number = 
     if (best === null || away < best.distance) best = { locator, elements, distance: away }
   }
   if (best === null) return null
-  return { locator: best.locator, count: best.elements.length, names: namesOf(doc, best.elements), elements: best.elements }
+  return { locator: best.locator, count: best.elements.length, names: namesOf(doc, best.elements), paymentButtons: paymentButtonsOf(best.elements), elements: best.elements }
 }
 
 /**

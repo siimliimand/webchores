@@ -247,6 +247,25 @@ describe('page elements are never touched', () => {
 /* The three states                                                    */
 /* ------------------------------------------------------------------ */
 
+describe('the element of the step being changed', () => {
+  test('keeps its dashed ring while the pointer hovers elsewhere, until everything is cleared', () => {
+    const { overlay, scheduler, button } = fixture()
+    built.push(overlay)
+    const rings = () => overlay.debugShadowRoot()?.querySelectorAll('[data-bwa-old]').length
+    overlay.setOld(button)
+    overlay.setPickHover(button)
+    scheduler.flush()
+    expect(rings()).toBe(1)
+    expect(boxCount(overlay)).toBe(2)
+    overlay.setPickHover(null)
+    scheduler.flush()
+    expect(rings()).toBe(1)
+    overlay.clear()
+    scheduler.flush()
+    expect(rings()).toBe(0)
+  })
+})
+
 describe('pick hover state', () => {
   test('draws a 2px blue ring plus a "button Reports" label', () => {
     const { overlay, scheduler, button } = fixture()

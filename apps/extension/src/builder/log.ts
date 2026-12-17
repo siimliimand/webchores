@@ -23,6 +23,7 @@
 
 import type { CaptureMeta, InputType, RecordingDocument, RecordingStep, WorkflowDocument } from '@bwa/workflow-schema'
 import type { OutlineEntry } from '../content/outline'
+import { soundsLikeMoney } from '../recorder/review'
 import { conditionSentence, toCondition, type StoredCondition } from './condition'
 
 const WHOLE_PLACEHOLDER = /^\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}$/
@@ -282,10 +283,13 @@ function openStartPage(startUrl: string | undefined, log: ReadonlyArray<Recordin
 /**
  * Sessions saved before the answer was stored: a data-sent step reaches the
  * log ONLY after the user answered "it only shows results" (the other answer
- * drops the step), so that answer is known.
+ * drops the step), so that answer is known. A step that only has a money word
+ * in its name was judged by the AI and confirmed by the user: it only reads,
+ * and nobody is asked again.
  */
 function withAnswer(step: RecordingStep): RecordingStep {
-  if (step.capture.dataSent !== true || step.capture.effectAnswer !== undefined) return step
+  if (step.capture.effectAnswer !== undefined) return step
+  if (step.capture.dataSent !== true) return soundsLikeMoney(step) ? { ...step, capture: { ...step.capture, effect: 'read' } } : step
   return { ...step, capture: { ...step.capture, effectAnswer: 'show-only', effect: 'read' } }
 }
 

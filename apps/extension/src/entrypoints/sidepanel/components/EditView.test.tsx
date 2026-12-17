@@ -34,6 +34,7 @@ vi.mock('../api', () => {
     builderApproveStep: vi.fn(),
     builderRejectStep: vi.fn(),
     builderConfirmStep: vi.fn(),
+  builderCancelStep: vi.fn(),
         builderFinish: vi.fn(),
     builderEndRepeat: vi.fn(),
       builderAnswerEffect: vi.fn(),
@@ -364,9 +365,9 @@ describe('EditView after a continuation (the shared pointing card)', () => {
   })
 
   test('the open instruction can be dropped while the edit waits for an answer', async () => {
-    vi.mocked(api.builderPickStart).mockResolvedValue(replyWith(resumed()))
+    vi.mocked(api.builderCancelStep).mockResolvedValue(replyWith(resumed()))
     await mountResumed(resumed({ status: 'questions', instruction: { kind: 'user', text: 'download the PDF instead of the CSV' }, questions: [{ id: 'q1', question: 'Which month?' }] }))
-    await clickButton('Point at something else')
-    expect(api.builderPickStart).toHaveBeenCalledTimes(1)
+    await clickButton('Cancel this step')
+    expect(api.builderCancelStep).toHaveBeenCalledTimes(1)
   })
 })

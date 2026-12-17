@@ -150,6 +150,31 @@ describe('builder-highlight-locator (the several-matches state)', () => {
   })
 })
 
+describe('builder-find-element (the element a step uses now)', () => {
+  const find = async (controller: BuilderFrameController, locators: string[], more: { rows?: string; mark?: true } = {}): Promise<boolean> => {
+    const reply = await controller.handleCommand({ type: 'builder-find-element', sessionId: 's1', locators, ...more })
+    if (reply === null || reply.type !== 'builder-find-element-result') throw new Error('wrong reply')
+    return reply.found
+  }
+
+  test('says whether the element is there and neither clicks nor changes it', async () => {
+    stage('<a id="go" href="#x">Go</a><ul><li><b>One</b></li><li><b>Two</b><i class="price">5</i></li></ul>')
+    let clicks = 0
+    const count = (): void => void (clicks += 1)
+    document.addEventListener('click', count)
+    const before = document.getElementById('go')?.outerHTML
+    const controller = frame()
+    expect(await find(controller, ['css=.missing', 'css=#go'], { mark: true })).toBe(true)
+    expect(await find(controller, ['css=.missing'])).toBe(false)
+    // In a list the first row that has the field counts.
+    expect(await find(controller, ['css=.price'], { rows: 'css=li' })).toBe(true)
+    expect(await find(controller, ['css=#go'], { rows: 'css=li' })).toBe(false)
+    document.removeEventListener('click', count)
+    expect(clicks).toBe(0)
+    expect(document.getElementById('go')?.outerHTML).toBe(before)
+  })
+})
+
 describe('pick mode', () => {
   test('a picked element reports its outline entry (the model learns the id)', async () => {
     stage('<button id="go">Go</button>')
@@ -311,6 +336,18 @@ describe('builder-run-step (decision 1: the extension acts)', () => {
     expect(reply.matchCount).toBe(1)
     expect(reply.checks).toEqual([{ check: 'textVisible', passed: true, expected: 'Go' }])
     expect(reply.url).toContain('http')
+  })
+
+  test('a payment button is not clicked, and the answer names it; saving the page clicks nothing', async () => {
+    stage('<button id="go">Pay now</button><button id="other">Maksa arve</button>')
+    const controller = frame()
+    let clicked = 0
+    document.body.addEventListener('click', () => (clicked += 1))
+    const run = (kind: 'click' | 'download' | 'save_page', locator: string) => controller.handleCommand({ type: 'builder-run-step', sessionId: 's1', step: 1, kind, locators: [locator] })
+    expect(await run('click', 'css=#go')).toMatchObject({ ok: false, paymentButton: 'Pay now' })
+    expect(await run('download', 'css=#go')).toMatchObject({ ok: false, paymentButton: 'Pay now' })
+    expect(await run('save_page', 'css=#other')).toMatchObject({ ok: true })
+    expect(clicked).toBe(0)
   })
 
   test('a type step sets the field value; a select step lands the option', async () => {
@@ -477,6 +514,7 @@ const COMMAND_TYPES: AllCommands[] = [
   'builder-highlight-proposal',
   'builder-highlight-locator',
   'builder-find-list',
+  'builder-find-element',
   'builder-clear-highlight',
   'builder-pick-start',
   'builder-pick-stop',
@@ -535,6 +573,22 @@ describe('pointing at a group (add-point-first-building 2.4)', () => {
     await click('ban') // outside the group now: added back
     expect(last()).toMatchObject({ change: 'added' })
     expect(count()).toBe(4)
+  })
+
+  test('pointing again with the same group: a click takes the payment button out of it', async () => {
+    stage('<ul><li><button id="a">Show</button></li><li><button id="p" class="pay">Pay now</button></li><li><button>Print</button></li><li><button>Save</button></li></ul>')
+    for (const button of document.querySelectorAll('li > button:not(.pay)')) button.classList.add('plain')
+    const controller = frame()
+    await buildOutlineInFrame(controller)
+    await controller.handleCommand({ type: 'builder-pick-start', sessionId: 's1' })
+    await click('a')
+    expect((last().group as { paymentButtons: string[] }).paymentButtons).toEqual(['Pay now'])
+    await controller.handleCommand({ type: 'builder-pick-mode', sessionId: 's1', mode: 'all' })
+    await controller.handleCommand({ type: 'builder-pick-stop', sessionId: 's1' })
+    const reply = (await controller.handleCommand({ type: 'builder-pick-start', sessionId: 's1', resume: true })) as { resumed?: { group: { count: number } } }
+    expect(reply.resumed?.group.count).toBe(4)
+    await click('p')
+    expect(last()).toMatchObject({ type: 'builder-group', change: 'removed', group: { count: 3, paymentButtons: [] } })
   })
 
   test('a click that fits no rule is undone and said so; the group stays', async () => {

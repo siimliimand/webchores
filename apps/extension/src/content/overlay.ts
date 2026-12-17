@@ -95,6 +95,8 @@ export interface Overlay {
   setMultipleMatches(matches: Element[]): void
   /** The group being chosen: `picked` solid, `others` dashed, numbered in page order, one "N similar" label. */
   setGroup(picked: Element, others: readonly Element[], hover?: Element | null): void
+  /** The element of the step being changed: a grey dashed ring that stays under every other state until `clear`. */
+  setOld(element: Element | null): void
   /** Removes every visual (all states). */
   clear(): void
   /** Removes the host, the listeners and the observer. The document is overlay-free afterwards. Idempotent. */
@@ -111,6 +113,7 @@ export interface Overlay {
 const PICK_HOVER_COLOR = '#1d4ed8' // blue
 const PROPOSAL_COLOR = '#b45309' // amber
 const GROUP_COLOR = '#0f766e' // teal: the group the user is choosing
+const OLD_COLOR = '#4b5563' // grey: the element of the step being changed
 const PICK_HOVER_BORDER_PX = 2
 const PROPOSAL_BORDER_PX = 3
 
@@ -321,6 +324,7 @@ export function createOverlay(deps: OverlayDeps = {}): Overlay {
   /* -------------------------------------------------------------- */
 
   let state: OverlayState = null
+  let old: Element | null = null
   let cancelPendingRedraw: (() => void) | null = null
 
   function requestRedraw(): void {
@@ -333,6 +337,14 @@ export function createOverlay(deps: OverlayDeps = {}): Overlay {
 
   function redraw(): void {
     layer.textContent = '' // every visual node lives (only) here
+    if (old !== null && old.isConnected) {
+      const rect = getRect(old)
+      const ring = ringElement(rect, PROPOSAL_BORDER_PX, OLD_COLOR)
+      ring.style.setProperty('border-style', 'dashed')
+      ring.setAttribute('data-bwa-old', '')
+      layer.appendChild(ring)
+      layer.appendChild(labelElement('Used now', rect, OLD_COLOR))
+    }
     if (state === null) return
     if (state.kind === 'hover') {
       drawSingleBox(state.element, PICK_HOVER_BORDER_PX, PICK_HOVER_COLOR, hoverLabelText(state.element))
@@ -507,8 +519,14 @@ export function createOverlay(deps: OverlayDeps = {}): Overlay {
       state = { kind: 'group', picked, others: [...others], hover }
       requestRedraw()
     },
+    setOld(element: Element | null): void {
+      old = element
+      if (element !== null) scrollTargetIntoView(element)
+      requestRedraw()
+    },
     clear(): void {
       state = null
+      old = null
       requestRedraw()
     },
     destroy(): void {

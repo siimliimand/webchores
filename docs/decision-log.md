@@ -624,3 +624,28 @@ Browser start, extension update and service-worker revival wipe Chrome's alarms.
 **Spikes still open (results are recorded below when done):** 1.1 a file picked on our page is usable by the extension's own client (if not, design decision 11 is revised before group 7); 1.2 two tabs in a background window stay responsive after 30 switches.
 
 Revisit trigger: the picked file cannot be used by the extension's client; Google's verification is refused; background tabs stop drawing; people need nesting of conditions or dates.
+
+## 046 — 2026-12-17 — decided (owner asked for it; the details are assumed) — Every step on the page is made by the AI, which also judges whether it moves money; open steps can be cancelled and confirmed steps changed (amends 037.6, 041.3, 043.3 and 043.4)
+
+**Context:** The money check was a word list that looked at every name and at nearby text. One job ad called "Payment specialist" blocked a whole list of ads, and "Payment due" beside a "Download PDF" button blocked the download. The ready-made actions made steps that nothing judged, and an open step could not be given up while the AI was working. A wrong step in the middle could only be removed together with everything after it. The design is the OpenSpec change `add-ai-judged-steps`.
+
+**Decision:**
+
+1. **The AI judges, and a short fixed list stays (replaces the word list as the block).** Every click or download the AI proposes says whether it could pay, order, transfer or subscribe, with a reason. A step judged to move money ends with that reason. A button whose own name is a clear payment phrase ("Pay now", "Place order", "Kinnita makse") is refused whatever the AI says. Reading, waiting, links that lead to a web address, and text near the element are never blocked by the list.
+2. **A name no longer limits a group (amends 037.6).** All similar elements can be chosen. Only when the step would click them is every name checked, on the device; the refusal names the element and the user can take it out of the group. The AI still never gets the other names.
+3. **A run checks too.** Right before a run clicks a button, its name on the page is checked against the same list. A match is not clicked and the run fails; it is neither repaired nor tried again.
+4. **Recordings:** clear payment buttons stay locked. Other money words on a button lead to the effect question instead of a lock. Old recordings keep their lock.
+5. **Every step on the page goes through the AI (amends 041.3 and 043.4).** Point, describe, confirm. Because of that, a workflow with steps on a page now needs AI requests. Nothing is sent before the first description, as before. "Save a row for each item" stays a button, because it does nothing on the page.
+6. **The AI may do what the removed buttons did (amends 043.3).** It may read in every row of a chosen group, add a comparison to an open condition, and add the result pages for a pager the user picked right after a repeat ended. It still cannot go back, end a repeat, save rows, or touch paths and tabs.
+7. **"Cancel this step" is on every card of an open step,** also while the AI works. A late answer is ignored. The request still counts as a turn, because it was sent.
+8. **A confirmed step can be changed.** Names, comparisons and file names are changed in place without AI. Otherwise the element is shown again; the new step takes the old one's place only when it is confirmed. Later steps are kept when they still work, and the user decides when they do not.
+
+9. **A download by a button, and a link without an address, wait for approval (after the review of the money check).** Both used to run at once. An unlisted payment button must not be pressed on the AI's word alone. A download by a link to an address still runs at once. "Save the page" no longer clicks the element while building, as it never did in a run.
+
+**Removed, and why:** the quick actions "Open", "Download", "Read the value", "Read it in each row", "Add a condition", "Add another comparison" and "Repeat for all result pages" on a picked element (nothing judged them, and two ways to make the same step made the card harder to read); the name suggested from the page for a value that is read (it belonged to the "Read the value" button; the AI names the value and the user can change it on the card); "Point at something else" (replaced by "Cancel this step", which also covers a picked element and a working AI); the block of a whole group because of one name (it stopped harmless lists).
+
+**Accepted risks:** an unlisted payment button that the AI judges harmless and the user approves is pressed, also in a run; a plain link that buys at once is judged while building and not checked in a run; an approved workflow that clicks a listed button fails from now on.
+
+**Unchanged:** the workflow schema, the backend, no AI at run time, approval of steps that may send data, the turn cap of 60 and the ledger (027), what the AI is told about a group (its size only).
+
+Revisit trigger: ordinary workflows come near the turn cap; people miss a step type without AI; a payment button in another language gets through.

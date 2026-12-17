@@ -863,11 +863,34 @@ export async function builderRejectStep(words?: string): Promise<BuilderResultRe
 }
 
 /** Confirm the step that ran and passed its checks. */
-export async function builderConfirmStep(keepAnyway = false, each?: boolean): Promise<BuilderResultReply | null> {
+export async function builderConfirmStep(keepAnyway = false, each?: boolean, valueName?: string): Promise<BuilderResultReply | null> {
   return replyOf<BuilderResultReply>(
-    await send({ type: 'builder-confirm-step', ...(keepAnyway ? { keepAnyway: true } : {}), ...(each !== undefined ? { each } : {}) }),
+    await send({ type: 'builder-confirm-step', ...(keepAnyway ? { keepAnyway: true } : {}), ...(each !== undefined ? { each } : {}), ...(valueName !== undefined ? { valueName } : {}) }),
     'builder-result',
   )
+}
+
+/** "Change": goes to the page of a confirmed step, where it is shown again. */
+export async function builderChangeStep(stepId: string): Promise<BuilderResultReply | null> {
+  return replyOf<BuilderResultReply>(await send({ type: 'builder-change-step', stepId }), 'builder-result')
+}
+
+/** Later steps stopped working after a change: remove them, or keep the old step. */
+export async function builderChangeAnswer(answer: 'remove' | 'keep-old'): Promise<BuilderResultReply | null> {
+  return replyOf<BuilderResultReply>(await send({ type: 'builder-change-answer', answer }), 'builder-result')
+}
+
+/** Changes a value's name, a comparison or a row's file name in place. */
+export async function builderEditStep(
+  stepId: string,
+  change: { name?: string; file?: string; text?: string; is?: BuilderConditionIs; as?: 'number' | 'text'; decimal?: '.' | ',' },
+): Promise<BuilderResultReply | null> {
+  return replyOf<BuilderResultReply>(await send({ type: 'builder-edit-step', stepId, ...change }), 'builder-result')
+}
+
+/** "Cancel this step": also while the AI works. */
+export async function builderCancelStep(): Promise<BuilderResultReply | null> {
+  return replyOf<BuilderResultReply>(await send({ type: 'builder-cancel-step' }), 'builder-result')
 }
 
 /** "That's everything": the goal checks run on the device, no AI request. */
@@ -935,10 +958,6 @@ export async function builderPickGroup(mode: 'only' | 'all'): Promise<BuilderRes
 
 export async function builderPickCaption(caption: string): Promise<BuilderResultReply | null> {
   return replyOf<BuilderResultReply>(await send({ type: 'builder-pick-caption', caption }), 'builder-result')
-}
-
-export async function builderPickAction(action: 'open' | 'download' | 'read' | 'read-rows' | 'condition' | 'next-pages', extra: { name?: string; text?: string; is?: BuilderConditionIs; as?: 'number'; decimal?: '.' | ','; more?: boolean } = {}): Promise<BuilderResultReply | null> {
-  return replyOf<BuilderResultReply>(await send({ type: 'builder-pick-action', action, ...extra }), 'builder-result')
 }
 
 /** What to do with the picked element, in the user's own words: one step. */

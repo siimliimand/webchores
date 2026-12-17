@@ -55,6 +55,7 @@ import type {
   WaitCheck,
   WaitOutcome,
 } from '@bwa/interpreter'
+import { PaymentButtonError } from '@bwa/interpreter'
 import type { AlarmsDep } from '../host/types'
 import { parseSignInExpireAlarmName } from '../host/signIn'
 import { parseStepAlarmName } from '../host/watchdog'
@@ -534,6 +535,7 @@ export function createChromePageAdapter(deps: ChromePageAdapterDeps): ChromePage
         { frameId, timeoutMs: commandTimeout() },
       )
       if (reply?.type === 'dispatch-event-result' && reply.ok) return
+      if (reply?.type === 'dispatch-event-result' && reply.paymentButton !== undefined) throw new PaymentButtonError(reply.paymentButton)
       const message = reply?.type === 'dispatch-event-result' ? reply.error : 'no dispatch reply'
       throw new Error(`dispatch failed for locator "${locator}": ${message ?? 'unknown error'}`)
     }
@@ -660,6 +662,7 @@ export function createChromePageAdapter(deps: ChromePageAdapterDeps): ChromePage
         { frameId, timeoutMs: commandTimeout() },
       )
       if (reply?.type === 'next-page-result' && reply.ok === true) return
+      if (reply?.type === 'next-page-result' && reply.paymentButton !== undefined) throw new PaymentButtonError(reply.paymentButton)
       throw new Error(`openNextPage failed: ${reply?.type === 'next-page-result' ? (reply.error ?? 'the control is gone') : 'no reply'}`)
     }
 

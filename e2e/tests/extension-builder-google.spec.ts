@@ -3,7 +3,7 @@ import type { AddressInfo } from 'node:net'
 
 import type { Page } from 'playwright'
 
-import { builderDriver } from '../support/builder.js'
+import { answers, builderDriver } from '../support/builder.js'
 import { expect, seedOnboardingSeen, test } from '../support/fixtures.js'
 import { E2E_PORTAL_HOSTNAME } from '../support/harness.js'
 import { openSidePanel } from '../support/runner.js'
@@ -52,15 +52,15 @@ test('rows are added to a Sheet after a successful run, once after a lost answer
   await expect(page.getByRole('link')).toHaveCount(ADS.length)
   const panel = await openSidePanel(context, runnerExtension.extensionId)
   await page.bringToFront()
-  const { state, send, point, confirm, finish } = builderDriver(panel, background)
+  const { state, send, point, ask, confirm, finish } = builderDriver(panel, background)
 
   await send({ type: 'builder-start', name: 'Ads to a Sheet', goal: 'the title of every ad in my Sheet', provider: 'hosted' })
   await point(page.getByRole('link', { name: 'Ad 1' }))
   await send({ type: 'builder-pick-group', mode: 'all' })
-  await send({ type: 'builder-pick-action', action: 'open' })
+  await ask('open every ad', answers.open(true))
   await confirm()
   await point(page.getByRole('heading', { name: 'Ad 1' }))
-  await send({ type: 'builder-pick-action', action: 'read', name: 'title' })
+  await ask('read this as title', answers.read('title'))
   await confirm()
   // The rows go to a Google Sheet; the file itself is chosen later, on the workflow's page.
   await send({ type: 'builder-add-row', file: 'Ads', address: false, to: 'google_sheet' })
@@ -73,7 +73,7 @@ test('rows are added to a Sheet after a successful run, once after a lost answer
   const totals = context.pages().find((open) => open.url().endsWith('/totals')) as Page
   await expect(totals.locator('.total')).toBeVisible()
   await point(totals.locator('.total'))
-  await send({ type: 'builder-pick-action', action: 'read', name: 'total' })
+  await ask('read this as total', answers.read('total'))
   await confirm()
 
   const end = await finish()

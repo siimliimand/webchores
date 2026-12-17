@@ -46,7 +46,7 @@ import {
   usageOutlineLine,
   usageTotalsLine,
   validateBuilderStart,
-  canDropInstruction,
+  canCancelStep,
   instructionLine,
   movedNotice,
   similarChoiceView,
@@ -549,15 +549,17 @@ describe('the user-led helpers (add-user-led-builder-steps)', () => {
     expect(movedNotice(session({ movedByHand: { from: 'a', to: 'b' } }))).toContain('would not repeat that move')
   })
 
-  test('an instruction can be dropped in the statuses that wait for the user, never during the effect question or a run', () => {
+  test('a step can be cancelled in every state of an open step, and never without one', () => {
     const open = { kind: 'user' as const, text: 'open Billing' }
-    for (const status of ['first-request', 'approval', 'confirm', 'questions', 'value', 'screenshot', 'error'] as const) {
-      expect(canDropInstruction(session({ status, instruction: open }))).toBe(true)
+    for (const status of ['first-request', 'proposing', 'running', 'approval', 'confirm', 'effect-question', 'questions', 'value', 'screenshot', 'error'] as const) {
+      expect(canCancelStep(session({ status, instruction: open })), status).toBe(true)
     }
-    for (const status of ['effect-question', 'running', 'proposing', 'next-step', 'standing-questions'] as const) {
-      expect(canDropInstruction(session({ status, instruction: open }))).toBe(false)
+    expect(canCancelStep(session({ status: 'pick', picked: { id: 'e1', role: 'link', name: 'Billing', nearby: '' } }))).toBe(true)
+    for (const status of ['pick', 'next-step', 'standing-questions', 'replay', 'draft-ready'] as const) {
+      expect(canCancelStep(session({ status, picked: null })), status).toBe(false)
     }
-    expect(canDropInstruction(session({ status: 'confirm', instruction: null }))).toBe(false)
+    // An edit that has not said yet where it begins has no open step.
+    expect(canCancelStep(session({ status: 'proposing', instruction: null }))).toBe(false)
   })
 
   test('the instruction line says what the AI is doing', () => {
@@ -576,24 +578,4 @@ describe('the user-led helpers (add-user-led-builder-steps)', () => {
     expect(standingQuestionViews(null).map((view) => view.chosen)).toEqual(['', ''])
   })
 
-})
-
-describe('pickActionsFor — reading in each row (add-point-first-building 6.4)', () => {
-  const value = { role: 'generic', name: '120 EUR' }
-  test('a value with look-alikes can be read in each row, until a repeat is open', async () => {
-    const { pickActionsFor } = await import('./builder-logic')
-    expect(pickActionsFor(value, false, 20).map((action) => action.kind)).toEqual(['read', 'read-rows', 'condition'])
-    expect(pickActionsFor(value, false, 1).map((action) => action.kind)).toEqual(['read', 'condition'])
-    expect(pickActionsFor(value, true, 20).map((action) => action.kind)).toEqual(['read', 'condition'])
-  })
-  test('a pager after an ended repeat is offered first', async () => {
-    const { pickActionsFor } = await import('./builder-logic')
-    expect(pickActionsFor({ role: 'link', name: '2' }, false, 1, true).map((action) => action.kind)).toEqual(['next-pages', 'open', 'download', 'read', 'condition'])
-  })
-  test('the confirm card says the rows, and in how many of them the field was found', async () => {
-    const { proposalEachLine } = await import('./builder-logic')
-    const line = proposalEachLine({ each: { count: 20, names: [] }, inRow: { count: 20, presentIn: 17 } } as never)
-    expect(line).toContain('each of the 20 rows')
-    expect(line).toContain('17 of them')
-  })
 })

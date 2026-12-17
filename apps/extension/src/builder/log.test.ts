@@ -6,6 +6,7 @@
  * service enforces by construction.
  */
 
+import { draftBlockers } from '../recorder/draft'
 import { describe, expect, test } from 'vitest'
 import { validateRecording } from '@bwa/workflow-schema'
 import { declaresInput, goalLogStepOf, logValueFor, sessionRecordingFrom, stepFromRanStep, needsLocators, withNextTargetExpects, isGuidedRecording, actingLocators } from './log'
@@ -268,5 +269,22 @@ describe('a session log becomes a workflow that can run from nothing', () => {
     const result = withNextTargetExpects(draft.doc)
     expect(result.steps[0]).toMatchObject({ type: 'navigate', expect: { elementPresent: 'css=tr:nth-of-type(1) > td > button' } })
     expect(result.steps[1]).toMatchObject({ type: 'click', target: { locators: ['css=tr:nth-of-type(1) > td > button'] } })
+  })
+})
+
+describe('a confirmed step with a money word in its name', () => {
+  test('is settled as reading: the draft path asks nobody again', () => {
+    const step = stepFromRanStep({
+      step: 1,
+      kind: 'click',
+      locators: [{ locator: 'css=#history', matches: 1 }],
+      entry: { ...ENTRY, role: 'button', name: 'Payment history' },
+      url: 'https://x.example/',
+      dataSent: false,
+    })
+    if (step === null) throw new Error('expected a step')
+    const recording = sessionRecordingFrom({ workflowId: 'wf', name: 'n', origin: 'x.example', startedAt: '2026-12-15T08:00:00.000Z', log: [step], declaredInputs: {}, capturedAt: '2026-12-15T08:05:00.000Z' })
+    expect(draftBlockers(recording)).toEqual([])
+    expect(recording.steps[0]?.capture.effectAnswer).toBeUndefined()
   })
 })

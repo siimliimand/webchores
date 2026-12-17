@@ -109,8 +109,10 @@ describe('stepSentence — capture context surfaced (task 3.2)', () => {
   })
 
   test('the effect-answer helper is pinned word for word', () => {
-    expect(effectAnswerSentence('changes')).toBe('The page sent data; you said this action changes something.')
-    expect(effectAnswerSentence('show-only')).toBe('The page sent data; you said this action only shows results.')
+    expect(effectAnswerSentence('changes', true)).toBe('The page sent data; you said this action changes something.')
+    expect(effectAnswerSentence('show-only', true)).toBe('The page sent data; you said this action only shows results.')
+    // Asked because of a money word in the name: no sent data is claimed.
+    expect(effectAnswerSentence('show-only', false)).toBe('You said this action only shows results.')
   })
 
   test('a plain step carries no context sentences', () => {

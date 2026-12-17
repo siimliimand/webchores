@@ -47,7 +47,7 @@ import type { RecorderListRow, RecorderStepUpdate } from '../lib/protocol'
 import type { CapturedAction } from './captureTypes'
 import { createPlaceholderNamer, maskValue } from './mask'
 import type { RecorderFrameToBackground } from './messages'
-import { matchesMoneyWording } from './moneyWording'
+import { isClearPaymentName } from '../lib/paymentNames'
 import {
   clearRecorderSession,
   deleteMapping,
@@ -302,12 +302,15 @@ function cleanA11y(action: CapturedAction): CaptureMeta['a11y'] {
   }
 }
 
-/** The texts the money-wording matcher sees: the accessible name + nearby text. */
-function moneyTexts(action: CapturedAction): string[] {
-  const texts: string[] = []
-  if (action.a11y?.name !== undefined) texts.push(action.a11y.name)
-  texts.push(...(action.a11y?.nearbyText ?? []))
-  return texts
+/**
+ * Whether the action pressed a clear payment button. Only the button's own
+ * name counts, never text near it, and a link to a web address never does
+ * (add-ai-judged-steps design decision 5). Without the page side's answer
+ * the stored name and role decide.
+ */
+function pressesPayment(action: CapturedAction): boolean {
+  if (action.kind !== 'click') return false
+  return action.paymentButton ?? (action.a11y?.role !== 'link' && isClearPaymentName(action.a11y?.name ?? ''))
 }
 
 function buildActionStep(action: CapturedAction, stepNumber: number, value: string | undefined, moneyLocked: boolean): RecordingStep {
@@ -322,7 +325,7 @@ function buildActionStep(action: CapturedAction, stepNumber: number, value: stri
     })),
     ...(cleanA11y(action) !== undefined ? { a11y: cleanA11y(action) } : {}),
     dataSent: action.dataSent,
-    // Money wording locks the effect to `write` at capture time (task 3.3):
+    // A clear payment button locks the effect to `write` at capture time (task 3.3):
     // the review can never answer this step read-only.
     ...(moneyLocked ? { effect: 'write' as const, moneyLocked: true as const } : {}),
     // `valueInput` stays UNSET here — marking a value as a changing input
@@ -562,7 +565,7 @@ export function createRecorderSession(deps: RecorderSessionDeps): RecorderSessio
         }
       }
 
-      const moneyLocked = matchesMoneyWording(moneyTexts(action))
+      const moneyLocked = pressesPayment(action)
       steps.push(buildActionStep(action, steps.length + 1, value, moneyLocked))
 
       next = { ...next, steps, placeholders }

@@ -8,6 +8,7 @@
 
 import type { RecordingStep } from '@bwa/workflow-schema'
 import type { BuilderPathBlock, BuilderStepBlock, BuilderStepView } from '../lib/protocol'
+import { editableOf, isChangeable } from './change'
 import { comparisonSentence, conditionSentence, toCondition } from './condition'
 import { canBeTried, repeatsOf } from './repeat'
 
@@ -96,7 +97,28 @@ function sentenceOf(log: ReadonlyArray<RecordingStep>, conditionStep: RecordingS
 /**
  * The condition's title with all its comparisons, and a further read's title with its own comparison.
  */
-function titled(log: ReadonlyArray<RecordingStep>, step: RecordingStep, view: BuilderStepView): BuilderStepView {
+function titled(log: ReadonlyArray<RecordingStep>, step: RecordingStep, plain: BuilderStepView): BuilderStepView {
+  const edit = editableOf(log, step)
+  const comparison = edit?.comparison
+  const view: BuilderStepView = {
+    ...plain,
+    ...(isChangeable(step) ? { canChange: true as const } : {}),
+    ...(edit === null
+      ? {}
+      : {
+          edit:
+            comparison === undefined
+              ? { ...(edit.name !== undefined ? { name: edit.name } : {}), ...(edit.file !== undefined ? { file: edit.file } : {}) }
+              : {
+                  comparison: {
+                    is: comparison.is,
+                    value: comparison.value,
+                    ...(comparison.as === 'number' ? { as: 'number' as const } : {}),
+                    ...(comparison.decimal !== undefined ? { decimal: comparison.decimal } : {}),
+                  },
+                },
+        }),
+  }
   if (step.capture.condition !== undefined) {
     const condition = toCondition(step.id, step.capture.condition)
     const parts = condition.comparisons.map((comparison) => sentenceOf(log, step, comparison.read) ?? '')

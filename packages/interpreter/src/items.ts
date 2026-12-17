@@ -83,6 +83,7 @@ const ENDS_RUN_CODES: ReadonlySet<string> = new Set([
   'EXECUTOR_MISSING',
   'RESTART_BUDGET_EXHAUSTED',
   'NO_MORE_ROWS',
+  'PAYMENT_BUTTON',
 ])
 
 /**

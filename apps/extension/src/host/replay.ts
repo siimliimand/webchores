@@ -211,7 +211,7 @@ export function replayRefusalMessage(refusal: ReadOnlyRefusal): string {
     ? `Recording contains a write step "${refusal.stepId}"; only all-read-only recordings can replay.`
     : refusal.kind === 'money-locked'
       ? `Recording contains a money-moving step "${refusal.stepId}"; only all-read-only recordings can replay.`
-      : `Recording contains a data-sent step "${refusal.stepId}" with an unanswered effect question — answer whether this action changes anything on the review screen first; only answered recordings can replay.`
+      : `Recording contains a step "${refusal.stepId}" with an unanswered effect question — answer whether this action changes anything on the review screen first; only answered recordings can replay.`
 }
 
 /* ------------------------------------------------------------------ */

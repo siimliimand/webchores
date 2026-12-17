@@ -96,6 +96,7 @@ function actingStep(
   capture: {
     effect?: 'read' | 'write'
     moneyLocked?: true
+    a11y?: { role?: string; name?: string }
     dataSent?: boolean
     effectAnswer?: 'changes' | 'show-only'
   },
@@ -240,6 +241,13 @@ describe('the unanswered effect question blocks the replay', () => {
       kind: 'money-locked',
       stepId: 'search',
     })
+  })
+
+  test('a money word in the name asks too; an old lock stays a lock', () => {
+    const a11y = { role: 'button', name: 'Payment history' }
+    expect(refuseNonReadOnly({ steps: actingStep('history', { a11y }) })).toEqual({ kind: 'unanswered-effect', stepId: 'history' })
+    expect(refuseNonReadOnly({ steps: actingStep('history', { a11y, effect: 'read', effectAnswer: 'show-only' }) })).toBeNull()
+    expect(refuseNonReadOnly({ steps: actingStep('history', { a11y, moneyLocked: true }) })).toEqual({ kind: 'money-locked', stepId: 'history' })
   })
 
   test('a data-sent step with no answer refuses the replay, naming the step and the review screen; nothing is enqueued', async () => {

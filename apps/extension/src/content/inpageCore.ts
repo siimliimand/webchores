@@ -21,6 +21,7 @@
  *   the run log); it never solves anything (task 3.10).
  */
 
+import { paymentButtonName } from './paymentButton'
 import {
   MATCHED_NAME_MAX_LENGTH,
   MATCHED_NAME_ROLES,
@@ -411,6 +412,8 @@ export function readRowsInDocument(
 export interface EventApplied {
   ok: boolean
   error?: string
+  /** The element is a clear payment button of this name, so it was not clicked. */
+  paymentButton?: string
 }
 
 function dispatch(el: Element, event: Event): void {
@@ -432,6 +435,10 @@ export function applyEvent(el: Element, event: PlainEvent): EventApplied {
   try {
     switch (event.kind) {
       case 'click': {
+        // Every click of a run and of the builder comes through here: the name is
+        // read at the last moment, so a button that changed its name is seen.
+        const paymentButton = paymentButtonName(el)
+        if (paymentButton !== null) return { ok: false, error: `“${paymentButton}” is a payment button, so it was not pressed`, paymentButton }
         // A link that opens a NEW tab/window (target="_blank" or a named
         // target) would leave the automation tab behind — and Chrome blocks
         // an untrusted click's popup anyway. Open it in THIS tab: the target

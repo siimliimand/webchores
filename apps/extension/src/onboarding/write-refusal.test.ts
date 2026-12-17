@@ -81,7 +81,7 @@ describe('isWriteRefusal', () => {
     // the "what version 1 can do" explanation — see the matcher header.
     expect(
       isWriteRefusal(
-        'Recording contains a data-sent step "pay" with an unanswered effect question — answer whether this action changes anything on the review screen first; only answered recordings can replay.',
+        'Recording contains a step "pay" with an unanswered effect question — answer whether this action changes anything on the review screen first; only answered recordings can replay.',
       ),
     ).toBe(false)
   })

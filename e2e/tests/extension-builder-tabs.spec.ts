@@ -6,7 +6,7 @@ import path from 'node:path'
 
 import type { Page } from 'playwright'
 
-import { builderDriver } from '../support/builder.js'
+import { answers, builderDriver } from '../support/builder.js'
 import { expect, seedOnboardingSeen, test } from '../support/fixtures.js'
 import { E2E_PORTAL_HOSTNAME } from '../support/harness.js'
 import { openSidePanel } from '../support/runner.js'
@@ -14,7 +14,7 @@ import { openSidePanel } from '../support/runner.js'
 /**
  * Tabs in a real Chromium (add-condition-paths-tabs-and-google-files 5.4): a repeat in `main` reads a value in a
  * second tab for each item and goes on in `main`; a third tab is opened after the repeat. The session makes the
- * tabs by buttons (no AI request), and the saved workflow runs for real with one row for each item.
+ * tabs by buttons (no AI request for those), and the saved workflow runs for real with one row for each item.
  */
 
 const ADS = ['Ad 1', 'Ad 2', 'Ad 3']
@@ -47,19 +47,19 @@ test('a second tab is read for each item, the work goes on in main, and a third 
   await expect(page.getByRole('link')).toHaveCount(ADS.length)
   const panel = await openSidePanel(context, runnerExtension.extensionId)
   await page.bringToFront()
-  const { state, send, point, confirm, finish } = builderDriver(panel, background)
+  const { state, send, point, ask, confirm, finish } = builderDriver(panel, background)
   const tabPage = (suffix: string): Page => context.pages().find((open) => open.url().endsWith(suffix)) as Page
 
   await send({ type: 'builder-start', name: 'Market prices', goal: 'the market price of every ad', provider: 'hosted' })
   await point(page.getByRole('link', { name: 'Ad 1' }))
   await send({ type: 'builder-pick-group', mode: 'all' })
-  await send({ type: 'builder-pick-action', action: 'open' })
+  await ask('open every ad', answers.open(true))
   await confirm()
   expect((await state()).openRepeat).toEqual({ count: ADS.length })
 
   // In the item: the title, in main.
   await point(page.getByRole('heading', { name: 'Ad 1' }))
-  await send({ type: 'builder-pick-action', action: 'read', name: 'title' })
+  await ask('read this as title', answers.read('title'))
   await confirm()
 
   // A second tab, by a button: no AI request.
@@ -69,7 +69,7 @@ test('a second tab is read for each item, the work goes on in main, and a third 
   const prices = tabPage('/prices')
   await expect(prices.locator('.market')).toBeVisible()
   await point(prices.locator('.market'))
-  await send({ type: 'builder-pick-action', action: 'read', name: 'market' })
+  await ask('read this as market', answers.read('market'))
   await confirm()
 
   // Back in main, which shows the item as it was left; the row is made there and the item ends.
@@ -85,7 +85,7 @@ test('a second tab is read for each item, the work goes on in main, and a third 
   const totals = tabPage('/totals')
   await expect(totals.locator('.total')).toBeVisible()
   await point(totals.locator('.total'))
-  await send({ type: 'builder-pick-action', action: 'read', name: 'total' })
+  await ask('read this as total', answers.read('total'))
   await confirm()
   expect((await state()).tabs).toMatchObject({ names: ['main', 'Prices', 'Totals'], active: 'Totals' })
 

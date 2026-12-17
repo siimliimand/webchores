@@ -16,7 +16,8 @@
 import { isTestedModel, type DraftingProviderId, type StandingAnswers } from '@bwa/drafting'
 import type { NothingFoundAction, SeveralAction } from '@bwa/workflow-schema'
 import type { OutlineEntry } from '../../content/outline'
-import type { BuilderPickedGroupView, BuilderProposalView, BuilderResultReply, BuilderSessionStatus, BuilderStepBlock, BuilderStepResultView, BuilderStepView, BuilderUsageRow, BuilderPathBlock } from '../../lib/protocol'
+import type {
+  BuilderConditionIs, BuilderPickedGroupView, BuilderProposalView, BuilderResultReply, BuilderSessionStatus, BuilderStepBlock, BuilderStepResultView, BuilderStepView, BuilderUsageRow, BuilderPathBlock } from '../../lib/protocol'
 import {
   NOTHING_FOUND_OPTIONS,
   SEVERAL_OPTIONS,
@@ -564,6 +565,8 @@ export function validateBuilderStart(input: { name: string }): { ok: true } | { 
 /* ------------------------------------------------------------------ */
 
 export const POINT_FIRST_HEADING = 'Point at the first element'
+export const POINT_CHANGE_HEADING = 'Point at the new element'
+export const POINT_CHANGE_HINT = 'Click the element in the page that the step should use instead. The page itself does not react to your clicks while you point.'
 export const POINT_NEXT_HEADING = 'Point at the next element'
 export const POINT_PAUSED_HEADING = 'Pointing is paused'
 export const POINT_HINT = 'Click the element in the page that the next step is about. The page itself does not react to your clicks while you point.'
@@ -571,10 +574,17 @@ export const POINT_PAUSED_HINT = 'The page works as usual now. What you click th
 export const POINT_RESUME_LABEL = 'Point at the next element'
 export const POINT_PAUSE_LABEL = 'Pause pointing'
 export const POINT_OTHER_TAB_LABEL = 'Point in the tab I am looking at'
-export const POINT_ELSE_LABEL = 'Point at something else'
+export const CANCEL_STEP_LABEL = 'Cancel this step'
 export const LARGER_LABEL = 'Larger area'
 export const SMALLER_LABEL = 'Smaller area'
 export const DESCRIBE_LABEL = 'What should happen with this element?'
+/** An example that fits what is picked: it shows what can be asked for now. */
+export function describeExample(session: BuilderSessionStatus): string {
+  if (session.pickedPager === true) return 'e.g. do this for all result pages'
+  if (session.openCondition?.canAddMore === true) return 'e.g. and only if it is Tartu'
+  if (session.pickedGroup?.chosen === true) return 'e.g. open each one, or read the price in every row'
+  return 'e.g. open it, read the price, or go on only if it is less than 1500'
+}
 export const DESCRIBE_SEND_LABEL = 'Do this'
 export const DESCRIBE_NOTE = 'What you write here is sent to the AI, so leave out anything private. The AI makes one step on this element.'
 export const FINISH_LABEL = 'That’s everything'
@@ -584,6 +594,36 @@ export const MOVED_CONTINUE_LABEL = 'Continue from here'
 export const FIX_REPLAY_LABEL = 'Show the failing step again'
 
 export const REMOVE_STEP_LABEL = 'Remove'
+export const CHANGE_STEP_LABEL = 'Change'
+export const SHOW_AGAIN_LABEL = 'Use another element…'
+export const SHOW_AGAIN_NOTE = 'Opens the page of this step in a new tab, so you can point at what it should use instead.'
+export const SAVE_CHANGE_LABEL = 'Save'
+export const CHANGE_REMOVE_LABEL = 'Remove those steps'
+export const CHANGE_KEEP_OLD_LABEL = 'Keep the old step'
+/** The comparisons of a condition, as the user chooses them. */
+export const COMPARISON_CHOICES: ReadonlyArray<{ is: BuilderConditionIs; label: string; number?: true }> = [
+  { is: 'contains', label: 'contains' },
+  { is: 'not_contains', label: 'does not contain' },
+  { is: 'equals', label: 'equals' },
+  { is: 'not_equals', label: 'does not equal' },
+  { is: 'less', label: 'is less than', number: true },
+  { is: 'less_or_equal', label: 'is at most', number: true },
+  { is: 'greater', label: 'is more than', number: true },
+  { is: 'greater_or_equal', label: 'is at least', number: true },
+  { is: 'empty', label: 'is empty' },
+  { is: 'not_empty', label: 'is not empty' },
+]
+
+/** What is said while a confirmed step is shown again. */
+export function changingLine(change: { number: number; title: string }): string {
+  return `You are changing step ${change.number}: ${change.title}. The element it uses now has a dashed outline on the page. The old step stays until you confirm the new one.`
+}
+
+/** The question when later steps do not work after a change. */
+export function brokenStepsLine(change: { number: number; broken: string[] | null }): string {
+  const count = change.broken?.length ?? 0
+  return `Step ${change.number} is ready, but ${count === 1 ? 'this later step does' : 'these later steps do'} not work after it:`
+}
 export const REOPEN_LABEL = 'Reopen the item'
 export const TRY_REPEAT_LABEL = 'Try on other items'
 export const TRY_AGAIN_LABEL = 'Try again'
@@ -606,7 +646,8 @@ export function isPathBlock(entry: BuilderStepView | BuilderStepBlock | BuilderP
 
 /** True while the session waits for the user's next element, pointing or paused: steps can be removed, tried and ended. */
 export function isWaitingForElement(session: BuilderSessionStatus): boolean {
-  return session.status === 'pick' || session.status === 'next-step'
+  // While a step is changed the list is only shown: nothing else of it can be changed.
+  return session.change == null && session.status === 'pick' || session.status === 'next-step'
 }
 
 /** The whole step in one line: the tooltip, and what a screen reader hears on its button. */
@@ -633,8 +674,9 @@ export function savesRow(list: ReadonlyArray<BuilderStepView | BuilderStepBlock 
 export function nextStepMark(session: BuilderSessionStatus): string | null {
   switch (session.status) {
     case 'pick':
-      return session.picked === null ? 'Point at the next element' : 'What should happen with the picked element?'
+      return session.picked === null ? (session.change != null ? `Point at the new element for step ${session.change.number}` : 'Point at the next element') : 'What should happen with the picked element?'
     case 'next-step':
+      if (session.change?.broken != null) return 'Waiting for your answer'
       return session.movedByHand !== null ? 'Waiting for your choice' : 'Pointing is paused'
     case 'confirm':
       return 'Waiting for you to confirm this step'
@@ -741,7 +783,6 @@ export function comparisonResultLine(result: { sentence: string; met: boolean; u
 export const NUMBER_QUESTION_LINE = 'The number on the page is written with a single separator. Is it a decimal point or a thousands sign?'
 export const AFTER_CONDITION_SKIP_LABEL = 'Only go on if this is true'
 export const AFTER_CONDITION_PATH_LABEL = 'Do something else otherwise'
-export const ADD_COMPARISON_LABEL = 'Add another comparison'
 export const END_PATH_LABEL = 'End this path'
 
 /** Tabs (add-condition-paths-tabs-and-google-files, group 5). */
@@ -797,10 +838,18 @@ export function movedNotice(session: BuilderSessionStatus): string | null {
   return 'The page is not where the last step ended, and the workflow would not repeat that move. Go back to that page, or continue from here.'
 }
 
-/** Statuses in which the open step can be dropped by pointing at something else. */
-export function canDropInstruction(session: BuilderSessionStatus): boolean {
-  if (session.instruction === null) return false
-  return ['first-request', 'approval', 'confirm', 'questions', 'value', 'screenshot', 'error'].includes(session.status)
+/**
+ * When "Cancel this step" is shown: a step is open, from the picked element to
+ * the decision about the step that ran. While something is done on the page
+ * ('running') it is shown but waits.
+ */
+export function canCancelStep(session: BuilderSessionStatus): boolean {
+  // A step that is being changed is open too; the question about the later steps has its own buttons.
+  if (session.change != null) return session.change.broken === null
+  if (session.status === 'pick') return session.picked !== null
+  if (['running', 'approval', 'confirm', 'effect-question', 'value'].includes(session.status)) return true
+  // Without an instruction these are about where an edit begins: no step is open yet.
+  return session.instruction !== null && ['first-request', 'proposing', 'questions', 'screenshot', 'error'].includes(session.status)
 }
 
 /** Why the AI is working, in plain words (null when nothing specific applies). */
@@ -961,44 +1010,25 @@ export function pickedGroupChoiceView(group: BuilderPickedGroupView | null | und
     blockedNote:
       group.choosable
         ? null
-        : group.blocked === 'repeat-open'
-          ? 'A part is already repeated for each item, so only this one is possible.'
-          : 'One of them moves money, so only this one is possible.',
+        : 'A part is already repeated for each item, so only this one is possible.',
     clickNote: group.lastClick === undefined ? null : notes[group.lastClick],
     chosen: group.chosen,
     choosable: group.choosable,
   }
 }
 
-/** An action the panel offers for the picked element (add-point-first-building 4.2). */
-export interface PickActionView {
-  kind: 'open' | 'download' | 'read' | 'read-rows' | 'condition' | 'condition-more' | 'next-pages'
-  label: string
+/** Every name a confirmed read step already uses, from the list the panel shows; `except`: the step being renamed. */
+function valueNamesInUse(session: BuilderSessionStatus, except?: string): Set<string> {
+  const names = new Set<string>()
+  for (const entry of session.stepList ?? []) {
+    for (const step of 'steps' in entry ? entry.steps : [entry]) if (step.value !== undefined && step.id !== except) names.add(step.value)
+  }
+  return names
 }
 
-const FORM_FIELD_ROLES: ReadonlySet<string> = new Set(['textbox', 'searchbox', 'combobox', 'checkbox', 'radio', 'switch', 'slider', 'spinbutton', 'listbox', 'option'])
-
-/** Only the actions that fit the element: open and download for a link or button, read for an element with a text, a condition for such a read inside a repeat, all result pages for a pager after one. */
-export function pickActionsFor(picked: { role: string; name: string } | null, openRepeat: boolean, lookAlikes = 0, pager = false, moreComparisons = false): PickActionView[] {
-  if (picked === null || FORM_FIELD_ROLES.has(picked.role)) return []
-  const actions: PickActionView[] = pager ? [{ kind: 'next-pages', label: 'Repeat for all result pages' }] : []
-  if (picked.role === 'link' || picked.role === 'button') {
-    actions.push({ kind: 'open', label: 'Open' }, { kind: 'download', label: 'Download' })
-  }
-  if (picked.name.trim() !== '') {
-    actions.push({ kind: 'read', label: 'Read the value' })
-    // A value that has look-alikes (the price of every product) can be read in each row of its list.
-    if (!openRepeat && lookAlikes >= 2) actions.push({ kind: 'read-rows', label: `Read it in each of the ${lookAlikes} rows` })
-    if (moreComparisons) actions.push({ kind: 'condition-more', label: ADD_COMPARISON_LABEL + '…' })
-    else actions.push({ kind: 'condition', label: 'Add a condition…' })
-  }
-  return actions
-}
-
-/** A name for a value that is read, from its caption or column heading: letters, digits and underscores ("Töö tüüp" → "too_tuup"). Empty when the page gives none. */
-export function suggestedValueName(caption: string | null | undefined): string {
-  const folded = (caption ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
-  const name = folded.replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '')
-  if (name === '') return ''
-  return /^[a-z_]/.test(name) ? name : `_${name}`
+/** What is wrong with a value's name, in the card's words, or null. */
+export function valueNameProblem(session: BuilderSessionStatus, name: string, except?: string): string | null {
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) return 'Use letters, digits and underscores, starting with a letter.'
+  if (valueNamesInUse(session, except).has(name)) return `The name “${name}” is taken by another step. Choose another.`
+  return null
 }

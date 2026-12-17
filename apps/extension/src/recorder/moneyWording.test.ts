@@ -36,7 +36,7 @@ describe('matchesMoneyWording', () => {
     expect(matchesMoneyWording(['Donate'])).toBe(true)
   })
 
-  test('a "Payment history" link locks too — accepted (design decision 4: a false lock is loud, a missed one is silent)', () => {
+  test('"Payment history" matches: the user is asked, nothing is locked by this list', () => {
     expect(matchesMoneyWording(['Payment history'])).toBe(true)
   })
 

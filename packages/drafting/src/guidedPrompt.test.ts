@@ -129,8 +129,8 @@ describe('buildGuidedSessionStart', () => {
     expect(later.content).toContain('ALL 4 similar elements')
   })
 
-  test('the AI is not told of going back, rows, result pages or suggestions as its own answers (add-pointing-led-steps 5.3)', () => {
-    for (const form of ['"back": true', '"row":', '"nextPages"', '"last": true', 'Suggest']) expect(turn.content).not.toContain(form)
+  test('the AI is not told of going back, rows or suggestions as its own answers (add-pointing-led-steps 5.3)', () => {
+    for (const form of ['"back": true', '"row":', '"last": true', 'Suggest']) expect(turn.content).not.toContain(form)
     expect(turn.content).toContain('ONE step for each instruction')
     expect(turn.content).toContain('The USER goes back to the list')
   })
@@ -420,12 +420,40 @@ describe('conditions, rows and result pages in the session prompts (add-builder-
 
   test('the whole session of the job parses, form by form', () => {
     const answers = [
-      '```json\n{"say":"Opening the ad","action":{"kind":"click","target":"e1","each":true,"expect":{"text":"The ad opens"}}}\n```',
+      '```json\n{"say":"Opening the ad","action":{"kind":"click","target":"e1","each":true,"money":{"moves":false,"why":"Opens an ad"},"expect":{"text":"The ad opens"}}}\n```',
       '```json\n{"say":"Reading the type","condition":{"target":"e2","is":"contains","text":"osaline"}}\n```',
       '```json\n{"say":"Saving the address","row":{"columns":[{"name":"URL","from":"page_url"}],"file":"cvkeskus.csv"}}\n```',
       '```json\n{"say":"Back to the list","back":true}\n```',
       '```json\n{"say":"Next pages","nextPages":{"target":"e3"}}\n```',
     ]
     expect(answers.map((text) => parseGuidedAnswer(text).type)).toEqual(['proposal', 'condition', 'row', 'back', 'next-pages'])
+  })
+})
+
+describe('the judgement about money and what is possible now (add-ai-judged-steps 2.1, 3.4)', () => {
+  const outline = { entries: [{ id: 'e12', role: 'button', name: 'Download', nearby: '' }] }
+  const turnWith = (extra: object) => buildNextInstructionTurn({ picked: PICKED, outline, instruction: 'do it', ...extra }).content
+
+  test('the prompt asks for the judgement and says that a page about payments moves nothing', () => {
+    const text = buildGuidedSessionStart({ picked: PICKED, instruction: 'Open it', outline }).content
+    expect(text).toContain('"money" is REQUIRED')
+    expect(text).toContain('ABOUT payments')
+    expect(text).toContain('does not move money')
+    expect(text).toContain("the user's words may explain the button")
+  })
+
+  test('a chosen group says that reading in every row is possible too', () => {
+    const text = turnWith({ group: { count: 20, chosen: true } })
+    expect(text).toContain('ALL 20 similar elements')
+    expect(text).toContain('read in every row')
+  })
+
+  test('an open condition and a pager are named only when they are there', () => {
+    expect(turnWith({ possible: { furtherComparison: true } })).toContain('A condition is OPEN')
+    expect(turnWith({ possible: { nextPages: true } })).toContain('part of the pager')
+    const none = turnWith({ possible: { furtherComparison: false, nextPages: false } })
+    expect(none).not.toContain('A condition is OPEN')
+    expect(none).not.toContain('part of the pager')
+    expect(turnWith({})).toBe(none)
   })
 })

@@ -132,7 +132,12 @@ with it — it is not our subprocessor or vendor, and we never see what is sent 
 comes back.
 
 What the extension sends is only the masked recording — placeholders, never the values
-behind them — plus your notes and your answers to the drafting questions. A draft comes
+behind them — plus your notes and your answers to the drafting questions. When you build
+a workflow on the live page instead, every step you describe is sent: your words, which
+element you pointed at, and an outline of the page (the names of its visible elements and
+short texts near them). Values in form fields are replaced with placeholders and password
+fields are left out, but text the page itself shows can be part of the outline. The
+buttons for rows, tabs, removing and editing steps send nothing by themselves. A draft comes
 back as an unapproved workflow version, like any import: nothing runs until you approve
 it on this device.
 
@@ -153,7 +158,9 @@ requested when you add the key and released when you remove it.
 On a paid plan you can also draft with **hosted AI**: instead of your own key, the
 extension sends the same masked recording — placeholders, never the values behind them
 — plus your notes and your answers to our server, which forwards the request to our AI
-vendor and returns the draft. Our vendor (OpenRouter) processes this for us as a named
+vendor and returns the draft. Building a workflow on the live page sends the same things
+as with your own key: your words for each step, the element you pointed at and the
+outline of the page. Our vendor (OpenRouter) processes this for us as a named
 subprocessor: requests go through its European endpoint, are processed in Europe, are
 sent with zero-data-retention routing (your conversation is not stored after the
 request and is never used for training), and fail rather than leave the region. The

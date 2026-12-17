@@ -140,6 +140,7 @@ import { ITEM_RETRY_PAUSES_MS, classifyItemFailure, emptyProgress, identitiesOf,
 import { type AsideItem, type CollectedRows, type CompareItem, type ItemProgress, type LoopFrame, type RunOutput, type WatchCompareResult, canTransition, isTerminal, isWaiting, type CheckResult, type RunState, type WaitingReason } from './runState'
 import type { ItemScope } from './locators'
 import type { DownloadArmOptions, DownloadMethod, NextPageSpec, PageAdapter, PageCaptureKind, PageSession, PlainEvent, ReadResult, RowColumn, ScopedTarget, SignInSignal } from './adapter'
+import { PaymentButtonError } from './adapter'
 
 /** Events the host delivers; each one steps the machine forward. */
 export type MachineEvent =
@@ -218,6 +219,12 @@ export const FAILURE_CODES = {
    * of at least fifty): the job stops as failed and keeps its progress.
    */
   ITEMS_FAILING: 'ITEMS_FAILING',
+  /**
+   * The step would press a clear payment button (add-ai-judged-steps design
+   * decision 4): it was not pressed. Ends the run at once, also inside a
+   * repeat: no retry, no repair, no question. Nothing about it is a changed page.
+   */
+  PAYMENT_BUTTON: 'PAYMENT_BUTTON',
 } as const
 
 /**
@@ -1453,11 +1460,19 @@ async function downloadExecutor(ctx: StepContext): Promise<StepOutcome> {
   // scope ambiguity (add-readiness-check task 2.3) — see the acting
   // executor's dispatch for the full story.
   if (token.requiresClick !== false) {
-    await session.dispatch(resolution.read.matchedLocator ?? step.target.locators[0] ?? '', { kind: 'click' })
+    try {
+      await session.dispatch(resolution.read.matchedLocator ?? step.target.locators[0] ?? '', { kind: 'click' })
+    } catch (error) {
+      await hooks.cancelDownload?.(token)
+      throw error
+    }
     // The click may have moved the tab (form post navigations); the site
     // boundary holds before any further read (task 3.9).
     const moved = await assertOnSite(ctx, session)
-    if (moved !== null) return moved
+    if (moved !== null) {
+      await hooks.cancelDownload?.(token)
+      return moved
+    }
   }
 
   const outcome = await hooks.awaitDownload(token, ctx.deadline)
@@ -3235,7 +3250,11 @@ async function runCurrentStep(
   try {
     outcome = await executor(ctx)
   } catch (e) {
-    outcome = {
+    outcome = e instanceof PaymentButtonError ? {
+      kind: 'failed',
+      code: FAILURE_CODES.PAYMENT_BUTTON,
+      message: `Step "${step.id}" would press “${e.buttonName}”, which is a payment button. WebChores never presses payment buttons, so nothing was clicked and the run stopped.`,
+    } : {
       kind: 'failed',
       code: FAILURE_CODES.STEP_FAILED,
       message: `Step "${step.id}" threw: ${e instanceof Error ? e.message : String(e)}`,
@@ -3483,6 +3502,10 @@ async function runCurrentStep(
   // Diagnostic runs (regression-1 fix) take THIS old path even when the
   // outcome arrives classified — a deliberately broken replay must end
   // failed-with-paused-schedule, never wait for a repair nobody will run.
+  if (outcome.kind === 'failed' && outcome.code === FAILURE_CODES.PAYMENT_BUTTON) {
+    // A refusal, not a problem to solve: no retry and no `onFail` detour.
+    return failRun(failedState, { code: outcome.code, stepId: step.id, message: outcome.message }, { pauseSchedule: doc.onFailure?.then === 'pause_and_notify' })
+  }
   if (outcome.kind === 'failed' && outcome.pauseSchedule === true) {
     // add-workflow-memory: the data has ended — no retry, no detour, and the
     // schedule pauses whatever `onFailure.then` says.

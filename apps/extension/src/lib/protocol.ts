@@ -385,7 +385,8 @@ export type PanelToBackground =
    */
   | { type: 'builder-reject-step'; words?: string }
   /** The user CONFIRMED the step that ran and passed its checks. */
-  | { type: 'builder-confirm-step'; keepAnyway?: boolean; each?: boolean }
+  /** `valueName`: the user's own name for the value a read step reads. */
+  | { type: 'builder-confirm-step'; keepAnyway?: boolean; each?: boolean; valueName?: string }
   /** 'next-step': the user ends the building part ("That's everything"); the goal checks run on the device. */
   | { type: 'builder-finish'; anyway?: boolean }
   /** 'next-step' with an open repeat: go back to the list without an AI request. */
@@ -406,6 +407,14 @@ export type PanelToBackground =
   | { type: 'builder-pick-start'; inSessionTab?: boolean; whenMoved?: 'go-back' | 'continue' }
   /** Continue in the tab in front (status `tabMove`), on the site the user allowed. */
   | { type: 'builder-use-tab'; site: string }
+  /** Shows a confirmed step again: the next step takes its place. Needs no AI request by itself. */
+  | { type: 'builder-change-step'; stepId: string }
+  /** Later steps do not work after a change: remove them, or keep the old step and everything as it was. */
+  | { type: 'builder-change-answer'; answer: 'remove' | 'keep-old' }
+  /** Changes a step in place: the name of its value, its comparison, or the file of a row. No AI request. */
+  | { type: 'builder-edit-step'; stepId: string; name?: string; file?: string; text?: string; is?: BuilderConditionIs; as?: 'number' | 'text'; decimal?: '.' | ',' }
+  /** Drops the open step, also while the AI works; confirmed steps stay and nothing is sent. */
+  | { type: 'builder-cancel-step' }
   /** Pause pointing: clicks reach the page again until the next `builder-pick-start`. */
   | { type: 'builder-pick-stop' }
   /** Mean the surroundings of the picked element, or go back to the smaller one. */
@@ -414,11 +423,6 @@ export type PanelToBackground =
   | { type: 'builder-pick-group'; mode: 'only' | 'all' }
   /** The answer to "which one do you mean?": the caption the words or the picked element meant. */
   | { type: 'builder-pick-caption'; caption: string }
-  /**
-   * A step made from the picked element without an AI request (add-point-first-building 4.1):
-   * `name` names a value that is read, `text` and `is` make a condition.
-   */
-  | { type: 'builder-pick-action'; action: 'open' | 'download' | 'read' | 'read-rows' | 'condition' | 'next-pages'; name?: string; text?: string; is?: BuilderConditionIs; as?: 'number'; decimal?: '.' | ','; more?: boolean }
   /** What to do with the picked element, in the user's own words: the AI makes ONE step on it. */
   | { type: 'builder-pick-choice'; instruction: string }
   /** The value the user typed for a proposed step's input name (no captured value exists). */
@@ -1227,6 +1231,10 @@ export interface BuilderStepView {
   detail?: string
   /** kind 'read': the name the value is kept under (a column of a saved row). */
   value?: string
+  /** The step has an element, so the user can show it again ("Change"). */
+  canChange?: true
+  /** What can be changed in place, without the page or the AI. */
+  edit?: { name?: string; file?: string; comparison?: { is: BuilderConditionIs; value: string; as?: 'number'; decimal?: '.' | ',' } }
 }
 
 /** One path of a condition, as its own block in the step list. */
@@ -1355,6 +1363,8 @@ export interface BuilderSessionStatus {
   /** The tabs of the session once a second one was opened: the names, `main` first, and the one being worked in. */
   tabs?: { names: string[]; active: string } | null
   openPath?: { side: 'then' | 'else'; name: string; steps: number; /** Whether the page shown leads to this path (null: not known yet). */ fits?: boolean | null; /** A list is open and the page shown does not fit: "Find one that goes this way" can look through it. */ canFind?: boolean } | null
+  /** A confirmed step is being changed: the next step takes its place. `broken`: the later steps that do not work after it. */
+  change?: { stepId: string; number: number; title: string; broken: string[] | null } | null
   /** An edit session's change request, in the user's words. */
   changeRequest?: string
   /** status 'replay-failed': the steps "Show the failing step again" takes out. */
@@ -1403,8 +1413,6 @@ export interface BuilderSessionStatus {
   pickedGroup?: BuilderPickedGroupView | null
   /** The picked element is the next link or a number of a pager, and a repeat was just ended: it can go through all result pages. */
   pickedPager?: boolean
-  /** The caption or column heading the picked element sits under (a suggested name for a value that is read). */
-  pickedCaption?: string | null
   /** The words name another caption than the picked element's: which one is meant? Values are shown here only. */
   captionQuestion?: { instruction: string; options: Array<{ caption: string; value: string }> } | null
   /** status 'value': the input name awaiting the user's value. */
@@ -1677,6 +1685,10 @@ export interface BackgroundToPanelMap {
   'builder-approve-step': BuilderResultReply
   'builder-reject-step': BuilderResultReply
   'builder-confirm-step': BuilderResultReply
+  'builder-cancel-step': BuilderResultReply
+  'builder-change-step': BuilderResultReply
+  'builder-change-answer': BuilderResultReply
+  'builder-edit-step': BuilderResultReply
   'builder-next-step': BuilderResultReply
   'builder-suggest-step': BuilderResultReply
   'builder-finish': BuilderResultReply
@@ -1689,7 +1701,6 @@ export interface BackgroundToPanelMap {
   'builder-pick-stop': BuilderResultReply
   'builder-pick-group': BuilderResultReply
   'builder-pick-caption': BuilderResultReply
-  'builder-pick-action': BuilderResultReply
   'builder-pick-choice': BuilderResultReply
   'builder-set-value': BuilderResultReply
   'builder-edit-condition': BuilderResultReply
@@ -1791,7 +1802,7 @@ export interface ContentToBackgroundMap {
     matchCount?: number
     scope?: { kind: 'ambiguous' | 'not-found'; count: number }
   }
-  'dispatch-event': { type: 'dispatch-event-result'; ok: boolean; error?: string }
+  'dispatch-event': { type: 'dispatch-event-result'; ok: boolean; error?: string; /** Not clicked: a clear payment button of this name. */ paymentButton?: string }
   'wait-for': { type: 'wait-for-result'; result: WaitOutcome }
   'read-page': { type: 'read-page-result'; result: ReadResult; frameUrl?: string }
   'read-rows': {
@@ -1799,7 +1810,7 @@ export interface ContentToBackgroundMap {
     result: import('@bwa/interpreter').RowsReadResult
     frameUrl?: string
   }
-  'next-page': { type: 'next-page-result'; pagerSeen: boolean; nextFound: boolean; ok?: boolean; error?: string; frameUrl?: string }
+  'next-page': { type: 'next-page-result'; pagerSeen: boolean; nextFound: boolean; ok?: boolean; error?: string; frameUrl?: string; /** Not clicked: a clear payment button of this name. */ paymentButton?: string }
   'item-identities': { type: 'item-identities-result'; matched: boolean; items: Array<{ link?: string; text: string }>; frameUrl?: string }
   'is-captcha-present': {
     type: 'captcha-present-result'
@@ -1944,6 +1955,8 @@ export type BuilderToContent =
   | { type: 'builder-highlight-locator'; sessionId: string; locator: string }
   /** Find a list again whose own locator no longer answers, from the recorded locators of one of its items. */
   | { type: 'builder-find-list'; sessionId: string; itemLocators: string[] }
+  /** Is this element on the page? Nothing is read or clicked. `rows`: look inside the rows of this list; `mark`: outline it as the element a step uses now. */
+  | { type: 'builder-find-element'; sessionId: string; locators: string[]; rows?: string; mark?: true }
   /**
    * Result pages: what the user pointed at is the next link (`link`) or any
    * number of a pager (`number`, with the pager's container as the target).
@@ -1954,7 +1967,8 @@ export type BuilderToContent =
   /** Remove every builder visual in this frame. */
   | { type: 'builder-clear-highlight'; sessionId: string }
   /** Arm pick mode in this frame; the picked element arrives as `builder-picked`. */
-  | { type: 'builder-pick-start'; sessionId: string }
+  /** `resume`: point again with the last picked element and its group, so the user can take an element out. */
+  | { type: 'builder-pick-start'; sessionId: string; resume?: true }
   /** Disarm pick mode (the panel's "Stop pointing"). */
   | { type: 'builder-pick-stop'; sessionId: string }
   /**
@@ -2042,10 +2056,15 @@ export interface BuilderContentReplyMap {
     locators?: Array<{ locator: string; matches: number; within?: string }>
     /** A link target's resolved absolute href (navigate steps run from it). */
     href?: string
+    /** The target is a link that leads to a web address (not `#…` or a script). */
+    webLink?: boolean
+    /** The clear payment button a click on the target would press, or null when it is none. */
+    paymentName?: string | null
     /** The list this element is one item of (for "for each item" steps). */
     similar?: import('../content/similarItems').SimilarItems
   }
   'builder-highlight-locator': { type: 'builder-highlight-locator-result'; matched: boolean; matches: number }
+  'builder-find-element': { type: 'builder-find-element-result'; found: boolean }
   'builder-find-list': { type: 'builder-find-list-result'; list?: { locator: string; count: number } }
   'builder-pager': { type: 'builder-pager-result'; ok: boolean; by?: 'link' | 'number'; target?: string[]; reason?: string }
   'builder-next-page': { type: 'builder-next-page-result'; pagerSeen: boolean; nextFound: boolean }
@@ -2056,6 +2075,8 @@ export interface BuilderContentReplyMap {
     /** Present when the frame had to (re)build its outline to arm pick mode — adopt like any outline reply. */
     outline?: import('../content/outline').PageOutline
     masking?: import('../content/outline').OutlineBuild['masking']
+    /** `resume` worked: the element picked before and its group as it stands. */
+    resumed?: { entry: import('../content/outline').OutlineEntry; group: BuilderGroupInfo }
   }
   'builder-pick-stop': { type: 'builder-pick-stop-result' }
   'builder-pick-mode': { type: 'builder-pick-mode-result'; ok: boolean }
@@ -2077,6 +2098,8 @@ export interface BuilderContentReplyMap {
     ok: boolean
     /** 'not-found' | 'ambiguous' | a plain failure message. */
     error?: string
+    /** Not clicked: a clear payment button of this name. */
+    paymentButton?: string
     matchedLocator?: string | null
     matchCount?: number
     /** The page URL after the action. */
@@ -2131,7 +2154,7 @@ export interface BuilderPickedGroupView {
   chosen: boolean
   /** False when "All N similar" is not allowed, with the reason in `blocked`. */
   choosable: boolean
-  blocked?: 'repeat-open' | 'money'
+  blocked?: 'repeat-open'
   /** What the user's last click in the page did; 'no-rule' means these elements cannot be told apart by one rule. */
   lastClick?: 'added' | 'removed' | 'no-rule' | 'unchanged'
 }
@@ -2141,6 +2164,8 @@ export interface BuilderGroupInfo {
   locator: string
   count: number
   names: string[]
+  /** The names of the items that are clear payment buttons: a step that clicks is refused while they are in the group. */
+  paymentButtons?: string[]
 }
 
 /**
@@ -2250,6 +2275,10 @@ const PANEL_MESSAGE_TYPES = [
   'builder-approve-step',
   'builder-reject-step',
   'builder-confirm-step',
+  'builder-cancel-step',
+  'builder-change-step',
+  'builder-change-answer',
+  'builder-edit-step',
   'builder-finish',
   'builder-end-repeat',
   'builder-answer-effect',
@@ -2260,7 +2289,6 @@ const PANEL_MESSAGE_TYPES = [
   'builder-pick-resize',
   'builder-pick-group',
   'builder-pick-caption',
-  'builder-pick-action',
   'builder-pick-choice',
   'builder-set-value',
   'builder-edit-condition',
@@ -2290,6 +2318,7 @@ const BUILDER_TO_CONTENT_TYPES = [
   'builder-highlight-proposal',
   'builder-highlight-locator',
   'builder-find-list',
+  'builder-find-element',
   'builder-pager',
   'builder-next-page',
   'builder-clear-highlight',

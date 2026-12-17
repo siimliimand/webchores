@@ -87,6 +87,16 @@ describe('click capture', () => {
     expect(action.dataSent).toBe(false)
   })
 
+  test('a click tells whether it pressed a clear payment button', async () => {
+    const { doc } = makeDom('<button id="pay"><span id="in">Pay now</span></button><button id="hist">Payment history</button><a id="link" href="https://shop.example/buy">Buy now</a><a id="code" href="#">Buy now</a>')
+    const { sent, controller } = makeController(doc)
+    doc.addEventListener('click', (event) => event.preventDefault())
+    controller.start()
+    for (const id of ['in', 'hist', 'link', 'code']) click(doc.getElementById(id) ?? doc.body)
+    await flush()
+    expect(sent.map((action) => action.paymentButton)).toEqual([true, false, false, true])
+  })
+
   test('clicks on text fields and selects are NOT click actions (their change records the step)', async () => {
     const { doc } = makeDom('<input id="q"/><select id="s"></select>')
     const { sent, controller } = makeController(doc)

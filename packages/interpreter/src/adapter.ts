@@ -195,6 +195,18 @@ export interface ItemIdentityRead {
   items: Array<{ link?: string; text: string }>
 }
 
+/**
+ * Thrown by `dispatch` and `openNextPage` when the element is a clear payment
+ * button: the page side checks its name right before the click and did not
+ * click (add-ai-judged-steps design decision 4).
+ */
+export class PaymentButtonError extends Error {
+  constructor(readonly buttonName: string) {
+    super(`“${buttonName}” is a payment button, so it was not pressed.`)
+    this.name = 'PaymentButtonError'
+  }
+}
+
 /** One open page the run acts in. The engine holds no DOM references. */
 export interface PageSession {
   /** Every item the locators match, as what identifies it: one call for the whole page. */
@@ -377,6 +389,8 @@ export type DownloadOutcome =
 export interface DownloadHooks {
   armDownload(methods: readonly DownloadMethod[], opts?: DownloadArmOptions): Promise<ArmToken>
   awaitDownload(token: ArmToken, deadline: Date): Promise<DownloadOutcome>
+  /** Lets go of an arm whose download never began (the click was refused or failed), so the next one can be armed. */
+  cancelDownload?(token: ArmToken): Promise<void>
 }
 
 /* ------------------------------------------------------------------ */

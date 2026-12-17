@@ -94,7 +94,7 @@ const STANDING_QUESTIONS_LINE =
  * chooses the form and never claims a result it cannot see.
  */
 const FORM_RULES: string[] = [
-  '7. A condition ("only the ads where Töö tüüp contains osaline") is a "condition" answer, never an extract followed by your own judgement of the value. You are told only whether the shown item matched, never the value. Use it with a value the USER wrote, inside a repeat or not. It is ONE comparison on the element the user pointed at: more comparisons, two paths, tabs and where rows go are the user\'s own buttons, never yours.',
+  '7. A condition ("only the ads where Töö tüüp contains osaline") is a "condition" answer, never an extract followed by your own judgement of the value. You are told only whether the shown item matched, never the value. Use it with a value the USER wrote, inside a repeat or not. It is ONE comparison on the element the user pointed at; it joins an open condition only with "further": true, and only when the turn says one is open. Two paths, tabs and where rows go are the user\'s own buttons, never yours.',
   '8. NEVER say a file was saved, created or downloaded unless a confirmed download step really started a download.',
   '9. A question with known answers (yes/no above all) carries its "options", in the language of the question. Do not offer two ways forward inside the text of one question without also giving them as options.',
   '10. When the user\'s words name one field ("Töö tüüp") but the element they pointed at is another (a caption or a value under "Töö aeg"), do not choose: ask which one is meant, with both captions as the question\'s "options". The user\'s pointing is evidence, not a command that overrides their words.',
@@ -123,6 +123,8 @@ export interface GuidedSessionStartInput {
   picked: OutlineEntry
   /** The group the picked element belongs to, as the user chose it while pointing. */
   group?: PickedGroupChoice
+  /** What else an answer about this element may do now. */
+  possible?: PossibleNow
   /** What happened before the first request (steps the user made by pointing). */
   held?: string
   /** The overall goal, in the user's own words. Optional: background only. */
@@ -169,7 +171,7 @@ export function buildGuidedSessionStart(input: GuidedSessionStartInput): Draftin
   lines.push("=== THE USER'S INSTRUCTION (their own words) ===")
   lines.push(input.instruction)
   lines.push(LIMIT_LINE)
-  lines.push(...pickedLines(input.picked, input.group))
+  lines.push(...pickedLines(input.picked, input.group, input.possible))
   lines.push('')
   lines.push(...goalLines(input.goal))
   lines.push('=== HOW TO ANSWER ===')
@@ -214,6 +216,16 @@ export interface NextInstructionInput {
   picked: OutlineEntry
   /** The group the picked element belongs to, as the user chose it while pointing. */
   group?: PickedGroupChoice
+  /** What else an answer about this element may do now. */
+  possible?: PossibleNow
+}
+
+/** Answers that only fit at certain moments (add-ai-judged-steps design decision 6): the turn says when. */
+export interface PossibleNow {
+  /** A condition is open and no step follows it, so a comparison can join it. */
+  furtherComparison?: boolean
+  /** The picked element is part of the pager of a list whose repeat was just ended. */
+  nextPages?: boolean
 }
 
 /**
@@ -230,16 +242,28 @@ function groupLines(group: PickedGroupChoice | undefined): string[] {
   if (group === undefined || group.count < 2) return []
   return group.chosen
     ? [
-        `The user chose ALL ${group.count} similar elements while pointing; the picked element is one of them. For a click or a download on it answer with "each": true, exactly as the user chose. Do not ask whether all are meant and never narrow the step to one item.`,
+        `The user chose ALL ${group.count} similar elements while pointing; the picked element is one of them. For a click or a download on it, or when its value is to be read in every row, answer with "each": true, exactly as the user chose. Do not ask whether all are meant and never narrow the step to one item.`,
       ]
     : [`The picked element is one of ${group.count} similar ones and the user chose ONLY THIS ONE. Do not use "each".`]
 }
 
+function possibleLines(possible: PossibleNow | undefined): string[] {
+  return [
+    ...(possible?.furtherComparison === true
+      ? ['A condition is OPEN and no step follows it. When the words add a comparison to it ("and only if ..."), answer with a "condition" that has "further": true.']
+      : []),
+    ...(possible?.nextPages === true
+      ? ['The picked element is part of the pager of the list whose repeat the user just ended. When the words ask for the other result pages, answer with "nextPages" and this element as "target".']
+      : []),
+  ]
+}
+
 /** The element every instruction is about: the one action goes on it. */
-function pickedLines(picked: OutlineEntry, group: PickedGroupChoice | undefined): string[] {
+function pickedLines(picked: OutlineEntry, group: PickedGroupChoice | undefined, possible: PossibleNow | undefined): string[] {
   return [
     'The user pointed at the element below. Propose the ONE action on it — use its outline id as "target" — or ask a question if the instruction is unclear.',
     ...groupLines(group),
+    ...possibleLines(possible),
     ...pickedBlock(picked),
   ]
 }
@@ -257,7 +281,7 @@ export function buildNextInstructionTurn(input: NextInstructionInput): DraftingT
   lines.push("=== THE USER'S NEXT INSTRUCTION (their own words) ===")
   lines.push(input.instruction)
   lines.push(LIMIT_LINE)
-  lines.push(...pickedLines(input.picked, input.group))
+  lines.push(...pickedLines(input.picked, input.group, input.possible))
   lines.push('')
   lines.push('The page may have changed since your last outline: use only ids from the outline below. The picked element is in it.')
   lines.push(...outlineBlock(input.outline))

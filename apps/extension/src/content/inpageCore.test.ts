@@ -131,6 +131,26 @@ describe('applyEvent', () => {
     expect(events[0]?.isTrusted).toBe(false) // plain events BY DESIGN (no debugger)
   })
 
+  test('a clear payment button is not clicked, under the name it has now; a web link is not checked', () => {
+    const doc = docWith('<form><button id="b" type="button">Next</button></form><button id="i"><span id="in">Pay 12 EUR</span></button><a id="a" href="https://shop.example/buy">Buy now</a><a id="js" href="#">Buy now</a>')
+    const clicked: string[] = []
+    doc.addEventListener('click', (event) => {
+      clicked.push((event.target as Element).id)
+      event.preventDefault()
+    })
+    const click = (id: string) => applyEvent(doc.getElementById(id) as Element, { kind: 'click' })
+    const button = doc.getElementById('b') as HTMLElement
+    expect(click('b').ok).toBe(true)
+    button.textContent = 'Pay now'
+    expect(click('b')).toMatchObject({ ok: false, paymentButton: 'Pay now' })
+    button.textContent = 'Show the payment'
+    expect(click('b').ok).toBe(true)
+    expect(click('in')).toMatchObject({ ok: false, paymentButton: 'Pay 12 EUR' })
+    expect(click('js')).toMatchObject({ ok: false, paymentButton: 'Buy now' })
+    expect(click('a').ok).toBe(true)
+    expect(clicked).toEqual(['b', 'b', 'a'])
+  })
+
   test('a link that opens a new tab is clicked with target _self, and its target is restored', () => {
     const doc = docWith('<a id="a" href="https://pay.example/inv/1" target="_blank"><span id="s">View Invoice</span></a>')
     const anchor = doc.getElementById('a')

@@ -25,7 +25,8 @@ export interface DeadClickDeps {
   doc: Document
   /** The element as it is NOW (a starting page may replace it); null when gone. */
   find(): Element | null
-  click(element: Element): void
+  /** False: the click was refused, so it is not tried again. */
+  click(element: Element): boolean | void
   delay?(ms: number): Promise<void>
 }
 
@@ -60,8 +61,9 @@ export async function clickUntilAlive(deps: DeadClickDeps, first: Element): Prom
     let element: Element | null = first
     while (element !== null) {
       observer.observe(doc, { subtree: true, childList: true, attributes: true, characterData: true })
-      deps.click(element)
+      const refused = deps.click(element) === false
       clicks += 1
+      if (refused) break
       await delay(REACTION_MS)
       observer.disconnect()
       if (alive || clicks > MAX_REPEATS) break

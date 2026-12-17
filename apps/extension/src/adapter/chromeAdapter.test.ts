@@ -1037,6 +1037,24 @@ describe('the within scope plumbing', () => {
     expect(command?.target.locators).toEqual(['css=a'])
   })
 
+  test('a refused payment button reaches the engine as its own error, with the name', async () => {
+    const h = makeHarness()
+    const url = 'https://portal.example/statements'
+    const pending = h.adapter.openPage(url)
+    h.runtime.notify(100, 0, url)
+    const session = await pending
+    h.bus.addFrame(
+      100,
+      new FakeFrame(0, url, (message) => {
+        if (message.type === 'dispatch-event') return { type: 'dispatch-event-result', ok: false, error: 'refused', paymentButton: 'Pay now' }
+        if (message.type === 'next-page') return { type: 'next-page-result', pagerSeen: true, nextFound: true, frameUrl: url, ...(message.act === 'click' ? { ok: false, paymentButton: 'Buy now' } : {}) }
+        return matchingFrame(0, url, 'TOP').responder(message)
+      }),
+    )
+    await expect(session.dispatch('css=button', { kind: 'click' })).rejects.toMatchObject({ name: 'PaymentButtonError', buttonName: 'Pay now' })
+    await expect(session.openNextPage({ by: 'link', target: ['css=a.next'] }, 1)).rejects.toMatchObject({ name: 'PaymentButtonError', buttonName: 'Buy now' })
+  })
+
   test('a scoped read that RESOLVED arms the follow-up dispatch: the scope rides resolve-locator + dispatch-event', async () => {
     const { h, session, received } = await sessionWith({ matched: true, matchCount: 1 })
 

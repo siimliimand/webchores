@@ -651,6 +651,11 @@ Only the Google part waits for these. Conditions and tabs (groups 2 to 5) do not
 
 ---
 
+## 11. Builder with the AI on every step (`add-ai-judged-steps`)
+
+- [ ] **11.1 Build one workflow on a real site with your own AI route** [YOU] — source: `add-ai-judged-steps` 8.6. Load the new build, build a usual workflow (for example the cvkeskus.ee ads) by pointing and describing, and note the "AI turns: N of 60" line in the panel when you finish. The assistant writes the number into `docs/soak-findings.md`. If it comes near 60, the cap is discussed again (decision 046). **Blocks:** archiving the change.
+- [ ] **11.2 Decide about more payment names** [YOU] — source: the review of the money check (8.4). Not on the fixed list today, so only the AI's judgement and your approval stop them: "Place your order", "Confirm and pay", "Pay with card", "Pay invoice", "Complete order", "Donate now", "Subscribe now", "Maksa kohe", "Maksa arve". The assistant recommends adding them. They would then be refused in every run as well.
+
 ## 9. Things that look like owner tasks but are NOT
 
 - Paddle **production** keys: the same steps as §3.1, done only at §3.3.

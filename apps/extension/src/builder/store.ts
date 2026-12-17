@@ -160,12 +160,33 @@ export interface PickedGroup {
   count: number
   /** The items' names, kept on the device for the confirm card (never sent to the AI). */
   names: string[]
+  /** The names of the items that are clear payment buttons, as the frame found them. */
+  paymentButtons?: string[]
   /** True when the user chose all of them; false is "only this one". */
   chosen: boolean
   /** The AI's step for the picked element left the group out once already. */
   refusedOnce?: boolean
   /** What the user's last click in the page did (shown once in the panel). */
   lastClick?: 'added' | 'removed' | 'no-rule' | 'unchanged'
+}
+
+/** Where the session stood when a change began: every way out of the change puts this back. */
+export type BuilderStanding = Pick<
+  BuilderSessionState,
+  'tabId' | 'leftTabs' | 'namedTabs' | 'openPath' | 'triedRepeats' | 'goalExpect' | 'eachNames' | 'shownMatched' | 'conditionValues' | 'untestedPaths' | 'trial' | 'restUrl' | 'heldTurn'
+>
+
+/** An open change of a confirmed step. */
+export interface BuilderChange {
+  stepId: string
+  index: number
+  /** Every step as it was. It stays the workflow until the new step is confirmed and the later ones were checked. */
+  logBefore: RecordingStep[]
+  before: BuilderStanding
+  /** What the AI is told of the change, held for the next request. */
+  told: string
+  /** The new step is confirmed, but the step at `at` of `log` does not work after it: the user chooses. */
+  broken?: { log: RecordingStep[]; at: number; verdicts: Record<string, boolean>; skipped: Array<{ condition: string; side: 'then' | 'else' }>; held: string }
 }
 
 export interface BuilderSessionState {
@@ -241,8 +262,6 @@ export interface BuilderSessionState {
    * instruction ends. Absent on older sessions: they behave as "only this one".
    */
   pickedGroup?: PickedGroup | null
-  /** The caption or column heading of the picked element (a suggested name for a read value). Device-only. */
-  pickedCaption?: string | null
   /** The picked element belongs to a pager right after a repeat was ended ("Repeat for all result pages"). */
   pickedPager?: boolean
   /** Words and picked element disagree about the caption: the question waiting for the user's answer (device-only). */
@@ -288,6 +307,8 @@ export interface BuilderSessionState {
   instruction?: { kind: 'user' | 'suggest' | 'fix'; text: string } | null
   /** The outline id of the element the open instruction is about: the AI's step must use it. */
   instructionTarget?: string | null
+  /** The open instruction is about a pager right after a repeat was ended: the AI may go on to the result pages. */
+  instructionPager?: boolean
   /** Answers of the AI that could not be used in the open instruction: the second one ends it. */
   refusals?: number
   /** The step in progress was made by the user's own button: a failure is told to the user and never sent. */
@@ -312,6 +333,17 @@ export interface BuilderSessionState {
   error: string | null
   /** The money block notice when the last proposal was refused outright. */
   moneyBlocked: string | null
+  /**
+   * The request being answered (add-ai-judged-steps design decision 7). Cancelling clears it, and an
+   * answer whose id no longer matches changes nothing. Absent on older sessions and between requests.
+   */
+  requestId?: string
+  /** The user turn that opened the instruction, with the held text it carried: cancelled before an answer, both are taken back. */
+  openTurn?: { index: number; held: string | null } | null
+  /** A confirmed step is being changed (add-ai-judged-steps design decision 8): `log` ends before it until the change is done. */
+  change?: BuilderChange | null
+  /** Browser tabs this session opened on the start page itself: closed when it no longer needs them. */
+  madeTabs?: number[]
   /** True while a provider send is in flight (the restart-resume marker). */
   awaitingReply: boolean
   /** The last failed cold-replay report (kept with the draft at the limit — the 4.2 half). */

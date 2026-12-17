@@ -253,6 +253,31 @@ describe('createDraftFromRecording — version-1 refusals', () => {
     expect(draftBlockers(recording)).toEqual(result.errors)
   })
 
+  test('a money word in the name holds the draft until the user says the step only shows results', async () => {
+    const recording = statementsRecording()
+    const search = (extra: Partial<CaptureMeta>): RecordingStep =>
+      step({ id: 'search', type: 'click', target: { locators: ['css=#search-button'] }, capture: capture({ dataSent: false, a11y: { role: 'button', name: 'Payment history' }, ...extra }) })
+    recording.steps[1] = search({})
+    const held = await createDraftFromRecording(recording, mapping(DEFAULT_MAPPING))
+    expect(held.ok).toBe(false)
+    if (held.ok) return
+    expect(held.errors).toHaveLength(1)
+    expect(held.errors[0]).toContain('Payment history')
+    expect(held.errors[0]).toContain('the effect question is unanswered')
+    expect(held.errors[0]).not.toContain('send data')
+
+    recording.steps[1] = search({ effectAnswer: 'show-only', effect: 'read' })
+    const made = await createDraftFromRecording(recording, mapping(DEFAULT_MAPPING))
+    expect(made.ok).toBe(true)
+  })
+
+  test('an old recording keeps its money lock, also where it would not be locked today', () => {
+    const recording = statementsRecording()
+    recording.steps[1] = step({ id: 'search', type: 'click', target: { locators: ['css=#search-button'] }, capture: capture({ effect: 'write', moneyLocked: true, a11y: { role: 'link', name: 'Payment history' } }) })
+    expect(draftBlockers(recording)).toHaveLength(1)
+    expect(draftBlockers(recording)[0]).toContain('money-moving action')
+  })
+
   test('a captured write effect refuses even without the money lock', async () => {
     const recording = statementsRecording()
     recording.steps[1] = step({

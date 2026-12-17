@@ -2,7 +2,7 @@
  * The confirmed steps as the workflow will run them (add-pointing-led-steps
  * design decision 9): numbered, the steps done for each item together in one
  * block, and a mark where the next step goes. Shown above every card of the
- * session; steps can be removed and repeats ended or tried only while the
+ * session; steps can be changed and removed, and repeats ended or tried only while the
  * session waits for the next element.
  */
 
@@ -26,6 +26,12 @@ import {
   END_REPEAT_LABEL,
   REMOVE_NO_LABEL,
   REMOVE_STEP_LABEL,
+  CHANGE_STEP_LABEL,
+  COMPARISON_CHOICES,
+  SAVE_CHANGE_LABEL,
+  SHOW_AGAIN_LABEL,
+  SHOW_AGAIN_NOTE,
+  valueNameProblem,
   REMOVE_YES_LABEL,
   REOPEN_LABEL,
   TRY_AGAIN_LABEL,
@@ -82,7 +88,7 @@ export function BuilderSteps({ session, busy, run }: { session: BuilderSessionSt
           ) : isStepBlock(entry) ? (
             <Block key={entry.repeatId} block={entry} session={session} waiting={waiting} busy={busy} run={run} onRemove={remove} next={entry.open ? next : null} />
           ) : (
-            <StepRow key={entry.id} step={entry} {...(waiting ? { onRemove: remove } : {})} busy={busy} />
+            <StepRow key={entry.id} step={entry} {...(waiting ? { onRemove: remove, run } : {})} busy={busy} session={session} />
           ),
         )}
         {!inBlock && next}
@@ -137,7 +143,7 @@ function PathBlock({
       </p>
       <ol className="steps__list" aria-label={block.name}>
         {block.steps.map((step) => (
-          <StepRow key={step.id} step={step} busy={busy} {...(waiting ? { onRemove } : {})} />
+          <StepRow key={step.id} step={step} busy={busy} session={session} {...(waiting ? { onRemove, run } : {})} />
         ))}
         {block.steps.length === 0 && !block.open && (
           <li className="steps__row steps__row--muted">
@@ -275,18 +281,122 @@ function NextMark({ text }: { text: string }) {
   )
 }
 
-function StepRow({ step, busy, onRemove }: { step: BuilderStepView; busy: boolean; onRemove?: (stepId: string) => void }) {
+function StepRow({ step, session, busy, onRemove, run }: { step: BuilderStepView; session: BuilderSessionStatus; busy: boolean; onRemove?: (stepId: string) => void; run?: RunBuilderAction }) {
+  const [open, setOpen] = useState(false)
   const full = stepFullLine(step)
+  const changeable = run !== undefined && (step.canChange === true || step.edit !== undefined)
+  const inChange = session.change?.stepId === step.id
   return (
-    <li className="steps__row" data-step={step.id} title={step.detail !== undefined ? `${step.title}: ${step.detail}` : step.title}>
+    <li className={inChange ? 'steps__row steps__row--changing' : 'steps__row'} data-step={step.id} title={step.detail !== undefined ? `${step.title}: ${step.detail}` : step.title}>
       <span className="steps__number">{step.number}</span>
       <Icon name={STEP_ICONS[step.kind]} />
       <span className="steps__text">
         <span className="steps__title">{step.title}</span>
         {step.detail !== undefined && <span className="steps__detail">{step.detail}</span>}
       </span>
+      {changeable && (
+        <button
+          type="button"
+          className="steps__change"
+          aria-label={`${CHANGE_STEP_LABEL}: ${full}`}
+          title={CHANGE_STEP_LABEL}
+          data-change-step={step.id}
+          disabled={busy}
+          {...(step.edit !== undefined ? { 'aria-expanded': open } : {})}
+          onClick={() => (step.edit === undefined ? void run(() => api.builderChangeStep(step.id)) : setOpen((was) => !was))}
+        >
+          <Icon name="edit" />
+        </button>
+      )}
       {onRemove !== undefined && <RemoveButton label={`${REMOVE_STEP_LABEL}: ${full}`} busy={busy} onClick={() => onRemove(step.id)} id={step.id} />}
+      {changeable && open && step.edit !== undefined && <StepEdit key={JSON.stringify(step.edit)} step={step} edit={step.edit} session={session} busy={busy} run={run} onDone={() => setOpen(false)} />}
     </li>
+  )
+}
+
+/** What of a step is changed in place (no page, no AI request), and the way to another element. */
+function StepEdit({ step, edit, session, busy, run, onDone }: { onDone: () => void; step: BuilderStepView; edit: NonNullable<BuilderStepView['edit']>; session: BuilderSessionStatus; busy: boolean; run: RunBuilderAction }) {
+  const comparison = edit.comparison
+  const [text, setText] = useState(edit.name ?? edit.file ?? comparison?.value ?? '')
+  const [is, setIs] = useState(comparison?.is ?? 'contains')
+  const [decimal, setDecimal] = useState<'' | '.' | ','>(comparison?.decimal ?? '')
+  const [error, setError] = useState<string | null>(null)
+  const typed = text.trim()
+  const needsText = comparison === undefined || (is !== 'empty' && is !== 'not_empty')
+  const choice = COMPARISON_CHOICES.find((entry) => entry.is === is)
+  // A comparison of size is about numbers; "equals" keeps what it was.
+  const asNumber = choice?.number === true || (comparison?.as === 'number' && (is === 'equals' || is === 'not_equals'))
+  const problem = edit.name !== undefined ? valueNameProblem(session, typed, step.id) : needsText && typed === '' ? 'Write something here.' : null
+  const same = typed === (edit.name ?? edit.file ?? comparison?.value ?? '') && is === (comparison?.is ?? 'contains') && decimal === (comparison?.decimal ?? '')
+  const save = async (): Promise<BuilderResultReply | null> => {
+    const reply = await api.builderEditStep(
+      step.id,
+      edit.name !== undefined
+        ? { name: typed }
+        : edit.file !== undefined
+          ? { file: typed }
+          : { is, ...(needsText ? { text: typed } : {}), as: asNumber ? 'number' : 'text', ...(asNumber && decimal !== '' ? { decimal } : {}) },
+    )
+    if (reply?.ok === true) onDone()
+    else setError(reply?.error ?? null)
+    return reply
+  }
+  const problemId = `edit-problem-${step.id}`
+  return (
+    <form
+      className="steps__edit"
+      aria-label={`${CHANGE_STEP_LABEL} step ${step.number}`}
+      data-edit-step={step.id}
+      onSubmit={(event) => {
+        event.preventDefault()
+        void run(save)
+      }}
+    >
+      {comparison !== undefined && (
+        <label>
+          The condition is met when the value
+          <select className="field-input" value={is} onChange={(event) => setIs(event.target.value as typeof is)}>
+            {COMPARISON_CHOICES.map((entry) => (
+              <option key={entry.is} value={entry.is}>
+                {entry.label}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      {needsText && (
+        <label>
+          {edit.name !== undefined ? 'Name of this value' : edit.file !== undefined ? 'File name' : 'The value to compare with'}
+          <input type="text" className="field-input" value={text} aria-invalid={problem !== null} aria-describedby={problem !== null ? problemId : undefined} onChange={(event) => setText(event.target.value)} />
+        </label>
+      )}
+      {asNumber && (
+        <label>
+          A number like 1.299 on the page
+          <select className="field-input" value={decimal} onChange={(event) => setDecimal(event.target.value as typeof decimal)}>
+            <option value="">is clear from the page</option>
+            <option value=".">uses a decimal point (1.299)</option>
+            <option value=",">uses a thousands sign (1299)</option>
+          </select>
+        </label>
+      )}
+      {(problem ?? error) !== null && (
+        <p id={problemId} className="notice notice--warn" role="alert">
+          {problem ?? error}
+        </p>
+      )}
+      <div className="actions">
+        <button type="submit" className="btn btn--primary btn--small" data-edit-save disabled={busy || problem !== null || same}>
+          {SAVE_CHANGE_LABEL}
+        </button>
+        {step.canChange === true && (
+          <button type="button" className="btn btn--small" data-show-again title={SHOW_AGAIN_NOTE} disabled={busy} onClick={() => void run(() => api.builderChangeStep(step.id))}>
+            {SHOW_AGAIN_LABEL}
+          </button>
+        )}
+      </div>
+      {step.canChange === true && <p className="muted">{SHOW_AGAIN_NOTE}</p>}
+    </form>
   )
 }
 
@@ -327,7 +437,7 @@ function Block({
       </p>
       <ol className="steps__list" aria-label={blockHeadline(block)}>
         {block.steps.map((step) => (
-          <StepRow key={step.id} step={step} busy={busy} {...(waiting ? { onRemove } : {})} />
+          <StepRow key={step.id} step={step} busy={busy} session={session} {...(waiting ? { onRemove, run } : {})} />
         ))}
         {next}
       </ol>

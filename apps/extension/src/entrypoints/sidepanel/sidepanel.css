@@ -2154,6 +2154,7 @@ summary {
 
 .steps__row {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-start;
   gap: 8px;
   padding: 8px 4px;
@@ -2182,7 +2183,7 @@ summary {
 }
 
 .steps__text {
-  flex: 1 1 auto;
+  flex: 1 1 0;
   min-width: 0;
   display: flex;
   flex-direction: column;
@@ -2205,6 +2206,7 @@ summary {
   text-overflow: ellipsis;
 }
 
+.steps__change,
 .steps__remove {
   flex: none;
   display: inline-flex;
@@ -2212,7 +2214,7 @@ summary {
   justify-content: center;
   width: 28px;
   height: 28px;
-  margin: -3px 0 -3px auto;
+  margin: -3px 0;
   padding: 0;
   border: none;
   border-radius: var(--radius-small);
@@ -2221,6 +2223,11 @@ summary {
   cursor: pointer;
 }
 
+.steps__head > .steps__remove {
+  margin-left: auto;
+}
+
+.steps__change .icon,
 .steps__remove .icon {
   width: 16px;
   height: 16px;
@@ -2229,6 +2236,34 @@ summary {
 .steps__remove:hover:not(:disabled) {
   color: var(--danger);
   background: color-mix(in srgb, var(--danger) 10%, transparent);
+}
+
+.steps__change:hover:not(:disabled) {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+
+.steps__change + .steps__remove {
+  margin-left: -6px;
+}
+
+.steps__row--changing {
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+
+/* The fields under the step they belong to, over the whole width. */
+.steps__edit {
+  flex: 1 1 100%;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 4px 0 4px 26px;
+}
+
+.steps__edit .field-input {
+  width: 100%;
+  box-sizing: border-box;
 }
 
 .steps__row--next .steps__title {
@@ -2307,6 +2342,12 @@ summary {
 .builder-describe {
   display: block;
   margin-top: 12px;
+  font-weight: 600;
+}
+
+.builder-describe textarea {
+  margin-top: 6px;
+  font-weight: 400;
 }
 
 .builder-loose li {

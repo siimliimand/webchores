@@ -42,14 +42,28 @@ export interface GuidedExpect {
 }
 
 /** One proposed step. `value` is an input name or a {{placeholder}} — never a literal value. */
+/**
+ * The AI's judgement of a step that clicks (add-ai-judged-steps design
+ * decision 1): whether it could pay, order, transfer or subscribe, and why.
+ */
+export interface GuidedMoney {
+  moves: boolean
+  why: string
+}
+
 export interface GuidedAction {
   kind: StepType
   /** An outline id from the page outline (like "e12") — never a selector. */
   target: string
   value?: string
   expect?: GuidedExpect
-  /** Repeat from here: this step and those after it, up to going back, are done for every item of the list the target is in. */
+  /**
+   * Repeat from here: this step and those after it, up to going back, are done for every item of the list
+   * the target is in. On an extract step: the value is read in every row of the page shown.
+   */
   each?: true
+  /** Always there on a click and a download that came from the AI. */
+  money?: GuidedMoney
   /** This step finishes the user's current instruction: confirming it sends no AI request. */
   last?: true
 }
@@ -71,6 +85,8 @@ export interface GuidedCondition {
   /** Compare as numbers; with the page's decimal sign when the user said it. */
   as?: 'number'
   decimal?: '.' | ','
+  /** Adds the comparison to the condition that is open, instead of making a new one. */
+  further?: true
 }
 
 /** One column of a row: the name in the file and where the value comes from. */
@@ -148,10 +164,12 @@ export const GUIDED_ANSWER_CONTRACT = [
   '- ONE step for each instruction. After it the user points at the next element, so when their words describe several steps, do the first one on this element and say in "say" what to point at next. Never two actions and never an "actions" array.',
   '- "value" on type, select and check steps is an input name or a {{placeholder}} naming it — never a literal value. On an extract step "value" is REQUIRED and is the NAME of the value that is read (letters, digits, underscore; not used before in this session). On any other step it is not allowed.',
   '- To follow a link, propose a click on it — do not ask the user first. The extension follows the page the click opens (a new tab too), sends you that page\'s outline, and asks the user before it opens another site. Never ask the user to paste an address or to switch tabs: the outline you get is always the page the session is on.',
-  '- "each": true in "action" only when the turn says that the user chose ALL similar elements. The finished workflow then repeats the steps for every item.',
-  '- The USER goes back to the list, ends a repeat, saves rows and adds result pages with their own buttons. Never propose these; when the words ask for one of them, answer "done" and say which button does it ("Done with this item", "Save a row for each item", or pointing at the pager).',
+  '- "money" is REQUIRED in "action" on every click and download: { "moves": true or false, "why": "<short reason in plain words for the user, in their language>" }. "moves" is true when this click itself could pay, order, transfer money, donate or subscribe, whatever language the page is in. Opening or showing a page that is ABOUT payments (a payment history, an invoice, a job ad "Payment specialist") does not move money. When a name is unclear, the user\'s words may explain the button. Judge honestly: a step that moves money is never run.',
+  '- "each": true in "action" only when the turn says that the user chose ALL similar elements. On a click or download the finished workflow then repeats the steps for every item; on an extract step it reads the value in every row of this page, without opening anything.',
+  '- The USER goes back to the list, ends a repeat and saves rows with their own buttons. Never propose these; when the words ask for one of them, answer "done" and say which button does it ("Done with this item" or "Save a row for each item").',
+  '- ONLY WHEN the turn says that result pages are possible and the words ask for all pages: { "say": "...", "nextPages": { "target": "<the picked element\'s id>" } }.',
   '- "expect" always carries "text": the expected result in plain words.',
-  '- ONLY WHEN a value on the page decides: { "say": "...", "condition": { "target": "e12", "is": "contains", "text": "osaline" } } ("is" is one of contains, not_contains, equals, not_equals, less, less_or_equal, greater, greater_or_equal, empty, not_empty; empty and not_empty have no "text"; add "as": "number" to compare numbers). It is ONE comparison on the element the user pointed at. "target" is that element. "text" must be a value the USER wrote; never invent it, and never choose a limit yourself (when the user wrote "cheap" or "only the cheap ones", ask what the limit is). The extension reads the value and compares it; you never judge a value yourself. You will be told only whether the comparison was met. Further comparisons, two paths, tabs and where rows go are the user\'s own buttons: never answer with them.',
+  '- ONLY WHEN a value on the page decides: { "say": "...", "condition": { "target": "e12", "is": "contains", "text": "osaline" } } ("is" is one of contains, not_contains, equals, not_equals, less, less_or_equal, greater, greater_or_equal, empty, not_empty; empty and not_empty have no "text"; add "as": "number" to compare numbers). It is ONE comparison on the element the user pointed at. "target" is that element. "text" must be a value the USER wrote; never invent it, and never choose a limit yourself (when the user wrote "cheap" or "only the cheap ones", ask what the limit is). The extension reads the value and compares it; you never judge a value yourself. You will be told only whether the comparison was met. With "further": true in "condition" the comparison joins the condition that is open: ONLY WHEN the turn says that a condition is open, and the user wants both. Two paths, tabs and where rows go are the user\'s own buttons: never answer with them.',
   '- To ask instead: { "say": "...", "questions": [ "..." ] } — at most THREE questions, never more. A question with a few known answers (every yes/no question included) MUST carry them, in the language of the question: { "question": "...", "options": [ "Yes", "No" ] } with 2 to 6 options of at most 120 characters. Other questions stay plain strings.',
   '- When no step is needed: { "say": "...", "done": true }. It never ends the session; the user does that.',
   '- To see more of the page outline: { "outline": "more", "near": "e12" } or { "outline": "region", "landmark": "main" }.',
@@ -223,6 +241,16 @@ function readSay(value: Record<string, unknown>): { say: string } | { error: str
   return { say: raw }
 }
 
+const MONEY_WHY_MAX_LENGTH = 300
+
+/** The judgement every clicking step needs; its absence is a format error, never read as "harmless". */
+function describeMoney(raw: unknown): { money: GuidedMoney } | { error: string } {
+  if (!isRecord(raw) || typeof raw.moves !== 'boolean' || typeof raw.why !== 'string' || raw.why.trim() === '') {
+    return { error: 'a click or download needs "money": { "moves": true or false, "why": "<short reason>" } — say whether this click itself could pay, order, transfer or subscribe' }
+  }
+  return { money: { moves: raw.moves, why: raw.why.replace(/\s+/g, ' ').trim().slice(0, MONEY_WHY_MAX_LENGTH) } }
+}
+
 function describeAction(raw: unknown): { action: GuidedAction } | { error: string } {
   if (Array.isArray(raw)) {
     return { error: 'ONE step per turn — "action" must be one step object, not an array of steps' }
@@ -277,9 +305,11 @@ function describeAction(raw: unknown): { action: GuidedAction } | { error: strin
     }
   }
   if (raw.each !== undefined && typeof raw.each !== 'boolean') return { error: '"each" must be true, or left out' }
-  if (raw.each === true && kind !== 'click' && kind !== 'download') {
-    return { error: '"each": true belongs to the click that opens one item of a list, or to the download in one of its rows — not to other steps' }
+  if (raw.each === true && kind !== 'click' && kind !== 'download' && kind !== 'extract') {
+    return { error: '"each": true belongs to the click that opens one item of a list, to the download in one of its rows, or to a value read in every row — not to other steps' }
   }
+  const money = kind === 'click' || kind === 'download' ? describeMoney(raw.money) : undefined
+  if (money !== undefined && 'error' in money) return money
   if (raw.last !== undefined && typeof raw.last !== 'boolean') return { error: '"last" must be true, or left out' }
   return {
     action: {
@@ -288,6 +318,7 @@ function describeAction(raw: unknown): { action: GuidedAction } | { error: strin
       ...(rawValue !== undefined ? { value: rawValue } : {}),
       ...(expect !== undefined ? { expect } : {}),
       ...(raw.each === true ? { each: true as const } : {}),
+      ...(money !== undefined ? { money: money.money } : {}),
       ...(raw.last === true ? { last: true as const } : {}),
     },
   }
@@ -346,13 +377,13 @@ const FILE_NAME_MAX_LENGTH = 120
 const COLUMN_NAME_MAX_LENGTH = 60
 const MAX_ROW_COLUMNS = 20
 
-const CONDITION_KEYS = new Set(['target', 'is', 'text', 'as', 'decimal'])
+const CONDITION_KEYS = new Set(['target', 'is', 'text', 'as', 'decimal', 'further'])
 
 function describeCondition(raw: unknown): { condition: GuidedCondition } | { error: string } {
   if (!isRecord(raw)) return { error: '"condition" must be { "target": "e12", "is": "contains", "text": "..." }' }
   const extra = Object.keys(raw).find((key) => !CONDITION_KEYS.has(key))
   if (extra !== undefined) {
-    return { error: `"condition.${extra}" is not allowed: a condition is ONE comparison on the element the user pointed at. Further comparisons, paths, tabs and destinations are the user's own buttons` }
+    return { error: `"condition.${extra}" is not allowed: a condition is ONE comparison on the element the user pointed at. Paths, tabs and destinations are the user's own buttons` }
   }
   if (typeof raw.target !== 'string' || !OUTLINE_ID_PATTERN.test(raw.target)) {
     return { error: '"condition.target" must be an outline id (like "e12") of the caption or the element that holds the value' }
@@ -361,10 +392,12 @@ function describeCondition(raw: unknown): { condition: GuidedCondition } | { err
   if (is === undefined) return { error: `"condition.is" must be one of ${GUIDED_CONDITION_IS.join(', ')}` }
   if (raw.as !== undefined && raw.as !== 'number') return { error: '"condition.as" can only be "number"' }
   if (raw.decimal !== undefined && raw.decimal !== '.' && raw.decimal !== ',') return { error: '"condition.decimal" must be "." or ","' }
+  if (raw.further !== undefined && typeof raw.further !== 'boolean') return { error: '"condition.further" must be true, or left out' }
+  const further = raw.further === true ? { further: true as const } : {}
   const noValue = is === 'empty' || is === 'not_empty'
   if (noValue) {
     if (raw.text !== undefined) return { error: `"condition.text" is not used with "${is}"` }
-    return { condition: { target: raw.target, is } }
+    return { condition: { target: raw.target, is, ...further } }
   }
   if (typeof raw.text !== 'string' || raw.text.trim() === '' || raw.text.length > TEXT_MAX_LENGTH) {
     return { error: `"condition.text" must be the value to compare with, taken from the user's own words (1 to ${TEXT_MAX_LENGTH} characters)` }
@@ -376,6 +409,7 @@ function describeCondition(raw: unknown): { condition: GuidedCondition } | { err
       text: raw.text.trim(),
       ...(raw.as === 'number' ? { as: 'number' as const } : {}),
       ...(raw.decimal !== undefined ? { decimal: raw.decimal as '.' | ',' } : {}),
+      ...further,
     },
   }
 }

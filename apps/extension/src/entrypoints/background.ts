@@ -1192,12 +1192,14 @@ async function runBuilderStepInTab(tab: BuilderTabTarget, request: BuilderRunReq
   const result = reply as {
     ok?: boolean
     error?: string
+    paymentButton?: string
     matchedLocator?: string | null
     matchCount?: number
     url?: string
     checks?: Array<{ check: string; passed: boolean; expected?: string }>
     extracted?: Array<{ name: string; value: string }>
   }
+  if (result.paymentButton !== undefined) return { ok: false, error: result.error ?? 'refused', paymentButton: result.paymentButton }
   // A new tab opened by the step: the session follows it (and checks the
   // expected result there), so this tab's checks do not decide.
   const opened = await openedTabSince(tab, clickedAtIso, request.kind === 'click' ? 2_000 : 0)
@@ -2241,6 +2243,10 @@ async function routePanelMessage(
     }
     case 'builder-approve-step':
     case 'builder-confirm-step':
+    case 'builder-cancel-step':
+    case 'builder-change-step':
+    case 'builder-change-answer':
+    case 'builder-edit-step':
     case 'builder-finish':
     case 'builder-end-repeat':
     case 'builder-answer-effect':
@@ -2251,7 +2257,6 @@ async function routePanelMessage(
     case 'builder-pick-resize':
     case 'builder-pick-group':
     case 'builder-pick-caption':
-    case 'builder-pick-action':
     case 'builder-pick-choice':
     case 'builder-set-value':
     case 'builder-edit-condition':
@@ -2328,7 +2333,18 @@ function dispatchBuilderDecision(
     case 'builder-approve-step':
       return builder.approveStep(raw.site)
     case 'builder-confirm-step':
-      return builder.confirmStep(raw.keepAnyway === true, raw.each)
+      return builder.confirmStep(raw.keepAnyway === true, raw.each, raw.valueName)
+    case 'builder-cancel-step':
+      return builder.cancelStep()
+    case 'builder-change-step':
+      return builder.changeStep(raw.stepId)
+    case 'builder-change-answer':
+      return builder.answerChange(raw.answer)
+    case 'builder-edit-step': {
+      const { type: _type, stepId, ...change } = raw
+      void _type
+      return builder.editStep(stepId, change)
+    }
     case 'builder-finish':
       return builder.finish(raw.anyway === true)
     case 'builder-end-repeat':
@@ -2349,8 +2365,6 @@ function dispatchBuilderDecision(
       return builder.pickGroup(raw.mode)
     case 'builder-pick-caption':
       return builder.pickCaption(raw.caption)
-    case 'builder-pick-action':
-      return builder.pickAction({ action: raw.action, ...(raw.name !== undefined ? { name: raw.name } : {}), ...(raw.text !== undefined ? { text: raw.text } : {}), ...(raw.is !== undefined ? { is: raw.is } : {}), ...(raw.as !== undefined ? { as: raw.as } : {}), ...(raw.decimal !== undefined ? { decimal: raw.decimal } : {}), ...(raw.more === true ? { more: true } : {}) })
     case 'builder-pick-choice':
       return builder.pickChoice(raw.instruction)
     case 'builder-set-value':
@@ -2863,7 +2877,14 @@ export default defineBackground(() => {
                   let picked = /PICKED ELEMENT DATA BEGIN[\s\S]*?"id": "(e\d+)"/.exec(text)?.[1] ?? 'e0'
                   // As a real model, which may only use ids of the outline it was given.
                   if (!(text.split('--- OUTLINE DATA BEGIN ---')[1] ?? '').includes(`"id": "${picked}"`)) picked = 'e0'
-                  return (scripted.shift() ?? '```json\n{ "say": "", "questions": ["What next?"] }\n```').replaceAll('@picked', picked).replace(/@id\(([^|)]+)\|([^)]+)\)/g, (_match, role: string, name: string) => {
+                  let answer = scripted.shift() ?? '```json\n{ "say": "", "questions": ["What next?"] }\n```'
+                  // `@wait(ms)` in front: a model that takes its time.
+                  const wait = /^@wait\((\d+)\)/.exec(answer)
+                  if (wait !== null) {
+                    answer = answer.slice(wait[0].length)
+                    await new Promise((resolve) => setTimeout(resolve, Number(wait[1])))
+                  }
+                  return answer.replaceAll('@picked', picked).replace(/@id\(([^|)]+)\|([^)]+)\)/g, (_match, role: string, name: string) => {
                     const found = [...text.matchAll(new RegExp(`"id": "(e\\d+)",\\s+"role": "${role}",\\s+"name": "${name}"`, 'g'))][0]?.[1]
                     return found ?? 'e0'
                   })

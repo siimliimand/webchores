@@ -141,9 +141,9 @@ export const onboardingCopy = {
   createFlow: {
     title: 'How you create a workflow',
     guided:
-      'You point at one element after another on the live page and choose what should happen with each. You confirm every step, and the finished draft is tested before you approve it.',
+      'You point at one element after another on the live page and describe what should happen with each. You confirm every step, and the finished draft is tested before you approve it.',
     showYou:
-      'When no button fits the element, describe what should happen with it in your own words: the AI makes one step on that element.',
+      'You describe it in your own words, and the AI makes one step on that element. WebChores does not press buttons that clearly pay, like “Pay now”.',
     inspect:
       'The inspect view shows a workflow\'s steps in full detail — it is there for developers. You do not need it to build your first workflow.',
   },

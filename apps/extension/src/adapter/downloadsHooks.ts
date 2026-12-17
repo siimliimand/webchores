@@ -548,24 +548,8 @@ export function createChromeDownloadHooks(deps: DownloadHooksDeps): DownloadHook
 
       const result = await raceAttempts(arm, deadline)
 
-      // Disarm: settle the claim, remove listeners, disarm the page-side
-      // forwarder, then record the method that worked (task 7.4).
-      liveArms.delete(arm.id)
-      arm.settled = true
-      arm.onCapture = null
-      arm.blobUnsubscribe?.()
-      arm.blobUnsubscribe = null
-      if (claimedBy === arm) {
-        claimedBy = null
-        uninstallDeterminingIfIdle()
-      }
-      uninstallOnCreatedIfIdle()
-      uninstallOnChangedIfIdle()
-      try {
-        await deps.contentCommand({ type: 'disarm-blob-catch', runId: '', stepId: '', armId: arm.id })
-      } catch {
-        // The tab may be gone; nothing to disarm there.
-      }
+      // Then record the method that worked (task 7.4).
+      await disarm(arm)
 
       if (result.ok) {
         if (arm.siteKey !== '' && arm.targetSignature !== '') {
@@ -580,6 +564,31 @@ export function createChromeDownloadHooks(deps: DownloadHooksDeps): DownloadHook
       }
       return result
     },
+
+    async cancelDownload(token: ArmToken): Promise<void> {
+      const arm = liveArms.get(token.id)
+      if (arm !== undefined) await disarm(arm)
+    },
+  }
+
+  /** Settles the claim, removes the listeners and disarms the page-side forwarder. */
+  async function disarm(arm: Arm): Promise<void> {
+    liveArms.delete(arm.id)
+    arm.settled = true
+    arm.onCapture = null
+    arm.blobUnsubscribe?.()
+    arm.blobUnsubscribe = null
+    if (claimedBy === arm) {
+      claimedBy = null
+      uninstallDeterminingIfIdle()
+    }
+    uninstallOnCreatedIfIdle()
+    uninstallOnChangedIfIdle()
+    try {
+      await deps.contentCommand({ type: 'disarm-blob-catch', runId: '', stepId: '', armId: arm.id })
+    } catch {
+      // The tab may be gone; nothing to disarm there.
+    }
   }
 
   /* ---------------- attempt racing ---------------- */

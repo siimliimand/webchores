@@ -235,6 +235,16 @@ describe('armDownload method selection (task 7.4)', () => {
     expect(token.requiresClick).toBe(true)
   })
 
+  test('an arm whose click never happened is let go: the next one can be armed, and no listener stays', async () => {
+    const { hooks, commands, downloads } = makeDeps(BUTTON_REPLY)
+    const token = await armFor(hooks)
+    await hooks.cancelDownload?.(token)
+    expect(hooks.holdsClaim()).toBe(false)
+    expect(downloads.determiningListeners).toHaveLength(0)
+    expect(commands.some((command) => command.type === 'disarm-blob-catch')).toBe(true)
+    await expect(armFor(hooks)).resolves.toMatchObject({ requiresClick: true })
+  })
+
   test('a second arm while the claim is held fails with DownloadClaimError', async () => {
     const { hooks } = makeDeps(BUTTON_REPLY)
     await armFor(hooks)

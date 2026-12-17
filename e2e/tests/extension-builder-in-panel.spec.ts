@@ -4,9 +4,7 @@ import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
-import type { Page } from 'playwright'
-
-import { builderDriver } from '../support/builder.js'
+import { answers, builderDriver, screenshots } from '../support/builder.js'
 import { expect, seedOnboardingSeen, test } from '../support/fixtures.js'
 import { E2E_PORTAL_HOSTNAME } from '../support/harness.js'
 import { openSidePanel } from '../support/runner.js'
@@ -14,32 +12,16 @@ import { openSidePanel } from '../support/runner.js'
 /**
  * "Open every ad on every result page, go on only if Töö tüüp contains
  * osaline, save the title and the address", taught in the panel by pointing
- * only (add-pointing-led-steps 7.2) in a real Chromium. The fields of an ad are
- * plain blocks whose order differs between ads, as on cvkeskus.ee: no AI request is sent,
- * and the file holds the part-time ads of both pages and no other.
+ * and describing each step (add-ai-judged-steps 8.1) in a real Chromium. The
+ * fields of an ad are plain blocks whose order differs between ads, as on
+ * cvkeskus.ee. The file holds the part-time ads of both pages and no other.
  */
 
 const KINDS = ['osaline tööaeg', 'täistööaeg', 'Osaline', 'täistööaeg', 'täistööaeg', 'osaline', 'täistööaeg', 'OSALINE tööaeg']
 
 const PER_PAGE = 5
 
-/** Pictures of the step list for the eye: set BWA_SHOTS to a folder. */
-async function screenshots(panel: Page, name: string): Promise<void> {
-  const folder = process.env.BWA_SHOTS
-  if (folder === undefined) return
-  const before = panel.viewportSize()
-  for (const colorScheme of ['light', 'dark'] as const) {
-    for (const width of [320, 420]) {
-      await panel.emulateMedia({ colorScheme })
-      await panel.setViewportSize({ width, height: 900 })
-      await panel.screenshot({ path: path.join(folder, `${name}-${colorScheme}-${width}.png`), fullPage: true })
-    }
-  }
-  await panel.emulateMedia({ colorScheme: 'light' })
-  if (before !== null) await panel.setViewportSize(before)
-}
-
-test('a repeat with a condition, a row and result pages is taught by pointing only, and no request is sent', async ({ runnerExtension }) => {
+test('a repeat with a condition, a row and result pages is taught in the panel, one description at a time', async ({ runnerExtension }) => {
   test.setTimeout(300_000)
   const { context, background } = runnerExtension
   await seedOnboardingSeen(runnerExtension)
@@ -70,8 +52,16 @@ test('a repeat with a condition, a row and result pages is taught by pointing on
   await expect(page.locator('li.ad a')).toHaveCount(PER_PAGE)
   const panel = await openSidePanel(context, runnerExtension.extensionId)
   await page.bringToFront()
-  const { state, point } = builderDriver(panel, background)
+  const { state, settle, script, point } = builderDriver(panel, background)
   const press = (name: string): Promise<void> => panel.locator('.builder').getByRole('button', { name, exact: true }).first().click()
+  /** Types what should happen, as a user does; the first request of a session is shown before it is sent. */
+  const tell = async (words: string, answer: object): Promise<void> => {
+    await script({ say: '', ...answer })
+    await panel.getByLabel('What should happen with this element?').fill(words)
+    await press('Do this')
+    if ((await settle()) === 'first-request') await press('Send')
+    await settle()
+  }
   const keep = async (): Promise<void> => {
     await expect.poll(async () => (await state()).status, { timeout: 60_000 }).toBe('confirm')
     await press('Confirm — keep this step')
@@ -90,7 +80,7 @@ test('a repeat with a condition, a row and result pages is taught by pointing on
   await panel.getByLabel(`All ${PER_PAGE} similar`).click()
   await expect(panel.getByLabel(`All ${PER_PAGE} similar`)).toBeChecked()
   await screenshots(panel, 'picked-group')
-  await press('Open')
+  await tell('open every ad', answers.open(true))
   await keep()
   await page.waitForURL(/\/ad\/\d+/)
   await expect(panel.locator('[data-step-block][data-open="true"]')).toContainText(`For each of ${PER_PAGE} items`)
@@ -101,18 +91,13 @@ test('a repeat with a condition, a row and result pages is taught by pointing on
 
   // 2. Read the title.
   await point(page.getByRole('heading', { level: 1 }))
-  await press('Read the value')
-  await panel.getByLabel('Name of the value').fill('title')
-  await press('Read it')
+  await tell('read the title', answers.read('title'))
   await keep()
 
   // 3. Point at the value under "Töö tüüp": go on only if it contains osaline.
   await point(page.locator('.value').first())
-  expect((await state()).pickedCaption).toBe('Töö tüüp')
   await screenshots(panel, 'picked-value')
-  await press('Add a condition…')
-  await panel.getByLabel('Value the page is compared with').fill('osaline')
-  await press('Add the condition')
+  await tell('go on only if Töö tüüp contains osaline', { condition: { target: '@picked', is: 'contains', text: 'osaline' } })
   await keep()
 
   // 4. Save the title and the address of every ad that gets this far.
@@ -143,15 +128,15 @@ test('a repeat with a condition, a row and result pages is taught by pointing on
 
   // 7. Point at the pager: the same for all result pages.
   await point(page.getByRole('link', { name: 'Next' }))
-  await press('Repeat for all result pages')
+  await tell('do the same on all result pages', { nextPages: { target: '@picked' } })
   await keep()
   await expect(panel.locator('[data-step-block]')).toContainText('on all result pages')
   await screenshots(panel, 'ended-repeat')
 
-  // 8. Finish. Nothing was sent to a model, from the first click to here.
+  // 8. Finish. One request for each description, and none for the buttons.
   await press('That’s everything')
   await expect.poll(async () => (await state()).status, { timeout: 15_000 }).toBe('standing-questions')
-  expect((await state()).turnsUsed ?? 0).toBe(0)
+  expect((await state()).turnsUsed).toBe(4)
   await panel.locator('input[name="builder-nothingFound"][value="stop"]').check()
   await panel.locator('input[name="builder-several"][value="stop"]').check()
   await press('Confirm the answers')

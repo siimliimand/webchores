@@ -1,21 +1,13 @@
 /**
- * Money-moving wording detection (task 3.3, detection half — design decision 5).
+ * The wide list of money words (add-ai-judged-steps design decision 5): a
+ * recorded step whose OWN name holds one gets the effect question, also when
+ * no sent data was seen, so the user decides. What may never be answered
+ * read-only is the much shorter list of clear payment buttons in
+ * `lib/paymentNames.ts`.
  *
- * An action whose target or page wording indicates paying, transferring,
- * ordering or confirming a purchase MUST stay a `write` step: the effect
- * question must not offer the read-only answer for it. This module is the
- * extendable word list + the pure matcher; the session agent applies it to
- * the captured step's nearby text / accessible name / button label.
- *
- * Matching is deliberately conservative and legible: case-insensitive
- * WHOLE-PHRASE matches on non-alphanumeric word boundaries, so `pay` does
- * not match `payload`, `paypal` or `copayment`, but `Pay now`, `pre-pay`,
- * `Submit payment` and `Wire funds` behave as the boundary rules imply.
- *
- * The list is deliberately WIDE (fix task 3.2, design decision 4 of
- * fix-offline-and-recorder-review): a false lock is loud and fixable by
- * re-recording, a missed one is silent — so a page that only shows a
- * "Payment history" link locking too is accepted, not a bug.
+ * Matching is case-insensitive, on WHOLE phrases: `pay` does not match
+ * `payload`, `paypal` or `copayment`, but `pre-pay` and `Wire funds` match.
+ * The list is wide on purpose: one question too many costs a tap.
  */
 
 export const MONEY_WORDS = [

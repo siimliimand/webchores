@@ -58,6 +58,7 @@
 /// <reference lib="dom" />
 /// <reference lib="dom.iterable" />
 
+import { paymentButtonName } from '../content/paymentButton'
 import type { CapturedAction } from './captureTypes'
 import { computeLocatorCandidates } from './locators'
 import { computeA11yContext, isSensitiveField } from './a11y'
@@ -219,6 +220,7 @@ export function createCaptureController(options: CaptureControllerOptions): Capt
       mainFrame: isMainFrame(),
       locators: computeLocatorCandidates(doc, target),
       a11y: computeA11yContext(target),
+      ...(kind === 'click' ? { paymentButton: paymentButtonName(target) !== null } : {}),
       sensitive,
       dataSent: false,
       at: now().toISOString(),
