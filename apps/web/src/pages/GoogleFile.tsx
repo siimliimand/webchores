@@ -14,6 +14,7 @@ import {
   GOOGLE_IDENTITY_SCRIPT,
   UNAVAILABLE_TEXT,
   chosenMessage,
+  excelNote,
   parseGoogleFileParams,
   planGoogleFile,
   readGoogleConfig,
@@ -146,6 +147,7 @@ export function GoogleFilePage() {
             WebChores adds rows to {plan.fileKind === 'sheet' ? 'a Google Sheet' : 'a Google Doc'} that you choose. It can use only the file you choose here and files it creates itself, and
             nothing you choose here goes to the WebChores server.
           </p>
+          {view.state !== 'sent' && excelNote(plan.fileKind) !== null && <p className="muted">{excelNote(plan.fileKind)}</p>}
           {view.state !== 'sent' && (
             <button type="button" className="btn btn--primary" disabled={view.state === 'working'} onClick={() => void choose()}>
               {plan.fileKind === 'sheet' ? 'Choose a Sheet' : 'Choose a Doc'}

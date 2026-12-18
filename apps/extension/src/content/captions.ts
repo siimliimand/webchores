@@ -7,7 +7,7 @@
 
 /// <reference lib="dom" />
 
-import { findCaptionPairs } from '@bwa/interpreter'
+import { findCaptionPairs, isElementVisible } from '@bwa/interpreter'
 
 const VALUE_MAX_LENGTH = 80
 /** Captions shorter than this are too common in words to tell anything. */
@@ -16,6 +16,9 @@ export const CAPTION_MIN_LENGTH = 3
 function clean(text: string | null | undefined, max: number): string {
   return (text ?? '').replace(/\s+/g, ' ').trim().slice(0, max)
 }
+
+/** The text without any spaces: blocks side by side have none between them in `textContent`. */
+const bare = (text: string | null | undefined): string => (text ?? '').replace(/\s+/g, '')
 
 /** The heading of the column a table cell is in, or null. */
 function columnHeading(element: Element): string | null {
@@ -58,13 +61,26 @@ export function captionsAround(doc: Document, element: Element): { own?: { capti
 export function captionOfValue(doc: Document, element: Element): string | null {
   const text = clean(element.textContent, Infinity)
   const pairs = findCaptionPairs(doc)
-  const own = pairs.find((pair) => pair.value === element || (pair.value.contains(element) && clean(pair.value.textContent, Infinity) === text))
+  const own =
+    pairs.find((pair) => pair.value === element || (pair.value.contains(element) && clean(pair.value.textContent, Infinity) === text)) ??
+    // The whole field was picked, caption and value together: nothing else is in it, so the caption names it too.
+    pairs.find((pair) => element.contains(pair.caption) && element.contains(pair.value) && bare(element.textContent) === bare(pair.captionText) + bare(pair.value.textContent))
   if (own === undefined || text === '' || element.closest('h1, h2, h3, h4, h5, h6') !== null) return null
   const wrapper = own.caption.parentElement
   const isField = /^(DT|TH)$/.test(own.caption.tagName) || (wrapper !== null && wrapper === own.value.parentElement && [...wrapper.children].filter((child) => clean(child.textContent, 1) !== '').length === 2)
   if (!isField) return null
   const name = own.captionText.toLowerCase()
   return pairs.filter((pair) => pair.captionText.toLowerCase() === name).length === 1 ? own.captionText : null
+}
+
+/**
+ * True when the element says exactly what the page's only main heading says: the title of an item. Its words are
+ * another item's on the next page and its place may differ, but "the main heading" holds for all of them.
+ */
+export function isMainHeading(doc: Document, element: Element): boolean {
+  const headings = [...doc.querySelectorAll('h1')].filter((heading) => isElementVisible(heading))
+  const text = clean(element.textContent, Infinity)
+  return headings.length === 1 && text !== '' && clean(headings[0]?.textContent, Infinity) === text
 }
 
 /**

@@ -34,6 +34,7 @@ import {
   movedNotice,
   pickedGroupChoiceView,
   pickedLine,
+  whereNextLine,
 } from '../builder-logic'
 import type { RunBuilderAction } from './BuilderSteps'
 
@@ -41,6 +42,7 @@ export function BuilderPointing({ session, busy, run }: { session: BuilderSessio
   const moved = movedNotice(session)
   const picked = session.status === 'pick' ? session.picked : null
   const pointing = session.status === 'pick'
+  const where = whereNextLine(session)
   const heading = moved !== null ? 'The page has changed' : picked !== null ? 'What should happen with it?' : !pointing ? POINT_PAUSED_HEADING : session.change != null ? POINT_CHANGE_HEADING : session.stepList.length === 0 ? POINT_FIRST_HEADING : POINT_NEXT_HEADING
   return (
     <div className="card builder-pick" data-pointing={pointing ? 'on' : 'paused'}>
@@ -67,6 +69,11 @@ export function BuilderPointing({ session, busy, run }: { session: BuilderSessio
         <PickedElement session={session} busy={busy} run={run} />
       ) : (
         <>
+          {where !== null && (
+            <p className="notice" data-where-next>
+              {where}
+            </p>
+          )}
           <p className="muted">{!pointing ? POINT_PAUSED_HINT : session.change != null ? POINT_CHANGE_HINT : POINT_HINT}</p>
           <div className="actions">
             {pointing ? (

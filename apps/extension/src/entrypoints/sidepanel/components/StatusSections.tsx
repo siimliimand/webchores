@@ -15,7 +15,7 @@
 
 import { useState } from 'react'
 import type { StatusSnapshot } from '../../../lib/protocol'
-import { toActiveRunView, toPendingQuestions, toQueuedRuns, toSiteByWorkflow, type PendingQuestionView } from '../view-model'
+import { describePausing, toActiveRunView, toPendingQuestions, toQueuedRuns, toSiteByWorkflow, type PendingQuestionView } from '../view-model'
 import { failureKindLabel } from '../repair-logic'
 import { FlagRunButton } from './FlagRunButton'
 
@@ -30,6 +30,8 @@ export interface StatusSectionsProps {
    * (`flag-run`); absent = hidden. Resolves the inline error text, or null
    * when the flag was recorded.
    */
+  /** Ends the pause the active run is in ("Go on now"); absent = no button. */
+  onGoOnNow?: () => void
   onFlagRun?: (workflowId: string, runId: string, reason?: string) => Promise<string | null>
   /**
    * add-repair-flow (task 3.5): opens the repair view for one page-changed
@@ -132,7 +134,7 @@ export function QuestionList({ questions, onStopRun, onRepair }: { questions: Pe
   )
 }
 
-export function StatusSections({ snapshot, now, onEngageHold, onStopRun, onFlagRun, onRepair }: StatusSectionsProps) {
+export function StatusSections({ snapshot, now, onEngageHold, onStopRun, onGoOnNow, onFlagRun, onRepair }: StatusSectionsProps) {
   const activeRun = toActiveRunView(snapshot)
   // The raw active run (workflowId + runId) for the card's Flag action.
   const activeRunRaw = snapshot.activeRun
@@ -156,6 +158,15 @@ export function StatusSections({ snapshot, now, onEngageHold, onStopRun, onFlagR
               {activeRun.stepTotal !== null ? ` of ${activeRun.stepTotal}` : ''}
             </span>
             <span className="chip chip--running" title="The state of the run that is under way right now">{activeRun.status}</span>
+            {activeRun.pausing !== undefined && (
+              <p className="muted" data-testid="pausing">
+                {describePausing(activeRun.pausing)}{' '}
+                {onGoOnNow !== undefined && (
+                  <button type="button" className="btn" onClick={onGoOnNow}>Go on now</button>
+                )}{' '}
+                <StopRun runId={activeRun.runId} onStopRun={onStopRun} />
+              </p>
+            )}
             {/* add-ratings-and-autonomy (task 3.1): subtle flag action on
                 the running run (a watched run can be marked wrong live). */}
             {onFlagRun !== undefined && activeRunRaw !== null && (

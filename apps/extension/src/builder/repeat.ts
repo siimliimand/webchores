@@ -9,15 +9,28 @@
  * log and writes the loop into the document.
  */
 
-import type { RecordingStep, WorkflowDocument, WorkflowStep } from '@bwa/workflow-schema'
+import type { Pause, RecordingStep, WorkflowDocument, WorkflowStep } from '@bwa/workflow-schema'
 import { branchComparisons, toCondition } from './condition'
 import { withNextTargetExpects } from './log'
+
+/** The pauses the user set that the loop can hold: pages only with result pages. */
+function pauseOf(set: { items?: Pause; pages?: Pause } | undefined, hasPages: boolean): { items?: Pause; pages?: Pause } | undefined {
+  if (set === undefined) return undefined
+  const out: { items?: Pause; pages?: Pause } = {
+    ...(set.items !== undefined ? { items: set.items } : {}),
+    ...(hasPages && set.pages !== undefined ? { pages: set.pages } : {}),
+  }
+  return Object.keys(out).length === 0 ? undefined : out
+}
 
 /** The most result pages one run opens. */
 export const MAX_RESULT_PAGES = 100
 
 /** The most items one run does; the workflow says so, and a longer list is cut with a warning. */
 export const MAX_REPEATED_ITEMS = 100
+
+/** The most repeats inside one another (a list on an item's page of a list on an item's page...). */
+export const MAX_REPEAT_LEVELS = 3
 
 const LOOP_PREFIX = 'repeat_'
 const BACK_PREFIX = 'back_'
@@ -32,28 +45,35 @@ interface RepeatSpan {
   closed: boolean
   /** The steps read inside the current item of the list the page already shows; nothing is opened. */
   inItem: boolean
+  /** 0 for a repeat of the workflow's own page, 1 for one inside an item, and so on. */
+  depth: number
 }
 
 function repeatSpans(log: ReadonlyArray<RecordingStep>): RepeatSpan[] {
   const spans: RepeatSpan[] = []
-  let open: RepeatSpan | null = null
+  // The repeats that are open, the outermost first; a step belongs to every one of them.
+  const stack: RepeatSpan[] = []
   for (const step of log) {
+    // "On to the next result pages" is an entry of its own, never a step of the repeat that is still open.
+    if (stack.length > 0 && step.capture.pages !== undefined) continue
     const each = step.capture.each
-    if (open === null && each !== undefined) {
-      open = { first: step, each, ids: [step.id], closed: false, inItem: step.capture.inItem === true }
-      spans.push(open)
+    if (each !== undefined && stack.length < MAX_REPEAT_LEVELS && !(stack.at(-1)?.inItem === true)) {
+      const span: RepeatSpan = { first: step, each, ids: [step.id], closed: false, inItem: step.capture.inItem === true, depth: stack.length }
+      for (const outer of stack) outer.ids.push(step.id)
+      spans.push(span)
+      stack.push(span)
       // A download in a row never leaves the list: it is the whole repeat.
       if (step.type === 'download') {
-        open.closed = true
-        open = null
+        span.closed = true
+        stack.pop()
       }
       continue
     }
-    if (open === null) continue
-    open.ids.push(step.id)
+    if (stack.length === 0) continue
+    for (const open of stack) open.ids.push(step.id)
     if (step.capture.endsEach === true) {
-      open.closed = true
-      open = null
+      const ended = stack.pop()
+      if (ended !== undefined) ended.closed = true
     }
   }
   return spans
@@ -68,6 +88,7 @@ export interface Repeat {
   each: { locator: string; count: number }
   /** The address of the list its items are on. */
   listUrl: string
+  depth: number
 }
 
 export function repeatsOf(log: ReadonlyArray<RecordingStep>): Repeat[] {
@@ -79,21 +100,26 @@ export function repeatsOf(log: ReadonlyArray<RecordingStep>): Repeat[] {
     inItem: span.inItem,
     each: span.each,
     listUrl: span.first.capture.url,
+    depth: span.depth,
   }))
 }
 
 /** The repeat the log has just closed (its last entry goes back to the list), when no result pages follow it yet. */
 export function closedRepeatAtEnd(log: ReadonlyArray<RecordingStep>): { listUrl: string; each: { locator: string; count: number } } | null {
-  const last = repeatSpans(log).at(-1)
   const end = log.at(-1)
-  if (last === undefined || !last.closed || end === undefined || last.ids.at(-1) !== end.id) return null
+  const last = repeatSpans(log).filter((span) => span.closed && end !== undefined && span.ids.at(-1) === end.id).at(-1)
+  if (last === undefined) return null
   return { listUrl: last.first.capture.url, each: last.each }
 }
 
 /** The repeat the session is in the middle of, or null. */
 export function openRepeat(log: ReadonlyArray<RecordingStep>): Repeat | null {
-  const last = repeatsOf(log).at(-1)
-  return last === undefined || last.closed ? null : last
+  return repeatsOf(log).filter((repeat) => !repeat.closed).at(-1) ?? null
+}
+
+/** How many repeats are open inside one another (0 when none). */
+export function openRepeatLevels(log: ReadonlyArray<RecordingStep>): number {
+  return repeatsOf(log).filter((repeat) => !repeat.closed).length
 }
 
 /** True when the repeat opens its items and does nothing there (a read or a download in the list itself is something). */
@@ -153,18 +179,34 @@ function fileNameFrom(name: string): string {
  * each item become the rows of one CSV file — a variable alone would keep
  * the last item only.
  */
-export function withRepeats(document: WorkflowDocument, fullLog: ReadonlyArray<RecordingStep>): WorkflowDocument {
+export function withRepeats(
+  document: WorkflowDocument,
+  fullLog: ReadonlyArray<RecordingStep>,
+  pauses: Readonly<Record<string, { items?: Pause; pages?: Pause }>> = {},
+): WorkflowDocument {
   // "On to the next result pages" is an entry of its own in the log; the
   // loop it belongs to carries it as `pages`, so it is no step of the document.
   const pageEntries = fullLog.filter((step) => step.capture.pages !== undefined)
   const log = fullLog.filter((step) => step.capture.pages === undefined)
   const doc: WorkflowDocument = pageEntries.length === 0 ? document : { ...document, steps: document.steps.filter((step) => !pageEntries.some((entry) => entry.id === step.id)) }
-  const spans = repeatSpans(log).filter((span) => doc.steps.some((step) => step.id === span.first.id))
+  // The deepest repeats first: an inner loop is made before the loop around it.
+  const spans = repeatSpans(log).filter((span) => doc.steps.some((step) => step.id === span.first.id)).sort((a, b) => b.depth - a.depth)
   if (spans.length === 0) return withOutsideConditions(withNextTargetExpects(doc), log)
+  // The repeats around a repeat, by what each one held when the log was read.
+  const enclosingOf = new Map(spans.map((span) => [span, spans.filter((other) => other !== span && other.ids.includes(span.first.id))] as const))
+  const syncEnclosing = (span: RepeatSpan, stepsNow: readonly WorkflowStep[], extra: readonly string[] = []): void => {
+    for (const outer of enclosingOf.get(span) ?? []) {
+      const at = (id: string): number => stepsNow.findIndex((candidate) => candidate.id === id)
+      const start = at(outer.first.id)
+      const end = Math.max(...[...outer.ids, ...span.ids, ...extra].map(at))
+      if (start >= 0 && end >= start) outer.ids = stepsNow.slice(start, end + 1).map((candidate) => candidate.id)
+    }
+  }
+  const deepestFor = (id: string): RepeatSpan | undefined => spans.filter((candidate) => candidate.ids.includes(id)).sort((a, b) => b.depth - a.depth)[0]
 
   const recorded = new Map(log.map((step) => [step.id, step]))
   let steps: WorkflowStep[] = doc.steps.map((step) => {
-    const span = spans.find((candidate) => candidate.ids.includes(step.id))
+    const span = deepestFor(step.id)
     const source = recorded.get(step.id)
     if (span === undefined || source === undefined || !('target' in step) || step.target === undefined) return step
     // Read inside the item on the list's own page: the locators are the item's own, the target names the repeat.
@@ -187,6 +229,7 @@ export function withRepeats(document: WorkflowDocument, fullLog: ReadonlyArray<R
     const at = steps.findIndex((step) => step.id === span.ids.at(-1))
     steps = [...steps.slice(0, at + 1), back, ...steps.slice(at + 1)]
     span.ids.push(back.id)
+    syncEnclosing(span, steps)
   }
 
   // What each step waits for is decided before the loop stands between them.
@@ -197,7 +240,10 @@ export function withRepeats(document: WorkflowDocument, fullLog: ReadonlyArray<R
     const loopId = `${LOOP_PREFIX}${span.first.id}`
     const ownRows = span.ids.some((id) => steps.find((candidate) => candidate.id === id)?.type === 'collect')
     const rows: Record<string, string> = {}
-    for (const id of span.ids) {
+    // What the repeats around it read before it began belongs to its rows too.
+    const startAt = steps.findIndex((candidate) => candidate.id === span.first.id)
+    const before = (enclosingOf.get(span) ?? []).flatMap((outer) => outer.ids).filter((id) => steps.findIndex((candidate) => candidate.id === id) < startAt)
+    for (const id of [...new Set([...before, ...span.ids])]) {
       const step = steps.find((candidate) => candidate.id === id)
       // A value read on one path only is empty on the other: it is no column of its own accord.
       if (step?.type === 'extract' && step.set !== undefined && recorded.get(id)?.capture.path === undefined) rows[step.set] = `{{${step.set}}}`
@@ -224,6 +270,7 @@ export function withRepeats(document: WorkflowDocument, fullLog: ReadonlyArray<R
       steps = placed.steps
       span.ids.splice(0, span.ids.length, ...placed.ids)
     }
+    syncEnclosing(span, steps)
     // Result pages: the loop goes on with the next page, and the way back returns to the page it is on.
     const lastAt = fullLog.findIndex((step) => step.id === span.ids.at(-1))
     const afterSpan = span.closed && lastAt >= 0 ? fullLog[lastAt + 1] : undefined
@@ -238,8 +285,10 @@ export function withRepeats(document: WorkflowDocument, fullLog: ReadonlyArray<R
       each: [span.each.locator],
       ...(pages !== undefined ? { pages } : {}),
       maxIterations: MAX_REPEATED_ITEMS,
+      ...(pauseOf(pauses[span.first.id], pages !== undefined) !== undefined ? { pause: pauseOf(pauses[span.first.id], pages !== undefined) } : {}),
       steps: span.ids,
     }
+    syncEnclosing(span, [...steps.slice(0, at), loop, ...steps.slice(at)], [loopId])
     steps = [...steps.slice(0, at), loop, ...steps.slice(at)].map((step) => {
       if (span.inItem && step.id === backId && step.type === 'wait_for') {
         const { target: _target, ...bare } = step
@@ -253,7 +302,8 @@ export function withRepeats(document: WorkflowDocument, fullLog: ReadonlyArray<R
       if (step.id === backId && step.type === 'navigate') {
         return {
           ...step,
-          ...(pages !== undefined ? { url: `{{${loopId}_page_url}}` } : {}),
+          // An inner list is found again on the page it was on, whatever its address was when it was recorded.
+          ...(pages !== undefined || span.depth > 0 ? { url: `{{${loopId}_page_url}}` } : {}),
           expect: { elementPresent: span.each.locator, timeoutMs: 30_000 },
         }
       }

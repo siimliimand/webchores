@@ -4,6 +4,7 @@
  * handler and tests call it directly; no browser involved.
  */
 
+import { longestPauseSeconds } from '@bwa/workflow-schema'
 import type { RunRecord } from '../lib/stores'
 import type { StepLogEntry } from '@bwa/interpreter'
 import {
@@ -112,12 +113,15 @@ function workflowEntry(record: WorkflowRecord, schedules: ScheduleStore, noticeP
       }
     })
   const trigger = record.activeVersion !== undefined ? record.versions[record.activeVersion]?.doc.trigger : undefined
+  const activeDoc = record.activeVersion !== undefined ? record.versions[record.activeVersion]?.doc : undefined
+  const pauseSeconds = activeDoc === undefined ? 0 : longestPauseSeconds(activeDoc)
   return {
     id: record.id,
     name: record.name,
     activeVersion: record.activeVersion ?? null,
     versions,
     ...(trigger !== undefined ? { trigger } : {}),
+    ...(pauseSeconds > 0 ? { longestPauseSeconds: pauseSeconds } : {}),
     // Task 3.3: the schedule's paused state (design decision 7) — the
     // panel renders the paused card with a Resume action.
     ...(schedules[record.id]?.paused === true ? { schedulePaused: true } : {}),

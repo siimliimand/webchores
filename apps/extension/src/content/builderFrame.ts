@@ -40,7 +40,7 @@ import { applyEvent, findNextPageControl, pagerOfControl, waitForInDocument } fr
 import { isDataSendWithin, openedUrlsSince, parseDataSentMessage, parseOpenedUrlMessage, type DataSentFeedEvent, type OpenedUrlEvent } from '../recorder/dataSent'
 import { computeLocatorCandidates } from '../recorder/locators'
 import { findGroup, findListAgain, type Group } from './similarItems'
-import { captionOfValue, captionsAround } from './captions'
+import { captionOfValue, captionsAround, isMainHeading } from './captions'
 import { rowAround } from './rows'
 import { isWebLink, paymentButtonName } from './paymentButton'
 
@@ -476,13 +476,19 @@ export function createBuilderFrame(deps: BuilderFrameDeps = {}): BuilderFrameCon
         // A caption entry stands for the value beside it: the ad's fields are
         // optional, so the caption (never a position) is what finds it again.
         const captionLocator = entry !== null && entry.role === 'caption' && entry.name !== '' ? `beside=${entry.name}` : null
-        const candidates =
+        let candidates =
           captionLocator !== null
             ? [{ locator: captionLocator, matches: resolveLocatorCandidates(captionLocator, scope).length, within: undefined as string | undefined }]
             : computeLocatorCandidates(scope, element)
         // A value that is read: its caption finds it on the other items, its text and position may not.
         const readCaption = captionLocator === null && command.kind === 'extract' ? captionOfValue(scope, element) : null
-        if (readCaption !== null) candidates.unshift({ locator: `beside=${readCaption}`, matches: 1, within: undefined })
+        // Locators must stay in the schema's order (role first, css and position last), so those that would stand
+        // before it go: they name this one item by its own words anyway.
+        if (readCaption !== null) {
+          candidates = [{ locator: `beside=${readCaption}`, matches: 1, within: undefined }, ...candidates.filter((candidate) => !candidate.locator.startsWith('role='))]
+        } else if (captionLocator === null && command.kind === 'extract' && isMainHeading(scope, element)) {
+          candidates = [{ locator: 'css=h1', matches: 1, within: undefined }, ...candidates.filter((candidate) => /^(css|pos)=/.test(candidate.locator) && candidate.locator !== 'css=h1')]
+        }
         // A navigate runs from the target link's address (the nearest
         // anchor's absolute href; other targets carry none).
         const anchor = element.closest('a[href]')

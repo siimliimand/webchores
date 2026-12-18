@@ -62,8 +62,11 @@ every background sync loop check for a pairing first and do nothing without one 
 
 ## Google files (only in builds that include them)
 
-A workflow can add the rows it collected to a Google Sheet or Google Doc that **you** choose, after a run has
-succeeded. This is the one thing a workflow can change outside your computer; on websites it still only reads.
+A workflow can add what it collected to a Google Sheet or Google Doc that **you** choose. A Sheet is filled **while
+the run goes on**: each value is written into the row of its item soon after it is read, also in a run that fails or
+is stopped later. A cell that already holds something is kept, unless you allowed that column to be replaced; a run
+only adds to the file and never removes a row. A Doc gets its lines after a run has succeeded. Nothing is written
+while you build a workflow or in a test. This is the one thing a workflow can change outside your computer; on websites it still only reads.
 The store build that is submitted without a Google client does not include it.
 
 - **Only when you ask.** The extension asks Google for access only after you choose a Google file as a destination
@@ -75,8 +78,15 @@ The store build that is submitted without a Google client does not include it.
   directly. Our server never receives a Google token, a file name, a file id or a row, and nothing from a chosen
   file is sent to an AI. The file page on our website (`/google-file`) loads Google's picker in your browser and
   hands the choice to the extension; it makes no request to our server.
+- **Column names stay here.** For a Sheet you already have, the panel shows its column names and which value you
+  matched to which, so you can choose. The names and the matching stay on this device: they are not part of the
+  workflow document, a backup, an export or a run result. They reach an AI **only if you press "Let the AI suggest the
+  matching"**: then the names in the Sheet's first row (at most 50 names of 80 characters), the names of the step's
+  columns and your own instruction are sent, and nothing else of the Sheet: never its title, its id, a row or the key
+  column. The answer is shown for you to change and is used only when you confirm.
 - **Kept on this device.** Which file a step uses is stored in your browser's extension storage, apart from the
-  workflow document. It is not part of a backup, an export, a run result or a log. A workflow restored on another
+  workflow document. While you build, the choice waits in a slot of the building session and is removed when the
+  session stops. It is not part of a backup, an export, a run result or a log. A workflow restored on another
   computer asks you to choose the file again.
 - **Disconnect.** Settings shows whether Google is connected. "Disconnect Google" withdraws the extension's access
   at Google and removes what the device keeps for it; your files and the rows still waiting stay.

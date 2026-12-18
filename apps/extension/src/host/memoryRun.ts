@@ -161,7 +161,10 @@ function withCountNote(state: RunState, stepId: string, note: string): RunState 
  * a prepared commit (design decision 6). Nothing is written to storage here.
  */
 export async function prepareMemoryEnd(state: RunState, doc: WorkflowDocument | undefined, deps: MemoryEndDeps): Promise<MemoryEnd> {
-  if (state.status !== 'succeeded' || doc === undefined || isDiagnosticState(state) || !hasMemory(doc)) return { state }
+  // A run that ends in failure or by a stop still keeps the rows its finished items found (live rows); nothing else moves.
+  const partial = state.status === 'failed-and-notified' || state.status === 'stopped-by-user'
+  if ((state.status !== 'succeeded' && !partial) || doc === undefined || isDiagnosticState(state) || !hasMemory(doc)) return { state }
+  if (partial && (state.collectPending ?? []).every((entry) => entry.rows.length === 0)) return { state }
   // "Nothing to fetch this time" is a success that fetched nothing: nothing moves.
   if (state.nothingFound === true) return { state }
 
@@ -170,7 +173,7 @@ export async function prepareMemoryEnd(state: RunState, doc: WorkflowDocument | 
   const collectedRows = pending.reduce((sum, entry) => sum + entry.rows.length, 0)
   // A run over a list that held no rows (onEmpty: accept) moves nothing, so
   // the next run reads the same page again.
-  const moveValues = !(collectSteps.length > 0 && collectedRows === 0)
+  const moveValues = !partial && !(collectSteps.length > 0 && collectedRows === 0)
 
   let next = state
   const collections: MemoryCommit['collections'] = []
@@ -187,9 +190,16 @@ export async function prepareMemoryEnd(state: RunState, doc: WorkflowDocument | 
         merged.reason === 'rows'
           ? `The collection of step "${entry.stepId}" is full: it would hold ${merged.rows} rows and the limit is 10,000. Nothing was removed. Save the file and clear the collection on the workflow's page, then run again.`
           : `The collection of step "${entry.stepId}" is full: it would take ${(merged.bytes / 1024 / 1024).toFixed(1)} MB and the limit is 2 MB. Nothing was removed. Save the file and clear the collection on the workflow's page, then run again.`
+      if (partial) return { state }
       return { state: failed(state, doc, entry.stepId, MEMORY_FAILURE.COLLECTION_FULL, message, true) }
     }
     const googleStep = doc.steps.find((step): step is Extract<typeof step, { type: 'collect' }> => step.type === 'collect' && step.id === entry.stepId && step.to !== undefined)
+    // A Sheet row made from `values` was written cell by cell while the run went on; it only joins the collection now.
+    if (googleStep?.to === 'google_sheet' && googleStep.values !== undefined) {
+      next = withCountNote(next, entry.stepId, `collect added ${merged.added} row(s) and skipped ${merged.skipped} already there`)
+      collections.push({ stepId: entry.stepId, collection: merged.collection })
+      continue
+    }
     if (googleStep?.to !== undefined) {
       // Rows for a Google file are not written now: they are committed with the run
       // and added afterwards in batches (design decision 13). Nothing is lost on a crash.
@@ -221,6 +231,7 @@ export async function prepareMemoryEnd(state: RunState, doc: WorkflowDocument | 
         })
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error)
+        if (partial) return { state }
         return {
           state: failed(
             state,

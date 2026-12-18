@@ -649,3 +649,55 @@ Revisit trigger: the picked file cannot be used by the extension's client; Googl
 **Unchanged:** the workflow schema, the backend, no AI at run time, approval of steps that may send data, the turn cap of 60 and the ledger (027), what the AI is told about a group (its size only).
 
 Revisit trigger: ordinary workflows come near the turn cap; people miss a step type without AI; a payment button in another language gets through.
+
+## 047 — 2026-12-17 — decided (owner asked for it; the details are assumed) — Saving data is one card in the builder: where, which file, which columns (amends 045, detail d, and 040.4)
+
+**Context:** On 2026-12-17 the owner could not find out how to store data in a Google file while building. The saving button was only offered inside an open repeat, asked for a name instead of a file, and the file was chosen on another page after the workflow was finished. The design is the OpenSpec change `simplify-saving-data`.
+
+**Decision:**
+
+1. **The choice moves to the card (amends 045, detail d).** "Save data" is shown as soon as a value was read, inside or outside a repeat, and in an open repeat also before that (each item's address can be saved), and replaces "Save a row for each item". On its card the user chooses a new Google Sheet, an existing Google Sheet, a Google Doc or a CSV file in Downloads, and chooses or creates the file there and then, while the page with the values is open. The file page `/google-file` is still how an existing file is picked.
+2. **Why detail d no longer holds.** It moved the choice to the workflow's page because step ids are fixed only when the draft is made. A slot `googleFile:<workflow>:draft` solves that: a workflow has at most one saving step, the card writes to the slot whatever the step's number is, and storing the draft copies the slot to the id of its `collect` step and empties it. Stopping the session removes it. Without this the user had to understand ids, and the owner could not find the choice.
+3. **Columns can be seen and matched.** For an existing Sheet the card shows its real column names, suggests a match when the names are the same apart from case, accents, spaces, `_` and `-`, and lets the user change it. The matching is kept in the device's choice (`columns`), never in the document, a backup, a run result or an AI request. A name that is not matched is used as it is, so older choices work. A Sheet that is created gets the step's names as its header at once.
+4. **One row for each run outside a repeat (amends 040.4).** A row made outside a repeat has no key and is added on every successful run, also with the same values. A row inside a repeat is still keyed by the page's address, so ads seen before are skipped.
+5. **`run_date`** is a reserved value in a row: the day the run started, in the computer's time zone, written year-month-day and fixed at the start so a run over midnight keeps one date. An input or a read value with this name is refused. A Doc line reaches it through a column.
+6. **Excel.** The file page says that `.xlsx` files are not listed and that "File", "Save as Google Sheets" turns one into a Sheet. Reading or writing `.xlsx` is not planned.
+
+**Not included:** more than one saving step in a workflow, changing the header of an existing Sheet, a CSV file outside Downloads, a wider Google scope (`drive.file` stays).
+
+**Open:** an existing Sheet depends on the real-account spike (task 1.1 of this change, and 1.1 of `add-condition-paths-tabs-and-google-files`). If a file picked on our page cannot be used by the extension's own access, the release offers only a new Sheet or Doc.
+
+Revisit trigger: the picked file cannot be used by the extension; people need a second saving step; people keep a header that the user cannot edit.
+
+## 048 — 2026-12-17 — assumed — What is read on every item is found by its label or as the page's main heading, not by its place or its words
+
+**Context:** On cvkeskus.ee the owner picked the whole "Töö tüüp täistööaeg" field and the ad's title. The field was kept by its place (5th row on one ad, 4th on another, so another field was read), and the title by the first ad's own words (nothing found on the others).
+
+**Decision:** A picked field that is only a caption and its value is found by the caption, as a picked value already was. An element that says exactly what the page's only visible `h1` says is found by `css=h1` first. When a trial on other items fails, or no item meets the condition, the panel offers "Point again for step N", which opens the change of that step (046.8). No AI repair of a trial: the AI sees neither the other items nor what was read there, and the cause is which element or locator was chosen.
+
+Revisit trigger: steps that fail on other items for a reason pointing again does not solve.
+
+## 049 — 2026-12-18 — decided (owner asked for it; the details are assumed) — Result pages wait for the new address; pauses; repeats three levels deep; Sheets filled while the run goes on (amends 037, 040.6 and 045.3)
+
+**Context:** The owner's "cvk" workflow on cvkeskus.ee did only result page 1 and its Sheet stayed empty. The OpenSpec change is `add-nested-repeats-pauses-and-live-rows`.
+
+**Decision:**
+
+1. **Result pages.** After the click on the next page, the run waits until the address has changed before it compares addresses; if it never changes the repeat ends with "the next page did not open". A click inside a pager already used as result pages is not kept as a step.
+2. **Pauses (new).** Every repeat pauses between items (2–6 s) and between result pages (5–15 s) by default, at random. The user can set an amount and a unit from seconds to months (month = 30 days, at most 365 days), fixed or as a range. Long pauses survive restarts. Test runs and trials cap a pause at 5 s.
+3. **Nested repeats (amends 037).** Up to three levels. Each level has its own pages, pauses, way back and failure counts; a stopped job continues at the same item on every level. Run-wide limit 10,000 opened items.
+4. **Sheets filled while the run goes on (amends 045.3).** Each value goes to its cell soon after it is read, in the row of the current item. A filled cell is never changed unless the user allowed that column. Rows stay when a run fails or is stopped; test runs, trials and building write nothing.
+5. **Mixed languages.** No translation of captions; the user adapts the workflow.
+6. **Week limit (amends 040.6).** Planned pauses do not count.
+7. **Sheet check.** On choosing an existing Sheet the panel compares its header on the device. Header names (row 1 only) go to the AI only when the user presses "Let the AI suggest the matching"; nothing else of the Sheet does, ever.
+8. **Overlap.** A scheduled occurrence that comes due while the same workflow's run goes on is recorded `skipped-duplicate`, naming the earlier run.
+
+**Not included:** pagers that keep the same address; a repeat in a condition's path inside another repeat; `.xlsx`; renaming existing headers.
+
+Revisit trigger: the default pause makes runs too slow; Sheet quota errors during long lists; people want the AI to see more than header names.
+
+### 049 follow-up (2026-12-18): what the first build of live rows does
+
+- An item keeps ONE row of a Sheet across runs: the row is found again by its mark (the item's identity), so a second run over the same ads fills only empty cells (and the columns the user allowed to be replaced) and adds no second row. A run over a new ad adds a row.
+- A run that fails or is stopped keeps and saves the rows its finished items found (Downloads CSV, Doc lines); the page number and other remembered inputs still move only on success.
+- "Let the AI suggest the matching" uses the session's own route with the existing `build-step` purpose; it is not yet tried against the hosted relay or a real model.

@@ -21,13 +21,14 @@
  * - privacy: the masking mapping never reaches the persisted session.
  */
 
-import { describe, expect, test } from 'vitest'
+import { describe, expect, test, vi } from 'vitest'
 import { MemoryDriver, setStorageDriver } from '../lib/storage'
 import { STORAGE_KEYS, type VersionProvenance } from '../lib/stores'
 import type { WorkflowDocument } from '@bwa/workflow-schema'
 import { validateWorkflow } from '@bwa/workflow-schema'
 import type { DraftingTurn } from '@bwa/drafting'
 import type { BuilderToContent } from '../lib/protocol'
+import { loadDraftChoice, saveDraftChoice } from '../google/choice'
 import { loadMappingEntries, saveMappingEntry, saveRecording, loadRecording } from '../recorder/store'
 import { DraftingApiError } from '../drafting/errors'
 import { BUILDER_SESSION_MAX_TURNS, LATE_TAB_WAIT_MS, createBuilderSession, type BuilderSessionDeps, type BuilderRunOutcome } from './session'
@@ -902,6 +903,26 @@ describe('the done gate + draft + cold replay (tasks 3.4/3.5, decisions 6 + 7)',
     // The standing answers ride the document (decision 7).
     expect(h.imports[0]?.doc.cases).toMatchObject({ nothingFound: 'succeed_empty', several: 'stop' })
   await settled()
+  })
+
+  test('the slot of the session\'s choice is emptied when the draft is stored (simplify-saving-data 3.1)', async () => {
+    const h = await sessionWithDownload()
+    const workflowId = ((await loadBuilderSession()) as BuilderSessionState).workflowId
+    await saveDraftChoice(workflowId, { kind: 'google_sheet', fileId: 'f1', name: 'Ads', sheetId: 0, sheetTitle: 'Sheet1' })
+    await h.service.finish()
+    await h.service.setStandingAnswers('succeed_empty', 'stop')
+    await waitForState((s) => s?.status === 'draft-ready', 'draft-ready')
+    expect(await loadDraftChoice(workflowId)).toBeUndefined()
+    await settled()
+  })
+
+  test('stopping the session removes the slot (simplify-saving-data 3.1)', async () => {
+    const h = await sessionWithDownload()
+    const workflowId = ((await loadBuilderSession()) as BuilderSessionState).workflowId
+    await saveDraftChoice(workflowId, { kind: 'google_sheet', fileId: 'f1', name: 'Ads' })
+    await h.service.cancel()
+    expect(await loadDraftChoice(workflowId)).toBeUndefined()
+    await settled()
   })
 
   test('"That\'s everything" without goal evidence is refused to the user, with no AI request', async () => {
@@ -1906,6 +1927,29 @@ describe('for each item of a list', () => {
     expect(validateWorkflow(doc).ok).toBe(true)
   })
 
+  test('a pause set on the repeat goes into the draft; an upside-down range is refused (7.3)', async () => {
+    const { h } = listHarness(SIMILAR)
+    h.answers = [proposalAnswer('e1', 'click', 'Open one'), proposalAnswer('e1', 'download')]
+    await startSession(h)
+    await waitForState((s) => s?.status === 'confirm', 'the item tab')
+    await h.service.confirmStep(false, true)
+    await describeStep(h, 'download it')
+    await waitForState((s) => s?.status === 'confirm' && s.log.length === 1, 'the download')
+    await h.service.confirmStep()
+    expect((await h.service.endRepeat()).ok).toBe(true)
+    await waitForState((s) => s?.status === 'pick', 'done')
+    const refused = await h.service.setRepeatPause('s1', 'items', { unit: 'hours', min: 2, max: 1 })
+    expect(refused.ok).toBe(false)
+    expect((await h.service.setRepeatPause('s1', 'items', { unit: 'hours', min: 1, max: 2 })).ok).toBe(true)
+    const shown = (await h.service.state())?.stepList.find((entry) => 'repeatId' in entry)
+    expect(shown).toMatchObject({ pause: { items: { unit: 'hours', min: 1, max: 2 } } })
+    await finishBuilding(h)
+    await h.service.setStandingAnswers('stop', 'stop')
+    const doc = h.imports.at(-1)?.doc
+    expect(doc?.steps.find((s) => s.type === 'loop')).toMatchObject({ pause: { items: { unit: 'hours', min: 1, max: 2 } } })
+    expect(validateWorkflow(doc).ok).toBe(true)
+  })
+
 })
 
 describe('conditions and rows for each item (add-builder-conditions-and-paging)', () => {
@@ -2132,6 +2176,193 @@ describe('conditions and rows for each item (add-builder-conditions-and-paging)'
     await h.service.confirmStep()
     expect((await h.service.addRow('more.csv', true)).ok).toBe(false)
   })
+describe('"Save data" card (simplify-saving-data 4.1, 4.5, 4.6)', () => {
+  /** A value read outside any repeat. */
+  async function readOutside(h: ReturnType<typeof adHarness>, name: string, id = 'e4'): Promise<void> {
+    await point(h, id)
+    await doStep(h, { action: 'read', name })
+    await waitForState((s) => s?.status === 'confirm' && s.pendingProposal?.action.kind === 'extract', `the ${name}`)
+    await h.service.confirmStep()
+    await waitForState((s) => s?.status === 'pick', 'the next element')
+  }
+
+  test('nothing read: the card cannot be opened and no hint is shown', async () => {
+    const h = adHarness('Osaline')
+    await h.service.start({ ...startInput(), goal })
+    expect((await h.service.openSaving()).ok).toBe(false)
+    expect((await h.service.state())?.saveHint ?? null).toBeNull()
+  })
+
+  test('one value read: the hint names it, the card offers it with the address and the date, outside a repeat', async () => {
+    const h = adHarness('Osaline')
+    await h.service.start({ ...startInput(), goal })
+    await readOutside(h, 'title')
+    expect((await h.service.state())?.saveHint).toEqual({ unsaved: ['title'], saves: false })
+    expect((await h.service.openSaving()).ok).toBe(true)
+    const view = (await h.service.state())?.saving
+    expect(view?.perItem).toBe(false)
+    expect(view?.name).not.toBe('')
+    expect(view?.values.map((value) => [value.id, value.ticked])).toEqual([['title', true], ['page_url', true], ['run_date', true]])
+    expect(view?.columns).toEqual(['title', 'URL', 'Date'])
+  })
+
+  test('confirming a CSV file outside a repeat makes a step without a key, and nothing is sent to the AI about a file', async () => {
+    const h = adHarness('Osaline')
+    await h.service.start({ ...startInput(), goal })
+    await readOutside(h, 'title')
+    await h.service.openSaving()
+    await h.service.setSaving({ destination: 'csv', name: 'prices' })
+    expect((await h.service.confirmSaving()).ok).toBe(true)
+    const state = (await loadBuilderSession()) as BuilderSessionState
+    expect(state.saving ?? null).toBeNull()
+    expect(state.log.at(-1)).toMatchObject({ type: 'collect', values: { title: '{{title}}', URL: '{{page_url}}', Date: '{{run_date}}' }, saveAs: 'prices.csv' })
+    expect(state.log.at(-1)).not.toHaveProperty('key')
+    expect((await h.service.state())?.saveHint).toEqual({ unsaved: [], saves: true })
+  })
+
+  test('a Google file needs the file first, then confirming uses it', async () => {
+    vi.stubGlobal('GOOGLE_ENABLED', true)
+    try {
+      const h = adHarness('Osaline')
+      await h.service.start({ ...startInput(), goal })
+      await readOutside(h, 'title')
+      await h.service.openSaving()
+      expect(((await h.service.state())?.saving)?.destination).toBe('new_sheet')
+      const refused = await h.service.confirmSaving()
+      expect(refused.ok).toBe(false)
+      expect(((await h.service.state())?.saving)?.problem).toBe('Choose the file first.')
+      await saveDraftChoice(((await loadBuilderSession()) as BuilderSessionState).workflowId, { kind: 'google_sheet', fileId: 'f1', name: 'Prices' })
+      expect((await h.service.confirmSaving()).ok).toBe(true)
+      expect(((await loadBuilderSession()) as BuilderSessionState).log.at(-1)).toMatchObject({ type: 'collect', to: 'google_sheet' })
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  test('"May replace a filled cell" goes into the step only for the ticked values the user marked (7.5)', async () => {
+    vi.stubGlobal('GOOGLE_ENABLED', true)
+    try {
+      const h = adHarness('Osaline')
+      await h.service.start({ ...startInput(), goal })
+      await readOutside(h, 'title')
+      await h.service.openSaving()
+      await saveDraftChoice(((await loadBuilderSession()) as BuilderSessionState).workflowId, { kind: 'google_sheet', fileId: 'f1', name: 'Prices', sheetId: 0, sheetTitle: 'Sheet1' })
+      await h.service.setSaving({ destination: 'existing_sheet', overwrite: ['title'] })
+      expect((await h.service.confirmSaving()).ok).toBe(true)
+      expect(((await loadBuilderSession()) as BuilderSessionState).log.at(-1)).toMatchObject({ type: 'collect', to: 'google_sheet', overwrite: ['title'] })
+      // Without the mark (and for a CSV file) nothing may be replaced.
+      await h.service.openSaving()
+      await h.service.setSaving({ overwrite: [] })
+      expect((await h.service.confirmSaving()).ok).toBe(true)
+      expect(((await loadBuilderSession()) as BuilderSessionState).log.at(-1)).not.toHaveProperty('overwrite')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  test('no request holds the Sheet\'s name, its column names or the example values (simplify-saving-data 4.7)', async () => {
+    vi.stubGlobal('GOOGLE_ENABLED', true)
+    try {
+      const h = adHarness('Osaline')
+      await h.service.start({ ...startInput(), goal })
+      await readOutside(h, 'title')
+      await h.service.openSaving()
+      await saveDraftChoice(((await loadBuilderSession()) as BuilderSessionState).workflowId, { kind: 'google_sheet', fileId: 'f1', name: 'SECRET-SHEET', sheetId: 0, sheetTitle: 'SECRET-TAB', columns: { title: 'SECRET-COLUMN' } })
+      await h.service.setSaving({ destination: 'existing_sheet' })
+      expect((await h.service.confirmSaving()).ok).toBe(true)
+      await describeStep(h, 'and then look at the page')
+      await waitForState((s) => s?.status === 'questions' || s?.status === 'confirm' || s?.status === 'approval', 'the next turn')
+      const sent = JSON.stringify(h.sentTurnLists) + JSON.stringify((await loadBuilderSession() as BuilderSessionState).turns)
+      expect(sent).not.toContain('SECRET')
+      expect(sent).toContain('Save data')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  test('"Let the AI suggest the matching" sends one message with only names and the goal, and answers a matching (7.4)', async () => {
+    const h = adHarness('Osaline')
+    await h.service.start({ ...startInput(), goal })
+    const before = h.sentTurnLists.length
+    h.answers = ['{"matching": {"title": "Nimi", "other": "Hind"}}']
+    const result = await h.service.suggestMatching(['Nimi', 'Hind'], ['title', 'price'])
+    expect(result).toEqual({ ok: true, matching: { title: 'Nimi' } })
+    const sent = h.sentTurnLists.slice(before)
+    expect(sent).toHaveLength(1)
+    expect(sent[0]).toHaveLength(1)
+    const text = sent[0]![0]!.content
+    expect(text).toContain('"headers":["Nimi","Hind"]')
+    expect(text).toContain('"columns":["title","price"]')
+    expect(text).not.toContain('OUTLINE')
+  })
+
+  test('closing the card keeps everything as it was', async () => {
+    const h = adHarness('Osaline')
+    await h.service.start({ ...startInput(), goal })
+    await readOutside(h, 'title')
+    await h.service.openSaving()
+    expect((await h.service.closeSaving()).ok).toBe(true)
+    const state = (await loadBuilderSession()) as BuilderSessionState
+    expect(state.saving ?? null).toBeNull()
+    expect(state.log.map((step) => step.type)).toEqual(['extract'])
+  })
+
+  test('opening the card again changes the step, and a value read later moves it behind that read', async () => {
+    const h = adHarness('Osaline')
+    await h.service.start({ ...startInput(), goal })
+    await readOutside(h, 'title')
+    await h.service.openSaving()
+    await h.service.setSaving({ destination: 'csv', name: 'prices', ticked: ['title'] })
+    await h.service.confirmSaving()
+    await waitForState((s) => s?.status === 'pick' || s?.status === 'next-step', 'resting')
+    await readOutside(h, 'price', 'e3')
+    expect(((await h.service.state())?.saveHint)?.unsaved).toEqual(['price'])
+    expect((await h.service.openSaving()).ok).toBe(true)
+    expect(((await h.service.state())?.saving)?.changing).toBe(true)
+    await h.service.setSaving({ ticked: ['title', 'price'] })
+    expect((await h.service.confirmSaving()).ok).toBe(true)
+    const log = ((await loadBuilderSession()) as BuilderSessionState).log
+    expect(log.map((step) => step.type)).toEqual(['extract', 'extract', 'collect'])
+    expect(log.map((step) => step.id)).toEqual(['s1', 's2', 's3'])
+    expect(log[2]).toMatchObject({ values: { title: '{{title}}', price: '{{price}}' } })
+    expect(log.filter((step) => step.type === 'collect')).toHaveLength(1)
+  })
+
+  test('an open repeat with nothing read: the card is offered and saves the address of each item', async () => {
+    const h = adHarness('Osaline')
+    await openFirstAd(h)
+    expect((await h.service.state())?.saveHint).toEqual({ unsaved: [], saves: false })
+    expect((await h.service.openSaving()).ok).toBe(true)
+    const view = (await h.service.state())?.saving
+    expect(view?.perItem).toBe(true)
+    expect(view?.values.map((value) => [value.id, value.ticked])).toEqual([['page_url', true], ['run_date', false]])
+    await h.service.setSaving({ destination: 'csv', name: 'ads' })
+    expect((await h.service.confirmSaving()).ok).toBe(true)
+    expect(((await loadBuilderSession()) as BuilderSessionState).log.at(-1)).toMatchObject({ type: 'collect', values: { URL: '{{page_url}}' } })
+  })
+
+  test('a value of a repeat that has ended is not offered on the card', async () => {
+    const h = adHarness('Osaline')
+    await openFirstAd(h)
+    await point(h, 'e4')
+    await doStep(h, { action: 'read', name: 'inner' })
+    await waitForState((s) => s?.status === 'confirm' && s.pendingProposal?.action.kind === 'extract', 'the read')
+    await h.service.confirmStep()
+    await h.service.endRepeat()
+    await waitForState((s) => s?.status === 'pick' || s?.status === 'next-step', 'after the repeat')
+    expect((await h.service.openSaving()).ok).toBe(true)
+    expect(((await h.service.state())?.saving)?.values.map((value) => value.id)).toEqual(['page_url', 'run_date'])
+  })
+
+  test('stopping the session removes the slot (a new Sheet is not made)', async () => {
+    const h = adHarness('Osaline')
+    await h.service.start({ ...startInput(), goal })
+    const id = ((await loadBuilderSession()) as BuilderSessionState).workflowId
+    await saveDraftChoice(id, { kind: 'google_sheet', fileId: 'f1', name: 'Prices' })
+    await h.service.cancel()
+    expect(await loadDraftChoice(id)).toBeUndefined()
+  })
+})
 })
 
 describe('result pages (add-builder-conditions-and-paging)', () => {
@@ -2205,6 +2436,23 @@ describe('result pages (add-builder-conditions-and-paging)', () => {
     expect(validateWorkflow(doc).ok).toBe(true)
     expect(doc?.steps.find((step) => step.type === 'loop')).toMatchObject({ pages: { by: 'number', target: ['css=ul.pager'], max: 100 } })
     expect(doc?.steps.some((step) => step.type === 'click' && step.id === state.log.at(-1)?.id)).toBe(false)
+  })
+
+  test('after the result pages are set, a click on the same pager is refused and no step is kept', async () => {
+    const { h } = pagesHarness()
+    await closeTheRepeat(h)
+    await addPages(h)
+    await waitForState((s) => s?.status === 'confirm' && s.pendingProposal?.pages !== undefined, 'the pages card')
+    await h.service.confirmStep()
+    const kept = await waitForState((s) => s?.status === 'pick', 'the pages are kept')
+    const before = kept.log.length
+    const asked = h.sentTurnLists.length
+    await point(h, 'e2')
+    await doStep(h, { action: 'open' })
+    const state = await waitForState((s) => s?.status === 'pick' && s.notice !== null, 'the refusal')
+    expect(state.notice).toContain('The repeat already goes through the result pages')
+    expect(state.log).toHaveLength(before)
+    expect(h.sentTurnLists).toHaveLength(asked)
   })
 
   test('page 2 without the list is refused, and the session returns to page 1', async () => {
@@ -3100,7 +3348,7 @@ describe('a group chosen while pointing (add-point-first-building 3.1 to 3.3)', 
     await settled()
   })
 
-  test('while a repeat is open the group cannot be chosen', async () => {
+  test('while a repeat is open on a page, a list on its item page may be chosen as a repeat inside it (7.1)', async () => {
     const h = harness()
     await pointedAt(h, GROUP, [proposalAnswer('e1', 'click', 'Open', ', "each": true'), QUESTIONS_ANSWER])
     await h.service.pickGroup('all')
@@ -3111,8 +3359,30 @@ describe('a group chosen while pointing (add-point-first-building 3.1 to 3.3)', 
     const state = (await loadBuilderSession()) as BuilderSessionState
     await h.service.handlePickedReport(E1, state.sessionId, GROUP)
     await waitForState((s) => s?.picked?.id === 'e1', 'the pick')
-    expect((await h.service.state())?.pickedGroup).toMatchObject({ choosable: false, blocked: 'repeat-open' })
-    expect((await h.service.pickGroup('all')).ok).toBe(false)
+    expect((await h.service.state())?.pickedGroup).toMatchObject({ choosable: true })
+    expect((await h.service.pickGroup('all')).ok).toBe(true)
+    await settled()
+  })
+
+  test('a fourth level is refused: three repeats are open already (7.1)', async () => {
+    const h = harness()
+    await pointedAt(h, GROUP, [proposalAnswer('e1', 'click', 'Open', ', "each": true'), QUESTIONS_ANSWER])
+    await h.service.pickGroup('all')
+    await h.service.pickChoice('Open each')
+    await waitForState((s) => s?.status === 'confirm', 'the confirm card')
+    await h.service.confirmStep()
+    await waitForState((s) => s?.status === 'pick', 'pick')
+    const state = (await loadBuilderSession()) as BuilderSessionState
+    const first = state.log[0]!
+    const deeper = (id: string, locator: string): typeof first => ({ ...first, id, capture: { ...first.capture, each: { locator, count: 2 } } }) as typeof first
+    await saveBuilderSession({ ...state, log: [first, deeper('s2', 'css=.l2'), deeper('s3', 'css=.l3')] })
+    const again = (await loadBuilderSession()) as BuilderSessionState
+    await h.service.handlePickedReport(E1, again.sessionId, GROUP)
+    await waitForState((s) => s?.picked?.id === 'e1', 'the pick')
+    expect((await h.service.state())?.pickedGroup).toMatchObject({ choosable: false, blocked: 'repeat-levels' })
+    const refused = await h.service.pickGroup('all')
+    expect(refused.ok).toBe(false)
+    expect(refused.ok === false && refused.error).toContain('3 levels')
     await settled()
   })
 
@@ -3496,7 +3766,7 @@ describe('trying the open repeat on other items (add-point-first-building 7.1)',
     expect((await h.service.tryRepeat()).ok).toBe(true)
     const state = (await loadBuilderSession()) as BuilderSessionState
     expect(state.trial?.items.map((item) => item.item)).toEqual([2, 3, 4])
-    expect(state.trial?.items[0]).toMatchObject({ name: 'Row 2', values: [{ name: 'Reports', value: 'v2' }], matched: null })
+    expect(state.trial?.items[0]).toMatchObject({ name: 'Row 2', values: [{ name: 'price', value: 'v2' }], matched: null })
     expect(state.trial?.ended).toBe('limit')
     expect(runs.map((run) => run.position)).toEqual([2, 3, 4])
     expect(runs.every((run) => run.kind === 'extract')).toBe(true)
@@ -4186,16 +4456,91 @@ describe('tabs (add-condition-paths-tabs-and-google-files 5.1, 5.2)', () => {
     expect(await tabSteps()).toMatchObject([{ name: 'Prices', url: 'https://shop.example/p' }])
   })
 
-  test('a tab that was closed cannot be gone to: the notice says so and the session stays', async () => {
-    let closed = false
-    const h = await started({ tabs: { query: async () => [{ id: 7, url: START_URL, windowId: 3 }], get: async (tabId) => { if (closed && tabId === 7) throw new Error('gone'); return { id: tabId, url: START_URL } }, update: async () => ({}), create: async () => ({ id: 55 }) } })
+  /** Browser tabs that can be closed, as Chrome answers for them. */
+  function closableTabs() {
+    const open = new Map<number, string>([[7, START_URL]])
+    const created: Array<{ id: number; url: string }> = []
+    let next = 55
+    const tabs: BuilderSessionDeps['tabs'] = {
+      query: async () => [{ id: 7, url: START_URL, windowId: 3 }],
+      get: async (tabId) => {
+        if (!open.has(tabId)) throw new Error(`No tab with id: ${tabId}.`)
+        return { id: tabId, url: open.get(tabId) as string, windowId: 3 }
+      },
+      update: async (tabId) => {
+        if (!open.has(tabId)) throw new Error(`No tab with id: ${tabId}.`)
+        return {}
+      },
+      create: async (properties) => {
+        const id = next++
+        open.set(id, properties.url as string)
+        created.push({ id, url: properties.url as string })
+        return { id }
+      },
+      remove: async (tabId) => void open.delete(tabId),
+    }
+    return { open, created, tabs }
+  }
+
+  test('a tab that was closed is opened again at its last address, and the notice says so', async () => {
+    const browserTabs = closableTabs()
+    const h = await started({ tabs: browserTabs.tabs })
     await h.service.openTab({ name: 'Prices', url: 'https://shop.example/prices' })
-    closed = true
+    browserTabs.open.delete(7)
     await h.service.goToTab('main')
-    const state = (await loadBuilderSession()) as BuilderSessionState
+    let state = (await loadBuilderSession()) as BuilderSessionState
     expect(state.notice).toContain('was closed')
+    expect(browserTabs.created.at(-1)).toEqual({ id: 56, url: START_URL })
+    expect(state.tabId).toBe(56)
+    expect(state.status).toBe('pick')
+    expect(await tabSteps()).toHaveLength(2)
+    browserTabs.open.delete(55)
+    await h.service.goToTab('Prices')
+    state = (await loadBuilderSession()) as BuilderSessionState
+    expect(browserTabs.created.at(-1)).toEqual({ id: 57, url: 'https://shop.example/prices' })
+    expect(state.tabId).toBe(57)
+    // The tab left behind is still known by its new browser tab.
+    await h.service.goToTab('main')
+    expect(((await loadBuilderSession()) as BuilderSessionState).tabId).toBe(56)
+  })
+
+  test('trying the items when their tab was closed: the list is opened again, and the session ends in the tab it was in', async () => {
+    const browserTabs = closableTabs()
+    const ran: Array<{ tabId: number; kind: string; url?: string }> = []
+    const h = harness({ tabs: browserTabs.tabs })
+    const { sendToTab, runStep } = h.deps
+    h.service = h.rebuild({
+      sendToTab: async (tab, message) => {
+        const reply = await sendToTab(tab, message)
+        return message.type === 'builder-highlight-proposal' ? { ...(reply as object), similar: { locator: 'css=ul > li > a', count: 3, names: ['Ad 1', 'Ad 2', 'Ad 3'] } } : reply
+      },
+      runStep: async (tab, request) => {
+        ran.push({ tabId: tab.tabId, kind: request.kind, ...(request.url !== undefined ? { url: request.url } : {}) })
+        if (!browserTabs.open.has(tab.tabId)) return { ok: false, error: `the page could not be opened: No tab with id: ${tab.tabId}.` }
+        return { ...(await runStep(tab, request)), ...(request.kind === 'extract' ? { extracted: [{ name: request.extractName ?? 'x', value: 'Kokk' }] } : {}) }
+      },
+    })
+    await h.service.start({ ...startInput(), goal: 'read the ads' })
+    await point(h)
+    await doStep(h, { action: 'open' })
+    await waitForState((s) => s?.status === 'confirm', 'the ad')
+    await h.service.confirmStep(false, true)
+    await point(h, 'e4')
+    await doStep(h, { action: 'read', name: 'title' })
+    await waitForState((s) => s?.status === 'confirm' && s.pendingProposal?.action.kind === 'extract', 'the title')
+    await h.service.confirmStep()
+    await h.service.openTab({ name: 'Prices', url: 'https://shop.example/prices' })
+    browserTabs.open.delete(7)
+    ran.length = 0
+    expect((await h.service.tryRepeat()).ok).toBe(true)
+    const state = (await loadBuilderSession()) as BuilderSessionState
+    expect(state.trial?.items.map((item) => item.failed)).toEqual([undefined, undefined])
+    expect(state.trial?.items.map((item) => item.values[0]?.value)).toEqual(['Kokk', 'Kokk'])
+    expect(ran.every((call) => call.tabId !== 7)).toBe(true)
+    // The user's own second tab is never taken to the list, and the session is back in it.
+    expect(ran.some((call) => call.tabId === 55)).toBe(false)
     expect(state.tabId).toBe(55)
-    expect(await tabSteps()).toHaveLength(1)
+    expect(state.namedTabs?.find((tab) => tab.name === 'main')?.tabId).not.toBe(7)
   })
 
   test('removing the last tab step leaves the tab and closes the one it opened', async () => {

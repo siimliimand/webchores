@@ -128,6 +128,9 @@ describe('security headers on the served SPA and the API (task 3.1)', () => {
     expect(script).not.toContain('unsafe-inline')
     expect(script).not.toContain('unsafe-eval')
     expect(csp).toContain("frame-ancestors 'none'")
+    // Google's website-restricted key needs the page's origin; nothing more than the origin is named.
+    expect(page.headers['referrer-policy']).toBe('strict-origin')
+    expect((await handle.app.inject({ method: 'GET', url: '/google-file-other' })).headers['referrer-policy']).toBe('no-referrer')
     // Every other page keeps the strict policy: no Google origin anywhere.
     for (const path of ['/', '/billing', '/devices', '/google-file-other', '/legal/privacy', '/api/v1/health', '/bring-forward']) {
       const other = (await handle.app.inject({ method: 'GET', url: path })).headers['content-security-policy'] as string

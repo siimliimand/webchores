@@ -1,6 +1,7 @@
 import type { AlarmsDep } from '../host/types'
 import type { GoogleDeps } from './client'
 import { sendWaitingRows, type SendSummary } from './waiting'
+import { loadLiveCells, sendLiveCells } from './live'
 
 /**
  * Sends the rows a run committed, and retries by alarm (design decision 14).
@@ -31,7 +32,8 @@ export interface GoogleSender {
   handleAlarm(name: string): Promise<void>
 }
 
-export function createGoogleSender(deps: { google: GoogleDeps; alarms: AlarmsDep; now(): Date; stopped?: () => Promise<boolean>; disconnected?: () => Promise<boolean> }): GoogleSender {
+export function createGoogleSender(deps: { google: GoogleDeps; alarms: AlarmsDep; now(): Date; stopped?: () => Promise<boolean>; disconnected?: () => Promise<boolean>; pace?: (ms: number) => Promise<void> }): GoogleSender {
+  const pace = deps.pace ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)))
   // One send at a time for each step: a retry alarm and a finishing run must not both add the same batch.
   const chains = new Map<string, Promise<unknown>>()
   function sendStep(workflowId: string, stepId: string): Promise<SendSummary> {
@@ -45,16 +47,17 @@ export function createGoogleSender(deps: { google: GoogleDeps; alarms: AlarmsDep
     if ((await deps.stopped?.()) === true) return { sent: 0, remaining: -1 }
     // After "Disconnect Google" nothing is sent, whatever Chrome would still hand out, until the user connects again.
     if ((await deps.disconnected?.()) === true) return { sent: 0, remaining: -1 }
+    const live = await sendLiveCells(deps.google, workflowId, stepId, deps.now(), pace)
     const summary = await sendWaitingRows(deps.google, workflowId, stepId, deps.now())
     const alarm = googleSendAlarmName(workflowId, stepId)
-    if (summary.failure === 'retry-later') {
+    if (live.failure === 'retry-later' || summary.failure === 'retry-later') {
       const { loadWaitingRows } = await import('./waiting')
-      const waiting = await loadWaitingRows(workflowId, stepId)
-      if (waiting?.retryAt !== undefined) deps.alarms.create(alarm, { when: new Date(waiting.retryAt).getTime() })
+      const retryAts = [(await loadLiveCells(workflowId, stepId))?.retryAt, (await loadWaitingRows(workflowId, stepId))?.retryAt].filter((at): at is string => at !== undefined)
+      if (retryAts.length > 0) deps.alarms.create(alarm, { when: Math.min(...retryAts.map((at) => new Date(at).getTime())) })
     } else {
       await deps.alarms.clear(alarm)
     }
-    return summary
+    return live.failure !== undefined && summary.failure === undefined ? { ...summary, failure: live.failure, ...(live.needsColumn !== undefined ? { needsColumn: live.needsColumn } : {}) } : summary
   }
   return {
     sendStep,

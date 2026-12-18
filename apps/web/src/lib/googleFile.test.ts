@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, test } from 'vitest'
 import { parseRoute } from './router'
-import { DOC_MIME, SHEET_MIME, chosenMessage, parseGoogleFileParams, planGoogleFile, readGoogleConfig, sendChosen, type ExternalRuntime } from './googleFile'
+import { DOC_MIME, SHEET_MIME, chosenMessage, excelNote, parseGoogleFileParams, planGoogleFile, readGoogleConfig, sendChosen, type ExternalRuntime } from './googleFile'
 
 const config = { clientId: 'c', apiKey: 'k', appId: 'a' }
 
@@ -48,5 +48,18 @@ describe('the file page (task 6.2)', () => {
       expect(source, file).not.toMatch(/from ['"][^'"]*\/(api|authClient)['"]/)
       expect(source, file).not.toMatch(/localStorage|sessionStorage|indexedDB/)
     }
+  })
+})
+
+describe('the Excel explanation (simplify-saving-data, 3.5)', () => {
+  test('a Sheet is told that .xlsx files are not listed and how to turn one into a Sheet', () => {
+    const text = excelNote('sheet') ?? ''
+    expect(text).toContain('.xlsx')
+    expect(text).toContain('not listed')
+    expect(text).toContain('File')
+    expect(text).toContain('Save as Google Sheets')
+  })
+  test('a Doc has no such note', () => {
+    expect(excelNote('doc')).toBeNull()
   })
 })

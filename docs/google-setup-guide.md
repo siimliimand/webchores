@@ -66,8 +66,9 @@ setup needs none (Chrome-extension clients have no secret, and the picker uses a
 
 1. Load the dev build (step 3, dev client id) in Chrome. Open the side panel → Settings → **Connect Google**,
    accept the permission prompt and Google's consent (you may see "unverified app": Continue, you are a test user).
-2. Open a workflow with a Google row (or make one) → on its page choose **Choose a Google file** → the file page opens →
-   pick a Sheet. Expected: the panel shows the file name.
+2. Build a workflow that reads a value, press **Save data** → choose **A Google Sheet I have** → **Choose a Sheet** → the file
+   page opens → pick a Sheet. Expected: the card shows the file name and the Sheet's column names. (For a finished workflow the
+   same choice is on its page: **Choose a Google file**.)
 3. Run the workflow; check the rows land in the Sheet.
 4. Repeat: after restarting Chrome (no prompt expected); with a second Chrome profile/account; and after
    withdrawing access at https://myaccount.google.com/permissions (expected: panel says sign in again).
@@ -102,7 +103,7 @@ Read these and tell me what to change; reply "approved" when fine:
 1. Consent screen → **Publish app** (move from Testing to In production). Testing mode makes tokens expire after 7 days.
 2. `drive.file` is normally a non-sensitive scope, so Google asks for **brand verification** only (name, logo,
    domain ownership via Search Console for `webchores.com`, working privacy policy link). If the console asks for a
-   scope justification or a demo video, say: "adds rows to a Sheet/Doc the user picks, only after a run succeeds."
+   scope justification or a demo video, say: "adds rows and cell values to a Sheet/Doc the user picks (a Sheet while the run goes on, a Doc after it succeeds), never changing a filled cell unless the user allowed that column."
 3. Until verified, users see an "unverified app" warning and a 100-user cap. Typical wait: days to weeks.
 
 ## 9. Manual pass with a real account (9.2, 10.5)

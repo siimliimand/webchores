@@ -61,7 +61,7 @@ export interface BuilderTrialItem {
   /** Whether it meets the condition; null when the repeat has none. */
   matched: boolean | null
   /** The step that failed on this item, and why. */
-  failed?: { step: string; reason: string }
+  failed?: { step: string; reason: string; /** Absent in trials stored before it was kept. */ stepId?: string }
 }
 
 export interface BuilderTrial {
@@ -189,6 +189,21 @@ export interface BuilderChange {
   broken?: { log: RecordingStep[]; at: number; verdicts: Record<string, boolean>; skipped: Array<{ condition: string; side: 'then' | 'else' }>; held: string }
 }
 
+/** What the "Save data" card holds while it is open. */
+export interface SavingCard {
+  destination: 'new_sheet' | 'existing_sheet' | 'google_doc' | 'csv'
+  /** The name of a new file, or of the CSV file; empty for a file that exists. */
+  name: string
+  /** The ids of the ticked values. */
+  ticked: string[]
+  /** The ids of the ticked values whose filled cells in a Sheet the newest value may replace. */
+  overwrite?: string[]
+  /** The card changes the saving step that exists. */
+  changing: boolean
+  /** Why the last confirming did not work. */
+  problem?: string
+}
+
 export interface BuilderSessionState {
   /** The workflow lineage the session drafts into (the recording's id too). */
   workflowId: string
@@ -276,6 +291,15 @@ export interface BuilderSessionState {
   trial?: BuilderTrial | null
   /** The first step ids of the repeats that were tried on other items. */
   triedRepeats?: string[]
+  /** The pauses the user set on a repeat, by the repeat's first step id (add-nested-repeats-pauses-and-live-rows 7.3). */
+  repeatPauses?: Record<string, { items?: import('@bwa/workflow-schema').Pause; pages?: import('@bwa/workflow-schema').Pause }>
+  /**
+   * The open "Save data" card (simplify-saving-data, design decision 2). Kept with the session, so it survives a
+   * closed panel and a restarted worker. The file itself waits in the slot of the session's choice, never here.
+   */
+  saving?: SavingCard | null
+  /** What the confirmed reads showed on the page, by value name: only for the card's example row. Device only, never in a turn. */
+  shownValues?: Record<string, string>
   /**
    * The path the next steps belong to while two paths are built (add-condition-paths-tabs-and-google-files
    * decision 4): the condition's log step and the side. Null or absent: no path is open.

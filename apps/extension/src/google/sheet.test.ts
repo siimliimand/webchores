@@ -121,3 +121,36 @@ describe('adding rows to a Sheet (task 7.2)', () => {
     expect((error as GoogleWriteError).failure).toBe('sheet-gone')
   })
 })
+
+describe('matched columns (simplify-saving-data, 3.2)', () => {
+  test('values go under the names they were matched to', async () => {
+    google.addSheet('sheet1', [['Nimi', 'Märkus', 'Hind']])
+    await addRowsToSheet(deps(), target, batch({ matching: { Title: 'Nimi', Price: 'Hind' } }))
+    expect(google.sheet('sheet1').tabs[0]!.rows.slice(1)).toEqual([['Bike', '', 1299], ['Car', '', 5000]])
+  })
+
+  test('an older choice without a map still goes by the step\'s own names', async () => {
+    google.addSheet('sheet1', [['Price', 'Title']])
+    await addRowsToSheet(deps(), target, batch())
+    expect(google.sheet('sheet1').tabs[0]!.rows.slice(1)).toEqual([[1299, 'Bike'], [5000, 'Car']])
+  })
+
+  test('names that are not in the map are used as they are', async () => {
+    google.addSheet('sheet1', [['Title', 'Hind']])
+    await addRowsToSheet(deps(), target, batch({ matching: { Price: 'Hind' } }))
+    expect(google.sheet('sheet1').tabs[0]!.rows.slice(1)).toEqual([['Bike', 1299], ['Car', 5000]])
+  })
+
+  test('a matched column that is gone is named as the Sheet knows it, and nothing is added', async () => {
+    google.addSheet('sheet1', [['Nimi']])
+    const error = await addRowsToSheet(deps(), target, batch({ matching: { Title: 'Nimi', Price: 'Hind' } })).catch((e: unknown) => e)
+    expect((error as GoogleWriteError).column).toBe('Hind')
+    expect(google.sheet('sheet1').tabs[0]!.rows).toEqual([['Nimi']])
+  })
+
+  test('an empty sheet gets the step\'s names, not the matching', async () => {
+    google.addSheet('sheet1')
+    await addRowsToSheet(deps(), target, batch({ matching: { Title: 'Nimi' } }))
+    expect(google.sheet('sheet1').tabs[0]!.rows[0]).toEqual(['Title', 'Price'])
+  })
+})

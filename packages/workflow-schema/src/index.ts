@@ -14,6 +14,7 @@ import './config'
 export const placeholder = 'workflow-schema' as const
 
 export * from './schema'
+export * from './pause'
 export * from './numberReader'
 export * from './conditions'
 export * from './paths'

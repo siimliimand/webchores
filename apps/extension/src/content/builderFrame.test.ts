@@ -98,6 +98,31 @@ describe('builder-highlight-proposal', () => {
     expect(reply.locators).toEqual([{ locator: 'beside=Töö tüüp', matches: 1 }])
   })
 
+  test('the title of an item is read by the main heading first, not by its own words', async () => {
+    stage('<main><h1>Jurist</h1><p>Info</p></main>')
+    const controller = frame()
+    await buildOutlineInFrame(controller)
+    const title = controller.currentOutline()?.entries.find((entry) => entry.name === 'Jurist')
+    if (title === undefined) throw new Error('no title entry')
+    const reply = await controller.handleCommand({ type: 'builder-highlight-proposal', sessionId: 's1', id: title.id, step: 1, kind: 'extract' })
+    if (reply === null || reply.type !== 'builder-highlight-proposal-result') throw new Error('wrong reply')
+    expect(reply.locators?.[0]).toEqual({ locator: 'css=h1', matches: 1 })
+    // In the schema's order: nothing that ranks before css, so no words of this one item.
+    expect(reply.locators?.every((candidate) => /^(css|pos)=/.test(candidate.locator))).toBe(true)
+  })
+
+  test('a captioned value with a role of its own (a link) is read by its caption, with no role locator behind it', async () => {
+    stage('<div><span>Asukoht</span><a href="https://x.example/tallinn">Tallinn</a></div>')
+    const controller = frame()
+    await buildOutlineInFrame(controller)
+    const field = controller.currentOutline()?.entries.find((entry) => entry.role === 'link')
+    if (field === undefined) throw new Error('no field entry')
+    const reply = await controller.handleCommand({ type: 'builder-highlight-proposal', sessionId: 's1', id: field.id, step: 1, kind: 'extract' })
+    if (reply === null || reply.type !== 'builder-highlight-proposal-result') throw new Error('wrong reply')
+    expect(reply.locators?.[0]?.locator).toBe('beside=Asukoht')
+    expect(reply.locators?.some((candidate) => candidate.locator.startsWith('role='))).toBe(false)
+  })
+
   test('an id outside the (current) outline is refused with unknown-id', async () => {
     stage('<button>Go</button>')
     const controller = frame()

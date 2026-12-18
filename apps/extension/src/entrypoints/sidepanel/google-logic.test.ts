@@ -11,9 +11,13 @@ describe('the words of the Google parts (tasks 6.6, 7.6)', () => {
     expect(choiceLine({ ...step, kind: 'google_doc' }, { kind: 'google_doc', fileId: 'f', name: 'Notes' }, 3)).toContain('3 rows wait to be added')
   })
   test('the note says when rows are added, the approval says what it changes', () => {
-    expect(WHEN_ROWS_ARE_ADDED).toContain('only after a run has succeeded')
+    expect(WHEN_ROWS_ARE_ADDED).toContain('filled while the run goes on')
+    expect(WHEN_ROWS_ARE_ADDED).toContain('A Google Doc gets its lines after a run has succeeded')
+    expect(WHEN_ROWS_ARE_ADDED).not.toContain('only after a run')
     expect(WHEN_ROWS_ARE_ADDED).toContain('wait on this computer')
-    expect(APPROVAL_GOOGLE_LINE).toContain('Google file you choose on this computer')
+    // The file was chosen on the card while building: approval names it and does not ask for it (simplify-saving-data 5.1).
+    expect(APPROVAL_GOOGLE_LINE).toContain('Google file named below')
+    expect(APPROVAL_GOOGLE_LINE).not.toContain('you choose')
     expect(kindName('google_doc')).toBe('Google Doc')
   })
   test('disconnecting names the workflows and says that rows wait while files stay', () => {

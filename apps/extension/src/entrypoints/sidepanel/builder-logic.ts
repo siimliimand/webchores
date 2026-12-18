@@ -660,6 +660,21 @@ export function blockHeadline(block: BuilderStepBlock): string {
   return `For each of ${block.count} items${block.pages ? ' · on all result pages' : ''}`
 }
 
+/** Said on the block itself: whether new steps still go into it. */
+export const blockStateLabel = (open: boolean): string => (open ? 'Adding steps here' : 'Ended')
+export const OPEN_BLOCK_NOTE = `Every step you add now is done on each item. When nothing more should happen on an item, press “${END_REPEAT_LABEL}” to leave this block.`
+
+/** Where the next step goes, when the workflow has a "for each" block: into it, or after it. Null without one. */
+export function whereNextLine(session: Pick<BuilderSessionStatus, 'stepList' | 'change'>): string | null {
+  if (session.change != null) return null
+  const blocks = session.stepList.filter(isStepBlock)
+  const open = blocks.find((block) => block.open)
+  if (open !== undefined) return `You are inside “For each of ${open.count} items”: the next step is done on each item.`
+  const last = blocks.at(-1)
+  if (last === undefined) return null
+  return `You have left “For each of ${last.count} items”. A step you add now is done once, after all the items. If nothing else should happen, press “${FINISH_LABEL}”.`
+}
+
 /** What a saved row can hold: the names of the values this repeat reads. */
 export function rowColumnsOf(block: BuilderStepBlock): string[] {
   return block.steps.flatMap((step) => (step.value !== undefined ? [step.value] : []))
@@ -709,6 +724,24 @@ export function trialItemLine(item: { name: string; values: Array<{ name: string
   const verdict = item.matched === null ? '' : item.matched ? ' — meets the condition' : ' — does not meet the condition'
   const failure = item.failed !== undefined ? ` — “${item.failed.step}” failed: ${item.failed.reason}` : ''
   return `${item.name}${read !== '' ? ` (${read})` : ''}${verdict}${failure}`
+}
+
+/**
+ * The steps of the repeat worth pointing at again after a trial: the ones that failed, and the conditions when no
+ * item met them (the wrong text may have been read). Only steps that can be changed.
+ */
+export function trialFixes(trial: { items: Array<{ matched: boolean | null; failed?: { stepId?: string } }>; hasCondition: boolean }, steps: ReadonlyArray<BuilderStepView>): BuilderStepView[] {
+  const failed = new Set(trial.items.map((item) => item.failed?.stepId))
+  const noneMet = trial.hasCondition && trial.items.length > 0 && trial.items.every((item) => item.matched !== true)
+  return steps.filter((step) => step.canChange === true && (failed.has(step.id) || (noneMet && step.kind === 'condition')))
+}
+export const TRIAL_FIX_NOTE = 'If a step failed or read the wrong text, point at its element again. WebChores then looks for something that is the same on every item, such as the label beside a value.'
+export const pointAgainLabel = (step: { number: number }): string => `Point again for step ${step.number}`
+
+/** Said under a trial that went well once the repeat has ended: nothing is left to do for it. */
+export const TRIAL_DONE_NOTE = `The steps work on the other items too. Press “${FINISH_LABEL}” below to finish and test the workflow, or add a step after the list.`
+export function trialWentWell(trial: { items: Array<{ matched: boolean | null; failed?: unknown }>; ended: string; hasCondition: boolean }): boolean {
+  return trial.items.length > 0 && trial.ended !== 'stopped' && trial.items.every((item) => item.failed === undefined) && (!trial.hasCondition || trial.items.some((item) => item.matched === true))
 }
 
 /** What the trial as a whole showed. */
@@ -781,13 +814,16 @@ export function comparisonResultLine(result: { sentence: string; met: boolean; u
 }
 
 export const NUMBER_QUESTION_LINE = 'The number on the page is written with a single separator. Is it a decimal point or a thousands sign?'
-export const AFTER_CONDITION_SKIP_LABEL = 'Only go on if this is true'
-export const AFTER_CONDITION_PATH_LABEL = 'Do something else otherwise'
+export const AFTER_CONDITION_SKIP_LABEL = 'Skip the steps that follow'
+export const AFTER_CONDITION_PATH_LABEL = 'Do other steps instead'
 export const END_PATH_LABEL = 'End this path'
 
 /** Tabs (add-condition-paths-tabs-and-google-files, group 5). */
 export const OPEN_TAB_LABEL = 'Open another tab…'
 export const OPEN_TAB_SUBMIT_LABEL = 'Open the tab'
+export const FRONT_SITE_WHY =
+  'Chrome hides a tab’s address from WebChores until you allow its site. Copy the address from the address bar and paste it here; for a site you have allowed, this is not asked.'
+export const frontSiteLine = (host: string): string => `The tab in front: ${host}`
 export const goToTabLabel = (name: string): string => `Go to ${name}`
 export const workingInTabLine = (name: string): string => `Working in the tab “${name}”`
 
@@ -1010,7 +1046,9 @@ export function pickedGroupChoiceView(group: BuilderPickedGroupView | null | und
     blockedNote:
       group.choosable
         ? null
-        : 'A part is already repeated for each item, so only this one is possible.',
+        : group.blocked === 'repeat-levels'
+          ? 'Repeats can only be placed three levels deep, so only this one is possible.'
+          : 'A part is already repeated for each item, so only this one is possible.',
     clickNote: group.lastClick === undefined ? null : notes[group.lastClick],
     chosen: group.chosen,
     choosable: group.choosable,

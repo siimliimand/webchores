@@ -10,6 +10,8 @@ import { LAST_MONTH_DAY, WEEKDAYS, choiceOf, cronOf, type ScheduleChoice } from 
 export interface ScheduleFormProps {
   name: string
   trigger: ScheduleTrigger | undefined
+  /** The longest single pause of the workflow's repeats, in seconds (0: none). */
+  longestPauseSeconds?: number
   /** Resolves to the refusal, or null once saved. */
   onSave: (cron: string | null) => Promise<string | null>
   onClose: () => void
@@ -22,7 +24,23 @@ const EVERY: Array<{ value: ScheduleChoice['every']; label: string }> = [
   { value: 'month', label: 'Every month' },
 ]
 
-export function ScheduleForm({ name, trigger, onSave, onClose }: ScheduleFormProps) {
+/** The shortest time between two runs of a setting (a month counts as its shortest, 28 days). */
+export function intervalSeconds(every: ScheduleChoice['every']): number {
+  return every === 'day' ? 86_400 : every === 'week' ? 7 * 86_400 : every === 'month' ? 28 * 86_400 : Number.POSITIVE_INFINITY
+}
+
+function pauseLength(seconds: number): string {
+  if (seconds >= 86_400) return `${Math.round(seconds / 86_400)} day(s)`
+  if (seconds >= 3_600) return `${Math.round(seconds / 3_600)} hour(s)`
+  return `${Math.round(seconds / 60)} minute(s)`
+}
+
+export function pauseWarning(seconds: number, every: ScheduleChoice['every']): string {
+  const word = every === 'day' ? 'day' : every === 'week' ? 'week' : 'month'
+  return `This workflow can pause for ${pauseLength(seconds)} between items, which is longer than one ${word}. A run that is still going when the next one is due makes that one be skipped, and the panel says which run it waited for.`
+}
+
+export function ScheduleForm({ name, trigger, longestPauseSeconds = 0, onSave, onClose }: ScheduleFormProps) {
   const current = choiceOf(trigger)
   const [every, setEvery] = useState<ScheduleChoice['every']>(current?.every ?? 'month')
   const [time, setTime] = useState(current !== null && current.every !== 'never' ? current.time : '09:00')
@@ -98,6 +116,11 @@ export function ScheduleForm({ name, trigger, onSave, onClose }: ScheduleFormPro
           Your computer must be on, with Chrome open.
           {!ownWindow && ' If it was off, the missed run starts when you return: until the next one is due, and at most 7 days late.'}
           {movesZone && ` The time is in your computer’s timezone (${zone}); until now it was in ${trigger.timezone}.`}
+        </p>
+      )}
+      {every !== 'never' && longestPauseSeconds > intervalSeconds(every) && (
+        <p className="notice notice--warn" data-pause-warning role="status">
+          {pauseWarning(longestPauseSeconds, every)}
         </p>
       )}
       {error !== null && (

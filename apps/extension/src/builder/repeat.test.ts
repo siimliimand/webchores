@@ -3,7 +3,7 @@ import { FakeClock, FakePageAdapter, advance, isTerminal, createRunState, startR
 import { validateWorkflow, type RecordingStep, type WorkflowStep } from '@bwa/workflow-schema'
 import { createDraftFromRecording } from '../recorder/draft'
 import { rowLogStep, sessionRecordingFrom, stepFromRanStep, type ConfirmedStepInput } from './log'
-import { canBeTried, logStepIdOf, onlyOpensItems, openRepeat, renameSteps, repeatsOf, withItemStep, withRepeats } from './repeat'
+import { canBeTried, closedRepeatAtEnd, logStepIdOf, onlyOpensItems, openRepeat, renameSteps, repeatsOf, withItemStep, withRepeats } from './repeat'
 
 const LIST = 'https://shop.example/items'
 const ITEM = 'https://shop.example/items/17'
@@ -74,7 +74,7 @@ describe('withRepeats', () => {
 })
 
 test('openRepeat follows the log; made steps lead back to the step they came from', () => {
-  expect(openRepeat([open, read])).toEqual({ firstId: 's1', steps: [open, read], closed: false, listUrl: LIST, each: EACH, inItem: false })
+  expect(openRepeat([open, read])).toEqual({ firstId: 's1', steps: [open, read], closed: false, listUrl: LIST, each: EACH, inItem: false, depth: 0 })
   expect(openRepeat([open, read, back])).toBeNull()
   expect(['repeat_s1', 'back_s1', 'rows_s1', 's2'].map(logStepIdOf)).toEqual(['s1', 's1', 's1', 's2'])
 })
@@ -97,7 +97,7 @@ test('renameSteps keeps the loop and its current item together', async () => {
 describe('conditions, rows and result pages', () => {
   const caption = step({ step: 2, kind: 'extract', extractName: 'cond_1', locators: [{ locator: 'beside=Töö tüüp', matches: 1 }], condition: { is: 'contains', text: 'osaline' } })
   const title = step({ step: 3, kind: 'extract', extractName: 'title', locators: [{ locator: 'css=main > h1', matches: 1 }] })
-  const row = rowLogStep({ step: 4, url: ITEM, columns: [{ name: 'URL', from: 'page_url' }, { name: 'Title', from: 'title' }], file: 'ads.csv' })
+  const row = rowLogStep({ step: 4, url: ITEM, columns: [{ name: 'URL', from: 'page_url' }, { name: 'Title', from: 'title' }], file: 'ads.csv', inRepeat: true })
   const goBack = step({ step: 5, kind: 'navigate', url: LIST, navigateUrl: LIST, endsEach: true })
 
   test('a condition becomes an optional read and a branch that skips the other items', async () => {
@@ -250,4 +250,59 @@ test('renameSteps renames the jumps and paths of a condition', () => {
   ] as unknown as Parameters<typeof renameSteps>[0]
   const [branch] = renameSteps(steps, new Map([['t', 'a1'], ['e', 'b1']]))
   expect(branch).toMatchObject({ thenStep: 'a1', elseStep: 'b1', paths: { then: ['a1'], else: ['b1'] } })
+})
+
+describe('repeats inside repeats (add-nested-repeats-pauses-and-live-rows 7.1)', () => {
+  const AD = 'https://shop.example/items/17'
+  const FILES = { locator: 'css=ul.files > li > a', count: 3 }
+  const openAd = step({ step: 1, kind: 'click', url: LIST, each: EACH, locators: [{ locator: 'role=link[name=Oak table]', matches: 1 }], entry: { id: 'e1', role: 'link', name: 'Oak table', nearby: '' } })
+  const title = step({ step: 2, kind: 'extract', extractName: 'title', locators: [{ locator: 'css=main > h1', matches: 1 }] })
+  const openFile = step({ step: 3, kind: 'click', url: AD, each: FILES, locators: [{ locator: 'role=link[name=plan.pdf]', matches: 1 }], entry: { id: 'e2', role: 'link', name: 'plan.pdf', nearby: '' } })
+  const fileName = step({ step: 4, kind: 'extract', extractName: 'file', url: 'https://shop.example/f/1', locators: [{ locator: 'css=h2', matches: 1 }] })
+  const backFile = step({ step: 5, kind: 'navigate', url: AD, navigateUrl: AD, endsEach: true })
+  const backAd = step({ step: 6, kind: 'navigate', url: LIST, navigateUrl: LIST, endsEach: true })
+  const nested = [openAd, title, openFile, fileName, backFile, backAd]
+
+  test('the log holds an inner repeat inside the outer one, and the stack shows what is open', () => {
+    expect(repeatsOf(nested).map((r) => [r.firstId, r.depth, r.closed])).toEqual([['s1', 0, true], ['s3', 1, true]])
+    expect(openRepeat(nested.slice(0, 4))?.firstId).toBe('s3')
+    expect(openRepeat([...nested.slice(0, 5)])?.firstId).toBe('s1')
+    expect(openRepeat(nested)).toBeNull()
+  })
+
+  test('makes an inner loop inside the outer one, with the inner way back on the inner list\'s page', async () => {
+    const { steps } = await draft(nested)
+    const outer = byId(steps, 'repeat_s1') as unknown as { steps: string[] }
+    const inner = byId(steps, 'repeat_s3') as unknown as { steps: string[]; each: string[] }
+    expect(inner.each).toEqual([FILES.locator])
+    expect(inner.steps.at(-1)).toBe('s5')
+    expect(outer.steps.indexOf('repeat_s3')).toBeGreaterThan(outer.steps.indexOf('s2'))
+    expect(outer.steps.at(-1)).toBe('s6')
+    expect(byId(steps, 's5')).toMatchObject({ type: 'navigate', url: '{{repeat_s3_page_url}}' })
+    expect(byId(steps, 's3').target.locators).toEqual(['nth={{repeat_s3_item}}|css=ul.files > li > a'])
+    expect(byId(steps, 's1').target.locators).toEqual(['nth={{repeat_s1_item}}|css=ul > li > a'])
+  })
+
+  test('the saved row sits in the inner repeat and holds what the outer one read', async () => {
+    const { steps } = await draft(nested)
+    const rows = steps.find((s) => s.type === 'collect') as unknown as { id: string; values: Record<string, string> }
+    expect(rows.values).toEqual({ title: '{{title}}', file: '{{file}}' })
+    expect((byId(steps, 'repeat_s3') as unknown as { steps: string[] }).steps).toContain(rows.id)
+  })
+
+  test('result pages after the inner repeat belong to the inner loop (7.2)', async () => {
+    const pager = step({ step: 6, kind: 'click', url: AD, locators: [{ locator: 'role=link[name=Next]', matches: 1 }] })
+    pager.capture.pages = { by: 'link', count: 3 }
+    const log = [openAd, title, openFile, fileName, backFile, pager, { ...backAd, id: 's7' } as RecordingStep]
+    expect(closedRepeatAtEnd(log.slice(0, 5))).toMatchObject({ each: FILES })
+    const { steps } = await draft(log)
+    expect((byId(steps, 'repeat_s3') as unknown as { pages?: unknown }).pages).toMatchObject({ by: 'link', target: ['role=link[name=Next]'] })
+    expect((byId(steps, 'repeat_s1') as unknown as { pages?: unknown }).pages).toBeUndefined()
+  })
+
+  test('a fourth level is not started', () => {
+    const level = (n: number, depth: number) => step({ step: n, kind: 'click', url: AD, each: { locator: `css=.l${depth}`, count: 2 }, locators: [{ locator: `css=.l${depth}`, matches: 1 }] })
+    const log = [level(1, 1), level(2, 2), level(3, 3), level(4, 4)]
+    expect(repeatsOf(log).map((r) => r.depth)).toEqual([0, 1, 2])
+  })
 })

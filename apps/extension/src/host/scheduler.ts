@@ -80,7 +80,7 @@
  * (which persists the entry and drains the queue via `maybeStartNext`).
  */
 
-import { canTransition, createRunState, type OccurrenceRef, type RunState } from '@bwa/interpreter'
+import { canTransition, createRunState, isTerminal, type OccurrenceRef, type RunState } from '@bwa/interpreter'
 import {
   effectiveCatchUp,
   interpolate,
@@ -403,6 +403,16 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
         continue
       }
       if (known.has(identity)) continue
+      // The same job is still going on (maybe pausing for days): a second run would only collide with it.
+      // (Only an occurrence that comes due on time: a missed one caught up late still waits in the queue.)
+      const onTime = now.getTime() - occ.dueTime.getTime() <= 5 * 60_000
+      if (onTime && active !== null && active.workflowId === workflowId && !isTerminal(active.status)) {
+        await recordTerminalForOccurrence(workflowId, occ, 'skipped-duplicate', {
+          code: 'EARLIER_RUN_GOING',
+          message: `The earlier run ${active.runId} of this workflow is still going on, so this occurrence did not start a second one.`,
+        })
+        continue
+      }
       const resolved = resolveInputs(doc, {}, occ.dueTime)
       if (!resolved.ok) {
         // A required input without a default can never run: report instead

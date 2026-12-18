@@ -9,7 +9,7 @@
 import { draftBlockers } from '../recorder/draft'
 import { describe, expect, test } from 'vitest'
 import { validateRecording } from '@bwa/workflow-schema'
-import { declaresInput, goalLogStepOf, logValueFor, sessionRecordingFrom, stepFromRanStep, needsLocators, withNextTargetExpects, isGuidedRecording, actingLocators } from './log'
+import { declaresInput, goalLogStepOf, rowLogStep, logValueFor, sessionRecordingFrom, stepFromRanStep, needsLocators, withNextTargetExpects, isGuidedRecording, actingLocators } from './log'
 import type { OutlineEntry } from '../content/outline'
 
 const ENTRY: OutlineEntry = { id: 'e3', role: 'button', name: 'Search', nearby: 'Invoices | {{v1}}' }
@@ -286,5 +286,15 @@ describe('a confirmed step with a money word in its name', () => {
     const recording = sessionRecordingFrom({ workflowId: 'wf', name: 'n', origin: 'x.example', startedAt: '2026-12-15T08:00:00.000Z', log: [step], declaredInputs: {}, capturedAt: '2026-12-15T08:05:00.000Z' })
     expect(draftBlockers(recording)).toEqual([])
     expect(recording.steps[0]?.capture.effectAnswer).toBeUndefined()
+  })
+})
+
+describe('the key of a saved row', () => {
+  const columns = [{ name: 'Page', from: 'page_url' }, { name: 'Price', from: 'price' }]
+  test('a row in a repeat is keyed by the page address, so ads seen before are skipped', () => {
+    expect(rowLogStep({ step: 3, url: 'https://x.example/ad/1', columns, file: 'ads', inRepeat: true })).toMatchObject({ key: ['Page'] })
+  })
+  test('a row outside a repeat has no key, so every run adds its row', () => {
+    expect(rowLogStep({ step: 3, url: 'https://x.example/ad/1', columns, file: 'ads', inRepeat: false })).not.toHaveProperty('key')
   })
 })

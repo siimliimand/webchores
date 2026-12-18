@@ -80,6 +80,10 @@ export type PanelToBackground =
    * stale Stop click, never an error surface.
    */
   | { type: 'stop-run'; runId: string }
+  /** "Go on now" (add-nested-repeats-pauses-and-live-rows): ends the active run's planned pause; `ok: false` when none runs. */
+  | { type: 'go-on-now' }
+  /** "Let the AI suggest the matching": sends the Sheet's header names, the step's column names and the goal; only after the press. */
+  | { type: 'builder-suggest-matching'; headers: string[]; columns: string[] }
   /** Bring the automation window forward for this site's sign-in (task 6.3). */
   | { type: 'bring-window-forward'; site?: string }
   /**
@@ -443,8 +447,12 @@ export type PanelToBackground =
   | { type: 'builder-remove-step'; stepId: string; answer: 'ask' | 'yes' | 'no' }
   /** Tries a repeat's steps on other items (no downloads, no rows, no AI request): the named one, else the open one. */
   | { type: 'builder-try-repeat'; repeatId?: string }
+  | { type: 'builder-repeat-pause'; repeatId: string; which: 'items' | 'pages'; pause: { unit: string; min: number; max?: number } | null }
   /** 'next-step' with an open repeat: one row for each item, made by the extension (the address and/or the values read). */
   | { type: 'builder-add-row'; file: string; address: boolean; to?: 'google_sheet' | 'google_doc' }
+  /** The "Save data" card: opens it (for a new step, or for the saving step that exists), changes it, closes it, or confirms it. */
+  | { type: 'builder-saving'; do: 'open' | 'close' | 'confirm' }
+  | { type: 'builder-saving'; do: 'set'; patch: BuilderSavingPatch }
   /** The screenshot request's answer (decision 4: the user consents first). */
   | { type: 'builder-grant-screenshot'; granted: boolean }
   /**
@@ -494,6 +502,14 @@ export type PanelToBackground =
 /* ------------------------------------------------------------------ */
 
 /** Acknowledgement shape shared by the simple toggle-style requests. */
+/** The AI's suggested matching of a step's columns to a Sheet's header names, for the user to change. */
+export interface MatchingSuggestionReply {
+  type: 'matching-suggestion'
+  ok: boolean
+  matching?: Record<string, string>
+  error?: string
+}
+
 export interface OperationResult {
   type: 'operation-result'
   /** The `type` of the request this reply answers. */
@@ -644,6 +660,8 @@ export interface WorkflowStatusEntry {
   schedulePaused?: boolean
   /** The active version's schedule trigger, when it has one. */
   trigger?: ScheduleTrigger
+  /** The longest single pause the active version's repeats can take, in seconds (absent without repeats). */
+  longestPauseSeconds?: number
   /**
    * Task 6.1: true when the user turned success notices ON for this
    * workflow (they then flow for every success). OPTIONAL, same convention.
@@ -1231,6 +1249,8 @@ export interface BuilderStepView {
   detail?: string
   /** kind 'read': the name the value is kept under (a column of a saved row). */
   value?: string
+  /** The step is inside repeats that stand inside each other: 2 or 3 (a list on an item's page); absent on the first level. */
+  level?: number
   /** The step has an element, so the user can show it again ("Change"). */
   canChange?: true
   /** What can be changed in place, without the page or the AI. */
@@ -1263,6 +1283,8 @@ export interface BuilderStepBlock {
   /** Each item is opened; false when it is read inside the list itself. */
   opensItems: boolean
   steps: BuilderStepView[]
+  /** The pauses set on this repeat (the defaults apply to what is missing). */
+  pause?: { items?: { unit: string; min: number; max?: number }; pages?: { unit: string; min: number; max?: number } }
   /** The entry that ended it (removing it goes on with the item). */
   endStepId?: string
   /** The entry that added the result pages. */
@@ -1292,6 +1314,40 @@ export interface BuilderLastError {
  * page text (outline entries, placeholders) or product text — never a
  * masking mapping, never raw field values.
  */
+/** The card's destination: where the rows go. */
+export type BuilderSavingDestination = 'new_sheet' | 'existing_sheet' | 'google_doc' | 'csv'
+
+/** What the panel changes on the card; the values are ticked by id. */
+export interface BuilderSavingPatch {
+  destination?: BuilderSavingDestination
+  name?: string
+  ticked?: string[]
+  /** The ticked values a filled Sheet cell may be replaced for. */
+  overwrite?: string[]
+}
+
+/** The "Save data" card as the panel draws it. The Sheet's own column names are NOT here: they stay in the panel. */
+export interface BuilderSavingView {
+  destination: BuilderSavingDestination
+  name: string
+  values: Array<{ id: string; column: string; kind: 'read' | 'address' | 'date'; ticked: boolean; overwrite?: boolean }>
+  /** The names of the ticked columns, in order: the header of a new Sheet, and the names to match for an old one. */
+  columns: string[]
+  /** One row for each item (inside a repeat) or for each run (outside). */
+  perItem: boolean
+  changing: boolean
+  problem: string | null
+  /** One example row: the column and what the shown page gives it. Only for the panel; never sent to an AI. */
+  example: Array<{ column: string; value: string }>
+}
+
+/** What sits beside "Save data": the values read and not saved. */
+export interface BuilderSaveHint {
+  unsaved: string[]
+  /** A saving step exists: the button opens it again. */
+  saves: boolean
+}
+
 export interface BuilderSessionStatus {
   workflowId: string
   name: string
@@ -1370,6 +1426,10 @@ export interface BuilderSessionStatus {
   /** status 'replay-failed': the steps "Show the failing step again" takes out. */
   replayRemoves?: string[]
   /** Removing a step that opens a page or starts a repeat takes the later steps too: the panel asks first, naming them. */
+  /** The open "Save data" card, or null. */
+  saving?: BuilderSavingView | null
+  /** Set when a value was read or a repeat is open: "Save data" is offered, with what is not saved yet. */
+  saveHint?: BuilderSaveHint | null
   removeQuestion?: { stepId: string; steps: string[]; /** The step is a condition: its comparisons and path steps go with it. */ condition?: true } | null
   /** "That's everything" found loose ends: named, each with what settles it. */
   looseEnds?: BuilderLooseEnd[] | null
@@ -1619,6 +1679,8 @@ export interface BackgroundToPanelMap {
   'engage-kill-switch': OperationResult
   'release-kill-switch': OperationResult
   'stop-run': OperationResult
+  'go-on-now': OperationResult
+  'builder-suggest-matching': MatchingSuggestionReply
   'run-on-demand': RunAcceptedReply
   'run-self-test': RunAcceptedReply
   'start-trial-run': RunAcceptedReply
@@ -1712,7 +1774,9 @@ export interface BackgroundToPanelMap {
   'builder-remove-last-step': BuilderResultReply
   'builder-remove-step': BuilderResultReply
   'builder-try-repeat': BuilderResultReply
+  'builder-repeat-pause': BuilderResultReply
   'builder-add-row': BuilderResultReply
+  'builder-saving': BuilderResultReply
   'builder-grant-screenshot': BuilderResultReply
   'builder-standing-answers': BuilderResultReply
   'builder-send-request': BuilderResultReply
@@ -2154,7 +2218,7 @@ export interface BuilderPickedGroupView {
   chosen: boolean
   /** False when "All N similar" is not allowed, with the reason in `blocked`. */
   choosable: boolean
-  blocked?: 'repeat-open'
+  blocked?: 'repeat-open' | 'repeat-levels'
   /** What the user's last click in the page did; 'no-rule' means these elements cannot be told apart by one rule. */
   lastClick?: 'added' | 'removed' | 'no-rule' | 'unchanged'
 }
@@ -2214,6 +2278,8 @@ const PANEL_MESSAGE_TYPES = [
   'engage-kill-switch',
   'release-kill-switch',
   'stop-run',
+  'go-on-now',
+  'builder-suggest-matching',
   'run-on-demand',
   'run-self-test',
   'start-trial-run',
@@ -2299,7 +2365,9 @@ const PANEL_MESSAGE_TYPES = [
   'builder-find-path-item',
   'builder-remove-step',
   'builder-try-repeat',
+  'builder-repeat-pause',
   'builder-add-row',
+  'builder-saving',
   'builder-grant-screenshot',
   'builder-standing-answers',
   'builder-send-request',

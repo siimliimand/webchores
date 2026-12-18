@@ -137,7 +137,7 @@ describe('The workflow page: where the rows go (task 7.6)', () => {
   test('no file yet: it says rows wait, and the note says when rows are added', async () => {
     await render()
     expect(container.querySelector('[data-google-step="s3"]')?.textContent).toContain('No Google Sheet is chosen yet')
-    expect(container.textContent).toContain('only after a run has succeeded')
+    expect(container.textContent).toContain('filled while the run goes on')
   })
 
   test('"Create a new Google Sheet" connects first, creates the file and shows its name', async () => {

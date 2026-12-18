@@ -92,7 +92,7 @@ import { ACCOUNT_DELETED_NOTICE, createBackendClient, backendErrorText, resolveS
 import { mergeRestoredRatings, planRestore, restoredAutonomyState, restoredRatingRecords, restoreSummary } from '../lib/restore'
 import { DEFAULT_BACKEND_URL } from '../lib/config'
 import { computeUninstallUrl } from '../lib/uninstall'
-import type { InputType, ScheduleTrigger } from '@bwa/workflow-schema'
+import type { InputType, Pause, ScheduleTrigger } from '@bwa/workflow-schema'
 import { readinessForVersion, scheduleGate } from './sidepanel/readiness-logic'
 import { createDraftFromRecording } from '../recorder/draft'
 import { createRecorderSession, isRecorderFrameMessage, type RecorderSession } from '../recorder/session'
@@ -1526,6 +1526,19 @@ async function routePanelMessage(
         ...(stopped ? {} : { error: 'This run is not waiting or queued anymore — nothing to stop.' }),
       }
     }
+    case 'builder-suggest-matching': {
+      if (STORE_THIN || builder === null) return { type: 'matching-suggestion', ok: false, error: BUILDER_UNAVAILABLE_ERROR }
+      return { type: 'matching-suggestion', ...(await builder.suggestMatching(raw.headers, raw.columns)) }
+    }
+    case 'go-on-now': {
+      const went = await host.goOnNow()
+      return {
+        type: 'operation-result',
+        request: raw.type,
+        ok: went,
+        ...(went ? {} : { error: 'No pause is running any more.' }),
+      }
+    }
     case 'bring-window-forward':
       // Bring the automation window forward (decision 10, task 6.3). The
       // `site` refinement is the sign-in flow's business; the whole window
@@ -2267,7 +2280,9 @@ async function routePanelMessage(
     case 'builder-find-path-item':
     case 'builder-remove-step':
     case 'builder-try-repeat':
+    case 'builder-repeat-pause':
     case 'builder-add-row':
+    case 'builder-saving':
     case 'builder-grant-screenshot':
     case 'builder-retry-turn':
     case 'builder-retry-replay':
@@ -2385,8 +2400,12 @@ function dispatchBuilderDecision(
       return builder.removeStep(raw.stepId, raw.answer)
     case 'builder-try-repeat':
       return builder.tryRepeat(raw.repeatId)
+    case 'builder-repeat-pause':
+      return builder.setRepeatPause(raw.repeatId, raw.which, raw.pause as Pause | null)
     case 'builder-add-row':
       return builder.addRow(raw.file, raw.address, raw.to)
+    case 'builder-saving':
+      return raw.do === 'set' ? builder.setSaving(raw.patch) : raw.do === 'open' ? builder.openSaving() : raw.do === 'close' ? builder.closeSaving() : builder.confirmSaving()
     case 'builder-grant-screenshot':
       return builder.grantScreenshot(raw.granted)
     case 'builder-standing-answers':

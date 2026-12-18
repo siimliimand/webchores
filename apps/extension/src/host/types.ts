@@ -226,7 +226,9 @@ export interface Host {
   releaseKillSwitch(): Promise<void>
   /** Service-worker/browser restart recovery (task 4.8). Returns resumed count. The interruption reason hint feeds the failure report (task 9.13/B2). */
   recoverRuns(opts?: { interruptionReason?: 'tab-gone' | 'chrome-restart' }): Promise<number>
-  /** `chrome.alarms.onAlarm` handler: watchdog deadline for the active run. */
+  /** "Go on now": ends the active run's planned pause at once. False when no pause is running. */
+  goOnNow(): Promise<boolean>
+  /** `chrome.alarms.onAlarm` handler: watchdog deadline for the active run, and the end of a planned pause. */
   handleAlarm(name: string): Promise<void>
   /**
    * `signin-expire:<runId>` alarm handler (task 6.4): a sign-in wait whose

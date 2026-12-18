@@ -136,8 +136,10 @@ import { assertWithinSites, checkUrlAllowed } from './boundary'
 import { bytesMatchMime, mimeMatchesDeclared } from './downloadChecks'
 import { prechecks } from './precheck'
 import { runTransform } from './transforms'
-import { ITEM_RETRY_PAUSES_MS, classifyItemFailure, emptyProgress, identitiesOf, rowMarksOf, tooManyFailures, trimRows } from './items'
-import { type AsideItem, type CollectedRows, type CompareItem, type ItemProgress, type LoopFrame, type RunOutput, type WatchCompareResult, canTransition, isTerminal, isWaiting, type CheckResult, type RunState, type WaitingReason } from './runState'
+import { ITEM_RETRY_PAUSES_MS, classifyItemFailure, emptyProgress, hashIdentity, identitiesOf, rowMarksOf, tooManyFailures, trimRows } from './items'
+import { cellsFor } from './cells'
+import { CONTINUE_WITHIN_MS, MAX_ITEMS_OPENED, decidePause, limitStartsAt, enclosingOf, progressOf, withProgressOf, withoutProgressOf } from './nesting'
+import { type AsideItem, type CollectedRows, type CompareItem, type ItemProgress, type LoopFrame, type PauseRecord, type RunOutput, type WatchCompareResult, canTransition, isTerminal, isWaiting, type CheckResult, type RunState, type WaitingReason } from './runState'
 import type { ItemScope } from './locators'
 import type { DownloadArmOptions, DownloadMethod, NextPageSpec, PageAdapter, PageCaptureKind, PageSession, PlainEvent, ReadResult, RowColumn, ScopedTarget, SignInSignal } from './adapter'
 import { PaymentButtonError } from './adapter'
@@ -158,6 +160,8 @@ export const FAILURE_CODES = {
   TAB_LOST: 'TAB_LOST',
   /** The host's watchdog fired before the step completed (design decision 6). */
   STEP_DEADLINE: 'STEP_DEADLINE',
+  /** An unfinished job was left for more than 7 days (not counting planned pauses). */
+  CONTINUE_EXPIRED: 'CONTINUE_EXPIRED',
   /** Three interruptions; the restart budget of two is spent (task 3.10). */
   RESTART_BUDGET_EXHAUSTED: 'RESTART_BUDGET_EXHAUSTED',
   /** The step's expected result did not hold in time. */
@@ -358,7 +362,19 @@ export type StepOutcome =
        */
       pauseSchedule?: true
     }
-  | { kind: 'jump'; stepId: string; setVars?: Record<string, string>; loop?: LoopFrame | null; progress?: ItemProgress }
+  | {
+      kind: 'jump'
+      stepId: string
+      setVars?: Record<string, string>
+      loop?: LoopFrame | null
+      progress?: ItemProgress
+      /** Come back to this step with every frame as it is (a pause: nothing else changes). */
+      stay?: true
+      /** A planned pause starts (the record), or the one served is over (null). */
+      pause?: PauseRecord | null
+      /** An item was opened: counted against the run-wide limit. */
+      openedItem?: true
+    }
   | {
       /**
        * add-readiness-check (task 2.2, design decision 2): the item step
@@ -398,8 +414,18 @@ export interface StepContext {
   eachLimit?: number
   /** What the repeat has done so far; absent on trials and replays (`eachLimit` set), which keep none. */
   progress?: ItemProgress
+  /** Inner repeats: the identity (hashed) of the outer item being done. */
+  parentId?: string
+  /** The planned pause of the state, when one was started. */
+  pause?: PauseRecord
+  /** Random numbers in [0, 1) for the length of a pause; injected so the engine stays pure. */
+  random: () => number
+  /** True on test runs, trials and session tries: pauses are shortened. */
+  diagnostic?: boolean
   /** How many rows each collect step holds now. */
   rowCounts?: Record<string, number>
+  /** The day the run started (`YYYY-MM-DD`), for `{{run_date}}` in a row. */
+  runDate?: string
   /** The tab the run works in; absent means `main`. */
   activeTab?: string
   /** True when another step ran since this one last did (or it never ran): a navigate step must load its page. */
@@ -1970,8 +1996,19 @@ async function collectExecutor(ctx: StepContext): Promise<StepOutcome> {
     const record: Record<string, string> = {}
     // `{{page_url}}`: the address of the open page, without `#…`; only a row can use it.
     const uses = Object.values(step.values).some((template) => template.includes('page_url'))
-    const rowValues =
+    const withUrl =
       uses && ctx.session !== null ? { ...ctx.values, page_url: withoutFragment(await ctx.session.currentUrl()) } : ctx.values
+    // `{{run_date}}`: the day the run started, the same for every row of the run.
+    const withDate = ctx.runDate !== undefined ? { ...withUrl, run_date: ctx.runDate } : withUrl
+    // A Sheet row may name a value a later step reads: it is empty now and arrives in its cell when it is read.
+    const rowValues: Record<string, string> = { ...withDate }
+    if (step.to === 'google_sheet') {
+      const at = ctx.doc.steps.findIndex((candidate) => candidate.id === step.id)
+      for (const later of ctx.doc.steps.slice(at + 1)) {
+        const name = later.type === 'extract' ? (later.set ?? later.id) : later.type === 'transform' ? later.set : undefined
+        if (name !== undefined && rowValues[name] === undefined) rowValues[name] = ''
+      }
+    }
     for (const [column, template] of Object.entries(step.values)) {
       const value = interpolateOr(template, rowValues)
       if (!value.ok) {
@@ -2317,16 +2354,19 @@ async function nextResultPage(
   }
   if (page >= mostPages) return finish(`stopped after ${page} result pages, the most this run opens; the site has more`)
 
+  const waiting = pauseOutcome(ctx, step, 'pages', `page:${page}`)
+  if (waiting !== null) return waiting
   await session.openNextPage(spec, page)
   const there = withoutFragment(await session.currentUrl())
   const visited = frame?.visited ?? [here]
   if (there === here || visited.includes(there)) {
-    return finish(`the next page leads to ${there === here ? 'the same address' : 'a result page that was already done'}; stopped after ${page} result page${page === 1 ? '' : 's'}`)
+    return finish(`${there === here ? 'the next page did not open (the address stayed the same)' : 'the next page leads to a result page that was already done'}; stopped after ${page} result page${page === 1 ? '' : 's'}`)
   }
   ctx.logger.note(`result page ${page + 1} opened`)
   return {
     kind: 'jump',
     stepId: step.id,
+    pause: null,
     loop: {
       loopStepId: step.id,
       iteration: 0,
@@ -2381,7 +2421,7 @@ async function retryAsideExecutor(ctx: StepContext, step: Extract<WorkflowStep, 
   }
   if (!assertWithinSites(await opened.currentUrl(), ctx.doc.permissions.domains).ok) return leave(next)
   const read = await opened.readItemIdentities(each).catch(() => null)
-  const found = read !== null && read.matched ? identitiesOf(read) : []
+  const found = read !== null && read.matched ? identitiesFor(ctx, read) : []
   const index = found.findIndex((candidate) => candidate.id === next.id)
   if (index < 0) return leave(next)
   const cleared: Record<string, string> = {}
@@ -2409,6 +2449,21 @@ async function retryAsideExecutor(ctx: StepContext, step: Extract<WorkflowStep, 
   }
 }
 
+/** The identities of the items a read found; inside another repeat an item is told apart together with the outer item. */
+function identitiesFor(ctx: StepContext, read: Parameters<typeof identitiesOf>[0]): Array<{ id: string; link?: string }> {
+  const found = identitiesOf(read)
+  if (ctx.parentId === undefined) return found
+  return found.map((item) => ({ ...item, id: hashIdentity(`${ctx.parentId}|${item.id}`) }))
+}
+
+/** A pause before an item or a result page: starts one, or waits for the one that runs, or lets the repeat go on. */
+function pauseOutcome(ctx: StepContext, step: Extract<WorkflowStep, { type: 'loop' }>, which: 'items' | 'pages', key: string): StepOutcome | null {
+  const decision = decidePause({ step, which, key, served: ctx.pause, now: ctx.now(), random: ctx.random, diagnostic: ctx.diagnostic === true })
+  if (decision.kind === 'go-on') return null
+  if (decision.note !== undefined) ctx.logger.note(decision.note)
+  return { kind: 'jump', stepId: step.id, stay: true, pause: decision.record }
+}
+
 async function eachItemExecutor(ctx: StepContext, step: Extract<WorkflowStep, { type: 'loop' }>, each: string[], maxIterations: number): Promise<StepOutcome> {
   const session = ctx.session
   if (session === null) return noSessionOutcome(step.id, step.type)
@@ -2417,7 +2472,11 @@ async function eachItemExecutor(ctx: StepContext, step: Extract<WorkflowStep, { 
 
   // Trials and replays keep no progress and take none over.
   const tracked = ctx.eachLimit === undefined
-  let progress: ItemProgress | undefined = tracked ? (ctx.progress?.loopStepId === step.id ? ctx.progress : emptyProgress(step.id)) : undefined
+  let progress: ItemProgress | undefined = tracked
+    ? ctx.progress?.loopStepId === step.id && ctx.progress.parentId === ctx.parentId
+      ? ctx.progress
+      : { ...emptyProgress(step.id), ...(ctx.parentId !== undefined ? { parentId: ctx.parentId } : {}) }
+    : undefined
   if (progress?.retrying === true) return retryAsideExecutor(ctx, step, each, progress)
 
   const frame = ctx.loopFrame !== undefined && ctx.loopFrame.loopStepId === step.id ? ctx.loopFrame : undefined
@@ -2531,7 +2590,7 @@ async function eachItemExecutor(ctx: StepContext, step: Extract<WorkflowStep, { 
   let identities: Array<{ id: string; link?: string }> | undefined
   if (progress !== undefined) {
     const read = await session.readItemIdentities(each).catch(() => null)
-    const found = read !== null && read.matched ? identitiesOf(read) : undefined
+    const found = read !== null && read.matched ? identitiesFor(ctx, read) : undefined
     identities = found !== undefined && found.length === list.count ? found : undefined
     if (identities !== undefined) {
       const done = new Set(progress.done)
@@ -2556,6 +2615,11 @@ async function eachItemExecutor(ctx: StepContext, step: Extract<WorkflowStep, { 
     ctx.logger.warn(`stopped after ${at} item${at === 1 ? '' : 's'}${page > 1 ? ' on this result page' : ''}, the most this run does; the list has ${list.count}`)
     if (step.pages === undefined) return endOfList(ctx, step, progress)
     return withProgress(await nextResultPage(ctx, step, session, frame, at), progress, ctx, step)
+  }
+  // Between items: not before the first one of this level, not right after a page turn, not before a retry that waited already.
+  if (frame !== undefined && frame.abort !== 'redo' && !(at === 0 && page > 1)) {
+    const waiting = pauseOutcome(ctx, step, 'items', `item:${page}:${at}`)
+    if (waiting !== null) return waiting
   }
   ctx.logger.note(`item ${at + 1} of ${list.count}${page > 1 ? ` on result page ${page}` : ''}`)
   const pageUrl = withoutFragment(await session.currentUrl())
@@ -2588,6 +2652,8 @@ async function eachItemExecutor(ctx: StepContext, step: Extract<WorkflowStep, { 
         : {}),
     },
     setVars: { ...cleared, [`${step.id}_item`]: String(at + 1), [`${step.id}_page_url`]: pageUrl },
+    pause: null,
+    openedItem: true,
     ...(progress !== undefined ? { progress: { ...progress, pageUrls: visited.map(withoutFragment), retryAt: undefined } } : {}),
   }
 }
@@ -2777,6 +2843,8 @@ export interface MachineOptions {
    * by the host: the engine reads no browser state.
    */
   isOffline?: () => boolean
+  /** Random numbers in [0, 1) for the length of a pause (default: Math.random). */
+  random?: () => number
 }
 
 function assertTransition(from: RunState['status'], to: RunState['status'], what: string): void {
@@ -3096,8 +3164,10 @@ function handleItemFailure(
   origin: string | undefined,
 ): RunState | null {
   const frame = state.loop
-  const progress = state.progress
+  const progress = frame === undefined ? undefined : progressOf(state, frame.loopStepId)
   if (frame === undefined || frame.currentId === undefined || progress === undefined || state.eachLimit !== undefined) return null
+  // The progress of THIS repeat goes back where it belongs (an inner repeat keeps its own).
+  const put = (base: RunState, level: ItemProgress): RunState => withProgressOf(doc, base, level)
   if (!frame.bodyIds.includes(step.id)) return null
   const kind = classifyItemFailure({ code: outcome.code, stepType: step.type, ...(outcome.pauseSchedule === true ? { pauseSchedule: true } : {}) })
   if (kind === 'ends-run') return null
@@ -3113,13 +3183,12 @@ function handleItemFailure(
   // Back to the list (when the steps end by going there), then on with the next item or this one again.
   const leave = (mode: 'redo' | 'aside', next: { progress: ItemProgress; attempt: number }): RunState => {
     if (lastStep?.type === 'navigate' && lastIndex !== undefined && !isBack) {
-      return { ...state, collectPending: rows, stepIndex: lastIndex, progress: next.progress, loop: { ...frame, bodyPos: frame.bodyIds.length - 1, abort: mode, attempt: next.attempt } }
+      return { ...put(state, next.progress), collectPending: rows, stepIndex: lastIndex, loop: { ...frame, bodyPos: frame.bodyIds.length - 1, abort: mode, attempt: next.attempt } }
     }
     return {
-      ...state,
+      ...put(state, next.progress),
       collectPending: rows,
       stepIndex: loopIndex,
-      progress: next.progress,
       loop: { ...frame, iteration: mode === 'aside' ? frame.iteration + 1 : frame.iteration, bodyPos: 0, abort: mode, attempt: next.attempt },
     }
   }
@@ -3134,7 +3203,7 @@ function handleItemFailure(
     }
     const nextAttempt = offline ? attempt : attempt + 1
     // The way back itself failed: it is the step tried again.
-    if (isBack) return { ...state, progress: waiting, loop: { ...frame, attempt: nextAttempt } }
+    if (isBack) return { ...put(state, waiting), loop: { ...frame, attempt: nextAttempt } }
     return leave('redo', { progress: waiting, attempt: nextAttempt })
   }
   // The way back cannot be skipped: without it the list is not there for the next item.
@@ -3152,7 +3221,7 @@ function handleItemFailure(
   if (retrying) {
     const after: ItemProgress = { ...progress, aside: progress.aside.filter((candidate) => candidate.id !== item.id), leftOut: [...progress.leftOut, item], retryAt: undefined }
     // Back to the loop step: the next set-aside item, or the end.
-    return { ...state, collectPending: rows, stepIndex: loopIndex, progress: after, loop: undefined }
+    return { ...put(state, after), collectPending: rows, stepIndex: loopIndex, loop: undefined }
   }
   const failedProgress: ItemProgress = {
     ...progress,
@@ -3167,7 +3236,7 @@ function handleItemFailure(
     // The items of that last row of failures are not "set aside": a continued or repaired job does them.
     const streak = failedProgress.failStreak >= 5 ? failedProgress.failStreak : Math.min(failedProgress.failStreak, failedProgress.aside.length)
     const stopped: ItemProgress = { ...failedProgress, aside: failedProgress.aside.slice(0, Math.max(0, failedProgress.aside.length - streak)) }
-    const stoppedState: RunState = { ...state, collectPending: rows, progress: stopped, loop: undefined }
+    const stoppedState: RunState = { ...put(state, stopped), collectPending: rows, loop: undefined, outerLoops: undefined }
     const doneCount = stopped.done.length
     if (kind === 'aside') {
       return waitForPageChangedRepair(stoppedState, step.id, {
@@ -3190,7 +3259,7 @@ async function runCurrentStep(
   doc: WorkflowDocument,
   adapter: PageAdapter,
   now: () => Date,
-  opts?: { continueAfterAsk?: boolean; diagnostic?: boolean; isOffline?: () => boolean },
+  opts?: { continueAfterAsk?: boolean; diagnostic?: boolean; isOffline?: () => boolean; random?: () => number },
 ): Promise<RunState> {
   const step = currentStep(doc, state)
   if (step === undefined) {
@@ -3239,9 +3308,17 @@ async function runCurrentStep(
     workflowId: state.workflowId,
     ...(state.activeTab !== undefined ? { activeTab: state.activeTab } : {}),
     loopFrame: state.loop,
+    random: opts?.random ?? Math.random,
+    ...(opts?.diagnostic === true || state.eachLimit !== undefined ? { diagnostic: true } : {}),
+    ...(state.pause !== undefined ? { pause: state.pause } : {}),
+    ...(step.type === 'loop' && enclosingOf(state, step.id)?.frame.currentId !== undefined ? { parentId: enclosingOf(state, step.id)?.frame.currentId } : {}),
     ...(state.eachLimit !== undefined ? { eachLimit: state.eachLimit } : {}),
-    ...(state.progress !== undefined && state.eachLimit === undefined ? { progress: state.progress } : {}),
+    ...(state.eachLimit === undefined ? ((): { progress?: ItemProgress } => {
+      const mine = step.type === 'loop' ? progressOf(state, step.id) : state.progress
+      return mine !== undefined ? { progress: mine } : {}
+    })() : {}),
     rowCounts: rowMarksOf(state.collectPending),
+    ...(state.runDate !== undefined ? { runDate: state.runDate } : {}),
     freshVisit: state.log.length > 0 && state.log[state.log.length - 1]?.stepId !== step.id,
     ...(opts?.continueAfterAsk === true ? { continueAfterAsk: true } : {}),
   }
@@ -3308,10 +3385,30 @@ async function runCurrentStep(
     // hands control to the next body id, or — at the end of the body — back
     // to the loop step for the next condition evaluation. Anything else
     // leaves the declared body, so the loop exits.
-    const frame = state.loop
+    let frame = state.loop
+    let outerStack = state.outerLoops
+    // A repeat inside another one has ended: the outer item goes on behind it, as if its last step had passed.
+    let bodyStepId = step.id
+    let innerEnded = false
+    if (step.type === 'loop') {
+      const around = enclosingOf(state, step.id)
+      if (around !== undefined) {
+        innerEnded = true
+        frame = { ...around.frame, bodyPos: around.frame.bodyIds.indexOf(step.id) + step.steps.length }
+        bodyStepId = frame.bodyIds[frame.bodyPos] ?? step.id
+        if (around.pushed) outerStack = (state.outerLoops ?? []).slice(0, -1)
+      }
+    }
     let nextLoop: LoopFrame | undefined = undefined
     let nextIndex = state.stepIndex + 1
-    let itemProgress = outcome.progress ?? state.progress
+    // The progress of the repeat whose item this step belongs to.
+    const baseState: RunState = innerEnded ? withoutProgressOf(state, step.id) : state
+    let itemProgress: ItemProgress | undefined =
+      !innerEnded && step.type === 'loop' && outcome.progress !== undefined
+        ? outcome.progress
+        : frame !== undefined
+          ? progressOf(baseState, frame.loopStepId) ?? baseState.progress
+          : (outcome.progress ?? state.progress)
     let restartCount = state.restartCount
     // A finished loop goes on AFTER its body: the steps right behind it have run.
     if (step.type === 'loop') {
@@ -3322,7 +3419,7 @@ async function runCurrentStep(
     // behind both. Computed from the document, so a resumed run needs no state.
     const flatNext = nextIndex
     nextIndex = stepAfterPath(doc, state.stepIndex, nextIndex)
-    if (frame !== undefined && step.id === frame.bodyIds[frame.bodyPos]) {
+    if (frame !== undefined && bodyStepId === frame.bodyIds[frame.bodyPos]) {
       let nextPos = frame.bodyPos + 1
       if (nextIndex !== flatNext) {
         const exitId = doc.steps[nextIndex]?.id
@@ -3380,23 +3477,28 @@ async function runCurrentStep(
     }
     const vars = outcome.setVars !== undefined ? { ...state.vars, ...outcome.setVars } : state.vars
     const outputs = outcome.output !== undefined ? [...(state.outputs ?? []), outcome.output] : state.outputs
-    const next: RunState = {
-      ...state,
+    const advanced: RunState = {
+      ...baseState,
       stepIndex: nextIndex,
       vars,
       outputs,
       ...(outcome.activeTab !== undefined ? { activeTab: outcome.activeTab } : {}),
       loop: nextLoop,
+      outerLoops: outerStack !== undefined && outerStack.length > 0 ? outerStack : undefined,
+      pause: undefined,
       jumpCount: 0,
       stepRetry: undefined,
       restartCount,
-      ...(itemProgress !== undefined ? { progress: itemProgress } : {}),
       // The compare result rides the state until the run ends (design
       // decision 2): the host commits it only on the `succeeded` record.
       watchCommit: outcome.watchCommit ?? state.watchCommit,
       collectPending: outcome.collect !== undefined ? addCollected(state.collectPending, outcome.collect) : state.collectPending,
       log: [...state.log, entry],
     }
+    // Values for a Google Sheet leave while the run goes on; a test run, a trial or a replay hands over none.
+    const live = state.eachLimit === undefined && opts?.diagnostic !== true ? cellsFor(doc, step, outcome.setVars, outcome.collect, frame?.currentId ?? '') : []
+    const withCells: RunState = live.length > 0 ? { ...advanced, cellsPending: [...(advanced.cellsPending ?? []), ...live] } : advanced
+    const next = itemProgress !== undefined ? withProgressOf(doc, withCells, itemProgress) : withCells
     if (nextIndex >= doc.steps.length) {
       assertTransition('running', 'succeeded', 'end of steps')
       return { ...next, status: 'succeeded' }
@@ -3426,23 +3528,42 @@ async function runCurrentStep(
     // branch jumping to another body step repositions the frame, and a jump
     // outside the body exits the loop.
     let loop = state.loop
-    if (outcome.loop !== undefined) loop = outcome.loop ?? undefined
-    else if (loop !== undefined) {
+    let outerLoops = state.outerLoops
+    if (outcome.stay === true) {
+      // A pause: every frame stays as it is.
+    } else if (outcome.loop !== undefined) {
+      // A repeat inside another one starts: the frame around it goes on the stack.
+      const around = step.type === 'loop' ? enclosingOf(state, step.id) : undefined
+      if (around !== undefined && !around.pushed) outerLoops = [...(outerLoops ?? []), around.frame]
+      loop = outcome.loop ?? undefined
+    } else if (loop !== undefined) {
       const pos = loop.bodyIds.indexOf(outcome.stepId)
       loop = pos >= 0 ? { ...loop, bodyPos: pos } : undefined
     }
     const vars = outcome.setVars !== undefined ? { ...state.vars, ...outcome.setVars } : state.vars
-    return {
+    const opened = (state.itemsOpened ?? 0) + (outcome.openedItem === true ? 1 : 0)
+    if (opened > MAX_ITEMS_OPENED) {
+      entry.status = 'failed'
+      const levels = [state.progress, ...(state.innerProgress ?? [])].filter((level): level is ItemProgress => level !== undefined)
+      return await applyFailure({ ...state, log: [...state.log, entry] }, doc, {
+        code: FAILURE_CODES.ITERATION_CAP,
+        message: `The run opened more than ${MAX_ITEMS_OPENED} items in all its repeats (${levels.map((level) => `"${level.loopStepId}": ${level.done.length} done`).join(', ') || 'none done yet'}); it stops instead of going on without end.`,
+      }, now, ctx)
+    }
+    const moved: RunState = {
       ...state,
       status: 'running',
       stepIndex: target,
       vars,
       loop,
+      outerLoops: outerLoops !== undefined && outerLoops.length > 0 ? outerLoops : undefined,
       jumpCount: jumps,
       stepRetry: undefined,
-      ...(outcome.progress !== undefined ? { progress: outcome.progress } : {}),
+      ...(outcome.pause !== undefined ? { pause: outcome.pause ?? undefined } : {}),
+      ...(outcome.openedItem === true ? { itemsOpened: opened } : {}),
       log: [...state.log, entry],
     }
+    return outcome.progress !== undefined && step.type === 'loop' ? withProgressOf(doc, moved, outcome.progress) : outcome.progress !== undefined ? { ...moved, progress: outcome.progress } : moved
   }
 
   if (outcome.kind === 'pause') {
@@ -3523,6 +3644,7 @@ async function runCurrentStep(
     return runCurrentStep({ ...failedState, stepRetry: { stepId: step.id, attempt: attempts } }, doc, adapter, now, {
       diagnostic: opts?.diagnostic,
       isOffline: opts?.isOffline,
+      random: opts?.random,
     })
   }
   // add-repair-flow (task 1.2): retries are spent — a page-changed failure
@@ -3556,6 +3678,14 @@ export interface StartRunOptions extends MachineOptions {
   succeededKeys: ReadonlySet<string>
   /** The workflow's resolved idempotency key, when it declares one. */
   idempotencyKey?: string
+  /** The run's date text when the host has one; else the computer's date at the start. */
+  runDate?: string
+}
+
+/** Year-month-day in the computer's time zone. */
+export function localDateText(at: Date): string {
+  const two = (n: number): string => String(n).padStart(2, '0')
+  return `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())}`
 }
 
 /**
@@ -3624,11 +3754,15 @@ export async function startRun(
     status: 'running',
     stepIndex: 0,
     resolvedInputs: inputs,
+    // `{{run_date}}`: fixed here, so a run that pauses or crosses midnight keeps one date.
+    runDate: opts.runDate ?? localDateText(now()),
     restartCount: state.restartCount,
     log: [],
     failure: undefined,
     waiting: undefined,
     loop: undefined,
+    outerLoops: undefined,
+    pause: undefined,
     outputs: [],
     jumpCount: 0,
     stepRetry: undefined,
@@ -3640,7 +3774,7 @@ export async function startRun(
     // A job that takes progress over keeps the rows its finished items found.
     collectPending: state.progress !== undefined && state.eachLimit === undefined ? state.collectPending : undefined,
   }
-  return runCurrentStep(started, doc, opts.adapter, now, { diagnostic: opts.diagnostic, isOffline: opts.isOffline })
+  return runCurrentStep(started, doc, opts.adapter, now, { diagnostic: opts.diagnostic, isOffline: opts.isOffline, random: opts.random })
 }
 
 /**
@@ -3693,6 +3827,7 @@ export async function advance(
           continueAfterAsk: state.waiting?.severalAsk === true,
           diagnostic: opts.diagnostic,
           isOffline: opts.isOffline,
+          random: opts.random,
         })
       }
       // tab-gone / chrome-restart: restart from step 1, at most twice; the
@@ -3701,6 +3836,13 @@ export async function advance(
       // restart re-executes every step, so loop state, retries, jump
       // bookkeeping and output records from the abandoned pass are cleared
       // (a fresh pass re-produces its outputs).
+      const startedAt = limitStartsAt(state)
+      if (startedAt !== undefined && now().getTime() - startedAt > CONTINUE_WITHIN_MS) {
+        return failRun(state, {
+          code: FAILURE_CODES.CONTINUE_EXPIRED,
+          message: 'The job was left for more than 7 days after its last finished item, so it does not continue by itself. Its progress and the rows it found are kept.',
+        })
+      }
       if (state.restartCount >= 2) {
         return failRun(state, {
           code: FAILURE_CODES.RESTART_BUDGET_EXHAUSTED,
@@ -3717,6 +3859,8 @@ export async function advance(
         restartCount: state.restartCount + 1,
         waiting: undefined,
         loop: undefined,
+        outerLoops: undefined,
+        pause: undefined,
         outputs: [],
         jumpCount: 0,
         stepRetry: undefined,
@@ -3739,13 +3883,14 @@ export async function advance(
         continueAfterAsk: state.waiting?.severalAsk === true,
         diagnostic: opts.diagnostic,
         isOffline: opts.isOffline,
+        random: opts.random,
       })
     }
     case 'step-completed': {
       if (state.status !== 'running') {
         throw new Error(`step-completed expects a running run, got "${state.status}".`)
       }
-      return runCurrentStep(state, doc, adapter, now, { diagnostic: opts.diagnostic, isOffline: opts.isOffline })
+      return runCurrentStep(state, doc, adapter, now, { diagnostic: opts.diagnostic, isOffline: opts.isOffline, random: opts.random })
     }
   }
 }

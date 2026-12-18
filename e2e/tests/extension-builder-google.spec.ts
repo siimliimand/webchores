@@ -18,7 +18,7 @@ import { openSidePanel } from '../support/runner.js'
 const ADS = ['Ad 1', 'Ad 2', 'Ad 3']
 const SHEET = 'e2e-sheet-123456'
 
-test('rows are added to a Sheet after a successful run, once after a lost answer, and not after a failed run', async ({ runnerExtension }) => {
+test('rows are written to a Sheet by the run, found again on the next run after a lost answer, and nothing is added when the list is gone', async ({ runnerExtension }) => {
   test.setTimeout(480_000)
   const { context, background } = runnerExtension
   await seedOnboardingSeen(runnerExtension)
@@ -123,19 +123,19 @@ test('rows are added to a Sheet after a successful run, once after a lost answer
   await expect(job.locator('.last-run')).toContainText('Succeeded · just now')
   await expect.poll(rows, { timeout: 20_000 }).toEqual([['title'], ...ADS.map((name) => [name])])
 
-  // 2. The answer to the next addition is lost: the rows wait and are sent again, and are there once.
+  // 2. The same ads again, and the answer to a write is lost: each ad keeps its one row (found again by its mark), nothing is doubled.
   await background.evaluate(() => (globalThis as unknown as { __bwa_test: { fakeGoogleLoseNextAnswer(): void } }).__bwa_test.fakeGoogleLoseNextAnswer())
   await runNow()
   await background.evaluate(async ({ workflowId, stepId }) => {
     await (globalThis as unknown as { __bwa_test: { googleSendNow(w: string, s: string): Promise<unknown> } }).__bwa_test.googleSendNow(workflowId, stepId)
   }, ids as { workflowId: string; stepId: string })
-  expect(await rows()).toEqual([['title'], ...ADS.map((name) => [name]), ...ADS.map((name) => [name])])
+  expect(await rows()).toEqual([['title'], ...ADS.map((name) => [name])])
 
   // 3. A run that cannot do its work (the list is gone) adds nothing.
   listBroken = true
   await runNow()
   await expect(job.locator('.last-run')).not.toContainText('Succeeded · just now')
-  expect((await rows()).length).toBe(1 + 2 * ADS.length)
+  expect((await rows()).length).toBe(1 + ADS.length)
 
   server.closeAllConnections()
   server.close()

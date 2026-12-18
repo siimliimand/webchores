@@ -2288,6 +2288,28 @@ summary {
   background: var(--surface);
 }
 
+.steps__block[data-open="false"] {
+  border-left-color: var(--border);
+}
+
+.steps__state {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--accent);
+}
+
+.steps__block[data-open="false"] .steps__state {
+  color: var(--muted);
+}
+
+.steps__state .icon {
+  width: 14px;
+  height: 14px;
+}
+
 .steps__head,
 .steps__end {
   display: flex;
@@ -2356,4 +2378,94 @@ summary {
 
 .builder-loose .btn {
   margin-left: 8px;
+}
+
+/* The "Save data" card (simplify-saving-data): one column, nothing wider than the panel. */
+.steps__save {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  padding-top: 8px;
+}
+
+.saving {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.saving fieldset {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.saving legend {
+  padding: 0;
+  font-weight: 600;
+}
+
+.saving label {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.saving .field-input {
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.matching__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.matching__row label {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.matching__value {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.saving__example {
+  min-width: 0;
+}
+
+.saving__example > .muted {
+  margin: 4px 0;
+}
+
+.saving__table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
+  font-size: 0.9em;
+}
+
+.saving__table th,
+.saving__table td {
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  text-align: left;
+  max-width: 14em;
+  overflow-wrap: anywhere;
+}
+
+.saving__table th {
+  font-weight: 600;
 }

@@ -173,6 +173,26 @@ export interface LoopFrame {
   retryOf?: string
 }
 
+/** One value for a cell of a Google Sheet, handed to the host as soon as it was read (live rows). */
+export interface PendingCell {
+  /** The `collect` step whose Sheet it belongs to. */
+  stepId: string
+  /** Identity of the item whose row it is; '' outside a repeat (the host uses the run id). */
+  itemKey: string
+  column: string
+  value: string
+}
+
+/** A planned pause (a repeat's pause between items or result pages). */
+export interface PauseRecord {
+  /** Which pause point this is, so a pause served once is not served again. */
+  key: string
+  /** ISO time the pause ends. */
+  until: string
+  /** The drawn length in seconds. */
+  seconds: number
+}
+
 /** An item that could not be done now (add-builder-conditions-and-paging, group 9). */
 export interface AsideItem {
   /** Hashed identity. */
@@ -213,6 +233,8 @@ export interface ItemProgress {
   pageUrls: string[]
   /** The end-of-job pass over the set-aside items is running. */
   retrying?: boolean
+  /** Inner repeats only: the identity (hashed) of the outer item this progress belongs to. */
+  parentId?: string
   /** Do not go on before this moment (ISO): a pause between attempts. */
   retryAt?: string
   /** The pause is waiting for the computer to be online. */
@@ -417,6 +439,21 @@ export interface RunState {
    * (single slot — v1 has no nested loops). Undefined outside a loop.
    */
   loop?: LoopFrame
+  /**
+   * The frames of the repeats around the innermost one, outermost first
+   * (add-nested-repeats-pauses-and-live-rows). `loop` is always the innermost
+   * frame, so a run with one repeat looks as it always did; a saved state
+   * without this field is a stack of one.
+   */
+  outerLoops?: LoopFrame[]
+  /** Progress of the repeats inside another repeat; `progress` stays the outermost repeat's. */
+  innerProgress?: ItemProgress[]
+  /** A planned pause between items or result pages: the host waits until `until` before the next step. */
+  pause?: PauseRecord
+  /** Values read since the host last took them; the host moves them to its writing queue after each step. */
+  cellsPending?: PendingCell[]
+  /** Items opened so far by all repeats together (the run-wide limit). */
+  itemsOpened?: number
   /** Does at most this many items of an `each` loop (the host sets it for a test run). */
   eachLimit?: number
   /** Output records produced by `output` steps so far (task 3.6). */
@@ -468,6 +505,8 @@ export interface RunState {
    * commits them only together with the `succeeded` record.
    */
   collectPending?: CollectedRows[]
+  /** The day this run started (`YYYY-MM-DD`, the computer's time zone); `{{run_date}}` in a row. */
+  runDate?: string
   /** What a long repeat has done so far (items done, set aside, left out). */
   progress?: ItemProgress
   /**

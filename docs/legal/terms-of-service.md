@@ -12,9 +12,10 @@ extension, you accept these terms.
 
 The service lets you record, write and run small browser workflows that
 only **read** websites, **on your own computer, in your own Chrome**. In
-builds that offer it, a workflow can also add the rows it collected to a
-Google Sheet or Doc that you choose and connect yourself (see the privacy
-policy); it never changes anything on a website. Workflow steps run
+builds that offer it, a workflow can also add the values it collected to a
+Google Sheet (while the run goes on) or Doc (after it succeeds) that you choose
+and connect yourself, and it replaces a filled cell only in a column you allowed
+(see the privacy policy); it never changes anything on a website. Workflow steps run
 locally in your browser. Our servers hold only what you explicitly send
 them: account data, the backups you choose to make, run status metadata
 and notification emails (see the privacy policy at `/legal/privacy` for

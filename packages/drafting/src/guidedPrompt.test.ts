@@ -98,6 +98,13 @@ describe('buildGuidedSessionStart', () => {
     outline: HOSTILE_OUTLINE,
   })
 
+  test('when asked to save, the AI names the "Save data" button and chooses no file (simplify-saving-data 4.7)', () => {
+    expect(turn.content).toContain('When the user asks to save, store or add values to a file, a Google Sheet or a Google Doc, choose no file and make no step')
+    expect(turn.content).toContain('the "Save data" button')
+    expect(turn.content).toContain('you never see the file or its column names')
+    expect(turn.content).toContain('only once a value was read or while a repeat is open')
+  })
+
   test('carries the instruction, the goal as background, the contract and the rules', () => {
     expect(turn.role).toBe('user')
     expect(turn.content).toContain('Open the statements page.')

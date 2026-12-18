@@ -233,6 +233,13 @@ const DEFAULT_COMMAND_TIMEOUT_MS = 10_000
 const DEFAULT_PAGE_READY_TIMEOUT_MS = 30_000
 const MIN_COMMAND_TIMEOUT_MS = 1_000
 
+const NEXT_PAGE_POLL_MS = 250
+
+function stripFragment(url: string): string {
+  const at = url.indexOf('#')
+  return at === -1 ? url : url.slice(0, at)
+}
+
 function defaultDelay(ms: number): Promise<void> {
   return new Promise((resolve) => {
     globalThis.setTimeout(resolve, ms)
@@ -656,12 +663,27 @@ export function createChromePageAdapter(deps: ChromePageAdapterDeps): ChromePage
       const found = pickReply(replies, (reply) => reply.type === 'next-page-result' && reply.nextFound)
       if (found?.type !== 'next-page-result') throw new Error('openNextPage: no control for the next result page')
       const frameId = frameIdForUrl(this.tabId, found.frameUrl ?? '')
+      const before = await this.currentUrl().then(stripFragment, () => undefined)
       const reply = await sendCommand(
         this.tabId,
         { type: 'next-page', runId: corr.runId, stepId: corr.stepId, spec, currentPage, act: 'click' },
         { frameId, timeoutMs: commandTimeout() },
       )
-      if (reply?.type === 'next-page-result' && reply.ok === true) return
+      if (reply?.type === 'next-page-result' && reply.ok === true) {
+        // The page's answer comes when the click was dispatched, not when the
+        // next page has loaded: wait until the address changed, so the caller
+        // does not read page 1's address again. A pager that never changes the
+        // address ends the wait at the step's limit and the caller sees it.
+        if (before !== undefined) {
+          const limit = deps.now().getTime() + commandTimeout()
+          for (let polls = 0; polls <= Math.ceil(commandTimeout() / NEXT_PAGE_POLL_MS); polls += 1) {
+            const seen: string = await this.currentUrl().then(stripFragment, () => before)
+            if (seen !== before || deps.now().getTime() >= limit) break
+            await delay(NEXT_PAGE_POLL_MS)
+          }
+        }
+        return
+      }
       if (reply?.type === 'next-page-result' && reply.paymentButton !== undefined) throw new PaymentButtonError(reply.paymentButton)
       throw new Error(`openNextPage failed: ${reply?.type === 'next-page-result' ? (reply.error ?? 'the control is gone') : 'no reply'}`)
     }

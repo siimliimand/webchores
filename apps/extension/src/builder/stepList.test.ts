@@ -48,3 +48,20 @@ describe('the step list of the panel', () => {
     expect(titlesFrom([], 0)).toEqual([])
   })
 })
+
+describe('repeats inside repeats (7.7)', () => {
+  test('steps of the inner repeat carry their level, the inner way back is a step, the outer way back ends the block', () => {
+    const e = (n: number, kind: string, extra: Partial<ConfirmedStepInput> = {}): RecordingStep => stepFromRanStep({ step: n, kind, locators: [], entry: null, url: 'https://x.example/l', dataSent: false, ...extra }) as RecordingStep
+    const log = [
+      e(1, 'click', { each: { locator: 'css=a', count: 3 }, locators: [{ locator: 'css=a', matches: 3 }] }),
+      e(2, 'click', { each: { locator: 'css=b', count: 2 }, locators: [{ locator: 'css=b', matches: 2 }] }),
+      e(3, 'extract', { extractName: 'file', locators: [{ locator: 'css=h2', matches: 1 }] }),
+      e(4, 'navigate', { navigateUrl: 'https://x.example/ad', endsEach: true }),
+      e(5, 'navigate', { navigateUrl: 'https://x.example/l', endsEach: true }),
+    ]
+    const block = stepListOf(log)[0] as BuilderStepBlock
+    expect(block.open).toBe(false)
+    expect(block.steps.map((s) => [s.id, s.level])).toEqual([['s1', undefined], ['s2', 2], ['s3', 2], ['s4', 2]])
+    expect(block.endStepId).toBe('s5')
+  })
+})

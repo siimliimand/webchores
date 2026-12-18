@@ -112,26 +112,30 @@ import {
 } from '@bwa/workflow-schema'
 import { newRunId } from '../host/ids'
 import { turnsToSend } from './sendTurns'
+import { matchingRequest, parseMatching } from '../google/aiMatching'
 import { selfTestFailureReportFrom, type DraftingSelfTestRun } from '../drafting/service'
 import type { DraftingProviderWithUsage } from '../drafting/providerUsage'
 import { DraftingApiError } from '../drafting/errors'
 import type { LatestApprovedDoc, VersionProvenance } from '../lib/stores'
 import { namedOtherCaption } from '../content/captions'
-import { isOffscreenToBackground, type BuilderGroupInfo, type BuilderGroupReport, type BuilderLooseEnd, type BuilderOpenCondition, type BuilderProposalView, type BuilderPickedGroupView, type BuilderSessionStatus, type BuilderQuestionAnswer, type BuilderToContent } from '../lib/protocol'
+import { isOffscreenToBackground, type BuilderGroupInfo, type BuilderGroupReport, type BuilderLooseEnd, type BuilderOpenCondition, type BuilderProposalView, type BuilderPickedGroupView, type BuilderSavingPatch, type BuilderSavingView, type BuilderSessionStatus, type BuilderQuestionAnswer, type BuilderToContent } from '../lib/protocol'
 import { allChecksPass, evaluateStepChecks } from './checks'
 import { classifyEffect, moneyBlockNotice } from './effectGate'
 import { isClearPaymentName } from '../lib/paymentNames'
 import { goalChecks } from './goalChecks'
-import { MAIN_TAB, MAX_TABS, tabNamePattern } from '@bwa/workflow-schema'
+import { MAIN_TAB, MAX_TABS, pauseProblem, tabNamePattern, type Pause } from '@bwa/workflow-schema'
 import { comparisonOf, editableOf, elementLocatorsOf, isChangeable, logUpTo, mergeChanged, openPathBefore, renameValue, userOfValue, withComparison } from './change'
-import { currentTabName, openedTabNames, tabLogStep, tabNameAt } from './tabs'
+import { currentTabName, lastAddressIn, openedTabNames, tabLogStep, tabNameAt } from './tabs'
+import { localDateText } from '@bwa/interpreter'
+import { clearDraftChoice, loadDraftChoice, loadGoogleChoice, moveDraftChoice, saveDraftChoice } from '../google/choice'
+import { canSave, defaultTicks, offeredValues, placeOfSaving, renumberLog, savingScope, savingStepOf, ticksOfStep, unsavedReads } from './saving'
 import { goalLogStepOf, rowLogStep, sessionRecordingFrom, stepFromRanStep } from './log'
 import { formatResultLine } from './resultLine'
 import { ownKeyCostMicroUsd, recordBuilderUsage, type BuilderUsageOutline, type BuilderUsagePurpose } from './usage'
 import type { PageOutline as ContentPageOutline } from '../content/outline'
 import type { SimilarItems } from '../content/similarItems'
 import { MAX_COMPARISONS, comparisonSentence, conditionSentence as describeCondition, evaluateCondition, isConditionIs, isNumberComparison, needsValue, toCondition, type Condition, type ConditionIs, type StoredCondition } from './condition'
-import { MAX_RESULT_PAGES, canBeTried, closedRepeatAtEnd, locatorsForEveryItem, logStepIdOf, onlyOpensItems, openRepeat, renameSteps, repeatsOf, savesRepeatedRows, withItemStep, withRepeats, type Repeat } from './repeat'
+import { MAX_REPEAT_LEVELS, MAX_RESULT_PAGES, canBeTried, closedRepeatAtEnd, locatorsForEveryItem, logStepIdOf, onlyOpensItems, openRepeat, openRepeatLevels, renameSteps, repeatsOf, savesRepeatedRows, withItemStep, withRepeats, type Repeat } from './repeat'
 import {
   clearBuilderSession,
   loadBuilderSession,
@@ -529,7 +533,8 @@ export function buildContinuationResumedText(continueAfter: number): string {
 /** Shown when the AI's answers could not be used twice for one description. */
 export const AI_COULD_NOT_NOTICE = 'The AI could not do this with the element. Point at it again and choose an action, or describe it differently.'
 /** Shown when the element an open description is about is gone. */
-export const ELEMENT_GONE_NOTICE = 'The page changed, and the element you pointed at is not there any more. Point at it again.'
+export const PAGER_ALREADY_USED_NOTICE = 'The repeat already goes through the result pages. Nothing was added.'
+const ELEMENT_GONE_NOTICE = 'The page changed, and the element you pointed at is not there any more. Point at it again.'
 
 type BuilderPath = { condition: string; side: 'then' | 'else' }
 
@@ -628,6 +633,12 @@ export type BuilderOutcome =
   | { ok: true; session: BuilderSessionStatus }
   | { ok: false; error: string; session: BuilderSessionStatus | null }
 
+declare const GOOGLE_ENABLED: boolean
+/** True in a build that has Google settings (`wxt.config.ts` defines it). */
+function googleOn(): boolean {
+  return typeof GOOGLE_ENABLED !== 'undefined' && GOOGLE_ENABLED
+}
+
 /** One step-mutation's verdict inside `thisStep`. */
 type StepMutation = { ok: true; stop?: boolean } | { ok: false; error: string }
 
@@ -708,8 +719,19 @@ export interface BuilderSession {
   removeStep(stepId: string, answer: 'ask' | 'yes' | 'no'): Promise<BuilderOutcome>
   /** Tries a repeat's steps on other items (the named one, else the open one): no downloads, no rows, no new step, no AI request. */
   tryRepeat(repeatId?: string): Promise<BuilderOutcome>
+  /** Sets (or, with null, clears) the pause between items or between result pages of a repeat. */
+  /** Asks the model for a matching of the step's columns to the Sheet's header names. Only what the user pressed for is sent. */
+  suggestMatching(headers: string[], columns: string[]): Promise<{ ok: boolean; matching?: Record<string, string>; error?: string }>
+  setRepeatPause(repeatId: string, which: 'items' | 'pages', pause: Pause | null): Promise<BuilderOutcome>
   /** Waiting with an open repeat: one row for each item (the address and the values read), made without an AI request. */
   addRow(file: string, address: boolean, to?: 'google_sheet' | 'google_doc'): Promise<BuilderOutcome>
+  /** Waiting with something to save (a read value, or an open repeat): opens the "Save data" card (for the saving step that exists, its card again). No AI request. */
+  openSaving(): Promise<BuilderOutcome>
+  /** Changes the open card: where the rows go, the name of a new file, which values are saved. */
+  setSaving(patch: BuilderSavingPatch): Promise<BuilderOutcome>
+  closeSaving(): Promise<BuilderOutcome>
+  /** Makes the saving step, or changes the one that exists, from the card and the file of the slot. */
+  confirmSaving(): Promise<BuilderOutcome>
   grantScreenshot(granted: boolean): Promise<BuilderOutcome>
   /** After a failed AI request (status 'error'): sends the same request again. */
   retryTurn(): Promise<BuilderOutcome>
@@ -743,13 +765,39 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
 
   /* ---------------- projection + persistence ---------------- */
 
+  /** The card as the panel draws it: the values of its scope with their ticks. */
+  function savingViewOf(session: BuilderSessionState, here: string | undefined): BuilderSavingView | null {
+    const card = session.saving
+    if (card === undefined || card === null) return null
+    const scope = savingScope(session.log)
+    const values = offeredValues(session.log, scope).map((value) => ({ id: value.id, column: value.column, kind: value.kind, ticked: card.ticked.includes(value.id), ...(card.overwrite?.includes(value.id) === true ? { overwrite: true } : {}) }))
+    return {
+      destination: card.destination,
+      name: card.name,
+      values,
+      columns: values.filter((value) => value.ticked).map((value) => value.column),
+      perItem: scope.repeatId !== null,
+      changing: card.changing,
+      problem: card.problem ?? null,
+      example: values
+        .filter((value) => value.ticked)
+        .map((value) => ({
+          column: value.column,
+          value: value.kind === 'address' ? withoutFragment(here ?? session.startUrl) : value.kind === 'date' ? localDateText(new Date(now())) : (session.shownValues?.[value.id] ?? ''),
+        })),
+    }
+  }
+
   async function statusOf(session: BuilderSessionState): Promise<BuilderSessionStatus> {
     const proposal = session.pendingProposal
     // A change that is not finished leaves the workflow as it was: the panel keeps showing every step.
     const change = session.change ?? null
     const log = change?.logBefore ?? session.log
     const standing = change?.before ?? session
-    const stepList = stepListOf(log, standing.triedRepeats ?? [], standing.openPath ?? null)
+    const stepList = stepListOf(log, standing.triedRepeats ?? [], standing.openPath ?? null).map((entry) => {
+      const set = 'repeatId' in entry ? session.repeatPauses?.[entry.repeatId] : undefined
+      return 'repeatId' in entry && set !== undefined ? { ...entry, pause: set } : entry
+    })
     const changed = change === null ? undefined : stepList.flatMap((entry) => ('steps' in entry ? entry.steps : [entry])).find((step) => step.id === change.stepId)
     return {
       workflowId: session.workflowId,
@@ -810,6 +858,8 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
         change !== null || session.openPath === undefined || session.openPath === null
           ? null
           : openPathView(session, session.openPath),
+      saving: change === null && session.saving != null ? savingViewOf(session, await pageUrl(session)) : null,
+      saveHint: change === null && canSave(log) ? { unsaved: unsavedReads(log), saves: savingStepOf(log) !== null } : null,
       removeQuestion: session.removeQuestion ?? null,
       looseEnds: session.looseEnds ?? null,
       trial: session.trial ?? null,
@@ -923,8 +973,12 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
   }
 
   /** Why "All N similar" is not allowed for this group, or null when it is. */
-  function groupBlock(session: BuilderSessionState): 'repeat-open' | null {
-    return openRepeat(session.log) !== null ? 'repeat-open' : null
+  function groupBlock(session: BuilderSessionState): 'repeat-open' | 'repeat-levels' | null {
+    const open = openRepeat(session.log)
+    if (open === null) return null
+    // Rows read in the list itself have no item page to hold a list; a list inside a list goes down three levels.
+    if (open.inItem) return 'repeat-open'
+    return openRepeatLevels(session.log) >= MAX_REPEAT_LEVELS ? 'repeat-levels' : null
   }
 
   /** The items of a group that are clear payment buttons: a step that clicks every item is refused for them. */
@@ -1604,6 +1658,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
       return false // the resend is the loop's next iteration (an attempt)
     }
     const stored = await deps.importDraft(validation.doc, editProvenance(session))
+    await moveDraftChoice(session.workflowId, validation.doc)
     session.draft = { version: stored.version, replayPassed: null, changeNote }
     session.status = 'replay'
     return true // the drive loop runs the edit replay phase outside the lock
@@ -1838,6 +1893,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
       return { ok: false, error: session.error }
     }
     const stored = await deps.importDraft(validation.doc, editProvenance(session))
+    await moveDraftChoice(session.workflowId, validation.doc)
     session.draft = { version: stored.version, replayPassed: null, changeNote }
     session.status = 'replay'
     return { ok: true, version: stored.version }
@@ -2325,7 +2381,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
       resultLine:
         row.to === undefined
           ? `One row (${row.columns.map((column) => column.name).join(', ')}) is added to “${file}” for each item when the workflow runs. Nothing is written now.`
-          : `One row (${row.columns.map((column) => column.name).join(', ')}) is added to a ${row.to === 'google_sheet' ? 'Google Sheet' : 'Google Doc'} you choose for each item, after a run has succeeded. Nothing is written now.`,
+          : `One row (${row.columns.map((column) => column.name).join(', ')}) is added to a ${row.to === 'google_sheet' ? 'Google Sheet' : 'Google Doc'} you choose for each item${row.to === 'google_sheet' ? ', while the run goes on' : ', after a run has succeeded'}. Nothing is written now.`,
       checkResults: [],
       extracted: [],
       ambiguous: false,
@@ -2435,6 +2491,8 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
       session.leftTabs = left.slice(0, index)
       for (const tabId of done) await deps.tabs.remove?.(tabId).catch(() => {})
     }
+    // The user closed the tab: the list gets a new one.
+    if (!(await tabOpen(session.tabId)) && !(await openFreshTab(session, url))) return { ok: false, reason: 'The tab with the list was closed and could not be opened again.' }
     const step = session.log.length + 1
     const outcome = await deps.runStep(session, { step, kind: 'navigate', locators: [], url })
     if (!outcome.ok) return { ok: false, reason: `Going back to the list failed: ${outcome.error ?? 'the page did not open'}.` }
@@ -2477,31 +2535,61 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     return step === null ? { ok: false, reason: 'The end of the repeat could not become a step.' } : { ok: true, step }
   }
 
+  const tabOfStep = (session: BuilderSessionState, stepId: string): string => tabNameAt(session.log, session.log.findIndex((step) => step.id === stepId))
+
+  async function tabOpen(tabId: number): Promise<boolean> {
+    return deps.tabs.get(tabId).then(() => true, () => false)
+  }
+
+  /** Goes on in a new tab at `url`, in place of one that was closed. */
+  async function openFreshTab(session: BuilderSessionState, url: string): Promise<boolean> {
+    const id = (await deps.tabs.create?.({ url, active: true }).catch(() => null))?.id
+    if (id === undefined) return false
+    session.madeTabs = [...(session.madeTabs ?? []), id]
+    const previous = session.tabId
+    session.tabId = id
+    if (await waitForFrame(session)) return true
+    session.tabId = previous
+    await deps.tabs.remove?.(id).catch(() => {})
+    return false
+  }
+
+  /** The browser tabs behind the names, with the one the session is in now (an opened item may have changed it). */
+  function tabRegistry(session: BuilderSessionState): Array<{ name: string; tabId: number }> {
+    const current = currentTabName(session.log)
+    return (session.namedTabs ?? [{ name: MAIN_TAB, tabId: session.tabId }]).map((tab) => (tab.name === current ? { ...tab, tabId: session.tabId } : tab))
+  }
+
+  /** Puts the session in the browser tab called `name`; one that was closed is opened again at its last address. No step is added. */
+  async function enterNamedTab(session: BuilderSessionState, registry: ReadonlyArray<{ name: string; tabId: number }>, name: string): Promise<{ ok: true; reopened: boolean } | { ok: false; reason: string }> {
+    const target = registry.find((tab) => tab.name === name)
+    if (target !== undefined && (await tabOpen(target.tabId))) {
+      const previous = session.tabId
+      session.tabId = target.tabId
+      await deps.tabs.update(target.tabId, { active: true }).catch(() => {})
+      if (await waitForFrame(session)) return { ok: true, reopened: false }
+      session.tabId = previous
+      return { ok: false, reason: `The tab “${name}” could not be read. Reload it and try again.` }
+    }
+    if (await openFreshTab(session, lastAddressIn(session.log, name) ?? session.startUrl)) return { ok: true, reopened: true }
+    return { ok: false, reason: `The tab “${name}” was closed, and its page could not be opened again.` }
+  }
+
   /**
    * Goes to the tab opened under `name` and adds the `tab` step for it (a step of the open path when one is open).
    * The tab being left is remembered with the browser tab it is in now, which an opened item may have changed.
    */
-  async function switchToTab(session: BuilderSessionState, name: string): Promise<{ ok: true } | { ok: false; reason: string }> {
-    const registry = session.namedTabs ?? [{ name: MAIN_TAB, tabId: session.tabId }]
-    const current = currentTabName(session.log)
-    const remembered = registry.map((tab) => (tab.name === current ? { ...tab, tabId: session.tabId } : tab))
-    const target = remembered.find((tab) => tab.name === name)
-    if (target === undefined) return { ok: false, reason: `There is no tab called “${name}”.` }
-    const alive = await deps.tabs.get(target.tabId).then(() => true, () => false)
-    if (!alive) return { ok: false, reason: `The tab “${name}” was closed. Open it again with “Open another tab…”.` }
+  async function switchToTab(session: BuilderSessionState, name: string): Promise<{ ok: true; reopened: boolean } | { ok: false; reason: string }> {
+    const remembered = tabRegistry(session)
+    if (!openedTabNames(session.log).includes(name)) return { ok: false, reason: `There is no tab called “${name}”.` }
     await disarm(session)
-    const previous = session.tabId
-    session.tabId = target.tabId
-    await deps.tabs.update(target.tabId, { active: true }).catch(() => {})
-    if (!(await waitForFrame(session))) {
-      session.tabId = previous
-      return { ok: false, reason: `The tab “${name}” could not be read. Reload it and try again.` }
-    }
+    const entered = await enterNamedTab(session, remembered, name)
+    if (!entered.ok) return entered
     const here = await pageUrl(session)
     const open = session.openPath
     session.log = [...session.log, tabLogStep({ step: session.log.length + 1, name, pageUrl: here ?? session.startUrl, ...(open !== undefined && open !== null ? { path: open } : {}) })]
-    session.namedTabs = remembered
-    return { ok: true }
+    session.namedTabs = [...remembered.filter((tab) => tab.name !== name), { name, tabId: session.tabId }]
+    return entered
   }
 
   /** Moves the session into a tab a click on the list opened; the list's tab is remembered for the way back. */
@@ -2526,6 +2614,8 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     if (!opened.ok) return false
     await enterOpenedTab(session, opened.openedTab, opener.capture.url)
     for (const step of repeat.steps.slice(1)) {
+      // What was done in another tab did nothing to the item's page.
+      if (tabOfStep(session, step.id) !== tabOfStep(session, repeat.firstId)) continue
       if (['click', 'type', 'select', 'check'].includes(step.type) && !(await rerunStep(session, step, session.log.length + 1))) return false
     }
     return true
@@ -2549,6 +2639,8 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     if (!opened.ok) return false
     await enterOpenedTab(session, opened.openedTab, repeat.steps[0]?.capture.url ?? repeat.listUrl)
     for (const step of repeat.steps.slice(1)) {
+      // What was done in another tab did nothing to the item's page.
+      if (tabOfStep(session, step.id) !== tabOfStep(session, repeat.firstId)) continue
       if (['click', 'type', 'select', 'check'].includes(step.type) && !(await rerunStep(session, step, session.log.length + 1))) return false
     }
     return true
@@ -2951,7 +3043,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     const readValues: Record<string, string> = {}
     let failed: BuilderTrialItem['failed']
     const fail = (step: RecordingStep, reason: string): void => {
-      failed ??= { step: stepLineOf(step), reason }
+      failed ??= { step: stepLineOf(step), reason, stepId: step.id }
     }
     const stepNumber = session.log.length + 1
     const read = async (step: RecordingStep, locators: string[], scope?: { items: string[]; position: number }): Promise<void> => {
@@ -2970,7 +3062,9 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
       }
       // Named by its caption when it has one ("Töö tüüp"); a value's own words are no name for it.
       const caption = step.target?.locators.find((locator) => locator.startsWith('beside='))?.slice('beside='.length)
-      if (step.set !== undefined) values.push({ name: caption ?? step.capture.a11y?.name ?? step.set, value })
+      // A value the user named goes by that name; the element's own words are the first item's. A condition's read has no such name.
+      const ofCondition = step.capture.condition !== undefined || step.capture.conditionOf !== undefined
+      if (step.set !== undefined) values.push({ name: ofCondition ? (caption ?? step.capture.a11y?.name ?? step.set) : step.set, value })
       readValues[step.id] = value
     }
     const item = (): BuilderTrialItem => {
@@ -3001,8 +3095,33 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
       return { item: item(), stop: false }
     }
     await enterOpenedTab(session, opened.openedTab, opener.capture.url)
+    // Steps in another tab are tried there; the tabs opened only for the trial are closed behind the item.
+    const ownTab = tabOfStep(session, repeat.firstId)
+    const places = new Map<string, number>((session.namedTabs ?? []).map((tab) => [tab.name, tab.tabId]))
+    const forTrial: number[] = []
+    let inTab = ownTab
+    places.set(ownTab, session.tabId)
     for (const step of repeat.steps.slice(1)) {
-      if (step.type === 'extract' && 'target' in step && step.target !== undefined) {
+      if (step.type === 'tab') {
+        places.set(inTab, session.tabId)
+        let id = places.get(step.name)
+        if (step.url !== undefined) {
+          id = (await deps.tabs.create?.({ url: step.url, active: true }).catch(() => null))?.id
+          if (id !== undefined) forTrial.push(id)
+        }
+        if (id === undefined || !(await tabOpen(id))) {
+          fail(step, `the tab “${step.name}” could not be opened`)
+          break
+        }
+        places.set(step.name, id)
+        session.tabId = id
+        inTab = step.name
+        await deps.tabs.update(id, { active: true }).catch(() => {})
+        if (!(await waitForFrame(session))) {
+          fail(step, `the tab “${step.name}” could not be read`)
+          break
+        }
+      } else if (step.type === 'extract' && 'target' in step && step.target !== undefined) {
         await read(step, locatorsForEveryItem(step, itemName))
       } else if (step.type === 'click' && 'target' in step && step.target !== undefined && step.capture.endsEach !== true) {
         const outcome = await deps.runStep(session, { step: stepNumber, kind: 'click', locators: locatorsForEveryItem(step, itemName) })
@@ -3010,6 +3129,8 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
         else await waitForFrame(session)
       }
     }
+    if (inTab !== ownTab) session.tabId = places.get(ownTab) as number
+    for (const id of forTrial) await deps.tabs.remove?.(id).catch(() => {})
     const back = await openList(session, repeat)
     if (!back.ok) {
       fail(opener, back.reason)
@@ -3613,6 +3734,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
       route: session.provider === 'hosted' ? 'hosted' : 'own-key',
     }
     const stored = await deps.importDraft(candidate, provenance)
+    await moveDraftChoice(session.workflowId, candidate)
     session.draft = { version: stored.version, replayPassed: null }
     session.status = 'replay'
     return { ok: true, version: stored.version }
@@ -3667,7 +3789,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     }
     const result = await createDraftFromRecording(recording, async () => record)
     if (!result.ok) return { ok: false, errors: result.errors }
-    const withLoops = withItemStep(withRepeats(result.doc, recording.steps))
+    const withLoops = withItemStep(withRepeats(result.doc, recording.steps, session.repeatPauses ?? {}))
     return { ok: true, doc: session.standingAnswers === null ? withLoops : applyStandingAnswersToDoc(withLoops, session.standingAnswers) }
   }
 
@@ -3868,6 +3990,8 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
         moneyBlocked: null,
         awaitingReply: false,
       }
+      // A choice left in the slot by an earlier session of this workflow must not carry over.
+      await clearDraftChoice(session.workflowId)
       // Persist BEFORE registering (the recorder's crash-tolerance order).
       await saveBuilderSession(session)
       try {
@@ -3929,6 +4053,8 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
       if (existing === null) return { ok: false, error: 'No guided session is running.' }
       await unregisterBuilderScripts(deps.scripting)
       await clearBuilderSession()
+      // A choice that waited in the session's slot goes with it; a file already made stays in the user's Drive.
+      await clearDraftChoice(existing.workflowId)
       return { ok: true }
     },
 
@@ -4000,7 +4126,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
         session.looseEnds = null
         session.removeQuestion = null
         if (entry !== null) {
-          if (closedRepeatAtEnd(session.log) !== null) {
+          if (closedRepeatAtEnd(session.log) !== null || session.log.at(-1)?.capture.pages !== undefined) {
             const pager = await tabCommand(session, { type: 'builder-pager', sessionId, id: entry.id })
             session.pickedPager = typeof pager === 'object' && pager !== null && (pager as { ok?: unknown }).ok === true
           }
@@ -4169,7 +4295,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
         const rowSpec = ran.proposal.row
         const step =
           rowSpec !== undefined
-            ? rowLogStep({ step: ran.proposal.step, url: ran.fromUrl ?? ran.url, columns: rowSpec.columns, file: rowSpec.file, ...(rowSpec.to !== undefined ? { to: rowSpec.to } : {}) })
+            ? rowLogStep({ step: ran.proposal.step, url: ran.fromUrl ?? ran.url, columns: rowSpec.columns, file: rowSpec.file, inRepeat: openRepeat(session.log) !== null, ...(rowSpec.to !== undefined ? { to: rowSpec.to } : {}) })
             : stepFromRanStep({
           step: ran.proposal.step,
           kind: ran.proposal.action.kind,
@@ -4197,6 +4323,9 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
         session.log = [...session.log, step]
         // A further comparison joins the condition it belongs to; what was read stays on the device for the card.
         const ownValue = ran.extracted.map((read) => read.value).join(' ')
+        if (step.type === 'extract' && step.set !== undefined && step.capture.condition === undefined && ran.proposal.further === undefined) {
+          session.shownValues = { ...(session.shownValues ?? {}), [step.set]: ownValue }
+        }
         if (ran.proposal.further !== undefined) {
           const of = ran.proposal.further.of
           session.log = session.log.map((entry) => {
@@ -4533,6 +4662,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
         if (mode === 'all' && group !== undefined && group !== null) {
           const blocked = groupBlock(session)
           if (blocked === 'repeat-open') return { ok: false, error: 'A part is already repeated for each item — finish it before choosing a group.' }
+          if (blocked === 'repeat-levels') return { ok: false, error: `Repeats can be placed inside each other only ${MAX_REPEAT_LEVELS} levels deep. Finish an item with “Done with this item” first.` }
         }
         if (group !== undefined && group !== null) {
           group.chosen = mode === 'all'
@@ -4594,6 +4724,11 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
         const around = await outlineAround(session, picked)
         if (around === null || around.kept === null) {
           await finishInstruction(session, { notice: ELEMENT_GONE_NOTICE, keepRestUrl: true })
+          return { ok: true, stop: true }
+        }
+        // The repeat already goes through the result pages: another click on the same pager is no step of its own.
+        if (session.pickedPager === true && session.log.at(-1)?.capture.pages !== undefined) {
+          await finishInstruction(session, { notice: PAGER_ALREADY_USED_NOTICE, keepRestUrl: true })
           return { ok: true, stop: true }
         }
         const group = session.pickedGroup ?? null
@@ -4838,7 +4973,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
           await waitForElement(session)
           return { ok: true, stop: true }
         }
-        await finishInstruction(session, {})
+        await finishInstruction(session, went.reopened ? { notice: `The tab “${name}” was closed, so its page was opened again in a new tab.` } : {})
         return { ok: true, stop: true }
       })
     },
@@ -5056,6 +5191,174 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
       })
     },
 
+    async openSaving() {
+      return thisStep(async (session) => {
+        const notReady = whyNotReady(session)
+        if (notReady !== null) return { ok: false, error: notReady }
+        if (!canSave(session.log)) return { ok: false, error: 'There is nothing to save yet: point at a value and read it first.' }
+        await disarm(session)
+        session.notice = null
+        session.looseEnds = null
+        session.removeQuestion = null
+        const scope = savingScope(session.log)
+        const values = offeredValues(session.log, scope)
+        const saving = savingStepOf(session.log)
+        if (saving === null) {
+          session.saving = { destination: googleOn() ? 'new_sheet' : 'csv', name: session.name, ticked: defaultTicks(values, scope), changing: false }
+        } else {
+          // The step that exists: its ticks, and the file it was given. A file chosen for an approved step comes into the slot.
+          const known = new Set(values.map((value) => value.id))
+          if (saving.to !== undefined && (await loadDraftChoice(session.workflowId)) === undefined) {
+            const kept = await loadGoogleChoice(session.workflowId, saving.id)
+            if (kept !== undefined) await saveDraftChoice(session.workflowId, kept)
+          }
+          session.saving = {
+            destination: saving.to === 'google_doc' ? 'google_doc' : saving.to === 'google_sheet' ? 'existing_sheet' : 'csv',
+            name: saving.to === undefined ? (saving.saveAs ?? '') : '',
+            ticked: ticksOfStep(saving).filter((id) => known.has(id)),
+            overwrite: Object.entries(saving.values ?? {}).filter(([column]) => (saving.overwrite ?? []).includes(column)).flatMap(([, template]) => [...template.matchAll(/\{\{\s*([^{}]+?)\s*\}\}/g)].map((match) => match[1]!)).filter((id) => known.has(id)),
+            changing: true,
+          }
+        }
+        return { ok: true, stop: true }
+      })
+    },
+
+    async setSaving(patch) {
+      return thisStep(async (session) => {
+        const card = session.saving
+        if (card === undefined || card === null) return { ok: false, error: 'The card for saving data is not open.' }
+        const offered = new Set(offeredValues(session.log, savingScope(session.log)).map((value) => value.id))
+        const next = { ...card, problem: undefined }
+        if (patch.destination !== undefined) {
+          if (patch.destination !== 'csv' && !googleOn()) return { ok: false, error: 'This build of WebChores has no Google files.' }
+          next.destination = patch.destination
+        }
+        if (patch.name !== undefined) next.name = patch.name.slice(0, 80)
+        if (patch.ticked !== undefined) next.ticked = patch.ticked.filter((id) => offered.has(id))
+        if (patch.overwrite !== undefined) next.overwrite = patch.overwrite.filter((id) => offered.has(id))
+        next.overwrite = (next.overwrite ?? []).filter((id) => next.ticked.includes(id))
+        session.saving = next
+        return { ok: true, stop: true }
+      })
+    },
+
+    async closeSaving() {
+      return thisStep(async (session) => {
+        if (session.saving === undefined || session.saving === null) return { ok: true, stop: true }
+        session.saving = null
+        await waitForElement(session)
+        return { ok: true, stop: true }
+      })
+    },
+
+    async confirmSaving() {
+      return thisStep(async (session) => {
+        const card = session.saving
+        if (card === undefined || card === null) return { ok: false, error: 'The card for saving data is not open.' }
+        const fail = (problem: string): StepMutation => {
+          session.saving = { ...card, problem }
+          return { ok: false, error: problem }
+        }
+        const scope = savingScope(session.log)
+        const ticked = offeredValues(session.log, scope).filter((value) => card.ticked.includes(value.id))
+        if (ticked.length === 0) return fail('Tick at least one value to save.')
+        const to = card.destination === 'csv' ? undefined : card.destination === 'google_doc' ? ('google_doc' as const) : ('google_sheet' as const)
+        if (to !== undefined) {
+          const choice = await loadDraftChoice(session.workflowId)
+          if (choice === undefined || choice.kind !== to) return fail('Choose the file first.')
+        }
+        // A file that exists is named by the user's words only for a CSV file; a Google file's collection is a plain name.
+        const file = to === undefined ? csvName(card.name.trim() === '' ? 'items' : card.name) : collectionName(card.destination === 'new_sheet' && card.name.trim() !== '' ? card.name : 'items')
+        const here = (await pageUrl(session)) ?? session.startUrl
+        const old = savingStepOf(session.log)
+        const without = old === null ? session.log : session.log.filter((step) => step.id !== old.id)
+        const made = rowLogStep({
+          step: without.length + 1,
+          url: here,
+          columns: ticked.map((value) => ({ name: value.column, from: value.id })),
+          file,
+          inRepeat: scope.repeatId !== null,
+          ...(to !== undefined ? { to } : {}),
+          ...(to === 'google_sheet' ? { overwrite: ticked.filter((value) => (card.overwrite ?? []).includes(value.id)).map((value) => value.column) } : {}),
+        })
+        if (old === null) {
+          session.log = [...session.log, made]
+        } else {
+          // A changed step goes right after the last value it saves, and joins that value's path.
+          // An id of its own until every step is numbered again: the old numbers may be taken by later steps.
+          made.id = 'saving_new'
+          const at = placeOfSaving(without, session.log.findIndex((step) => step.id === old.id), ticked)
+          const before = without[at - 1]
+          if (before?.capture.path !== undefined && before.capture.condition === undefined) made.capture.path = before.capture.path
+          const placed = [...without.slice(0, at), made, ...without.slice(at)]
+          const renumbered = renumberLog(placed)
+          session.log = renumbered.log
+          const ids = renumbered.ids
+          if (session.openPath !== undefined && session.openPath !== null) session.openPath = { ...session.openPath, condition: ids.get(session.openPath.condition) ?? session.openPath.condition }
+          session.triedRepeats = (session.triedRepeats ?? []).map((id) => ids.get(id) ?? id)
+          if (session.conditionValues !== undefined) {
+            session.conditionValues = Object.fromEntries(
+              Object.entries(session.conditionValues).map(([id, reads]) => [ids.get(id) ?? id, Object.fromEntries(Object.entries(reads).map(([read, value]) => [ids.get(read) ?? read, value]))]),
+            )
+          }
+        }
+        session.saving = null
+        session.goalExpect = { kind: 'row' }
+        session.notice = null
+        const names = ticked.map((value) => value.column).join(', ')
+        const told = `The user ${old === null ? 'saved' : 'changed what is saved: now'} ${ticked.length === 1 ? 'one value' : `${ticked.length} values`} (${names}) ${scope.repeatId !== null ? 'for each item' : 'for each run'}, ${to === undefined ? 'into a CSV file' : to === 'google_sheet' ? 'into a Google Sheet' : 'into a Google Doc'}, by pressing "Save data". No step ran on the page.`
+        await finishInstruction(session, { held: joinHeld(session.heldTurn, told) ?? told })
+        return { ok: true, stop: true }
+      })
+    },
+
+    async suggestMatching(headers, columns) {
+      const session = await loadBuilderSession()
+      if (session === null) return { ok: false, error: 'No session is open.' }
+      try {
+        const provider = await deps.createProvider(session.provider, { workflowId: session.workflowId, sessionId: session.sessionId, outline: null, purpose: 'build-step' })
+        const answer = await provider.send(matchingRequest({ headers, columns, instruction: session.goal }))
+        // One usage row, as for every builder AI send; a storage failure never costs the answer.
+        await recordBuilderUsage({
+          at: now().toISOString(),
+          purpose: 'build-step',
+          route: session.provider === 'hosted' ? 'hosted' : 'own-key',
+          provider: session.provider,
+          model: provider.model ?? null,
+          sessionId: session.sessionId,
+          stepIndex: session.log.length,
+          inputTokens: provider.lastUsage?.inputTokens ?? null,
+          outputTokens: provider.lastUsage?.outputTokens ?? null,
+          costMicroUsd: ownKeyCostMicroUsd(session.provider, provider.model ?? null, provider.lastUsage?.inputTokens ?? null, provider.lastUsage?.outputTokens ?? null),
+          outlineEntries: 0,
+          outlineChars: 0,
+        }).catch(() => {})
+        return { ok: true, matching: parseMatching(answer, { headers, columns }) }
+      } catch {
+        return { ok: false, error: 'The AI could not be asked just now. Choose the columns yourself.' }
+      }
+    },
+
+    async setRepeatPause(repeatId, which, pause) {
+      return thisStep(async (session) => {
+        const repeat = repeatsOf(session.log).find((candidate) => candidate.firstId === repeatId)
+        if (repeat === undefined) return { ok: false, error: 'There is no such repeat.' }
+        if (pause !== null) {
+          const problem = pauseProblem(pause)
+          if (problem !== null) return { ok: false, error: problem }
+        }
+        const current = { ...(session.repeatPauses?.[repeatId] ?? {}) }
+        if (pause === null) delete current[which]
+        else current[which] = { unit: pause.unit, min: pause.min, ...(pause.max !== undefined ? { max: pause.max } : {}) }
+        const all = { ...(session.repeatPauses ?? {}) }
+        if (Object.keys(current).length === 0) delete all[repeatId]
+        else all[repeatId] = current
+        session.repeatPauses = all
+        return { ok: true, stop: true }
+      })
+    },
+
     async tryRepeat(repeatId) {
       return thisStep(async (session) => {
         const notReady = whyNotReady(session)
@@ -5071,6 +5374,27 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
         session.notice = null
         session.looseEnds = null
         session.removeQuestion = null
+        // The items are tried from the tab their list is in; afterwards the session is back in the tab it was in.
+        const workTab = currentTabName(session.log)
+        const listTab = tabOfStep(session, firstId)
+        const tabsBefore = tabRegistry(session)
+        if (listTab !== workTab) {
+          session.namedTabs = tabsBefore
+          const entered = await enterNamedTab(session, tabsBefore, listTab)
+          if (!entered.ok) {
+            session.notice = entered.reason
+            await waitForElement(session)
+            return { ok: true, stop: true }
+          }
+        }
+        const backToWorkTab = async (): Promise<void> => {
+          if (listTab === workTab) return
+          const tabs = [...tabsBefore.filter((tab) => tab.name !== listTab), { name: listTab, tabId: session.tabId }]
+          const entered = await enterNamedTab(session, tabs, workTab)
+          session.namedTabs = entered.ok ? [...tabs.filter((tab) => tab.name !== workTab), { name: workTab, tabId: session.tabId }] : tabs
+          if (!entered.ok) session.notice = `Trying is done. ${entered.reason}`
+          session.restUrl = (await pageUrl(session)) ?? null
+        }
         const before = await pageUrl(session)
         const isLast = all.at(-1)?.firstId === firstId
         const hasCondition = named.steps.some((step) => step.capture.condition !== undefined)
@@ -5085,6 +5409,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
           const listed = await openList(session, named)
           if (!listed.ok) {
             session.notice = listed.reason
+            await backToWorkTab()
             await waitForElement(session)
             return { ok: true, stop: true }
           }
@@ -5118,6 +5443,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
           if (returned.ok) await waitForFrame(session)
           else session.notice = `Trying is done. The page from before could not be opened again: ${returned.error ?? 'it did not answer'}.`
         }
+        await backToWorkTab()
         session.trial = { repeatId: firstId, items, ended, hasCondition, limit }
         session.triedRepeats = [...new Set([...(session.triedRepeats ?? []), firstId])]
         // The AI hears numbers only; what was read stays on the device.

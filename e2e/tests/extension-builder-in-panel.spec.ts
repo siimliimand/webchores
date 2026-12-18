@@ -101,11 +101,15 @@ test('a repeat with a condition, a row and result pages is taught in the panel, 
   await keep()
 
   // 4. Save the title and the address of every ad that gets this far.
-  await press('Save a row for each item')
-  await expect(panel.locator('[data-add-row]')).toContainText('Also saved: title.')
-  await panel.getByLabel('File name').fill('ads.csv')
-  await press('Add the row')
-  await keep()
+  await press('Save data')
+  await expect(panel.locator('[data-saving-values]')).toContainText('title')
+  // The choice goes to the session and comes back, so the radio turns after a moment.
+  await panel.locator('input[name="saving-where"][value="csv"]').click()
+  await expect(panel.locator('input[name="saving-where"][value="csv"]')).toBeChecked()
+  await panel.getByLabel('File name').fill('ads')
+  await screenshots(panel, 'saving-card-csv')
+  await press('Save data')
+  await expect.poll(async () => (await state()).status).toBe('pick')
   await screenshots(panel, 'open-repeat')
 
   // 5. Back to the list, and the repeat can still be tried: a match and a miss are both seen.

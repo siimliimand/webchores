@@ -157,7 +157,9 @@ export function registerSecurityHeaders(app: FastifyInstance, options: SecurityH
     const path = request.url.split('?')[0] ?? request.url
     reply.header(headerName, path === '/billing' ? billing : path === GOOGLE_FILE_PATH ? googleFile : base)
     reply.header('x-content-type-options', 'nosniff')
-    reply.header('referrer-policy', 'no-referrer')
+    // Google checks the picker's API key against the page's site, so the file page must name it: the origin only,
+    // never the path or the query, which holds the one-time code.
+    reply.header('referrer-policy', path === GOOGLE_FILE_PATH ? 'strict-origin' : 'no-referrer')
     reply.header('strict-transport-security', HSTS)
     // The legacy complement of frame-ancestors 'none' — old browsers only.
     reply.header('x-frame-options', 'DENY')

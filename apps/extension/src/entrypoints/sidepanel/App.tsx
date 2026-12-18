@@ -1035,6 +1035,7 @@ export function App() {
           now={now}
           onEngageHold={() => void handleEngageHold()}
           onStopRun={(runId) => void handleStopRun(runId)}
+          onGoOnNow={() => void api.goOnNow().then(() => refresh())}
           onFlagRun={handleFlagRun}
           onRepair={openRepair}
         />

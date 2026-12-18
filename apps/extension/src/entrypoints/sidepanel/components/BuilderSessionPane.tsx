@@ -90,6 +90,7 @@ import {
 } from '../builder-logic'
 import { BuilderPointing } from './BuilderPointing'
 import { BuilderSteps } from './BuilderSteps'
+import { SavingCard } from './SavingCard'
 import { siteFromInput } from '../../../lib/siteInput'
 import { WHEN_ROWS_ARE_ADDED } from '../google-logic'
 import { sessionChangeNoteLine } from '../edit-logic'
@@ -580,7 +581,8 @@ export function BuilderSessionPane({ controller, onDone, onDraftReady, plan = nu
       )}
 
       {/* Waiting for the user's next element: the only way to a new step. */}
-      {(pane === 'pick' || pane === 'next-step') && session.change?.broken == null && <BuilderPointing key={session.picked?.id ?? 'none'} session={session} busy={busy} run={run} />}
+      {(pane === 'pick' || pane === 'next-step') && session.saving != null && <SavingCard session={session} busy={busy} run={run} />}
+      {(pane === 'pick' || pane === 'next-step') && session.saving == null && session.change?.broken == null && <BuilderPointing key={session.picked?.id ?? 'none'} session={session} busy={busy} run={run} />}
 
       {pane === 'screenshot' && (
         <div className="card builder-screenshot" role="alert">

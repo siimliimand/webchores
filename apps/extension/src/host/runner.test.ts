@@ -1179,3 +1179,42 @@ describe('test-case gate replays (add-ratings-and-autonomy task 3.3)', () => {
     expect((await loadCaseReplayResult(2, 'run-old:failed-run'))?.status).toBe('pass')
   })
 })
+
+describe('planned pauses of a repeat (add-nested-repeats-pauses-and-live-rows 5.1)', () => {
+  async function runWithPause(until: Date, runId = 'run-P'): Promise<string> {
+    const doc = makeFetchDoc(`wf_${runId}`, [assertStep()])
+    await h.activate(doc)
+    await h.host.enqueue(h.entryFor(doc, runId))
+    const active = await loadActiveRun()
+    expect(active?.runId).toBe(runId)
+    const { setActiveRun } = await import('../lib/stores')
+    await setActiveRun({ ...(active as NonNullable<typeof active>), pause: { key: 'item:1:1', until: until.toISOString(), seconds: 3600 } })
+    return runId
+  }
+
+  test('a pause that survives a restart: no step alarm, a pause alarm, and the pause end arms the step', async () => {
+    const runId = await runWithPause(new Date(Date.now() + 3_600_000))
+    await h.alarms.clear(`step:${runId}:s2`)
+    await h.host.automation.openTab(`https://${portalDomain()}/statements`, runId)
+
+    expect(await h.host.recoverRuns()).toBe(1)
+    expect(h.alarms.when(runId, 's2')).toBeUndefined()
+    expect(h.alarms.created.get(`pause:${runId}`)?.when).toBeGreaterThan(Date.now() + 3_000_000)
+    expect((await loadActiveRun())?.runId).toBe(runId) // not interrupted, not restarted
+
+    await h.host.handleAlarm(`pause:${runId}`)
+    expect(h.alarms.when(runId, 's2')).toBeDefined()
+    expect(h.alarms.created.has(`pause:${runId}`)).toBe(false)
+  })
+
+  test('"Go on now" ends only the pause that runs, and says so when none runs', async () => {
+    expect(await h.host.goOnNow()).toBe(false)
+    const runId = await runWithPause(new Date(Date.now() + 3_600_000), 'run-G')
+    await h.alarms.clear(`step:${runId}:s2`)
+    await h.host.automation.openTab(`https://${portalDomain()}/statements`, runId)
+    await h.host.recoverRuns()
+    expect(h.alarms.when(runId, 's2')).toBeUndefined()
+    expect(await h.host.goOnNow()).toBe(true)
+    expect(h.alarms.when(runId, 's2')).toBeDefined()
+  })
+})

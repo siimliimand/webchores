@@ -74,10 +74,17 @@ export function rowLogStep(input: {
   file: string
   /** A Google file the rows are added to: `file` then names the collection and no CSV is written. */
   to?: 'google_sheet' | 'google_doc'
+  /** Columns of a Sheet whose filled cells the newest value may replace. */
+  overwrite?: string[]
+  /**
+   * The row is made inside a repeat. Only then does the page's address work as a key, so an ad seen before is
+   * skipped; outside a repeat every run adds its row, also with the same values as before.
+   */
+  inRepeat: boolean
 }): RecordingStep {
   const values: Record<string, string> = {}
   for (const column of input.columns) values[column.name] = `{{${column.from}}}`
-  const keyed = input.columns.find((column) => column.from === 'page_url')
+  const keyed = input.inRepeat ? input.columns.find((column) => column.from === 'page_url') : undefined
   return {
     id: `s${input.step}`,
     type: 'collect',
@@ -86,6 +93,7 @@ export function rowLogStep(input: {
     ...(keyed !== undefined ? { key: [keyed.name] } : {}),
     saveAs: input.file,
     ...(input.to !== undefined ? { to: input.to } : {}),
+    ...(input.to === 'google_sheet' && input.overwrite !== undefined && input.overwrite.length > 0 ? { overwrite: input.overwrite } : {}),
     capture: { url: input.url, mainFrame: true, locators: [{ locator: 'css=body', matches: 1 }], dataSent: false },
   }
 }

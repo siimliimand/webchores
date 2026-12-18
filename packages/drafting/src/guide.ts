@@ -193,6 +193,10 @@ export const CODE_MEANINGS: Record<string, string> = {
     'a loop over the items of a page list names them in "each" (locators that match every item), without "over" or "while", and a step it repeats targets the current item with "nth={{<loop id>_item}}|<list locator>"',
   LOOP_PAGES_INVALID:
     'result pages ("pages") belong to a loop over a page list ("each"), declare the most pages ("max", 2 to 100), name the pager, and the last body step must open {{<loop id>_page_url}}, not a fixed address',
+  LOOP_PAUSE_INVALID:
+    'a repeat over a page list may declare "pause": {"items": {unit, min, max?}, "pages": {...}} with unit seconds, minutes, hours, days, weeks or months (a month is 30 days), the lowest amount not above the highest, at most 365 days; "pages" only with result pages; a missing pause means the default (2 to 6 seconds between items, 5 to 15 between pages)',
+  LOOP_NESTED_INVALID:
+    'a repeat may hold another repeat over a page list, at most three levels: the inner repeat and its steps stand together inside the outer repeat\'s "steps", and the inner way back opens {{<inner loop id>_page_url}}',
   BRANCH_INVALID:
     'a branch may ignore case ("ignoreCase") only with ==, !=, contains or not_contains; a number comparison ("as": "number") uses ==, !=, >, <, >= or <= with a number on the right; "all" and "any" are never both in one branch',
   TAB_INVALID:
@@ -204,7 +208,7 @@ export const CODE_MEANINGS: Record<string, string> = {
   DOMAIN_MISMATCH:
     'every navigate URL\'s host must be covered by permissions.domains (lowercase hostnames, no scheme, path or port)',
   PLACEHOLDER_UNKNOWN:
-    'every {{placeholder}} must name a declared input or a variable an earlier extract/transform step set',
+    'every {{placeholder}} must name a declared input or a variable an earlier extract/transform step set; in the values of a collect step {{page_url}} (the open page\'s address) and {{run_date}} (the day the run started, year-month-day) are also known, and no input or variable may take those two names',
   IDEMPOTENCY_KEY_NOT_TIME_RELATIVE:
     'an idempotencyKey on a fetch must contain a placeholder naming an input with a time-relative default (e.g. a month input defaulting to previous_month) — or be omitted',
   INPUT_DEFAULT_INVALID: 'the default "previous_month" is only valid on a month input',

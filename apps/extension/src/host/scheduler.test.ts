@@ -1162,3 +1162,25 @@ describe('early-check timing (tasks 4.1/4.3)', () => {
     expect(await loadEarlyCheckDays()).toEqual({ 'portal.example': '2026-04-30', 'other.example': '2026-04-29' })
   })
 })
+
+describe('an occurrence while the same job still goes on (add-nested-repeats-pauses-and-live-rows 5.4)', () => {
+  test('the next day\'s occurrence is skipped as a duplicate and names the earlier run', async () => {
+    const doc = makeScheduledDoc('wf_pausing', daily({ lateRunDays: 3, catchUp: 'latest' }))
+    h.clock.set('2026-05-01T12:00:00Z')
+    await h.activate(doc)
+    await scheduler.scheduleWorkflow('wf_pausing', 1)
+    h.clock.set('2026-05-05T07:00:00Z')
+    await scheduler.rebuildSchedules() // Monday's occurrence starts a run that is still going on (a long pause)
+    const first = await loadActiveRun()
+    expect(first?.occurrence?.id).toBe('wf_pausing@2026-05-04T08:00:00.000Z')
+
+    h.clock.set('2026-05-05T08:00:01Z')
+    await scheduler.handleWorkflowAlarm('wf_pausing')
+
+    expect((await loadActiveRun())?.runId).toBe(first?.runId) // no second run
+    expect(await loadRunQueue()).toEqual([])
+    const skipped = (await loadRunHistory()).filter((record) => record.state.status === 'skipped-duplicate')
+    expect(skipped.map((record) => record.occurrenceId)).toEqual(['wf_pausing@2026-05-05T08:00:00.000Z'])
+    expect(skipped[0]?.state.failure?.message).toContain(first?.runId ?? '?')
+  })
+})

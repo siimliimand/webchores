@@ -11,9 +11,9 @@ export const CONNECT_EXPLAINER =
 
 /** When rows are added: the card of the saving step and the approval say this. */
 export const WHEN_ROWS_ARE_ADDED =
-  'Rows are added only after a run has succeeded, never while you build the workflow, in a test or in a run that fails or is stopped. If Google cannot be reached, the rows wait on this computer and are sent later.'
+  'A Google Sheet is filled while the run goes on: each value goes into the row of its item soon after it is read, also when the run fails or is stopped later. A cell that already holds something is kept, unless you allowed that column to be replaced. A Google Doc gets its lines after a run has succeeded. Nothing is written while you build the workflow or in a test. If Google cannot be reached, the values wait on this computer and are sent later.'
 
-export const APPROVAL_GOOGLE_LINE = 'Adds rows to a Google file you choose on this computer after you approve. This is the only thing it changes outside the websites it reads.'
+export const APPROVAL_GOOGLE_LINE = 'Adds rows to the Google file named below, after you approve. The file was chosen while the workflow was made, and it is kept on this computer only. This is the only thing it changes outside the websites it reads.'
 
 export function kindName(kind: GoogleStepInfo['kind']): string {
   return kind === 'google_sheet' ? 'Google Sheet' : 'Google Doc'

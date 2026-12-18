@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, test } from 'vitest'
-import { captionOfValue, captionsAround, namedOtherCaption } from './captions'
+import { captionOfValue, captionsAround, isMainHeading, namedOtherCaption } from './captions'
 
 const OTHERS = [
   { caption: 'Töö tüüp', value: 'täistööaeg' },
@@ -19,10 +19,34 @@ describe('captionOfValue', () => {
     expect(at('<div><div>Brutopalk</div><div><b id="v">2000 €</b></div></div>', '#v')).toBe('Brutopalk')
     expect(at('<div><div>Brutopalk</div><div><b id="v">2000</b> €/kuus</div></div>', '#v')).toBeNull()
   })
+  test('a whole field, caption and value together, is named by its caption; a box of several fields is not', () => {
+    const field = (id: string, caption: string, value: string) => `<div id="${id}"><div><svg></svg></div><div id="${id}-in"><div>${caption}</div> <div>${value}</div></div></div>`
+    const page = `<aside>${field('a', 'Asukoht', 'Tallinn')}${field('b', 'Töö tüüp', 'täistööaeg')}</aside>`
+    expect(at(page, '#b')).toBe('Töö tüüp')
+    expect(at(page, '#b-in')).toBe('Töö tüüp')
+    expect(at(page, 'aside')).toBeNull()
+  })
   test('a badge above a title, a title, and a caption that stands twice name nothing', () => {
     expect(at('<main><span>VIP</span><div id="v">Oak table</div><p>More</p></main>', '#v')).toBeNull()
     expect(at('<div><div>New</div><h1 id="v">Oak table</h1></div>', '#v')).toBeNull()
     expect(at('<p><span>Palk</span><span id="v">1</span></p><p><span>Palk</span><span>2</span></p>', '#v')).toBeNull()
+  })
+})
+
+describe('isMainHeading', () => {
+  const at = (html: string): boolean => {
+    document.body.innerHTML = html
+    return isMainHeading(document, document.querySelector('#v') as Element)
+  }
+  test('the only h1, a part that is all of it, or a copy of its words elsewhere', () => {
+    expect(at('<h1 id="v">Jurist</h1>')).toBe(true)
+    expect(at('<h1><span id="v"> Jurist </span></h1>')).toBe(true)
+    expect(at('<h1>Jurist</h1><div id="v">Jurist</div>')).toBe(true)
+  })
+  test('other words, or two main headings: no', () => {
+    expect(at('<h1>Jurist</h1><h2 id="v">Info</h2>')).toBe(false)
+    expect(at('<h1>Jurist <span id="v">Tallinn</span></h1>')).toBe(false)
+    expect(at('<h1 id="v">Jurist</h1><h1>Info</h1>')).toBe(false)
   })
 })
 

@@ -18,6 +18,7 @@ import type {
   BackgroundToPanel,
   BuilderQuestionAnswer,
   BuilderResultReply,
+  BuilderSavingPatch,
   BuilderSessionStatus,
    ConnectorShareResultReply,
   ConnectorShareTextReply,
@@ -31,6 +32,7 @@ import type {
   DraftingTestKeyReply,
   ExportWorkflowReply,
   ImportResultReply,
+  MatchingSuggestionReply,
   OperationResult,
   PanelToBackground,
   BuilderUsageReply,
@@ -61,6 +63,7 @@ import type {
   BuilderConditionIs,
 } from '../../lib/protocol'
 import { loadDraftingKeys, PROVIDER_ORIGINS, type DraftingKeyStore } from '../../drafting/keys'
+import { siteFromInput } from '../../lib/siteInput'
 import { loadDevFlags, loadPlan, loadSettings, type DevFlags } from '../../lib/stores'
 import { toPlanPanelState, type PlanPanelState } from './plan-logic'
 
@@ -253,6 +256,19 @@ export async function stopRun(runId: string): Promise<OperationResult | null> {
   const reply = await send({ type: 'stop-run', runId })
   const result = replyOf<OperationResult>(reply, 'operation-result')
   return result !== null && result.request === 'stop-run' ? result : null
+}
+
+/** "Go on now": ends the running pause of the active run (add-nested-repeats-pauses-and-live-rows). */
+/** Asks the AI for a matching; nothing is sent before this call. */
+export async function builderSuggestMatching(headers: string[], columns: string[]): Promise<{ ok: boolean; matching?: Record<string, string>; error?: string }> {
+  const reply = replyOf<MatchingSuggestionReply>(await send({ type: 'builder-suggest-matching', headers, columns }), 'matching-suggestion')
+  return reply ?? { ok: false, error: 'The suggestion could not be asked for.' }
+}
+
+export async function goOnNow(): Promise<OperationResult | null> {
+  const reply = await send({ type: 'go-on-now' })
+  const result = replyOf<OperationResult>(reply, 'operation-result')
+  return result !== null && result.request === 'go-on-now' ? result : null
 }
 
 /* ------------------------------------------------------------------ */
@@ -908,9 +924,19 @@ export async function builderAddRow(file: string, address: boolean, to?: 'google
   return replyOf<BuilderResultReply>(await send({ type: 'builder-add-row', file, address, ...(to !== undefined ? { to } : {}) }), 'builder-result')
 }
 
+/** The "Save data" card: open it, change it, close it or confirm it. No AI request. */
+export async function builderSaving(action: { do: 'open' | 'close' | 'confirm' } | { do: 'set'; patch: BuilderSavingPatch }): Promise<BuilderResultReply | null> {
+  return replyOf<BuilderResultReply>(await send({ type: 'builder-saving', ...action }), 'builder-result')
+}
+
 /** Tries a repeat (the named one, else the open one) on other items: no downloads, no rows, no AI request. */
 export async function builderTryRepeat(repeatId?: string): Promise<BuilderResultReply | null> {
   return replyOf<BuilderResultReply>(await send({ type: 'builder-try-repeat', ...(repeatId !== undefined ? { repeatId } : {}) }), 'builder-result')
+}
+
+/** Sets or clears the pause of a repeat between items or result pages. */
+export async function builderRepeatPause(repeatId: string, which: 'items' | 'pages', pause: { unit: string; min: number; max?: number } | null): Promise<BuilderResultReply | null> {
+  return replyOf<BuilderResultReply>(await send({ type: 'builder-repeat-pause', repeatId, which, pause }), 'builder-result')
 }
 
 /** "Done with this item": back to the list, no AI request. */
@@ -983,6 +1009,32 @@ export async function builderConditionChoice(choice: { join?: 'all' | 'any'; oth
 /** Opens a named tab from an address, or from the tab the user is looking at. */
 export async function builderOpenTab(input: { name: string; url?: string; site?: string }): Promise<BuilderResultReply | null> {
   return replyOf<BuilderResultReply>(await send({ type: 'builder-open-tab', ...input }), 'builder-result')
+}
+
+/**
+ * Follows which site the tab in front is on, for "From the tab I am looking at". Chrome gives a tab's address only
+ * for a site the user has allowed; null for every other one. Answers at once and on every change; returns the stop.
+ */
+export function watchFrontTabSite(onSite: (host: string | null) => void): () => void {
+  let stopped = false
+  let latest = 0
+  const read = (): void => {
+    const asked = ++latest
+    void browser.tabs
+      .query({ active: true, currentWindow: true })
+      .then(([tab]) => (tab?.url === undefined ? null : siteFromInput(tab.url)), () => null)
+      .then((host) => {
+        if (!stopped && asked === latest) onSite(host)
+      })
+  }
+  browser.tabs.onActivated.addListener(read)
+  browser.tabs.onUpdated.addListener(read)
+  read()
+  return () => {
+    stopped = true
+    browser.tabs.onActivated.removeListener(read)
+    browser.tabs.onUpdated.removeListener(read)
+  }
 }
 
 /** Goes to a tab opened before. */

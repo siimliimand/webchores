@@ -27,6 +27,19 @@ export function openedTabNames(log: ReadonlyArray<RecordingStep>): string[] {
   return names
 }
 
+/** The address the tab called `name` last showed, as the steps tell it; null when no step was made in it. */
+export function lastAddressIn(log: ReadonlyArray<RecordingStep>, name: string): string | null {
+  for (let index = log.length - 1; index >= 0; index -= 1) {
+    const step = log[index] as RecordingStep
+    if (step.type === 'tab') {
+      if (step.name === name) return step.url ?? step.capture.url
+    } else if (tabNameAt(log, index) === name) {
+      return step.type === 'navigate' ? step.url : step.capture.url
+    }
+  }
+  return null
+}
+
 /** The log entry of a `tab` step: opens the tab (with `url`) or goes to one opened before (without). */
 export function tabLogStep(input: { step: number; name: string; url?: string; pageUrl: string; path?: { condition: string; side: 'then' | 'else' } }): RecordingStep {
   return {

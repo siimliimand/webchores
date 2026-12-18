@@ -171,7 +171,7 @@ export function WorkflowDetails({
           onClick={() => toggle('schedule')}
         >
           {open === 'schedule' && (
-            <ScheduleForm name={row.name} trigger={row.schedule?.trigger} onSave={(cron) => onSetSchedule(id, cron)} onClose={() => setOpen(null)} />
+            <ScheduleForm name={row.name} trigger={row.schedule?.trigger} longestPauseSeconds={row.longestPauseSeconds ?? 0} onSave={(cron) => onSetSchedule(id, cron)} onClose={() => setOpen(null)} />
           )}
         </MenuRow>
         <li>

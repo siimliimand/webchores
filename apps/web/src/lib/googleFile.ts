@@ -69,6 +69,16 @@ export const UNAVAILABLE_TEXT: Record<'incomplete-link' | 'outside-chrome' | 'no
   'not-configured': 'Choosing Google files is not set up in this build.',
 }
 
+/**
+ * Said before the user looks for a file: an Excel file in Drive is not a Google Sheet and is not listed. Only for a Sheet;
+ * a Doc has no such question.
+ */
+export function excelNote(kind: GoogleFileKind): string | null {
+  return kind === 'sheet'
+    ? 'Excel files (.xlsx) are not listed here. To use one, open it in Google Drive and choose “File”, then “Save as Google Sheets”. The copy is a Google Sheet and can be chosen.'
+    : null
+}
+
 export interface GoogleFileChosenMessage {
   type: 'google-file-chosen'
   nonce: string

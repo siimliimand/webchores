@@ -191,10 +191,13 @@ export function stepListOf(
       list.push(block)
       last = block
     }
-    if (step.capture.endsEach === true) block.endStepId = step.id
+    // The deepest repeat the step is in: the one a "back to the list" ends, and the level the step is shown at.
+    const deepest = repeats.filter((candidate) => candidate.steps.some((other) => other.id === step.id)).sort((a, b) => b.depth - a.depth)[0] ?? repeat
+    if (step.capture.endsEach === true && deepest.depth === 0) block.endStepId = step.id
     else {
-      const view = titled(log, step, viewOf(step, ++number, step.id === repeat.firstId && !repeat.inItem))
-      block.steps.push(path === undefined ? view : { ...view, title: `${path.side === 'then' ? 'If yes' : 'Otherwise'}: ${view.title}` })
+      const view = titled(log, step, viewOf(step, ++number, step.id === deepest.firstId && !deepest.inItem))
+      const leveled = deepest.depth > 0 ? { ...view, level: deepest.depth + 1 } : view
+      block.steps.push(path === undefined ? leveled : { ...leveled, title: `${path.side === 'then' ? 'If yes' : 'Otherwise'}: ${leveled.title}` })
     }
   }
   // The open path is shown before it has a step, so the user sees where the next one goes.

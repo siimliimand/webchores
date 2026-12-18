@@ -132,3 +132,17 @@ describe('helpers', () => {
     expect(await getStorageDriver().get('x')).toBeUndefined()
   })
 })
+
+describe('a later match helps rows that already wait (simplify-saving-data, 3.2)', () => {
+  test('rows stop for the missing column, then go under the matched one', async () => {
+    google.addSheet('s1', [['Title', 'Cost']])
+    await saveGoogleChoice('wf', 'row', { kind: 'google_sheet', fileId: 's1', name: 'Ads', sheetId: 0, sheetTitle: 'Sheet1' })
+    await waitWith('google_sheet', [{ Title: 'Bike', Price: '12' }])
+    const first = await sender().sendStep('wf', 'row')
+    expect(first).toMatchObject({ failure: 'column-missing', needsColumn: 'Price', remaining: 1 })
+    await saveGoogleChoice('wf', 'row', { kind: 'google_sheet', fileId: 's1', name: 'Ads', sheetId: 0, sheetTitle: 'Sheet1', columns: { Price: 'Cost' } })
+    const second = await sender().sendStep('wf', 'row')
+    expect(second).toEqual({ sent: 1, remaining: 0 })
+    expect(google.sheet('s1').tabs[0]!.rows).toEqual([['Title', 'Cost'], ['Bike', 12]])
+  })
+})

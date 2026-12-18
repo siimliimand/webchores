@@ -1,3 +1,4 @@
+import { DEFAULT_ITEM_PAUSE, DEFAULT_PAGE_PAUSE, describePause, type Pause } from './pause'
 import type { Comparison } from "./schema"
 import {
   parseItemLocator,
@@ -213,6 +214,14 @@ function renderGoogleCollect(step: CollectStep, doc: WorkflowDocument): string {
     step.to === 'google_sheet'
       ? 'a Google Sheet that you pick on this computer'
       : `a Google Doc that you pick on this computer${step.line === undefined ? '' : `, one line like ${quote(step.line, doc)} for each row`}`
+  if (step.to === 'google_sheet' && step.values !== undefined) {
+    const overwrite = step.overwrite ?? []
+    const changes =
+      overwrite.length === 0
+        ? 'A cell that already holds something is never changed.'
+        : `A cell that already holds something is not changed, except in ${overwrite.map((name) => `"${name}"`).join(', ')}, where the newest value replaces the old one.`
+    return `ADDS TO A GOOGLE FILE: ${rows}, and write it into ${where} while the run goes on, one row for each item, as soon as each value is read. A row of the file is only added to, never removed. ${changes} A repeated attempt adds nothing twice.`
+  }
   return `ADDS TO A GOOGLE FILE: ${rows}, and when the run has succeeded add them to the end of ${where}. Nothing already in the file is changed or removed, and a repeated attempt adds nothing twice.`
 }
 
@@ -271,7 +280,11 @@ function renderMemory(doc: WorkflowDocument): string[] {
   for (const step of doc.steps) {
     if (step.type !== 'collect') continue
     if (step.to !== undefined) {
-      sentences.push(`Adds its rows to a Google ${step.to === 'google_sheet' ? 'Sheet' : 'Doc'} you picked, only at the end of a successful run and only at the end of the file. No row or sign-in token passes our server.`)
+      sentences.push(
+        step.to === 'google_sheet' && step.values !== undefined
+          ? `Writes its rows into a Google Sheet you picked while the run goes on, even if the run fails later; filled cells are kept${(step.overwrite ?? []).length > 0 ? ` except in ${(step.overwrite ?? []).map((name) => `"${name}"`).join(', ')}` : ''}. No row or sign-in token passes our server.`
+          : `Adds its rows to a Google ${step.to === 'google_sheet' ? 'Sheet' : 'Doc'} you picked, only at the end of a successful run and only at the end of the file. No row or sign-in token passes our server.`,
+      )
       continue
     }
     if (step.mode === 'per_run') {
@@ -336,6 +349,12 @@ function renderEachLoop(step: LoopStep, doc: WorkflowDocument): string {
     parts.push(`At most ${perPage} items on each page${total}.`)
   } else {
     parts.push(`At most ${perPage} items.`)
+  }
+  const items = step.pause?.items ?? DEFAULT_ITEM_PAUSE
+  parts.push(`Pause ${describePause(items)} between items${step.pause?.items === undefined ? ' (the default)' : ''}.`)
+  if (step.pages !== undefined) {
+    const pages = step.pause?.pages ?? DEFAULT_PAGE_PAUSE
+    parts.push(`Pause ${describePause(pages)} between result pages${step.pause?.pages === undefined ? ' (the default)' : ''}.`)
   }
   parts.push('An item that keeps failing is left out and listed at the end; if five fail in a row, or more than a tenth, the run stops and keeps its progress.')
   return parts.join(' ')
@@ -424,7 +443,10 @@ function renderStep(step: WorkflowStep, doc: WorkflowDocument): string {
       return `${conditionPhrase(comparisons, step.any !== undefined, doc)}, continue at step "${step.thenStep}"${otherwise}.`
     }
     case 'loop': {
-      if (step.each !== undefined) return renderEachLoop(step, doc)
+      if (step.each !== undefined) {
+        const outer = doc.steps.find((candidate) => candidate.type === 'loop' && candidate.id !== step.id && candidate.steps.includes(step.id))
+        return `${outer === undefined ? '' : `Inside the repeat "${outer.id}", on each of its items' page: `}${renderEachLoop(step, doc)}`
+      }
       const over = step.over !== undefined ? ` over ${step.over}` : ''
       const condition =
         step.while !== undefined
@@ -684,11 +706,22 @@ function describeStepField(
     case 'to':
       return after === undefined
         ? 'it no longer adds rows to a Google file; it saves them in your Downloads folder'
-        : `it now ADDS rows to a Google ${after === 'google_sheet' ? 'Sheet' : 'Doc'} you pick, at the end of a successful run; nothing already in the file is changed`
+        : `it now ADDS rows to a Google ${after === 'google_sheet' ? 'Sheet' : 'Doc'} you pick, when it has something to add; nothing already in the file is changed except in columns you allowed`
+    case 'overwrite':
+      return after === undefined || (Array.isArray(after) && after.length === 0)
+        ? 'it no longer replaces filled cells in the Sheet'
+        : `it may now REPLACE filled cells in the Sheet's columns ${(Array.isArray(after) ? after : [after]).map((name) => `"${String(name)}"`).join(', ')}`
     case 'line':
       return 'the line it adds for each row changed'
     case 'numbers':
       return 'the columns it saves as numbers changed'
+    case 'pause': {
+      const words = (value: unknown): string => {
+        const pause = (value ?? {}) as { items?: Pause; pages?: Pause }
+        return [pause.items === undefined ? '' : `${describePause(pause.items)} between items`, pause.pages === undefined ? '' : `${describePause(pause.pages)} between result pages`].filter((part) => part !== '').join(' and ')
+      }
+      return after === undefined ? 'its pauses are back to the default' : `its pauses are now ${words(after)}`
+    }
     case 'all':
     case 'any': {
       const word = field === 'all' ? 'all' : 'any'

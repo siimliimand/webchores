@@ -5,7 +5,7 @@ import type { IdentityDep } from './auth'
 import { GOOGLE_SCOPE, chromeGoogleAuth } from './auth'
 import { loadGoogleChoice, saveGoogleChoice, clearGoogleChoice, type GoogleChoice } from './choice'
 import { revokeToken, type GoogleDeps } from './client'
-import { createDoc, createSheet, describeSheet } from './files'
+import { addHeaderNames, createDoc, createSheet, describeSheet, readHeader } from './files'
 import { dropPendingPicks, startPick } from './pick'
 import { loadWaitingRows } from './waiting'
 
@@ -127,11 +127,11 @@ export async function destinationsOf(workflowId: string, doc: WorkflowDocument):
 }
 
 /** Creates a new Sheet or Doc under the connected account and keeps it for the step. */
-export async function createFor(deps: GooglePanelDeps, workflowId: string, step: GoogleStepInfo, name: string): Promise<{ ok: true; choice: GoogleChoice } | { ok: false; error: string }> {
+export async function createFor(deps: GooglePanelDeps, workflowId: string, step: GoogleStepInfo, name: string, header?: readonly string[]): Promise<{ ok: true; choice: GoogleChoice } | { ok: false; error: string }> {
   try {
     const google = asGoogle(deps, true)
     if (step.kind === 'google_sheet') {
-      const { fileId } = await createSheet(google, name)
+      const { fileId } = await createSheet(google, name, header)
       const info = await describeSheet(google, fileId)
       const first = info.tabs[0]
       const choice: GoogleChoice = { kind: 'google_sheet', fileId, name, ...(first !== undefined ? { sheetId: first.sheetId, sheetTitle: first.title } : {}) }
@@ -161,3 +161,42 @@ export async function chooseSheet(workflowId: string, stepId: string, sheet: { s
 }
 
 export { clearGoogleChoice, GOOGLE_SCOPE }
+
+/** A chosen Sheet as the card shows it: its sheets and the column names of the chosen one. These names stay on the device. */
+export interface SheetColumns {
+  tabs: Array<{ sheetId: number; title: string }>
+  header: string[]
+}
+
+/** Reads the sheets and the first row of the chosen Sheet with the extension's own access (never interactive). */
+export async function readColumns(deps: GooglePanelDeps, choice: GoogleChoice): Promise<{ ok: true; value: SheetColumns } | { ok: false; error: string }> {
+  try {
+    const google = asGoogle(deps, false)
+    const info = await describeSheet(google, choice.fileId)
+    const title = choice.sheetTitle ?? info.tabs[0]?.title
+    const header = title === undefined ? [] : await readHeader(google, choice.fileId, title)
+    return { ok: true, value: { tabs: info.tabs, header } }
+  } catch {
+    return { ok: false, error: 'The Sheet could not be read. Connect Google again, or choose it once more.' }
+  }
+}
+
+/** "Add them at the end of row 1": the step's names the Sheet lacks go after its last name. */
+export async function addNamesToSheet(deps: GooglePanelDeps, choice: GoogleChoice, names: readonly string[]): Promise<{ ok: true; header: string[] } | { ok: false; error: string }> {
+  if (choice.sheetId === undefined || choice.sheetTitle === undefined) return { ok: false, error: 'Choose the sheet first.' }
+  try {
+    return { ok: true, header: await addHeaderNames(asGoogle(deps, false), choice.fileId, choice.sheetId, choice.sheetTitle, names) }
+  } catch {
+    return { ok: false, error: 'The names could not be added to the Sheet. Connect Google again, or add them there yourself.' }
+  }
+}
+
+/** Keeps the user's matching of a step's names to the Sheet's in the choice, on this device only. An empty map removes it. */
+export async function saveMatching(workflowId: string, stepId: string, matching: Record<string, string>): Promise<void> {
+  const choice = await loadGoogleChoice(workflowId, stepId)
+  if (choice === undefined || choice.kind !== 'google_sheet') return
+  const next: GoogleChoice = { ...choice }
+  if (Object.keys(matching).length === 0) delete next.columns
+  else next.columns = matching
+  await saveGoogleChoice(workflowId, stepId, next)
+}

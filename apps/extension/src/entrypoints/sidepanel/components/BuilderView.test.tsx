@@ -16,6 +16,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import type { BuilderResultReply, BuilderSessionStatus, BuilderStepBlock, BuilderStepView } from '../../../lib/protocol'
+import { MemoryDriver, setStorageDriver } from '../../../lib/storage'
 import { BuilderView } from './BuilderView'
 import * as api from '../api'
 
@@ -24,6 +25,7 @@ vi.mock('../api', () => ({
   builderPickGroup: vi.fn(),
   builderPickResize: vi.fn(),
   builderAddRow: vi.fn(),
+  builderSaving: vi.fn(),
   builderFixReplay: vi.fn(),
   builderPickCaption: vi.fn(),
   builderStart: vi.fn(),
@@ -49,10 +51,12 @@ vi.mock('../api', () => ({
   builderConditionChoice: vi.fn(),
   builderEndPath: vi.fn(),
   builderOpenTab: vi.fn(),
+  watchFrontTabSite: vi.fn(),
   builderGoToTab: vi.fn(),
   requestBuilderSiteAccess: vi.fn(async () => true),
   builderRemoveStep: vi.fn(),
   builderTryRepeat: vi.fn(),
+  builderRepeatPause: vi.fn(),
   requestDownloadsAccess: vi.fn(async () => true),
   builderGrantScreenshot: vi.fn(),
   builderStandingAnswers: vi.fn(),
@@ -869,6 +873,64 @@ describe('BuilderView trying, removing and loose ends (add-point-first-building 
     expect(container.querySelector('[data-trial] li')?.textContent).toContain('täis')
   })
 
+  test('the pause of a repeat shows its default, can be set in hours, and goes back to the default (7.3)', async () => {
+    vi.mocked(api.builderRepeatPause).mockResolvedValue(replyWith(session({ status: 'pick', stepList: [block([stepView(1, 'Read')], { open: false, pause: { items: { unit: 'hours', min: 1, max: 2 } } })] })))
+    await showSession(session({ status: 'pick', stepList: [block([stepView(1, 'Read')], { open: false })] }))
+    expect(container.querySelector('[data-pause="items"] [data-pause-note]')?.textContent).toContain('default')
+    expect((container.querySelector('[data-pause="items"] [data-pause-min]') as HTMLInputElement).value).toBe('2')
+    await setInput('Pause between items: lowest', '1')
+    await setInput('Pause between items: highest', '2')
+    const unit = container.querySelector<HTMLSelectElement>('[data-pause-unit]')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')?.set?.call(unit, 'hours')
+      unit.dispatchEvent(new Event('change', { bubbles: true }))
+      await Promise.resolve()
+    })
+    await clickButton('Set')
+    expect(api.builderRepeatPause).toHaveBeenCalledWith('s1', 'items', { unit: 'hours', min: 1, max: 2 })
+    expect(container.querySelector('[data-pause-clear]')).not.toBeNull()
+  })
+
+  test('the panel says whether the next step goes into the repeat or after it', async () => {
+    await showSession(session({ status: 'pick', stepList: [block([stepView(1, 'Read')], { open: true })] }))
+    expect(container.querySelector('[data-block-state]')?.textContent).toBe('Adding steps here')
+    expect(container.querySelector('[data-open-note]')?.textContent).toContain('Done with this item')
+    expect(container.querySelector('[data-where-next]')?.textContent).toContain('You are inside')
+  })
+  test('after the repeat the panel says it was left, and how to finish', async () => {
+    await showSession(session({ status: 'pick', stepList: [block([stepView(1, 'Read')], { open: false })] }))
+    expect(container.querySelector('[data-block-state]')?.textContent).toBe('Ended')
+    expect(container.querySelector('[data-open-note]')).toBeNull()
+    expect(container.querySelector('[data-where-next]')?.textContent).toMatch(/You have left .*once, after all the items.*That’s everything/)
+  })
+  test('without a repeat nothing is said about one', async () => {
+    await showSession(session({ status: 'pick', stepList: [stepView(1, 'Read')] }))
+    expect(container.querySelector('[data-where-next]')).toBeNull()
+  })
+
+  test.each([
+    ['ended and all fine', false, undefined, true],
+    ['still open', true, undefined, false],
+    ['a step failed', false, { step: 'Read', reason: 'x' }, false],
+  ])('after a trial the panel says how to finish only when it went well: %s', async (_name, open, failed, said) => {
+    await showSession(session({ status: 'next-step', stepList: [{ ...block([stepView(1, 'Read')]), open }], trial: { repeatId: 's1', hasCondition: true, ended: 'both-seen' as const, limit: 10, items: [{ item: 2, name: 'Row 2', values: [], matched: true, ...(failed !== undefined ? { failed } : {}) }] } as never }))
+    expect(container.querySelector('[data-trial]')).not.toBeNull()
+    expect(container.querySelector('[data-trial-done]')?.textContent.includes('That’s everything') ?? false).toBe(said)
+  })
+
+  test('a failed step and an unmet condition can be pointed at again from the trial', async () => {
+    vi.mocked(api.builderChangeStep).mockResolvedValue(replyWith(session({ status: 'pick' })))
+    const steps = [stepView(1, 'Open the item', { kind: 'open', canChange: true }), stepView(2, 'Only if it contains “täis”', { kind: 'condition', canChange: true }), stepView(3, 'Read title', { canChange: true })]
+    const item = { item: 2, name: 'Row 2', values: [], matched: false, failed: { step: 'Read title', reason: 'nothing was found for it in this item', stepId: 's3' } }
+    const shown = (items: object[]) => showSession(session({ status: 'next-step', stepList: [block(steps)], openRepeat: { count: 20 }, trial: { repeatId: 's1', hasCondition: true, ended: 'limit' as const, limit: 10, items } as never }))
+    await shown([item])
+    expect([...container.querySelectorAll('[data-point-again]')].map((button) => button.textContent)).toEqual(['Point again for step 2', 'Point again for step 3'])
+    await clickButton('Point again for step 3')
+    expect(api.builderChangeStep).toHaveBeenCalledWith('s3')
+    await shown([{ item: 2, name: 'Row 2', values: [], matched: true }])
+    expect(container.querySelector('[data-point-again]')).toBeNull()
+  })
+
   test('every confirmed step has a remove button; a step that takes later ones asks first, naming them', async () => {
     vi.mocked(api.builderRemoveStep).mockResolvedValue(replyWith(session({ status: 'next-step', stepList: [] })))
     await showSession(session({ status: 'next-step', stepList: [stepView(1, 'Open a page', { kind: 'open' }), stepView(2, 'Read “Palk”')], removeQuestion: { stepId: 's1', steps: ['Read “Palk”'] } }))
@@ -961,38 +1023,51 @@ describe('BuilderView trying, removing and loose ends (add-point-first-building 
     expect(container.querySelector('[data-next-mark]')?.textContent).toContain('your answer')
   })
 
-  test('"Save a row for each item" names what is saved, and needs something to save', async () => {
-    vi.mocked(api.builderAddRow).mockResolvedValue(replyWith(null))
-    await showSession(session({ status: 'pick', stepList: [block([stepView(1, 'Open the item', { kind: 'open' }), stepView(2, 'Read title', { value: 'title' })])] }))
-    await clickButton('Save a row for each item')
-    expect(container.querySelector('[data-add-row]')?.textContent).toContain('Also saved: title.')
-    await clickButton('Add the row')
-    expect(api.builderAddRow).toHaveBeenCalledWith('items.csv', true, undefined)
-    // Without a Google client id there is no Google choice at all.
-    expect(container.querySelector('[data-row-destination]')).toBeNull()
+  test('"Save data" is offered once a value was read, with the note about what is not saved (simplify-saving-data 4.2)', async () => {
+    vi.mocked(api.builderSaving).mockResolvedValue(replyWith(null))
+    await showSession(session({ status: 'pick', stepList: [stepView(1, 'Read price', { value: 'price' })], saveHint: { unsaved: ['price'], saves: false } }))
+    expect(container.querySelector('[data-save-data]')?.textContent).toContain('Save data')
+    expect(container.querySelector('[data-unsaved]')?.textContent).toBe('“price” is not saved yet.')
+    expect(container.textContent).not.toContain('Save a row for each item')
+    await clickButton('Save data')
+    expect(api.builderSaving).toHaveBeenCalledWith({ do: 'open' })
   })
 
-  test('with Google in the build the rows can go to a Sheet; the note says when they are added and that the file is chosen later', async () => {
-    vi.stubGlobal('GOOGLE_ENABLED', true)
-    try {
-      vi.mocked(api.builderAddRow).mockResolvedValue(replyWith(null))
-      await showSession(session({ status: 'pick', stepList: [block([stepView(1, 'Open the item', { kind: 'open' }), stepView(2, 'Read title', { value: 'title' })])] }))
-      await clickButton('Save a row for each item')
-      const select = container.querySelector<HTMLSelectElement>('[data-row-destination]')
-      expect(select).not.toBeNull()
-      await act(async () => {
-        if (select !== null) {
-          select.value = 'google_sheet'
-          select.dispatchEvent(new Event('change', { bubbles: true }))
-        }
-      })
-      expect(container.querySelector('[data-google-row-note]')?.textContent).toContain('only after a run has succeeded')
-      await setInput('Name of these rows', 'Job ads')
-      await clickButton('Add the row')
-      expect(api.builderAddRow).toHaveBeenCalledWith('Job ads', true, 'google_sheet')
-    } finally {
-      vi.unstubAllGlobals()
-    }
+  test('nothing read: no "Save data"', async () => {
+    await showSession(session({ status: 'pick', stepList: [], saveHint: null }))
+    expect(container.querySelector('[data-save-data]')).toBeNull()
+  })
+
+  test('an open repeat with nothing read: "Save data" with the note on how to save more', async () => {
+    await showSession(session({ status: 'pick', stepList: [block([stepView(1, 'Open the item', { kind: 'open' })])], saveHint: { unsaved: [], saves: false } }))
+    expect(container.querySelector('[data-save-data-button]')?.textContent).toBe('Save data')
+    expect(container.querySelector('[data-nothing-read]')?.textContent).toContain('point at a value and read it')
+  })
+
+  test('"Save data" is shown inside a repeat too', async () => {
+    await showSession(session({ status: 'pick', stepList: [block([stepView(1, 'Open the item', { kind: 'open' }), stepView(2, 'Read title', { value: 'title' })])], saveHint: { unsaved: ['title', 'price'], saves: false } }))
+    expect(container.querySelector('[data-unsaved]')?.textContent).toBe('“title”, “price” are not saved yet.')
+  })
+
+  test('when everything is saved the button changes the step and the note is gone', async () => {
+    await showSession(session({ status: 'pick', stepList: [stepView(1, 'Read title', { value: 'title' })], saveHint: { unsaved: [], saves: true } }))
+    expect(container.querySelector('[data-save-data-button]')?.textContent).toBe('Change what is saved')
+    expect(container.querySelector('[data-unsaved]')).toBeNull()
+  })
+
+  test('while the card is open the pointing card and the button give way to it', async () => {
+    setStorageDriver(new MemoryDriver())
+    await showSession(
+      session({
+        status: 'pick',
+        stepList: [stepView(1, 'Read title', { value: 'title' })],
+        saveHint: { unsaved: ['title'], saves: false },
+        saving: { destination: 'csv', name: '', values: [{ id: 'title', column: 'title', kind: 'read', ticked: true }], columns: ['title'], perItem: false, changing: false, problem: null, example: [{ column: 'title', value: 'Lamp' }] },
+      }),
+    )
+    expect(container.querySelector('[data-saving-card]')).not.toBeNull()
+    expect(container.querySelector('[data-pointing]')).toBeNull()
+    expect(container.querySelector('[data-save-data]')).toBeNull()
   })
 })
 
@@ -1665,7 +1740,7 @@ describe('BuilderView conditions with paths (add-condition-paths-tabs-and-google
       }),
     )
     const choice = container.querySelector('[data-condition-choice]')
-    expect(choice?.textContent).toContain('Only go on if this is true')
+    expect(choice?.textContent).toContain('Skip the steps that follow')
     expect(choice?.textContent).toContain('all of these are met')
     await act(async () => {
       container.querySelector<HTMLInputElement>('[data-condition-choice] input[name="otherwise"]:not(:checked)')?.click()
@@ -1719,6 +1794,29 @@ describe('BuilderView tabs (add-condition-paths-tabs-and-google-files 5.3)', () 
     expect(api.builderOpenTab).toHaveBeenCalledWith({ name: 'Prices', url: 'https://shop.example/prices' })
   })
 
+  test('"From the tab I am looking at" asks no site when Chrome gives it, and says why when it does not', async () => {
+    vi.mocked(api.builderOpenTab).mockResolvedValue(replyWith(session({ status: 'pick' })))
+    let tell: (host: string | null) => void = () => {}
+    vi.mocked(api.watchFrontTabSite).mockImplementation((onSite) => {
+      tell = onSite
+      onSite(null)
+      return () => {}
+    })
+    await showSession(session({ status: 'pick', stepList: [view('s1', 1, 'Read price', 'read')] }))
+    await clickButton('Open another tab…')
+    await setInput('Name of the tab', 'Prices')
+    await act(async () => {
+      container.querySelectorAll<HTMLInputElement>('input[name="tab-from"]')[1]?.click()
+      await Promise.resolve()
+    })
+    expect(container.querySelector('[data-front-why]')).not.toBeNull()
+    act(() => tell('shop.example'))
+    expect(container.querySelector('[data-front-site]')?.textContent).toContain('shop.example')
+    expect(container.querySelector('[data-front-why]')).toBeNull()
+    await clickButton('Open the tab')
+    expect(api.builderOpenTab).toHaveBeenCalledWith({ name: 'Prices', site: 'shop.example' })
+  })
+
   test('the button waits for a name and a real address', async () => {
     await showSession(session({ status: 'pick', stepList: [view('s1', 1, 'Read price', 'read')] }))
     await clickButton('Open another tab…')
@@ -1740,7 +1838,7 @@ describe('changing an earlier step (add-ai-judged-steps 6.6)', () => {
   ]
   const shown = async (overrides: Partial<BuilderSessionStatus> = {}): Promise<void> => {
     const status = session({ status: 'pick', stepList: list, stepCount: 5, ...overrides })
-    for (const call of [api.builderChangeStep, api.builderChangeAnswer, api.builderEditStep]) vi.mocked(call).mockResolvedValue(replyWith(status))
+    for (const call of [api.builderChangeStep, api.builderChangeAnswer, api.builderEditStep, api.builderSaving]) vi.mocked(call).mockResolvedValue(replyWith(status))
     await mountWith(status)
   }
   const press = async (selector: string): Promise<void> => {
@@ -1787,9 +1885,9 @@ describe('changing an earlier step (add-ai-judged-steps 6.6)', () => {
     expect(api.builderEditStep).toHaveBeenLastCalledWith('s3', { is: 'less', text: '1200', as: 'number' })
     await press('[data-change-step="s4"]')
     expect(container.querySelector('[data-show-again]')).toBeNull()
-    await setInput('File name', 'all.csv')
-    await press('[data-edit-save]')
-    expect(api.builderEditStep).toHaveBeenLastCalledWith('s4', { file: 'all.csv' })
+    // The step that saves has no editor of its own: its card opens again (simplify-saving-data 4.6).
+    expect(container.querySelector('[data-edit-step]')).toBeNull()
+    expect(api.builderSaving).toHaveBeenLastCalledWith({ do: 'open' })
     await press('[data-change-step="s2"]')
     await press('[data-show-again]')
     expect(api.builderChangeStep).toHaveBeenCalledWith('s2')

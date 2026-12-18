@@ -96,6 +96,7 @@ export async function sendWaitingRows(deps: GoogleDeps, workflowId: string, step
         if (choice.sheetId === undefined || choice.sheetTitle === undefined) throw new GoogleWriteError('choose-another-file', 'No sheet was chosen.')
         await addRowsToSheet(deps, { fileId: choice.fileId, sheetId: choice.sheetId, sheetTitle: choice.sheetTitle }, {
           batchId: batch.batchId, metadataKey: current.marker, columns: current.columns, numbers: current.numbers, rows: batch.rows,
+          ...(choice.columns !== undefined ? { matching: choice.columns } : {}),
         })
       } else {
         await addLinesToDoc(deps, { fileId: choice.fileId }, {

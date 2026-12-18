@@ -11,6 +11,8 @@ interface FakeSheetFile {
   title: string
   tabs: Array<{ id: number; title: string; rows: Cell[][] }>
   metadata: Map<string, string>
+  /** Metadata attached to a row: it moves with the row. */
+  rowMeta: Array<{ key: string; value: string; tabId: number; row: number }>
 }
 interface FakeDocFile {
   kind: 'doc'
@@ -33,7 +35,7 @@ export class FakeGoogle {
   validTokens = new Set<string>(['good'])
 
   addSheet(id: string, rows: Cell[][] = [], title = 'Ads'): FakeSheetFile {
-    const file: FakeSheetFile = { kind: 'sheet', title, tabs: [{ id: 0, title: 'Sheet1', rows }], metadata: new Map() }
+    const file: FakeSheetFile = { kind: 'sheet', title, tabs: [{ id: 0, title: 'Sheet1', rows }], metadata: new Map(), rowMeta: [] }
     this.files.set(id, file)
     return file
   }
@@ -48,6 +50,19 @@ export class FakeGoogle {
   /** The next write is applied, but the caller sees a lost connection. */
   loseNextAnswer(): void {
     this.loseAnswerOnce = true
+  }
+  /** What a person does by sorting or inserting: a row moves, and its metadata with it. */
+  moveRow(id: string, from: number, to: number, tabId = 0): void {
+    const file = this.sheet(id)
+    const tab = file.tabs.find((candidate) => candidate.id === tabId)!
+    const [row] = tab.rows.splice(from, 1)
+    tab.rows.splice(to, 0, row ?? [])
+    for (const meta of file.rowMeta) {
+      if (meta.tabId !== tabId) continue
+      if (meta.row === from) meta.row = to
+      else if (from < to && meta.row > from && meta.row <= to) meta.row -= 1
+      else if (from > to && meta.row >= to && meta.row < from) meta.row += 1
+    }
   }
   sheet(id: string): FakeSheetFile {
     return this.files.get(id) as FakeSheetFile
@@ -83,7 +98,10 @@ export class FakeGoogle {
     if (method === 'POST' && url === 'https://sheets.googleapis.com/v4/spreadsheets') {
       const id = `new-sheet-${this.nextId++}`
       const properties = (body?.properties as { title?: string } | undefined) ?? {}
-      const file = this.addSheet(id, [], properties.title ?? 'Untitled')
+      // A header in the creating call (`sheets[0].data[0].rowData`) is the sheet's first row.
+      const rowData = (body?.sheets as Array<{ data?: Array<{ rowData?: Array<{ values?: Array<{ userEnteredValue?: { stringValue?: string } }> }> }> }> | undefined)?.[0]?.data?.[0]?.rowData ?? []
+      const first = rowData.map((row) => (row.values ?? []).map((cell) => cell.userEnteredValue?.stringValue ?? ''))
+      const file = this.addSheet(id, first, properties.title ?? 'Untitled')
       file.title = properties.title ?? 'Untitled'
       return json(200, { spreadsheetId: id })
     }
@@ -110,11 +128,30 @@ export class FakeGoogle {
       const title = /^'((?:[^']|'')*)'!/.exec(range)?.[1]?.replace(/''/g, "'")
       const tab = file.tabs.find((candidate) => candidate.title === title)
       if (tab === undefined) return json(400, { error: { message: 'Unable to parse range' } })
-      const first = tab.rows[0]
-      return json(200, first === undefined ? {} : { values: [first.map(String)] })
+      const area = range.slice(range.indexOf('!') + 1)
+      const letters = (text: string): number => [...text].reduce((sum, ch) => sum * 26 + ch.charCodeAt(0) - 64, 0) - 1
+      const asRow = /^(\d+):(\d+)$/.exec(area)
+      const asColumns = /^([A-Z]+):([A-Z]+)$/.exec(area)
+      if (asRow !== null) {
+        const row = tab.rows[Number(asRow[1]) - 1]
+        return json(200, row === undefined ? {} : { values: [row.map(String)] })
+      }
+      if (asColumns !== null) {
+        const from = letters(asColumns[1]!)
+        const to = letters(asColumns[2]!)
+        let last = tab.rows.length
+        const grid = tab.rows.map((row) => Array.from({ length: to - from + 1 }, (_, i) => String(row[from + i] ?? '')))
+        while (last > 0 && grid[last - 1]!.every((cell) => cell === '')) last -= 1
+        return json(200, last === 0 ? {} : { values: grid.slice(0, last) })
+      }
+      return json(400, { error: { message: 'Unable to parse range' } })
     }
     if (rest === '/developerMetadata:search') {
       const key = ((body?.dataFilters as Array<{ developerMetadataLookup: { metadataKey: string } }>)[0]!).developerMetadataLookup.metadataKey
+      const onRow = file.rowMeta.find((meta) => meta.key === key)
+      if (onRow !== undefined) {
+        return json(200, { matchedDeveloperMetadata: [{ developerMetadata: { metadataKey: key, metadataValue: onRow.value, location: { dimensionRange: { sheetId: onRow.tabId, dimension: 'ROWS', startIndex: onRow.row, endIndex: onRow.row + 1 } } } }] })
+      }
       const value = file.metadata.get(key)
       return json(200, value === undefined ? {} : { matchedDeveloperMetadata: [{ developerMetadata: { metadataKey: key, metadataValue: value } }] })
     }
@@ -130,6 +167,24 @@ export class FakeGoogle {
           staged.push(() => {
             for (const row of rows) tab.rows.push(row.values.map((cell) => cell.userEnteredValue.numberValue ?? cell.userEnteredValue.stringValue ?? ''))
           })
+        } else if (request.updateCells) {
+          const start = request.updateCells.start as { sheetId: number; rowIndex: number; columnIndex: number }
+          const tab = file.tabs.find((candidate) => candidate.id === start.sheetId)
+          if (tab === undefined) return json(400, { error: { message: 'No grid with id' } })
+          const rows = request.updateCells.rows as Array<{ values: Array<{ userEnteredValue: { stringValue?: string; numberValue?: number } }> }>
+          staged.push(() => {
+            rows.forEach((row, r) => {
+              const target = (tab.rows[start.rowIndex + r] ??= [])
+              while (target.length < start.columnIndex) target.push('')
+              row.values.forEach((cell, c) => {
+                target[start.columnIndex + c] = cell.userEnteredValue.numberValue ?? cell.userEnteredValue.stringValue ?? ''
+              })
+            })
+          })
+        } else if (request.createDeveloperMetadata?.developerMetadata?.location?.dimensionRange) {
+          const meta = request.createDeveloperMetadata.developerMetadata
+          const range = meta.location.dimensionRange as { sheetId: number; startIndex: number }
+          staged.push(() => file.rowMeta.push({ key: meta.metadataKey, value: meta.metadataValue, tabId: range.sheetId, row: range.startIndex }))
         } else if (request.createDeveloperMetadata) {
           const meta = request.createDeveloperMetadata.developerMetadata
           if (file.metadata.has(meta.metadataKey)) return json(400, { error: { message: 'duplicate metadata' } })

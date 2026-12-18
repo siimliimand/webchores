@@ -1,3 +1,4 @@
+import { PAUSE_UNITS } from './pause'
 import './config'
 import { z } from 'zod'
 
@@ -453,6 +454,13 @@ export const loopPagesSchema = z.strictObject({
 })
 export type LoopPages = z.infer<typeof loopPagesSchema>
 
+/** A pause: an amount and a unit, or a range from which a random length is drawn each time (rules: LOOP_PAUSE_INVALID). */
+export const pauseSchema = z.strictObject({
+  unit: z.enum(PAUSE_UNITS),
+  min: z.number().min(0),
+  max: z.number().min(0).optional(),
+})
+
 const loopStepSchema = z.strictObject({
   id: stepIdSchema,
   type: z.literal('loop'),
@@ -468,6 +476,8 @@ const loopStepSchema = z.strictObject({
   each: z.array(z.string().min(1)).min(1).optional(),
   /** Go on to the next result pages after the last item of a page; only with `each`. `maxIterations` then counts items per page. */
   pages: loopPagesSchema.optional(),
+  /** Pauses between items and between result pages; a missing one means the default (2 to 6 s, 5 to 15 s). */
+  pause: z.strictObject({ items: pauseSchema.optional(), pages: pauseSchema.optional() }).optional(),
   /** Required in practice; enforced semantically (LOOP_CAP_MISSING) so the JSON Schema stays a superset. */
   maxIterations: z.number().int().min(1).max(1000).optional(),
   steps: z.array(stepIdSchema).min(1),
@@ -565,6 +575,8 @@ const collectStepSchema = z.strictObject({
   to: z.enum(COLLECT_DESTINATIONS).optional(),
   line: z.string().min(1).optional(),
   numbers: z.array(z.string().min(1)).min(1).optional(),
+  /** Columns of a Google Sheet whose filled cells a run may overwrite; without it no filled cell is changed. */
+  overwrite: z.array(z.string().min(1)).min(1).optional(),
   onFail: onFailSchema,
 })
 

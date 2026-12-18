@@ -12,9 +12,16 @@ export interface SheetInfo {
   tabs: Array<{ sheetId: number; title: string }>
 }
 
-/** Creates a new Sheet with the given name; the app may use it because it created it. */
-export async function createSheet(deps: GoogleDeps, name: string): Promise<{ fileId: string }> {
-  const answer = await callGoogle<{ spreadsheetId?: string }>(deps, 'POST', SHEETS_API, { properties: { title: name } })
+/**
+ * Creates a new Sheet with the given name; the app may use it because it created it. With `header` the names are
+ * in the first row from the start, so the first run adds its rows below them and writes no second header.
+ */
+export async function createSheet(deps: GoogleDeps, name: string, header?: readonly string[]): Promise<{ fileId: string }> {
+  const sheets =
+    header !== undefined && header.length > 0
+      ? { sheets: [{ data: [{ startRow: 0, startColumn: 0, rowData: [{ values: header.map((column) => ({ userEnteredValue: { stringValue: column } })) }] }] }] }
+      : {}
+  const answer = await callGoogle<{ spreadsheetId?: string }>(deps, 'POST', SHEETS_API, { properties: { title: name }, ...sheets })
   ensureOk(answer, 'creating the Sheet')
   if (answer.body?.spreadsheetId === undefined) throw new GoogleWriteError('retry-later', 'Google created no Sheet.')
   return { fileId: answer.body.spreadsheetId }
@@ -50,6 +57,18 @@ export async function readHeader(deps: GoogleDeps, fileId: string, sheetTitle: s
   const answer = await callGoogle<{ values?: string[][] }>(deps, 'GET', `${SHEETS_API}/${fileId}/values/${range}`)
   ensureOk(answer, 'reading the first row')
   return (answer.body?.values?.[0] ?? []).map(String)
+}
+
+/** Adds names at the end of row 1 of a sheet (after the last name there); nothing in the sheet is changed or moved. */
+export async function addHeaderNames(deps: GoogleDeps, fileId: string, sheetId: number, sheetTitle: string, names: readonly string[]): Promise<string[]> {
+  const header = await readHeader(deps, fileId, sheetTitle)
+  const fresh = names.filter((name) => !header.includes(name))
+  if (fresh.length === 0) return header
+  const answer = await callGoogle(deps, 'POST', `${SHEETS_API}/${fileId}:batchUpdate`, {
+    requests: [{ updateCells: { start: { sheetId, rowIndex: 0, columnIndex: header.length }, rows: [{ values: fresh.map((name) => ({ userEnteredValue: { stringValue: name } })) }], fields: 'userEnteredValue' } }],
+  })
+  ensureOk(answer, 'adding the column names')
+  return [...header, ...fresh]
 }
 
 /** Opens a Doc to prove the extension can use it; returns nothing from it. */

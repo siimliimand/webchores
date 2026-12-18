@@ -81,6 +81,7 @@ import {
 import { loadReplayDoc } from './replay'
 import { recordSelfTestOutcome } from './selfTest'
 import { recordTrialOutcome } from './trialRuns'
+import { enqueueLiveCells } from '../google/live'
 import { MEMORY_FAILURE, hasMemory, isDiagnosticState, prepareMemoryEnd, resolveStartValues, userSetRememberedInputs } from './memoryRun'
 import { storedInputValues, type MemoryCommit } from './memoryStore'
 import { recordRunOutcome } from './reporting'
@@ -93,7 +94,7 @@ import { isSiteAtCap, primarySiteOf, SITE_CAP_WINDOW_MS, SITE_RUNS_PER_HOUR } fr
 import { armSignInExpiry, clearSignInExpiry, createSignInManager, scheduleGroupedEmailSoon, siteKeyFor } from './signIn'
 import { buildStatusSnapshot } from './status'
 import type { Host, HostDeps, MaybeStartReason, OnDemandResult, RepairRestartResult } from './types'
-import { clearStepDeadline, armStepDeadline, parseStepAlarmName } from './watchdog'
+import { clearStepDeadline, armStepDeadline, parseStepAlarmName, pauseAlarmName, parsePauseAlarmName } from './watchdog'
 import { recordCaseReplayOutcome } from './versionGate'
 import { createWindowManager, type AutomationWindowManager } from './windowManager'
 
@@ -269,6 +270,65 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
     const step = stepAt(doc, state)
     if (step === undefined) return
     void clearStepDeadline(deps.alarms, state.runId, step.id)
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* Planned pauses (add-nested-repeats-pauses-and-live-rows, 5.1)     */
+  /* ---------------------------------------------------------------- */
+
+  let pauseTimer: ReturnType<typeof setTimeout> | undefined
+
+  /** Pauses up to this long wait in memory; longer ones survive a restart through an alarm. */
+  const SHORT_PAUSE_MS = 30_000
+
+  /** The moment the run's planned pause (or its wait before trying an item again) ends; null when none is running. */
+  function pauseEndsAt(state: RunState): number | null {
+    const stamps = [state.pause?.until, state.progress?.retryAt, ...(state.innerProgress ?? []).map((level) => level.retryAt)]
+      .filter((stamp): stamp is string => stamp !== undefined)
+      .map((stamp) => Date.parse(stamp))
+      .filter((stamp) => Number.isFinite(stamp))
+    if (stamps.length === 0) return null
+    const latest = Math.max(...stamps)
+    return latest > deps.now().getTime() ? latest : null
+  }
+
+  function clearPauseTimers(runId: string): void {
+    if (pauseTimer !== undefined) clearTimeout(pauseTimer)
+    pauseTimer = undefined
+    void deps.alarms.clear(pauseAlarmName(runId))
+  }
+
+  /**
+   * After a step: wait out the run's pause (no watchdog and no keep-awake lock meanwhile), or arm the next step.
+   * The pause end is what arms the step, and the arm is what wakes the adapter's pump.
+   */
+  function holdOrArm(state: RunState, doc: WorkflowDocument | undefined): void {
+    const until = pauseEndsAt(state)
+    if (until === null) {
+      armWatchdog(state, doc)
+      return
+    }
+    keepAwake.release()
+    clearPauseTimers(state.runId)
+    const wait = until - deps.now().getTime()
+    if (wait <= SHORT_PAUSE_MS) {
+      pauseTimer = setTimeout(() => void endPause(state.runId), wait)
+    } else {
+      deps.alarms.create(pauseAlarmName(state.runId), { when: until })
+    }
+  }
+
+  /** The pause is over (or the user pressed "Go on now"): the next step goes on. A lost tab restarts the pass first. */
+  async function endPause(runId: string): Promise<void> {
+    const active = await loadActiveRun()
+    clearPauseTimers(runId)
+    if (active === null || active.runId !== runId || isTerminal(active.status) || isWaiting(active.status)) return
+    keepAwake.acquire()
+    if (!(await automation.tabAlive(runId))) {
+      await advanceActive({ type: 'interrupted', reason: 'chrome-restart' })
+      return
+    }
+    armWatchdog(active, await loadRunDoc(active))
   }
 
   /* ---------------------------------------------------------------- */
@@ -463,11 +523,13 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
    * terminal record exists, so no terminal state ever changes.
    */
   async function settleMemory(state: RunState, doc: WorkflowDocument | undefined): Promise<{ state: RunState; commit?: MemoryCommit }> {
-    if (state.status !== 'succeeded' || doc === undefined || !hasMemory(doc) || isDiagnosticState(state)) return { state }
+    const ended = state.status === 'succeeded' || state.status === 'failed-and-notified' || state.status === 'stopped-by-user'
+    if (!ended || doc === undefined || !hasMemory(doc) || isDiagnosticState(state)) return { state }
     try {
       return await prepareMemoryEnd(state, doc, { now: deps.now, ...(deps.saveFile !== undefined ? { saveFile: deps.saveFile } : {}) })
     } catch (error) {
       // Reading memory failed: report it as a failure, never as a success.
+      if (state.status !== 'succeeded') return { state }
       const reason = error instanceof Error ? error.message : String(error)
       return {
         state: {
@@ -705,7 +767,8 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
    * Persist the result of `startRun` for a freshly started entry. No stale
    * guard needed: the `starting` flag makes the start path exclusive.
    */
-  async function applyStartResult(next: RunState, doc: WorkflowDocument): Promise<'occupied' | 'freed'> {
+  async function applyStartResult(started: RunState, doc: WorkflowDocument): Promise<'occupied' | 'freed'> {
+    const next = await takeCells(started, doc)
     if (isTerminal(next.status)) {
       await finalizeTerminal(next, doc)
       return 'freed'
@@ -716,7 +779,7 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
     }
     await setActiveRun(next)
     keepAwake.acquire() // a run is ACTIVE: the machine stays awake until the slot frees
-    armWatchdog(next, doc)
+    holdOrArm(next, doc)
     await recomputeBadge()
     return 'occupied'
   }
@@ -726,12 +789,38 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
    * event that already moved or finalized the run (deadline overtaking a
    * stuck step is the point of the watchdog).
    */
+  /**
+   * Values the machine handed over while the run goes on go to the Sheet's writing queue; a test run, trial or replay
+   * hands over none and drops any. The state is stored without them. A crash between the two writes only sends a value
+   * twice, and writing the same value into a filled cell changes nothing.
+   */
+  async function takeCells(state: RunState, doc: WorkflowDocument | undefined): Promise<RunState> {
+    if (state.cellsPending === undefined) return state
+    const { cellsPending, ...rest } = state
+    if (doc === undefined || isDiagnosticState(state) || cellsPending.length === 0) return rest
+    const touched = new Set<string>()
+    for (const stepId of new Set(cellsPending.map((cell) => cell.stepId))) {
+      const step = doc.steps.find((candidate) => candidate.id === stepId)
+      if (step?.type !== 'collect' || step.values === undefined) continue
+      await enqueueLiveCells(
+        state.workflowId,
+        stepId,
+        { columns: Object.keys(step.values), numbers: step.numbers ?? [], overwrite: step.overwrite ?? [], ...(step.key?.[0] !== undefined ? { keyColumn: step.key[0] } : {}) },
+        cellsPending.filter((cell) => cell.stepId === stepId).map((cell) => ({ itemKey: cell.itemKey === '' ? state.runId : cell.itemKey, column: cell.column, value: cell.value })),
+      )
+      touched.add(stepId)
+    }
+    if (deps.googleSend !== undefined) for (const stepId of touched) void Promise.resolve(deps.googleSend(state.workflowId, stepId)).catch(() => undefined)
+    return rest
+  }
+
   async function applyAdvanceResult(
-    next: RunState,
+    advanced: RunState,
     doc: WorkflowDocument | undefined,
     advancedFrom: RunState,
   ): Promise<'running' | 'finalized' | 'skipped'> {
     const stored = await loadActiveRun()
+    const next = stored !== null && stored.runId === advanced.runId && !isTerminal(stored.status) && sameProgress(stored, advancedFrom) ? await takeCells(advanced, doc) : advanced
     if (stored === null || stored.runId !== next.runId || isTerminal(stored.status)) return 'skipped'
     if (!sameProgress(stored, advancedFrom)) return 'skipped'
 
@@ -749,7 +838,7 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
       return 'finalized'
     }
     await setActiveRun(next)
-    armWatchdog(next, doc)
+    holdOrArm(next, doc)
     await recomputeBadge()
     return 'running'
   }
@@ -1478,6 +1567,7 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
     // run (design risk note).
     const active = await loadActiveRun()
     if (active !== null && active.runId === runId) {
+      clearPauseTimers(runId)
       if (!isTerminal(active.status)) await advanceActive({ type: 'stop-request' })
       return true
     }
@@ -1611,6 +1701,11 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
       // Several tabs: before a restart ALL tabs of the attempt are closed, so
       // "open the tab" never finds an old one (design decision 8).
       const before = await loadActiveRun()
+      // A pause goes on across a restart: nothing is lost while it runs, and a lost tab is dealt with when it ends.
+      if (before !== null && before.status === 'running' && pauseEndsAt(before) !== null) {
+        holdOrArm(before, await loadRunDoc(before))
+        return 1
+      }
       if (before !== null && !isWaiting(before.status) && !isTerminal(before.status) && !(await automation.tabAlive(before.runId))) {
         if ((await automation.tabsOfRun(before.runId)).length > 1) await automation.closeRunTab(before.runId)
       }
@@ -1631,7 +1726,19 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
       return resumed
     },
 
+    async goOnNow(): Promise<boolean> {
+      const active = await loadActiveRun()
+      if (active === null || active.status !== 'running' || pauseEndsAt(active) === null) return false
+      await endPause(active.runId)
+      return true
+    },
+
     async handleAlarm(name: string): Promise<void> {
+      const pausedRun = parsePauseAlarmName(name)
+      if (pausedRun !== null) {
+        await endPause(pausedRun)
+        return
+      }
       const parsed = parseStepAlarmName(name)
       if (parsed === null) return
       const active = await loadActiveRun()

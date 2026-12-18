@@ -172,7 +172,7 @@ describe('result pages', () => {
     const { adapter } = makeAdapter(listPage(1, ['osaline'], { nextGoes: pageUrl(1) }))
     const done = await drive(makeState(), doc(steps(PAGER)), adapter)
     expect(done.status).toBe('succeeded')
-    expect(JSON.stringify(done.log)).toContain('the same address')
+    expect(JSON.stringify(done.log)).toContain('the next page did not open')
   })
 
   test('the most pages ends the repeat with a warning while a next control exists', async () => {

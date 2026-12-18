@@ -6,18 +6,19 @@
  * session waits for the next element.
  */
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { BuilderPathBlock, BuilderResultReply, BuilderSessionStatus, BuilderStepBlock, BuilderStepView } from '../../../lib/protocol'
 import { siteFromInput } from '../../../lib/siteInput'
 import * as api from '../api'
 import {
-  ADD_ROW_LABEL,
   AFTER_CONDITION_PATH_LABEL,
   AFTER_CONDITION_SKIP_LABEL,
   END_PATH_LABEL,
   FIND_PATH_ITEM_LABEL,
   OPEN_TAB_LABEL,
   OPEN_TAB_SUBMIT_LABEL,
+  FRONT_SITE_WHY,
+  frontSiteLine,
   goToTabLabel,
   hostOfAddress,
   workingInTabLine,
@@ -38,18 +39,22 @@ import {
   TRY_RECOMMENDATION,
   TRY_REPEAT_LABEL,
   blockHeadline,
+  blockStateLabel,
+  OPEN_BLOCK_NOTE,
   isStepBlock,
   isWaitingForElement,
   nextStepMark,
   removeQuestionLine,
-  rowColumnsOf,
-  savesRow,
   stepFullLine,
+  TRIAL_FIX_NOTE,
+  pointAgainLabel,
+  trialFixes,
+  TRIAL_DONE_NOTE,
+  trialWentWell,
   trialItemLine,
   trialSummary,
 } from '../builder-logic'
-import { googleEnabled } from '../google-access'
-import { CONNECT_EXPLAINER, WHEN_ROWS_ARE_ADDED } from '../google-logic'
+import { CHANGE_SAVING_LABEL, NOTHING_READ_NOTE, SAVE_DATA_LABEL, unsavedNote } from '../saving-logic'
 import { Icon, type IconName } from './Icon'
 
 export type RunBuilderAction = (action: () => Promise<BuilderResultReply | null>) => Promise<void>
@@ -93,6 +98,7 @@ export function BuilderSteps({ session, busy, run }: { session: BuilderSessionSt
         )}
         {!inBlock && next}
       </ol>
+      <SaveDataBar session={session} busy={busy} run={run} waiting={waiting} />
       <ConditionChoice session={session} busy={busy} run={run} />
       <TabControls session={session} busy={busy} run={run} />
       {session.removeQuestion != null && (
@@ -114,6 +120,29 @@ export function BuilderSteps({ session, busy, run }: { session: BuilderSessionSt
         </div>
       )}
     </section>
+  )
+}
+
+/** "Save data": offered as soon as a value was read, and in an open repeat also before that, with a note about what is not saved. */
+function SaveDataBar({ session, busy, run, waiting }: { session: BuilderSessionStatus; busy: boolean; run: RunBuilderAction; waiting: boolean }) {
+  const hint = session.saveHint
+  if (!waiting || hint == null || session.saving != null) return null
+  return (
+    <div className="steps__save" data-save-data>
+      <button type="button" className="btn btn--small" data-save-data-button disabled={busy} onClick={() => void run(() => api.builderSaving({ do: 'open' }))}>
+        {hint.saves ? CHANGE_SAVING_LABEL : SAVE_DATA_LABEL}
+      </button>
+      {hint.unsaved.length > 0 && (
+        <span className="muted" data-unsaved>
+          {unsavedNote(hint.unsaved)}
+        </span>
+      )}
+      {hint.unsaved.length === 0 && !hint.saves && (
+        <span className="muted" data-nothing-read>
+          {NOTHING_READ_NOTE}
+        </span>
+      )}
+    </div>
   )
 }
 
@@ -180,23 +209,27 @@ export function ConditionChoice({ session, busy, run }: { session: BuilderSessio
   return (
     <section className="build-steps" aria-label="What happens when the condition is not met" data-condition-choice>
       {open.comparisons.length > 1 && (
-        <fieldset>
+        <fieldset className="drafting-standing">
           <legend>The condition is met when</legend>
-          <label>
-            <input type="radio" name="join" checked={open.join === 'all'} disabled={busy} onChange={() => void run(() => api.builderConditionChoice({ join: 'all' }))} /> all of these are met
+          <label className="drafting-option">
+            <input type="radio" name="join" checked={open.join === 'all'} disabled={busy} onChange={() => void run(() => api.builderConditionChoice({ join: 'all' }))} />
+            <span>all of these are met</span>
           </label>
-          <label>
-            <input type="radio" name="join" checked={open.join === 'any'} disabled={busy} onChange={() => void run(() => api.builderConditionChoice({ join: 'any' }))} /> any of these is met
+          <label className="drafting-option">
+            <input type="radio" name="join" checked={open.join === 'any'} disabled={busy} onChange={() => void run(() => api.builderConditionChoice({ join: 'any' }))} />
+            <span>any of these is met</span>
           </label>
         </fieldset>
       )}
-      <fieldset>
-        <legend>When it is not met</legend>
-        <label>
-          <input type="radio" name="otherwise" checked={open.otherwise === 'skip'} disabled={busy} onChange={() => void run(() => api.builderConditionChoice({ otherwise: 'skip' }))} /> {AFTER_CONDITION_SKIP_LABEL}
+      <fieldset className="drafting-standing">
+        <legend>If the condition is not met</legend>
+        <label className="drafting-option">
+          <input type="radio" name="otherwise" checked={open.otherwise === 'skip'} disabled={busy} onChange={() => void run(() => api.builderConditionChoice({ otherwise: 'skip' }))} />
+          <span>{AFTER_CONDITION_SKIP_LABEL}</span>
         </label>
-        <label>
-          <input type="radio" name="otherwise" checked={open.otherwise === 'path'} disabled={busy} onChange={() => void run(() => api.builderConditionChoice({ otherwise: 'path' }))} /> {AFTER_CONDITION_PATH_LABEL}
+        <label className="drafting-option">
+          <input type="radio" name="otherwise" checked={open.otherwise === 'path'} disabled={busy} onChange={() => void run(() => api.builderConditionChoice({ otherwise: 'path' }))} />
+          <span>{AFTER_CONDITION_PATH_LABEL}</span>
         </label>
       </fieldset>
     </section>
@@ -208,9 +241,11 @@ export function TabControls({ session, busy, run }: { session: BuilderSessionSta
   const [form, setForm] = useState<'closed' | 'address' | 'front'>('closed')
   const [name, setName] = useState('')
   const [text, setText] = useState('')
+  const [frontSite, setFrontSite] = useState<string | null>(null)
+  useEffect(() => (form === 'front' ? api.watchFrontTabSite(setFrontSite) : undefined), [form])
   if (!isWaitingForElement(session)) return null
   const tabs = session.tabs
-  const host = form === 'address' ? hostOfAddress(text) : form === 'front' ? siteFromInput(text) : null
+  const host = form === 'address' ? hostOfAddress(text) : form === 'front' ? (frontSite ?? siteFromInput(text)) : null
   const submit = (): void => {
     if (host === null) return
     // The permission prompt FIRST, before any await (it needs the live click).
@@ -219,7 +254,7 @@ export function TabControls({ session, busy, run }: { session: BuilderSessionSta
       setForm('closed')
       setName('')
       setText('')
-      return run(() => api.builderOpenTab(form === 'address' ? { name, url: text.trim() } : { name, site: text.trim() }))
+      return run(() => api.builderOpenTab(form === 'address' ? { name, url: text.trim() } : { name, site: host }))
     })
   }
   return (
@@ -246,21 +281,28 @@ export function TabControls({ session, busy, run }: { session: BuilderSessionSta
             Name of the tab
             <input type="text" className="field-input" placeholder="Prices" value={name} onChange={(event) => setName(event.target.value)} />
           </label>
-          <fieldset>
-            <label>
-              <input type="radio" name="tab-from" checked={form === 'address'} onChange={() => setForm('address')} /> From an address
+          <fieldset className="drafting-standing">
+            <label className="drafting-option">
+              <input type="radio" name="tab-from" checked={form === 'address'} onChange={() => setForm('address')} />
+              <span>From an address</span>
             </label>
-            <label>
-              <input type="radio" name="tab-from" checked={form === 'front'} onChange={() => setForm('front')} /> From the tab I am looking at
+            <label className="drafting-option">
+              <input type="radio" name="tab-from" checked={form === 'front'} onChange={() => setForm('front')} />
+              <span>From the tab I am looking at</span>
             </label>
           </fieldset>
-          <label>
-            {form === 'address' ? 'Address' : 'The tab’s site (see its address bar)'}
-            <input type="text" className="field-input" placeholder={form === 'address' ? 'https://shop.example/prices' : 'shop.example'} value={text} onChange={(event) => setText(event.target.value)} />
-          </label>
+          {form === 'front' && frontSite !== null ? (
+            <p data-front-site>{frontSiteLine(frontSite)}</p>
+          ) : (
+            <label>
+              {form === 'address' ? 'Address' : 'The tab’s site (see its address bar)'}
+              <input type="text" className="field-input" placeholder={form === 'address' ? 'https://shop.example/prices' : 'shop.example'} value={text} onChange={(event) => setText(event.target.value)} />
+            </label>
+          )}
+          {form === 'front' && frontSite === null && <p className="muted" data-front-why>{FRONT_SITE_WHY}</p>}
           <div className="actions">
             <button type="button" className="btn btn--primary" data-open-tab-submit disabled={busy || host === null || name.trim() === ''} onClick={submit}>
-              {host !== null ? `${OPEN_TAB_SUBMIT_LABEL} (allow ${host})` : OPEN_TAB_SUBMIT_LABEL}
+              {host !== null && !(form === 'front' && frontSite !== null) ? `${OPEN_TAB_SUBMIT_LABEL} (allow ${host})` : OPEN_TAB_SUBMIT_LABEL}
             </button>
             <button type="button" className="btn" disabled={busy} onClick={() => setForm('closed')}>
               Cancel
@@ -287,11 +329,16 @@ function StepRow({ step, session, busy, onRemove, run }: { step: BuilderStepView
   const changeable = run !== undefined && (step.canChange === true || step.edit !== undefined)
   const inChange = session.change?.stepId === step.id
   return (
-    <li className={inChange ? 'steps__row steps__row--changing' : 'steps__row'} data-step={step.id} title={step.detail !== undefined ? `${step.title}: ${step.detail}` : step.title}>
+    <li className={inChange ? 'steps__row steps__row--changing' : 'steps__row'} data-step={step.id} {...(step.level !== undefined ? { 'data-level': step.level, style: { marginLeft: `${(step.level - 1) * 14}px` } } : {})} title={step.detail !== undefined ? `${step.title}: ${step.detail}` : step.title}>
       <span className="steps__number">{step.number}</span>
       <Icon name={STEP_ICONS[step.kind]} />
       <span className="steps__text">
         <span className="steps__title">{step.title}</span>
+        {step.level !== undefined && (
+          <span className="steps__detail" data-level-note>
+            {`On each item inside the item above (level ${step.level})`}
+          </span>
+        )}
         {step.detail !== undefined && <span className="steps__detail">{step.detail}</span>}
       </span>
       {changeable && (
@@ -303,7 +350,7 @@ function StepRow({ step, session, busy, onRemove, run }: { step: BuilderStepView
           data-change-step={step.id}
           disabled={busy}
           {...(step.edit !== undefined ? { 'aria-expanded': open } : {})}
-          onClick={() => (step.edit === undefined ? void run(() => api.builderChangeStep(step.id)) : setOpen((was) => !was))}
+          onClick={() => (step.kind === 'row' ? void run(() => api.builderSaving({ do: 'open' })) : step.edit === undefined ? void run(() => api.builderChangeStep(step.id)) : setOpen((was) => !was))}
         >
           <Icon name="edit" />
         </button>
@@ -426,13 +473,20 @@ function Block({
   next: React.ReactNode
 }) {
   const trial = session.trial != null && session.trial.repeatId === block.repeatId ? session.trial : null
+  const fixes = trial !== null ? trialFixes(trial, block.steps) : []
   const endStepId = block.endStepId
   const pagesStepId = block.pagesStepId
   return (
     <li className="steps__block" data-step-block={block.repeatId} data-open={block.open ? 'true' : 'false'}>
       <p className="steps__head">
         <Icon name="repeat" />
-        <span>{blockHeadline(block)}</span>
+        <span>
+          {blockHeadline(block)}
+          <span className="steps__state" data-block-state>
+            {!block.open && <Icon name="check" />}
+            {blockStateLabel(block.open)}
+          </span>
+        </span>
         {waiting && pagesStepId !== undefined && <RemoveButton label={`${REMOVE_STEP_LABEL}: all result pages`} busy={busy} onClick={() => onRemove(pagesStepId)} id={pagesStepId} />}
       </p>
       <ol className="steps__list" aria-label={blockHeadline(block)}>
@@ -471,29 +525,100 @@ function Block({
               <li key={item.item}>{trialItemLine(item)}</li>
             ))}
           </ul>
+          {waiting && !block.open && trialWentWell(trial) && (
+            <p className="notice" data-trial-done>
+              {TRIAL_DONE_NOTE}
+            </p>
+          )}
+          {waiting && fixes.length > 0 && (
+            <>
+              <p className="muted">{TRIAL_FIX_NOTE}</p>
+              <div className="actions">
+                {fixes.map((step) => (
+                  <button key={step.id} type="button" className="btn btn--small" data-point-again={step.id} title={`${stepFullLine(step)}. ${SHOW_AGAIN_NOTE}`} disabled={busy} onClick={() => void run(() => api.builderChangeStep(step.id))}>
+                    {pointAgainLabel(step)}
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
         </div>
       )}
+      {waiting && <RepeatPauses block={block} busy={busy} run={run} />}
       {waiting && block.open && <OpenBlockActions block={block} session={session} busy={busy} run={run} />}
     </li>
   )
 }
 
+const PAUSE_UNIT_CHOICES = ['seconds', 'minutes', 'hours', 'days', 'weeks', 'months'] as const
+
+/** The pause between items (and, with result pages, between pages) of a repeat: the default shown, a range the user may set. */
+function RepeatPauses({ block, busy, run }: { block: BuilderStepBlock; busy: boolean; run: RunBuilderAction }) {
+  const kinds: Array<'items' | 'pages'> = block.pages ? ['items', 'pages'] : ['items']
+  return (
+    <div className="steps__pauses" data-repeat-pauses={block.repeatId}>
+      {kinds.map((which) => (
+        <PauseFields key={which} which={which} block={block} busy={busy} run={run} />
+      ))}
+    </div>
+  )
+}
+
+function PauseFields({ which, block, busy, run }: { which: 'items' | 'pages'; block: BuilderStepBlock; busy: boolean; run: RunBuilderAction }) {
+  const set = block.pause?.[which]
+  const fallback = which === 'items' ? { unit: 'seconds', min: 2, max: 6 } : { unit: 'seconds', min: 5, max: 15 }
+  const shown = set ?? fallback
+  const [min, setMin] = useState(String(shown.min))
+  const [max, setMax] = useState(shown.max === undefined ? '' : String(shown.max))
+  const [unit, setUnit] = useState<string>(shown.unit)
+  const [problem, setProblem] = useState<string | null>(null)
+  const label = which === 'items' ? 'Pause between items' : 'Pause between result pages'
+  async function save(): Promise<void> {
+    const low = Number(min)
+    const high = max.trim() === '' ? undefined : Number(max)
+    if (min.trim() === '' || !Number.isFinite(low) || (high !== undefined && !Number.isFinite(high))) {
+      setProblem('Type the pause as numbers.')
+      return
+    }
+    const reply = await run(() => api.builderRepeatPause(block.repeatId, which, { unit, min: low, ...(high !== undefined ? { max: high } : {}) }))
+    void reply
+    setProblem(null)
+  }
+  return (
+    <div className="steps__pause" data-pause={which}>
+      <span>{label}</span>
+      <input type="number" min={0} aria-label={`${label}: lowest`} value={min} onChange={(event) => setMin(event.target.value)} disabled={busy} data-pause-min />
+      <span>to</span>
+      <input type="number" min={0} aria-label={`${label}: highest`} value={max} onChange={(event) => setMax(event.target.value)} disabled={busy} data-pause-max />
+      <select aria-label={`${label}: unit`} value={unit} onChange={(event) => setUnit(event.target.value)} disabled={busy} data-pause-unit>
+        {PAUSE_UNIT_CHOICES.map((choice) => (
+          <option key={choice} value={choice}>
+            {choice}
+          </option>
+        ))}
+      </select>
+      <button type="button" className="btn btn--small" disabled={busy} data-pause-save onClick={() => void save()}>
+        Set
+      </button>
+      {set !== undefined && (
+        <button type="button" className="btn btn--small" disabled={busy} data-pause-clear onClick={() => void run(() => api.builderRepeatPause(block.repeatId, which, null))}>
+          Use the default
+        </button>
+      )}
+      <span className="muted" data-pause-note>{set === undefined ? 'The default is used until you set one.' : 'Set by you.'}</span>
+      {problem !== null && <span role="alert" data-pause-problem>{problem}</span>}
+    </div>
+  )
+}
+
 /** What the user does with an open repeat that is about no element: try it, save a row, end it. */
-function OpenBlockActions({ block, session, busy, run }: { block: BuilderStepBlock; session: BuilderSessionStatus; busy: boolean; run: RunBuilderAction }) {
-  const [rowOpen, setRowOpen] = useState(false)
-  const [file, setFile] = useState('items.csv')
-  const [address, setAddress] = useState(true)
-  const [to, setTo] = useState<'csv' | 'google_sheet' | 'google_doc'>('csv')
-  const columns = rowColumnsOf(block)
-  const canSaveRow = !savesRow(session.stepList)
+function OpenBlockActions({ block, busy, run }: { block: BuilderStepBlock; session: BuilderSessionStatus; busy: boolean; run: RunBuilderAction }) {
   return (
     <div className="steps__actions" data-open-repeat>
+      <p className="muted" data-open-note>
+        {OPEN_BLOCK_NOTE}
+      </p>
       <div className="actions">
-        {canSaveRow && (
-          <button type="button" className="btn btn--small" aria-expanded={rowOpen} data-add-row-toggle disabled={busy} onClick={() => setRowOpen((open) => !open)}>
-            {ADD_ROW_LABEL}
-          </button>
-        )}
         {block.triable && !block.tried && (
           <button type="button" className="btn btn--small" data-try-repeat disabled={busy} onClick={() => void run(() => api.builderTryRepeat(block.repeatId))}>
             {TRY_REPEAT_LABEL}
@@ -503,43 +628,6 @@ function OpenBlockActions({ block, session, busy, run }: { block: BuilderStepBlo
           {END_REPEAT_LABEL}
         </button>
       </div>
-      {canSaveRow && rowOpen && (
-        <div className="steps__row-form" data-add-row>
-          {googleEnabled() && (
-            <label>
-              Where the rows go
-              <select className="field-input" data-row-destination value={to} onChange={(event) => setTo(event.target.value as typeof to)}>
-                <option value="csv">A file in Downloads (CSV)</option>
-                <option value="google_sheet">A Google Sheet</option>
-                <option value="google_doc">A Google Doc</option>
-              </select>
-            </label>
-          )}
-          <label>
-            {to === 'csv' ? 'File name' : 'Name of these rows'}
-            <input type="text" className="field-input" value={file} onChange={(event) => setFile(event.target.value)} />
-          </label>
-          <label className="radio-row">
-            <input type="checkbox" checked={address} onChange={(event) => setAddress(event.target.checked)} />
-            <span>The address of the page</span>
-          </label>
-          {to !== 'csv' && (
-            <p className="muted" data-google-row-note>
-              {CONNECT_EXPLAINER} You choose the file on the workflow’s page after the workflow is made. {WHEN_ROWS_ARE_ADDED}
-            </p>
-          )}
-          <p className="muted">
-            {columns.length > 0
-              ? `Also saved: ${columns.join(', ')}.`
-              : 'Nothing is read in this repeat yet, so only the address can be saved. To save other values, point at them and read them first.'}
-          </p>
-          <div className="actions">
-            <button type="button" className="btn btn--primary btn--small" disabled={busy || file.trim() === '' || (!address && columns.length === 0)} onClick={() => void run(() => api.builderAddRow(file.trim(), address, to === 'csv' ? undefined : to))}>
-              Add the row
-            </button>
-          </div>
-        </div>
-      )}
       {block.triable && !block.tried && <p className="muted">{TRY_RECOMMENDATION}</p>}
     </div>
   )

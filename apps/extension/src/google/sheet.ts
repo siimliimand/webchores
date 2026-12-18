@@ -22,6 +22,11 @@ export interface SheetBatch {
   rows: Array<Record<string, string>>
   /** Columns saved as numbers; every other value is text. */
   numbers: string[]
+  /**
+   * The user's matching: the step's column name to the Sheet's. Names that are not in it are used as they are.
+   * It belongs to the device's choice, never to the document.
+   */
+  matching?: Record<string, string>
 }
 
 export type SheetAddResult = { added: number; alreadyThere: boolean; truncated: number }
@@ -77,15 +82,22 @@ export async function addRowsToSheet(deps: GoogleDeps, target: SheetTarget, batc
   if (existing === batch.batchId) return { added: 0, alreadyThere: true, truncated: 0 }
 
   const empty = header.every((cell) => cell.trim() === '')
+  // An empty sheet gets the step's own names; otherwise each value goes under the name it was matched to.
+  const sheetNameOf = (column: string): string => (empty ? column : (batch.matching?.[column] ?? column))
   const order = empty ? batch.columns : header
   if (!empty) {
-    const missing = batch.columns.find((column) => !header.includes(column))
+    const missing = batch.columns.map(sheetNameOf).find((name) => !header.includes(name))
     if (missing !== undefined) throw new GoogleWriteError('column-missing', `The first row of the sheet has no column "${missing}".`, missing)
   }
   const counter = { n: 0 }
   const asRow = (cells: Array<{ userEnteredValue: { stringValue: string } | { numberValue: number } }>) => ({ values: cells })
   const dataRows = batch.rows.map((row) =>
-    asRow(order.map((name) => (batch.columns.includes(name) ? cellOf(clip(row[name] ?? '', counter), batch.numbers.includes(name)) : { userEnteredValue: { stringValue: '' } }))),
+    asRow(
+      order.map((name) => {
+        const column = batch.columns.find((candidate) => sheetNameOf(candidate) === name)
+        return column !== undefined ? cellOf(clip(row[column] ?? '', counter), batch.numbers.includes(column)) : { userEnteredValue: { stringValue: '' } }
+      }),
+    ),
   )
   const rows = empty ? [asRow(order.map((name) => ({ userEnteredValue: { stringValue: name } }))), ...dataRows] : dataRows
   const marker =

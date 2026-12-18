@@ -1055,6 +1055,54 @@ describe('the within scope plumbing', () => {
     await expect(session.openNextPage({ by: 'link', target: ['css=a.next'] }, 1)).rejects.toMatchObject({ name: 'PaymentButtonError', buttonName: 'Buy now' })
   })
 
+  test('opening the next result page returns once the address changed (a page that needs 1.5 s)', async () => {
+    const delays: number[] = []
+    const h = makeHarness({ delay: async (ms) => void delays.push(ms) })
+    const first = 'https://jobs.example/list?page=1'
+    const pending = h.adapter.openPage(first)
+    h.runtime.notify(100, 0, first)
+    const session = await pending
+    let url = first
+    let probesAfterClick = -1
+    h.bus.addFrame(
+      100,
+      new FakeFrame(0, first, (message) => {
+        if (message.type === 'next-page') {
+          if (message.act === 'click') probesAfterClick = 0
+          return { type: 'next-page-result', pagerSeen: true, nextFound: true, frameUrl: first, ...(message.act === 'click' ? { ok: true } : {}) }
+        }
+        if (message.type === 'page-ready') {
+          if (probesAfterClick >= 0) {
+            probesAfterClick += 1
+            if (probesAfterClick > 6) url = 'https://jobs.example/list?page=2'
+          }
+          return { type: 'page-ready-result', ready: true, url }
+        }
+        return matchingFrame(0, first, 'TOP').responder(message)
+      }),
+    )
+    await session.openNextPage({ by: 'number', target: ['css=a.p'] }, 1)
+    expect(await session.currentUrl()).toBe('https://jobs.example/list?page=2')
+    expect(delays.filter((ms) => ms === 250).length).toBeGreaterThanOrEqual(5)
+  })
+
+  test('a pager that does nothing ends the wait, and the address is still the old one', async () => {
+    const h = makeHarness()
+    const first = 'https://jobs.example/list?page=1'
+    const pending = h.adapter.openPage(first)
+    h.runtime.notify(100, 0, first)
+    const session = await pending
+    h.bus.addFrame(
+      100,
+      new FakeFrame(0, first, (message) => {
+        if (message.type === 'next-page') return { type: 'next-page-result', pagerSeen: true, nextFound: true, frameUrl: first, ...(message.act === 'click' ? { ok: true } : {}) }
+        return matchingFrame(0, first, 'TOP').responder(message)
+      }),
+    )
+    await session.openNextPage({ by: 'number', target: ['css=a.p'] }, 1)
+    expect(await session.currentUrl()).toBe(first)
+  })
+
   test('a scoped read that RESOLVED arms the follow-up dispatch: the scope rides resolve-locator + dispatch-event', async () => {
     const { h, session, received } = await sessionWith({ matched: true, matchCount: 1 })
 

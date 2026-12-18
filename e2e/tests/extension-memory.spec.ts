@@ -182,7 +182,7 @@ test.describe('extension workflow memory', () => {
     expect(first.state.log.find((entry) => entry.stepId === 'save')?.warnings?.join(' ')).toContain('added 4 row(s)')
   })
 
-  test('a failed run changes nothing: the next run reads the same page', async ({ runnerExtension: extension, portal }) => {
+  test('a failed run keeps the rows it read but does not move the page: the next run reads the same page', async ({ runnerExtension: extension, portal }) => {
     const origin = portalUrl(portal)
     await restoreRealDownloadBehavior(extension.context)
     const panel = await openSidePanel(extension.context, extension.extensionId)
@@ -196,7 +196,8 @@ test.describe('extension workflow memory', () => {
     expect(failed.state.status).toBe('failed-and-notified')
     expect(failed.state.resolvedInputs?.page).toBe('2')
     expect((await memory(panel))['e2e_memory_shop']?.values.page?.value).toBe('2') // not moved
-    expect(productsIn((await savedCsv(extension.context)) ?? '')).toEqual([1, 2, 3, 4]) // not written
+    // The rows the failed run read are kept in the file (live rows); only the page number stays.
+    expect(productsIn((await savedCsv(extension.context)) ?? '')).toEqual([1, 2, 3, 4, 5, 6, 7, 8])
     await closeKeptRunTabs(extension, origin)
 
     // The failed run was saved as a test case that gates the next approval:

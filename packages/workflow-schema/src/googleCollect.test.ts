@@ -53,7 +53,12 @@ describe('collect to a Google file (task 7.1)', () => {
     const after = doc(row()) as unknown as WorkflowDocument
     const before = doc(row({ to: undefined, saveAs: 'ads.csv' })) as unknown as WorkflowDocument
     expect(renderWorkflow(after).steps[3]).toContain('ADDS TO A GOOGLE FILE')
-    expect(renderWorkflow(after).memory.join(' ')).toContain('only at the end of the file')
+    expect(renderWorkflow(after).memory.join(' ')).toContain('while the run goes on')
+    expect(renderWorkflow(after).steps[3]).toContain('never changed')
+    const doc2 = doc(row({ overwrite: ['Price'] })) as unknown as WorkflowDocument
+    expect(renderWorkflow(doc2).steps[3]).toContain('except in "Price"')
+    expect(renderWorkflow(doc2).memory.join(' ')).toContain('except in "Price"')
+    expect(renderWorkflow(doc(row({ to: 'google_doc', numbers: undefined, line: '{{Title}}', values: { Title: '{{t}}' } })) as unknown as WorkflowDocument).memory.join(' ')).toContain('only at the end of the file')
     const text = diffWorkflows(before, after).map((c) => describeChange(c, after)).join(' ')
     expect(text).toContain('ADDS rows to a Google Sheet')
   })
@@ -66,5 +71,30 @@ describe('the diff leads with an addition to Google', () => {
     const changes = diffWorkflows(before, after as WorkflowDocument)
     expect(describeChange(changes[0]!, after as WorkflowDocument)).toContain('Google')
     expect(changes[1]?.kind).toBe('site-added')
+  })
+})
+
+describe('{{run_date}}', () => {
+  const dated = (extra: Record<string, unknown> = {}) => row({ values: { Date: '{{run_date}}', Title: '{{t}}' }, key: undefined, ...extra })
+  test('is accepted in a row for a Sheet', () => {
+    expect(errors(doc(dated({ numbers: undefined })))).toEqual([])
+  })
+  test('reaches a Doc line through a column', () => {
+    expect(errors(doc(dated({ to: 'google_doc', line: '{{Date}}: {{Title}}' })))).toEqual([])
+  })
+  test('is refused in a Doc line without a column', () => {
+    expect(errors(doc(row({ to: 'google_doc', line: '{{run_date}}' }))).map((e) => e.code)).toContain('COLLECT_INVALID')
+  })
+  test('is refused as an input name and as a read name, naming the step', () => {
+    const withInput = { ...doc(dated()), inputs: { run_date: { type: 'text', default: 'x' } } }
+    expect(errors(withInput).map((e) => e.code)).toContain('INPUT_NAME_INVALID')
+    const read = doc(dated()) as { steps: unknown[] }
+    read.steps.splice(1, 0, { id: 'rd', type: 'extract', set: 'run_date', target: { locators: ['css=h1'] }, expect: {} })
+    expect(errors(read).find((e) => e.message.includes('reserved'))?.stepId).toBe('rd')
+  })
+  test('is refused outside a row', () => {
+    const d = doc(dated()) as { steps: Array<Record<string, unknown>> }
+    d.steps[0] = { id: 's1', type: 'navigate', url: 'https://shop.example/{{run_date}}', expect: {} }
+    expect(errors(d).find((e) => e.code === 'PLACEHOLDER_UNKNOWN')?.stepId).toBe('s1')
   })
 })

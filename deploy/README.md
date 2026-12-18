@@ -213,7 +213,8 @@ client IP, each covered by a test (`tests/auth-rate-limit.test.ts`).
 ## 3.5 CSP rollout — report-only, read violations, enforce (task 3.2)
 
 The app sends its own security headers (CSP, `frame-ancestors 'none'`,
-`Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`, HSTS)
+`Referrer-Policy: no-referrer` (`strict-origin` on `/google-file`, so that
+Google can check the picker key's website restriction), `X-Content-Type-Options: nosniff`, HSTS)
 from Fastify — independent of nginx/Caddy (task 3.1). The CSP's rollout is
 three steps, all observable from this host:
 

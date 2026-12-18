@@ -80,8 +80,9 @@ Privacy policy URL: https://webchores.com/legal/privacy (store assets: see
 Not part of the thin store build. When a release includes Google files, add this paragraph to the detailed
 description and keep every other sentence saying that **websites are only read**:
 
-> A workflow can add the rows it collects to a Google Sheet or Doc that you choose — only after a run has
-> succeeded, only to files you pick or the extension creates, directly from your computer to Google (never through
+> A workflow can add what it collects to a Google Sheet or Doc that you choose. A Sheet is filled while the run goes
+> on, without changing a cell that already holds something unless you allow it; a Doc gets its lines after a run has
+> succeeded. Only files you pick or the extension creates, directly from your computer to Google (never through
 > our server). You connect Google yourself in Settings and can disconnect at any time.
 
 ## Notes-field short version (paste into the listing's notes field)

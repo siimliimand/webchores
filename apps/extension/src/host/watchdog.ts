@@ -39,3 +39,14 @@ export function armStepDeadline(alarms: AlarmsDep, runId: string, stepId: string
 export function clearStepDeadline(alarms: AlarmsDep, runId: string, stepId: string): Promise<boolean> | boolean {
   return alarms.clear(stepAlarmName(runId, stepId))
 }
+
+const PAUSE_PREFIX = 'pause:'
+
+/** The alarm that ends a repeat's planned pause (`pause:<runId>`); it survives a restart of the worker. */
+export function pauseAlarmName(runId: string): string {
+  return `${PAUSE_PREFIX}${runId}`
+}
+
+export function parsePauseAlarmName(name: string): string | null {
+  return name.startsWith(PAUSE_PREFIX) && name.length > PAUSE_PREFIX.length ? name.slice(PAUSE_PREFIX.length) : null
+}

@@ -2,6 +2,7 @@ import type { $ZodIssue } from 'zod/v4/core'
 import { effectiveCatchUp, isTimeRelativeDefault } from './catchUp'
 import { extractPlaceholderNames } from './interpolate'
 import { readNumber } from './numberReader'
+import { MAX_PAUSE_SECONDS, pauseRangeSeconds } from './pause'
 import { pathBlocks, stepAfterPath } from './paths'
 import { recordingDocumentSchema, type RecordingDocument } from './recording'
 import {
@@ -81,6 +82,8 @@ export const VALIDATION_CODES = {
   LOOP_CAP_MISSING: 'LOOP_CAP_MISSING',
   LOOP_EACH_INVALID: 'LOOP_EACH_INVALID',
   LOOP_PAGES_INVALID: 'LOOP_PAGES_INVALID',
+  LOOP_PAUSE_INVALID: 'LOOP_PAUSE_INVALID',
+  LOOP_NESTED_INVALID: 'LOOP_NESTED_INVALID',
   TARGET_ITEM_INVALID: 'TARGET_ITEM_INVALID',
   BRANCH_INVALID: 'BRANCH_INVALID',
   PATHS_INVALID: 'PATHS_INVALID',
@@ -327,6 +330,9 @@ function targetItemIssues(doc: WorkflowDocument): ValidationIssue[] {
 export const PAGE_URL_VARIABLE_SUFFIX = '_page_url'
 /** The page's own address in a row (`collect.values`); no input or variable may take the name. */
 export const PAGE_URL_PLACEHOLDER = 'page_url'
+/** The day the run started, in a row (`collect.values`) or a Doc line; no input or variable may take the name. */
+export const RUN_DATE_PLACEHOLDER = 'run_date'
+const RESERVED_ROW_NAMES: readonly string[] = [PAGE_URL_PLACEHOLDER, RUN_DATE_PLACEHOLDER]
 
 /**
  * LOOP_PAGES_INVALID: result pages only on a loop over a page list, with the
@@ -365,16 +371,94 @@ function loopPagesIssues(doc: WorkflowDocument): ValidationIssue[] {
   return issues
 }
 
+/** LOOP_PAUSE_INVALID: pauses belong to a repeat over a page list, have a range the right way up, and are at most 365 days. */
+function loopPauseIssues(doc: WorkflowDocument): ValidationIssue[] {
+  const issues: ValidationIssue[] = []
+  doc.steps.forEach((step, index) => {
+    if (step.type !== 'loop' || step.pause === undefined) return
+    const fail = (path: string, message: string): void => {
+      issues.push({ code: 'LOOP_PAUSE_INVALID', path: `steps[${index}].pause${path}`, stepId: step.id, message })
+    }
+    if (step.each === undefined) fail('', `Loop step "${step.id}" declares pauses but does not repeat for each item of a page list.`)
+    if (step.pause.pages !== undefined && step.pages === undefined) fail('.pages', `Loop step "${step.id}" declares a pause between result pages but has no result pages.`)
+    for (const [which, pause] of [['items', step.pause.items], ['pages', step.pause.pages]] as const) {
+      if (pause === undefined) continue
+      if (pause.max !== undefined && pause.min > pause.max) {
+        fail(`.${which}`, `Loop step "${step.id}" has a pause "${which}" whose lowest amount (${pause.min}) is above its highest (${pause.max}).`)
+      }
+      if (pauseRangeSeconds(pause).high > MAX_PAUSE_SECONDS) {
+        fail(`.${which}`, `Loop step "${step.id}" has a pause "${which}" longer than 365 days.`)
+      }
+    }
+  })
+  return issues
+}
+
+/**
+ * LOOP_NESTED_INVALID: a repeat inside a repeat is a repeat over a page list,
+ * wholly and contiguously inside the outer one, at most three levels deep.
+ */
+function loopNestedIssues(doc: WorkflowDocument): ValidationIssue[] {
+  const issues: ValidationIssue[] = []
+  const loops = new Map<string, { step: Extract<WorkflowStep, { type: 'loop' }>; index: number }>()
+  doc.steps.forEach((step, index) => {
+    if (step.type === 'loop') loops.set(step.id, { step, index })
+  })
+  for (const { step: outer } of loops.values()) {
+    for (const ref of outer.steps) {
+      const inner = loops.get(ref)
+      if (inner === undefined) continue
+      const fail = (message: string): void => {
+        issues.push({ code: 'LOOP_NESTED_INVALID', path: `steps[${inner.index}]`, stepId: inner.step.id, message })
+      }
+      if (inner.step.each === undefined) fail(`Repeat "${inner.step.id}" is inside repeat "${outer.id}" but does not repeat for each item of a page list.`)
+      const at = outer.steps.indexOf(ref)
+      const body = inner.step.steps
+      const together = body.every((id, offset) => outer.steps[at + 1 + offset] === id)
+      if (!together) {
+        fail(`Repeat "${inner.step.id}" is only partly inside repeat "${outer.id}"; its steps must stand together inside the outer repeat's steps.`)
+      }
+    }
+  }
+  // The way back of an inner repeat returns to the inner list's current page, never to a fixed address.
+  const inners = new Set([...loops.values()].flatMap(({ step }) => step.steps.filter((ref) => loops.has(ref))))
+  for (const id of inners) {
+    const inner = loops.get(id)
+    const lastId = inner?.step.steps[inner.step.steps.length - 1]
+    const last = doc.steps.find((candidate) => candidate.id === lastId)
+    if (inner !== undefined && last?.type === 'navigate' && !extractPlaceholderNames(last.url).includes(`${id}${PAGE_URL_VARIABLE_SUFFIX}`)) {
+      issues.push({
+        code: 'LOOP_NESTED_INVALID',
+        path: `steps[${doc.steps.indexOf(last)}].url`,
+        stepId: last.id,
+        message: `Step "${last.id}" ends the body of the inner repeat "${id}" by opening a fixed address; it must open {{${id}${PAGE_URL_VARIABLE_SUFFIX}}}.`,
+      })
+    }
+  }
+  // Depth: the repeat that is the fourth level down.
+  const levelOf = (id: string, seen: Set<string> = new Set()): number => {
+    if (seen.has(id)) return 1
+    const parents = [...loops.values()].filter(({ step }) => step.id !== id && step.steps.includes(id))
+    return 1 + Math.max(0, ...parents.map(({ step }) => levelOf(step.id, new Set([...seen, id]))))
+  }
+  for (const { step, index } of loops.values()) {
+    if (levelOf(step.id) > 3) {
+      issues.push({ code: 'LOOP_NESTED_INVALID', path: `steps[${index}]`, stepId: step.id, message: `Repeat "${step.id}" is the fourth repeat inside others; at most three levels are possible.` })
+    }
+  }
+  return issues
+}
+
 /** No step may fill a variable called `page_url`: the name belongs to the open page's address in a row. */
 function reservedVariableIssues(doc: WorkflowDocument): ValidationIssue[] {
   const issues: ValidationIssue[] = []
   doc.steps.forEach((step, index) => {
-    if ((step.type === 'extract' || step.type === 'transform') && step.set === PAGE_URL_PLACEHOLDER) {
+    if ((step.type === 'extract' || step.type === 'transform') && step.set !== undefined && RESERVED_ROW_NAMES.includes(step.set)) {
       issues.push({
         code: 'PLACEHOLDER_UNKNOWN',
         path: `steps[${index}].set`,
         stepId: step.id,
-        message: `Step "${step.id}" sets a variable called "${PAGE_URL_PLACEHOLDER}", a reserved name: {{${PAGE_URL_PLACEHOLDER}}} is the address of the open page in a row.`,
+        message: `Step "${step.id}" sets a variable called "${step.set}", a reserved name: {{${PAGE_URL_PLACEHOLDER}}} is the address of the open page and {{${RUN_DATE_PLACEHOLDER}}} the day the run started, in a row.`,
       })
     }
   })
@@ -935,7 +1019,14 @@ function placeholderIssues(doc: WorkflowDocument): ValidationIssue[] {
     if (step.type === 'collect') {
       scan(step.saveAs, at('.saveAs'), step.id, available)
       // `{{page_url}}` is the open page's address and is valid in a row only.
-      const inRow = new Set([...available, PAGE_URL_PLACEHOLDER])
+      const inRow = new Set([...available, PAGE_URL_PLACEHOLDER, RUN_DATE_PLACEHOLDER])
+      // A Sheet is filled while the run goes on: a row may name a value a LATER step reads.
+      if (step.to === 'google_sheet') {
+        for (const later of doc.steps.slice(index + 1)) {
+          if (later.type === 'extract') inRow.add(later.set ?? later.id)
+          else if (later.type === 'transform') inRow.add(later.set)
+        }
+      }
       for (const [column, template] of Object.entries(step.values ?? {})) {
         scan(template, at(`.values.${column}`), step.id, inRow)
       }
@@ -1037,11 +1128,11 @@ function inputIssues(doc: ValidationFragment): ValidationIssue[] {
         message: `Input name "${name}" must be a placeholder-safe name (letters, digits, underscore).`,
       })
     }
-    if (name === PAGE_URL_PLACEHOLDER) {
+    if (RESERVED_ROW_NAMES.includes(name)) {
       issues.push({
         code: 'INPUT_NAME_INVALID',
         path: `inputs.${name}`,
-        message: `Input name "${name}" is reserved: {{${PAGE_URL_PLACEHOLDER}}} is the address of the open page in a row.`,
+        message: `Input name "${name}" is reserved: {{${PAGE_URL_PLACEHOLDER}}} is the address of the open page and {{${RUN_DATE_PLACEHOLDER}}} the day the run started, in a row.`,
       })
     }
     if (input.default === 'previous_month' && input.type !== 'month') {
@@ -1262,10 +1353,20 @@ function collectIssues(doc: WorkflowDocument): ValidationIssue[] {
           fail(`.numbers[${numberIndex}]`, `Collect step "${step.id}" saves "${name}" as a number, which is not one of its columns (${declared.join(', ')}).`)
         }
       })
+      step.overwrite?.forEach((name, overwriteIndex) => {
+        if (step.to !== 'google_sheet') {
+          fail(`.overwrite[${overwriteIndex}]`, `Collect step "${step.id}" may overwrite columns, which only a Google Sheet allows.`)
+        } else if (declared !== null && !declared.includes(name)) {
+          fail(`.overwrite[${overwriteIndex}]`, `Collect step "${step.id}" may overwrite "${name}", which is not one of its columns (${declared.join(', ')}).`)
+        }
+      })
       if (step.to === 'google_doc' && step.numbers !== undefined) {
         fail('.numbers', `Collect step "${step.id}" adds lines to a Google Doc, where every value is text; "numbers" is only for a Google Sheet.`)
       }
       return
+    }
+    if (step.overwrite !== undefined) {
+      fail('.overwrite', `Collect step "${step.id}" may overwrite columns, which only a Google Sheet allows.`)
     }
     if (step.line !== undefined || step.numbers !== undefined) {
       fail(step.line !== undefined ? '.line' : '.numbers', `Collect step "${step.id}" declares a Google-only field without a Google destination ("to").`)
@@ -1455,6 +1556,8 @@ function semanticIssues(doc: WorkflowDocument): ValidationIssue[] {
     ...loopCapIssues(doc),
     ...loopEachIssues(doc),
     ...loopPagesIssues(doc),
+    ...loopPauseIssues(doc),
+    ...loopNestedIssues(doc),
     ...targetItemIssues(doc),
     ...branchIssues(doc),
     ...pathsIssues(doc),

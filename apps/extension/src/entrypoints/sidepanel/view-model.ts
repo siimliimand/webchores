@@ -72,6 +72,8 @@ export interface WorkflowRow {
   lastRun: LastRunView | null
   /** The active version's trigger and what it means in words, when it runs by itself. */
   schedule?: { trigger: ScheduleTrigger; text: string }
+  /** The longest single pause of the active version's repeats, in seconds. */
+  longestPauseSeconds?: number
   /** Present while a run of this workflow is queued, running or waiting. */
   runNow?: RunNowView
   /**
@@ -256,6 +258,7 @@ function toWorkflowRow(entry: WorkflowStatusEntry, lastRun: RunRecord | undefine
     newestUnapprovedVersion: newestUnapproved === undefined ? null : newestUnapproved.version,
     lastRun: lastRun === undefined ? null : toLastRunView(lastRun, now),
     schedulePaused: entry.schedulePaused === true,
+    ...(entry.longestPauseSeconds !== undefined ? { longestPauseSeconds: entry.longestPauseSeconds } : {}),
     ...(entry.trigger !== undefined ? { schedule: { trigger: entry.trigger, text: scheduleText(entry.trigger, entry.id, now) } } : {}),
     successNotices: entry.successNotices === true,
     // add-email-file-attachments (task 3.3): the pinned wording — it names
@@ -302,6 +305,11 @@ export interface ActiveRunView {
    * carry the workflow document, so the panel renders "Step N" without a total.
    */
   stepTotal: number | null
+  /**
+   * add-nested-repeats-pauses-and-live-rows: the run is in a planned pause. `until` is when it goes on,
+   * `itemsDone` how many items of the outer repeat are done.
+   */
+  pausing?: { until: string; itemsDone: number }
 }
 
 export interface PendingQuestionView {
@@ -359,7 +367,15 @@ export function toActiveRunView(snapshot: StatusSnapshot): ActiveRunView | null 
     status: run.status,
     stepNumber: run.stepIndex + 1,
     stepTotal: null,
+    ...(run.pause !== undefined && Date.parse(run.pause.until) > Date.now() ? { pausing: { until: run.pause.until, itemsDone: run.progress?.done.length ?? 0 } } : {}),
   }
+}
+
+/** "Pausing until 1 January, 14:05 — 87 items done". */
+export function describePausing(pausing: { until: string; itemsDone: number }, locale?: string): string {
+  const at = new Date(pausing.until)
+  const when = at.toLocaleString(locale, { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' })
+  return `Pausing until ${when} — ${pausing.itemsDone} item${pausing.itemsDone === 1 ? '' : 's'} done`
 }
 
 /**
