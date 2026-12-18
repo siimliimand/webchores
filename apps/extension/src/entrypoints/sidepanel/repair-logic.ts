@@ -31,6 +31,10 @@ import {
 
 export { SESSION_ATTEMPT_LIMIT, DAY_ATTEMPT_LIMIT, attemptCounterText, joinModelAnswers, PASTE_ATTEMPT_NOTE, QUESTIONS_TRUNCATED_NOTE }
 
+/** Sent when the user cannot answer the model's questions: the repair goes on without them. */
+export const LET_AI_DECIDE_ANSWER =
+  'I cannot answer these questions. Choose the most likely fix yourself; I will check it before it is used.'
+
 /* ------------------------------------------------------------------ */
 /* The failure header (pane 1: "What changed")                         */
 /* ------------------------------------------------------------------ */

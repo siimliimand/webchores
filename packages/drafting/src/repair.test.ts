@@ -155,6 +155,7 @@ describe('buildRepairTurns', () => {
     const headings = [
       '=== SCHEMA GUIDE ===',
       '=== REPAIR RULES ===',
+      '=== CURRENT WORKFLOW DOCUMENT ===',
       '=== FAILED STEP ===',
       '=== FAILURE ===',
       '=== LOCATOR LOG ===',
@@ -201,6 +202,40 @@ describe('buildRepairTurns', () => {
     expect(prompt).toContain('  1. text=Search')
     expect(prompt).toContain('  2. css=.search-go')
     expect(prompt).toContain('- expect: {"textVisible":"Results"}')
+  })
+
+  /** The document the prompt carries, parsed back from between its markers. */
+  const documentIn = (prompt: string): WorkflowDocument =>
+    JSON.parse(
+      prompt.slice(
+        prompt.indexOf('--- WORKFLOW DOCUMENT DATA BEGIN ---') + '--- WORKFLOW DOCUMENT DATA BEGIN ---'.length,
+        prompt.indexOf('--- WORKFLOW DOCUMENT DATA END ---'),
+      ),
+    ) as WorkflowDocument
+
+  test('carries the complete current document, so the model never has to ask for it', () => {
+    expect(documentIn(buildPrompt())).toEqual(BASE_DOC)
+  })
+
+  test('tells the model to ask only what a non-technical person can answer', () => {
+    const prompt = buildPrompt()
+    expect(prompt).toContain('NOT technical')
+    expect(prompt).toContain('NEVER ask for the workflow document, steps, locators, syntax')
+  })
+
+  test('input default values stay on the device and come back into the answer', () => {
+    const doc: WorkflowDocument = {
+      ...BASE_DOC,
+      inputs: { ...BASE_DOC.inputs, customer: { type: 'text', default: 'Mari Maasikas' }, page: { type: 'number', default: 7 } },
+    }
+    const prompt = buildPrompt({ doc })
+    expect(prompt).not.toContain('Mari Maasikas')
+    const sent = documentIn(prompt)
+    expect(sent.inputs.page?.default).not.toBe(7)
+    expect(sent.inputs.month?.default).toBe('previous_month')
+
+    const result = checkRepairAnswer(fencedAnswer({ workflow: { ...sent, version: 4 }, questions: [] }), doc)
+    expect(result).toEqual({ ok: true, workflow: { ...doc, version: 4 }, scopeWidened: false, notes: [] })
   })
 
   test('states the failure kind and message', () => {

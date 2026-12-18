@@ -407,6 +407,16 @@ describe('RepairView', () => {
     expect(textOf()).toContain('Which column is the total?')
   })
 
+  test('a user who cannot answer the questions lets the AI decide, without typing anything', async () => {
+    vi.mocked(api.repairGetState).mockResolvedValue(stateReply({ session: session({ questions: ['Which locator should I use?'] }) }))
+    vi.mocked(api.repairSubmitAnswer).mockResolvedValueOnce(null)
+    render()
+    await flush()
+    click(buttonsWith('I don’t know, let the AI decide')[0] as HTMLButtonElement)
+    await flush()
+    expect(api.repairSubmitAnswer).toHaveBeenCalledWith(RUN_ID, expect.stringContaining('Choose the most likely fix yourself'))
+  })
+
   test('the hand-over refuses without a session until a route starts one; sensitive lands as an honest error line', async () => {
     render()
     await flush()

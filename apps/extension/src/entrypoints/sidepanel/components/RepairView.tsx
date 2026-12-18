@@ -44,6 +44,7 @@ import {
   failureKindLabel,
   handoverNextAction,
   joinModelAnswers,
+  LET_AI_DECIDE_ANSWER,
   repairCapNoticeCopy,
   repairPane,
   selfApplyRefusalCopy,
@@ -773,8 +774,11 @@ export function RepairView({ workflowId, runId, onDone, onDraftValid, plan }: Re
               <button type="button" className="btn btn--primary" onClick={() => void submitAnswer(joinModelAnswers(answers))} disabled={busy || !canSendAnswers}>
                 Send answers
               </button>
+              <button type="button" className="btn" onClick={() => void submitAnswer(LET_AI_DECIDE_ANSWER)} disabled={busy}>
+                I don’t know, let the AI decide
+              </button>
             </div>
-            <p className="muted">The next turn runs automatically after your answers.</p>
+            <p className="muted">The repair continues after your answer. You see the fix before it is used.</p>
           </>
         )}
         <div className="actions">

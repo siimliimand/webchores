@@ -701,3 +701,11 @@ Revisit trigger: the default pause makes runs too slow; Sheet quota errors durin
 - An item keeps ONE row of a Sheet across runs: the row is found again by its mark (the item's identity), so a second run over the same ads fills only empty cells (and the columns the user allowed to be replaced) and adds no second row. A run over a new ad adds a row.
 - A run that fails or is stopped keeps and saves the rows its finished items found (Downloads CSV, Doc lines); the page number and other remembered inputs still move only on success.
 - "Let the AI suggest the matching" uses the session's own route with the existing `build-step` purpose; it is not yet tried against the hosted relay or a real model.
+
+## 050 — 2026-12-18 — assumed — A repair sends the AI the whole workflow, and asks the user only what a user can know
+
+**Context:** The owner's repair of "cvk" asked for "the full current workflow document" and for "exact locator syntax". The repair request demanded a full revised document but carried only the failed step, so the AI could not do it without asking.
+
+**Decision:** The repair request contains the complete current document. Default values of inputs can be the user's own (the recorder stores what was typed), so they are replaced by a marker and put back on the device; `previous_month` is a keyword and is sent. The AI may ask only what a person can see on the page or wants, in plain words; when unsure it proposes the most likely fix, because the user approves it anyway. The questions page has "I don’t know, let the AI decide". For pages in several languages the AI is told to check for an element instead of one wording.
+
+Revisit trigger: a repair still asks a technical question; proposals get worse because the AI no longer asks.

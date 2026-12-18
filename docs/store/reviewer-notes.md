@@ -116,7 +116,8 @@ version; nothing resumes mid-run.
 **What goes to the model is masked data.** The repair prompt is built on the
 device from the current workflow document, the failed step, the failure reason,
 the step's locator log, the user's notes and a snapshot of the failing page
-taken at failure time. The snapshot carries the recorder's masking —
+taken at failure time. Default values of the workflow's inputs are withheld
+from the document and put back on the device. The snapshot carries the recorder's masking —
 placeholders, never the raw values behind them — and is capped at 60 KB. Page
 text is quoted as data, with an injection defense, not as instructions. On the
 copy-and-paste route the panel shows the exact prompt before anything is sent,

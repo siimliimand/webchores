@@ -409,6 +409,7 @@ export function createRepairService(deps: RepairServiceDeps = {}) {
       '',
       answersText,
       '',
+      'Where an answer is missing or unsure, decide yourself from the document and the page snapshot; do not ask again.',
       'Reply with the FULL revised workflow document in the required format.',
     ].join('\n')
     return { role: 'user', content }
