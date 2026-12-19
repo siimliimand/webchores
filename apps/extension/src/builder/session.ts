@@ -239,6 +239,8 @@ export interface BuilderTabTarget {
 }
 
 export interface BuilderSessionDeps {
+  /** Whether an account is connected (our AI needs one). Absent: not checked. */
+  isConnected?: () => Promise<boolean>
   /** Injectable clock. */
   now(): Date
   /** The pause between two tries of a step that is run or looked up again (default 500 ms). */
@@ -483,6 +485,8 @@ export function builderErrorFields(error: unknown): BuilderErrorFields | null {
   const kind =
     error.kind === 'plan_required'
       ? 'plan-required'
+      : error.kind === 'not_connected'
+        ? 'not-connected'
       : error.kind === 'ai_cap'
         ? 'ai-cap'
         : error.kind === 'trial_capacity'
@@ -626,6 +630,8 @@ export interface BuilderStartInput {
   standingAnswers?: StandingAnswers
   workflowId?: string
   editRequest?: string
+  /** The page the job starts on, when the panel fixed it at the click; else the active tab. */
+  tabId?: number
 }
 
 /** Every panel action answers the fresh status (the reply's payload). */
@@ -643,7 +649,7 @@ function googleOn(): boolean {
 type StepMutation = { ok: true; stop?: boolean } | { ok: false; error: string }
 
 export interface BuilderSession {
-  start(input: BuilderStartInput): Promise<{ ok: true; workflowId: string } | { ok: false; error: string }>
+  start(input: BuilderStartInput): Promise<{ ok: true; workflowId: string } | { ok: false; error: string; errorKind?: 'not-connected' }>
   cancel(): Promise<{ ok: true } | { ok: false; error: string }>
   /**
    * The privacy spec's first-request gate: sends the HELD first request
@@ -739,7 +745,8 @@ export interface BuilderSession {
   retryReplay(): Promise<BuilderOutcome>
   /** After a failed test run: goes back to just before the failing step and points again (no AI turn). */
   fixReplay(): Promise<BuilderOutcome>
-  setStandingAnswers(nothingFound: StandingAnswers['nothingFound'], several: StandingAnswers['several']): Promise<BuilderOutcome>
+  /** Without answers: a new workflow gets the defaults (ask, ask) and an edit keeps what it had. */
+  setStandingAnswers(nothingFound?: StandingAnswers['nothingFound'], several?: StandingAnswers['several']): Promise<BuilderOutcome>
 }
 
 export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
@@ -3926,9 +3933,10 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
       }
 
       // The session starts on the START PAGE (teaching-loop spec): the panel
-      // is open there, so the focused window's active tab IS the start page.
-      const candidates = await deps.tabs.query({ active: true, lastFocusedWindow: true })
-      const tab = candidates[0]
+      // is open there, so the focused window's active tab IS the start page —
+      // unless the panel fixed it at the click (the user may have gone to
+      // connect an account since).
+      const tab = input.tabId !== undefined ? await deps.tabs.get(input.tabId).catch(() => undefined) : (await deps.tabs.query({ active: true, lastFocusedWindow: true }))[0]
       if (tab === undefined || tab.id === undefined || tab.url === undefined) {
         return { ok: false, error: 'Open the start page in the active tab first — the session builds on the page the job begins on.' }
       }
@@ -3948,6 +3956,11 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
       const granted = await deps.permissions.contains({ origins: builderOriginPatterns(origin) })
       if (!granted) {
         return { ok: false, error: `Site access for "${origin}" is not granted — approve the origin first; the builder never injects ungranted sites.` }
+      }
+
+      // Our AI needs an account: say so before a session exists, not after the first request.
+      if (input.provider === 'hosted' && deps.isConnected !== undefined && !(await deps.isConnected())) {
+        return { ok: false, error: 'Connect a free account to use the AI. Nothing was sent.', errorKind: 'not-connected' }
       }
 
       const session: BuilderSessionState = {
@@ -4027,6 +4040,14 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
       // BEFORE it is sent): the session holds here with the full masked
       // text until the panel's `builder-send-request` arrives. Nothing is
       // sent from `start` — and `builder-cancel` still works from the hold.
+      if (session.provider === 'hosted') {
+        // Starting was the agreement (add-ai-led-building): the panel said beside the button that page text goes to the AI.
+        session.pendingRequest = { text: session.turns[0]?.content ?? '', isFirst: false }
+        session.status = 'proposing'
+        await saveAndEmit(session)
+        void drive(session.workflowId)
+        return { ok: true, workflowId: session.workflowId }
+      }
       session.pendingRequest = { text: session.turns[0]?.content ?? '', isFirst: true }
       session.status = 'first-request'
       await saveAndEmit(session)
@@ -4758,7 +4779,8 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
           // session is shown in full and waits for the user's "Send".
           session.turns = [buildGuidedSessionStart({ ...input, goal: session.goal })]
           session.openTurn = { index: 0, held: session.heldTurn ?? null }
-          if ((session.turnsUsed ?? 0) > 0) {
+          // Our AI: starting was the agreement. An own key: the request can be read first.
+          if (session.provider === 'hosted' || (session.turnsUsed ?? 0) > 0) {
             // A first request was sent and cancelled before its answer: the user has seen one already.
             session.heldTurn = null
             session.status = 'proposing'
@@ -5487,9 +5509,12 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
       })
     },
 
-    async setStandingAnswers(nothingFound: StandingAnswers['nothingFound'], several: StandingAnswers['several']) {
+    async setStandingAnswers(nothingFound?: StandingAnswers['nothingFound'], several?: StandingAnswers['several']) {
       // PHASE 1 (under the lock): confirm the answers, build + store the draft.
-      const narrowed = narrowStandingAnswers({ nothingFound, several })
+      // Nobody is asked (add-ai-led-building 3.5): 'ask' loses nothing, and
+      // both can be changed later on the workflow's page.
+      const unasked = nothingFound === undefined && several === undefined
+      const narrowed = unasked ? narrowStandingAnswers({ nothingFound: 'ask', several: 'ask' }) : narrowStandingAnswers({ nothingFound: nothingFound as string, several: several as string } as StandingAnswers)
       const prepared = await mutateBuilderSession(async (current) => {
         if (current === null) {
           const refused: StepMutation = { ok: false, error: 'No guided session is running.' }
@@ -5514,7 +5539,9 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
             },
           }
         }
-        session.standingAnswers = narrowed
+        // Given answers win; else an earlier answer stays, and only a new workflow gets the defaults.
+        if (!unasked) session.standingAnswers = narrowed
+        else if (session.mode !== 'edit') session.standingAnswers = session.standingAnswers ?? narrowed
         // EDIT continuation: the final document is the baseline's prefix plus
         // the newly confirmed steps (finishEditContinuation). Build: the
         // unchanged recorder draft path (prepareDraft).

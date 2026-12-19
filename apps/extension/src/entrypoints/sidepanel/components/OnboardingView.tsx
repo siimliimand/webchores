@@ -60,6 +60,8 @@ export interface OnboardingViewProps {
   startCard?: 'whatVersion1CanDo'
   /** Called on finish AND skip (both mark the guide seen, decision 4). */
   onDone: () => void
+  /** A first run (add-ai-led-building 3.4): one card, one button. Help shows the whole guide. */
+  firstRun?: boolean
   /**
    * The first-site card's grant. Absent (tests, or a wrapper that cannot
    * ask) → the button still renders and its click reports the honest error
@@ -84,7 +86,7 @@ interface SiteMessage {
   text: string
 }
 
-export function OnboardingView({ startCard, onDone, requestSiteAccess, restrictedSites, termsUrl }: OnboardingViewProps) {
+export function OnboardingView({ startCard, onDone, requestSiteAccess, restrictedSites, termsUrl, firstRun = false }: OnboardingViewProps) {
   const [cardIndex, setCardIndex] = useState<number>(
     startCard === 'whatVersion1CanDo' ? CARDS.indexOf('whatVersion1CanDo') : 0,
   )
@@ -151,6 +153,20 @@ export function OnboardingView({ startCard, onDone, requestSiteAccess, restricte
     )
   }
 
+  if (firstRun) {
+    return (
+      <section className="onboarding" aria-label={copy.firstRun.title}>
+        <div className="card onboarding-card">
+          <h1 className="approval-title">{copy.firstRun.title}</h1>
+          <p>{copy.firstRun.body}</p>
+          <button type="button" className="btn btn--primary" onClick={endGuide}>
+            {copy.firstRun.buttonLabel}
+          </button>
+        </div>
+      </section>
+    )
+  }
+
   return (
     <section className="onboarding" aria-label={copy.guide.title}>
       <button type="button" className="btn btn--link" onClick={endGuide}>
@@ -208,7 +224,8 @@ export function OnboardingView({ startCard, onDone, requestSiteAccess, restricte
               </p>
             </>
           )}
-          {profileAnswer === 'normal' && <p>{copy.profile.normalAnswer}</p>}
+          {/* The normal profile is what is recommended, unless the answer says otherwise. */}
+          {profileAnswer !== 'dedicated' && <p>{copy.profile.normalAnswer}</p>}
         </div>
       )}
 

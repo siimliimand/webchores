@@ -98,17 +98,24 @@ test.describe('extension onboarding', () => {
     /* -------------------------------------------------------------- */
     const guide = panel.locator('section.onboarding')
     await expect(guide).toBeVisible()
-    await expect(guide.getByRole('heading', { name: 'Before your first workflow' })).toBeVisible()
+    await expect(guide.getByRole('heading', { name: 'Welcome to WebChores' })).toBeVisible()
+    await expect(guide.getByText('It never sees your passwords.')).toBeVisible()
+    await expect(guide.getByRole('button')).toHaveCount(1)
+    // The card REPLACES the status view on first run: no Workflows section,
+    // no app header.
+    await expect(panel.locator('section[aria-label="Workflows"]')).toHaveCount(0)
+    await expect(panel.getByRole('heading', { name: 'WebChores', exact: true })).toHaveCount(0)
+
+    // Its button leads to the start screen; back from there, Help has the whole guide.
+    await guide.getByRole('button', { name: 'Get started' }).click()
+    await expect(panel.getByLabel('What do you want done?')).toBeVisible()
+    await panel.getByRole('button', { name: '← Back' }).click()
+    await panel.getByRole('button', { name: 'Help' }).click()
     await expect(guide.locator('[data-onboarding-progress]')).toHaveText('Card 1 of 5')
     await expect(guide.getByRole('heading', { name: 'What it does and does not do' })).toBeVisible()
-    // The intro card's three lines (copy.ts, verbatim).
     await expect(guide.getByText('It runs small, read-only jobs: open a page, check something is there, save a file.')).toBeVisible()
     await expect(guide.getByText('It never sees, stores or types your passwords. You sign in yourself, in your own window.')).toBeVisible()
     await expect(guide.getByText('When a job lands on a sign-in page it pauses and asks you to sign in, then continues where it stopped.')).toBeVisible()
-    // The guide REPLACES the status view on first run: no Workflows section,
-    // no app header.
-    await expect(panel.locator('section[aria-label="Workflows"]')).toHaveCount(0)
-    await expect(panel.getByRole('heading', { name: 'WebChores' })).toHaveCount(0)
 
     /* -------------------------------------------------------------- */
     /* Step 2 — cards 2–3: the profile question with BOTH answers.      */
@@ -217,7 +224,8 @@ test.describe('extension onboarding', () => {
 
     // Fresh profile → the guide; Skip lands on the status view (and stores
     // the marker — the authoring path is never blocked by the guide).
-    await panel.getByRole('button', { name: 'Skip' }).click()
+    await panel.getByRole('button', { name: 'Get started' }).click()
+    await panel.getByRole('button', { name: '← Back' }).click()
     await expect(panel.locator('section[aria-label="Workflows"]')).toBeVisible()
 
     // The recorder spec's minimal start pattern: the recorder captures the
@@ -265,7 +273,8 @@ test.describe('extension onboarding', () => {
 
     // Fresh profile → skip the guide → the status view with the real import
     // control.
-    await panel.getByRole('button', { name: 'Skip' }).click()
+    await panel.getByRole('button', { name: 'Get started' }).click()
+    await panel.getByRole('button', { name: '← Back' }).click()
     await expect(panel.locator('section[aria-label="Workflows"]')).toBeVisible()
 
     /* -------------------------------------------------------------- */
@@ -293,7 +302,7 @@ test.describe('extension onboarding', () => {
     await expect(scheduleSection.getByText('Short-session sites such as banks ask you to sign in every time.')).toBeVisible()
     // The single-session note — its tail names the off-switch verbatim.
     await expect(
-      scheduleSection.getByText('set "earlyCheck": false in the trigger to turn the check off.'),
+      scheduleSection.getByText('Switch the check off here if that happens.'),
     ).toBeVisible()
 
     // The note is once per workflow: the approval screen's mount recorded it
@@ -333,7 +342,7 @@ test.describe('extension onboarding', () => {
     ).toBeVisible()
     await expect(scheduleSectionV2.getByText('Short-session sites such as banks ask you to sign in every time.')).toBeVisible()
     await expect(
-      scheduleSectionV2.getByText('set "earlyCheck": false in the trigger to turn the check off.'),
+      scheduleSectionV2.getByText('Switch the check off here if that happens.'),
     ).toHaveCount(0)
 
     // The marker still carries exactly this workflow id — once per WORKFLOW,

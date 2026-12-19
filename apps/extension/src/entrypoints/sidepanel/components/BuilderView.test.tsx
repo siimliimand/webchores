@@ -58,6 +58,9 @@ vi.mock('../api', () => ({
   builderTryRepeat: vi.fn(),
   builderRepeatPause: vi.fn(),
   requestDownloadsAccess: vi.fn(async () => true),
+  watchStartPage: vi.fn(() => () => {}),
+  requestBackendAccess: vi.fn(async () => true),
+  openConnectPage: vi.fn(),
   builderGrantScreenshot: vi.fn(),
   builderStandingAnswers: vi.fn(),
   builderGetUsage: vi.fn(),
@@ -184,132 +187,77 @@ const block = (steps: BuilderStepView[], overrides: Partial<BuilderStepBlock> = 
 /* ------------------------------------------------------------------ */
 
 describe('BuilderView start screen', () => {
-  test('idle state asks for a name, offers an optional goal and asks no standing questions', async () => {
+  const PAGE = { tabId: 7, host: 'portal.supplier.example' }
+  async function open(page: typeof PAGE | null = PAGE): Promise<void> {
+    setStorageDriver(new MemoryDriver())
     vi.mocked(api.builderGetState).mockResolvedValue(replyWith(null))
+    vi.mocked(api.watchStartPage).mockImplementation((onPage) => {
+      onPage(page)
+      return () => {}
+    })
     render(<BuilderView onDone={vi.fn()} onDraftReady={vi.fn()} />)
-    await act(async () => {
-      await Promise.resolve()
-      await Promise.resolve()
-    })
-    expect(container.textContent).not.toContain('What should happen first?')
-    const labels = Array.from(container.querySelectorAll('label')).map((label) => label.textContent ?? '')
-    expect(labels.some((label) => label.includes('What should the finished workflow do? (optional)'))).toBe(true)
-    expect(labels.some((label) => label.includes('Workflow name'))).toBe(true)
-    expect(container.textContent).toContain('Starting sends nothing')
-    expect(container.textContent).not.toContain('What should happen when nothing is found on the page?')
-    expect(container.querySelector('input[name="builder-nothingFound"]')).toBeNull()
-    expect(container.textContent).toContain('The session starts on the page open in the current tab')
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 0)))
+  }
+  const press = async (): Promise<void> => {
+    await clickButton('Start')
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 0)))
+  }
+
+  test('asks one thing, names the site and says what is sent; no name, AI or key', async () => {
+    await open()
+    expect(container.textContent).toContain('What do you want done?')
+    expect(container.textContent).toContain('On portal.supplier.example')
+    expect(container.textContent).toContain('sent to the AI')
+    expect(container.querySelector('a')?.getAttribute('href')).toContain('/legal/privacy')
+    expect(container.querySelectorAll('input, select')).toHaveLength(0)
+    expect(container.textContent).not.toMatch(/Anthropic|Google|hosted|key|Workflow name/i)
+    expect(buttonsWith('Start')[0]?.disabled).toBe(true)
+    expect(api.builderStart).not.toHaveBeenCalled()
   })
 
-  test('the route picker offers hosted + own key ONLY — routes C and D never appear', async () => {
-    vi.mocked(api.builderGetState).mockResolvedValue(replyWith(null))
-    render(<BuilderView onDone={vi.fn()} onDraftReady={vi.fn()} />)
-    await act(async () => {
-      await Promise.resolve()
-      await Promise.resolve()
-    })
-    const routeText = container.querySelector('[data-builder-routes]')?.textContent ?? ''
-    expect(routeText).toContain('Hosted AI')
-    expect(routeText).toContain('Anthropic key')
-    expect(routeText).toContain('Google key')
-    expect(routeText).not.toContain('Copy and paste')
-    expect(routeText).not.toContain('Draft in my chat')
+  test('a page that cannot be used says to open the page and cannot start', async () => {
+    await open(null)
+    await setInput('What do you want done?', 'download the invoice')
+    expect(container.textContent).toContain('Open the page where the job starts')
+    expect(buttonsWith('Start')[0]?.disabled).toBe(true)
   })
 
-  test('the trial line renders from the plan state (used → with the upgrade link)', async () => {
-    vi.mocked(api.builderGetState).mockResolvedValue(replyWith(null))
-    render(
-      <BuilderView
-        onDone={vi.fn()}
-        onDraftReady={vi.fn()}
-        plan={{
-          paired: true,
-          known: true,
-          plan: 'free',
-          entitlements: { emailNotices: true, backup: true, attachments: true, watchEmails: true, hostedAi: false },
-          billingUrl: null,
-          hostedAiAvailable: true,
-          plansUrl: 'https://web.example/billing',
-          subprocessorsUrl: null,
-          connectorMcpUrl: null,
-        }}
-      />,
-    )
-    await act(async () => {
-      await Promise.resolve()
-      await Promise.resolve()
-    })
-    const line = container.querySelector('[data-trial-line]')
-    expect(line?.getAttribute('data-trial-kind')).toBe('unknown')
-    expect(line?.textContent).toContain('first workflow is free')
+  test('one button asks for the site and starts with the sentence, a name from it and our AI', async () => {
+    vi.mocked(api.builderStart).mockResolvedValue(replyWith(session(), true))
+    await open()
+    await setInput('What do you want done?', 'download the newest invoice')
+    await press()
+    expect(api.requestBuilderSiteAccess).toHaveBeenCalledWith('portal.supplier.example')
+    expect(api.builderStart).toHaveBeenCalledWith({ goal: 'download the newest invoice', name: 'Download the newest invoice', provider: 'hosted', tabId: 7 })
   })
 
-  test('the key guide shows per-provider steps; an own-key route without a key is disabled with the hint', async () => {
-    vi.mocked(api.builderGetState).mockResolvedValue(replyWith(null))
-    vi.mocked(api.readDraftingKeys).mockResolvedValue({})
-    render(<BuilderView onDone={vi.fn()} onDraftReady={vi.fn()} />)
-    await act(async () => {
-      await Promise.resolve()
-      await Promise.resolve()
-    })
-    expect(container.textContent).toContain('Anthropic key needs a key — add one in Key settings below.')
-    // The default provider's guide is Anthropic's; switching the select
-    // swaps the guide.
-    expect(container.textContent).toContain('console.anthropic.com')
-    const select = container.querySelector<HTMLSelectElement>('select[aria-label="Key provider"]')
-    expect(select).not.toBeNull()
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')?.set?.call(select, 'google')
-      select?.dispatchEvent(new Event('change', { bubbles: true }))
-      await Promise.resolve()
-    })
-    expect(container.textContent).toContain('aistudio.google.com')
-  })
-
-  test('an own-key route WITH a stored key is selectable and starting sends builder-start', async () => {
-    vi.mocked(api.builderGetState).mockResolvedValue(replyWith(null))
+  test('an existing key stays the AI that is used', async () => {
     vi.mocked(api.readDraftingKeys).mockResolvedValue({ anthropic: { apiKey: 'sk', model: 'claude-sonnet-5-5', addedAt: '2026-12-01T00:00:00.000Z' } })
     vi.mocked(api.builderStart).mockResolvedValue(replyWith(session(), true))
-    render(<BuilderView onDone={vi.fn()} onDraftReady={vi.fn()} />)
-    await act(async () => {
-      await Promise.resolve()
-      await Promise.resolve()
-    })
-    await setInput('What should the finished workflow do? (optional)', 'download the invoice')
-    await setInput('Workflow name', 'Invoice')
-    await act(async () => {
-      const radio = container.querySelector<HTMLInputElement>('input[name="builder-route"][value="anthropic"]')
-      expect(radio, 'the anthropic route radio should render and be enabled').not.toBeNull()
-      expect(radio?.disabled).toBe(false)
-      radio?.click()
-      await Promise.resolve()
-    })
-    await clickButton('Start the session')
-    expect(api.builderStart).toHaveBeenCalledTimes(1)
-    expect(api.builderStart).toHaveBeenCalledWith({
-      goal: 'download the invoice',
-      name: 'Invoice',
-      provider: 'anthropic',
-    })
+    await open()
+    await setInput('What do you want done?', 'download the invoice')
+    await press()
+    expect(vi.mocked(api.builderStart).mock.calls[0]?.[0].provider).toBe('anthropic')
   })
 
-  test('a name is enough to start; without one the button is off', async () => {
-    vi.mocked(api.builderGetState).mockResolvedValue(replyWith(null))
-    vi.mocked(api.builderStart).mockResolvedValue(replyWith(session(), true))
-    render(<BuilderView onDone={vi.fn()} onDraftReady={vi.fn()} />)
-    await act(async () => {
-      await Promise.resolve()
-      await Promise.resolve()
-    })
-    await act(async () => {
-      container.querySelector<HTMLInputElement>('input[name="builder-route"][value="hosted"]')?.click()
-      await Promise.resolve()
-    })
-    expect(buttonsWith('Start the session')[0]?.disabled).toBe(true)
-    await setInput('Workflow name', 'Invoice')
-    expect(buttonsWith('Start the session')[0]?.disabled).toBe(false)
-    await clickButton('Start the session')
-    expect(api.builderStart).toHaveBeenCalledWith({ name: 'Invoice', provider: 'hosted' })
+  test('without an account it offers a free one, mentions no plan and starts by itself once connected', async () => {
+    vi.mocked(api.builderStart)
+      .mockResolvedValueOnce({ ...replyWith(null, false, 'Connect a free account'), errorKind: 'not-connected' })
+      .mockResolvedValue(replyWith(session(), true))
+    await open()
+    await setInput('What do you want done?', 'download the invoice')
+    vi.useFakeTimers()
+    try {
+      await clickButton('Start')
+      await act(async () => vi.advanceTimersByTimeAsync(10))
+      expect(container.textContent).toContain('Create a free account')
+      expect(container.textContent).not.toMatch(/plan/i)
+      await act(async () => vi.advanceTimersByTimeAsync(2_100))
+      expect(api.builderStart).toHaveBeenCalledTimes(2)
+      expect(vi.mocked(api.builderStart).mock.calls[1]?.[0]).toEqual(vi.mocked(api.builderStart).mock.calls[0]?.[0])
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 
@@ -958,6 +906,7 @@ describe('BuilderView trying, removing and loose ends (add-point-first-building 
   })
 
   test('loose ends are named with "Go back" and "Continue anyway"', async () => {
+    vi.mocked(api.builderStandingAnswers).mockResolvedValue(replyWith(session({ status: 'replay' })))
     vi.mocked(api.builderFinish).mockResolvedValue(replyWith(session({ status: 'standing-questions' })))
     await showSession(session({ status: 'next-step', stepList: [stepView(1, 'Read')], looseEnds: [{ text: 'The value “Töö aeg” is read but not saved or used.' }] }))
     expect(container.querySelector('[data-loose-ends]')?.textContent).toContain('Töö aeg')
@@ -1369,7 +1318,7 @@ describe('BuilderView usage disclosure', () => {
       await Promise.resolve()
       await Promise.resolve()
     })
-    const details = container.querySelector<HTMLDetailsElement>('[data-usage]')
+    const details = container.querySelector<HTMLDetailsElement>('[data-details]')
     expect(details).not.toBeNull()
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLDetailsElement.prototype, 'open')?.set?.call(details, true)
@@ -1392,7 +1341,7 @@ describe('BuilderView usage disclosure', () => {
       await Promise.resolve()
       await Promise.resolve()
     })
-    const details = container.querySelector<HTMLDetailsElement>('[data-usage]')
+    const details = container.querySelector<HTMLDetailsElement>('[data-details]')
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLDetailsElement.prototype, 'open')?.set?.call(details, true)
       details?.dispatchEvent(new Event('toggle', { bubbles: false }))
@@ -1406,36 +1355,6 @@ describe('BuilderView usage disclosure', () => {
 /* ------------------------------------------------------------------ */
 /* The REAL key test (the contract's drafting-test-key)                 */
 /* ------------------------------------------------------------------ */
-
-describe('BuilderView key test', () => {
-  test('"Test the key" calls the background and renders the verdict + the tested-model note', async () => {
-    vi.mocked(api.builderGetState).mockResolvedValue(replyWith(null))
-    vi.mocked(api.draftingTestKey).mockResolvedValue({ type: 'drafting-test-key-result', ok: true, model: 'claude-sonnet-5-5' })
-    render(<BuilderView onDone={vi.fn()} onDraftReady={vi.fn()} />)
-    await act(async () => {
-      await Promise.resolve()
-      await Promise.resolve()
-    })
-    await setInput('Model', 'claude-sonnet-5-5')
-    await clickButton('Test the key')
-    expect(api.draftingTestKey).toHaveBeenCalledWith('anthropic', 'claude-sonnet-5-5')
-    expect(container.querySelector('[data-key-test]')?.textContent).toContain('The stored key works')
-    expect(container.querySelector('[data-key-test]')?.textContent).toContain('tested list')
-  })
-
-  test('a refused test (no key stored) renders the background’s honest error', async () => {
-    vi.mocked(api.builderGetState).mockResolvedValue(replyWith(null))
-    vi.mocked(api.draftingTestKey).mockResolvedValue({ type: 'drafting-test-key-result', ok: false, error: 'No key is stored for anthropic — save one first.' })
-    render(<BuilderView onDone={vi.fn()} onDraftReady={vi.fn()} />)
-    await act(async () => {
-      await Promise.resolve()
-      await Promise.resolve()
-    })
-    await setInput('Model', 'claude-sonnet-5-5')
-    await clickButton('Test the key')
-    expect(container.querySelector('[data-key-test]')?.textContent).toContain('No key is stored for anthropic')
-  })
-})
 
 /* ------------------------------------------------------------------ */
 /* Pointing at the next element (add-pointing-led-steps)                */
@@ -1637,37 +1556,30 @@ describe('BuilderView confirm card: only this one or every item', () => {
 })
 
 /* ------------------------------------------------------------------ */
-/* The final standing questions (task 4.5)                              */
+/* No final questions (add-ai-led-building 3.5)                        */
 /* ------------------------------------------------------------------ */
 
-describe('BuilderView final standing questions', () => {
+describe('BuilderView after "That\u2019s everything"', () => {
   beforeEach(() => {
     vi.mocked(api.builderStandingAnswers).mockResolvedValue(replyWith(session({ status: 'replay' })))
   })
 
-  test('a new workflow starts with nothing preselected and needs both answers', async () => {
-    await mountWith(session({ status: 'standing-questions', standingAnswers: null }))
-    expect(container.querySelector('[data-standing-questions]')).not.toBeNull()
-    expect(Array.from(container.querySelectorAll<HTMLInputElement>('.builder-standing input[type="radio"]')).some((radio) => radio.checked)).toBe(false)
-    expect(buttonsWith('Confirm the answers')[0]?.disabled).toBe(true)
+  test('the test run follows without a question', async () => {
+    vi.mocked(api.builderFinish).mockResolvedValue(replyWith(session({ status: 'standing-questions' })))
+    await mountWith(session({ status: 'pick', stepList: [stepView(1, 'Read')], stepCount: 1 }))
     await act(async () => {
-      container.querySelector<HTMLInputElement>('input[name="builder-nothingFound"][value="succeed_empty"]')?.click()
-      await Promise.resolve()
+      container.querySelector<HTMLButtonElement>('[data-finish]')?.click()
+      await new Promise((resolve) => setTimeout(resolve, 0))
     })
-    expect(buttonsWith('Confirm the answers')[0]?.disabled).toBe(true)
-    await act(async () => {
-      container.querySelector<HTMLInputElement>('input[name="builder-several"][value="ask"]')?.click()
-      await Promise.resolve()
-    })
-    await clickButton('Confirm the answers')
-    expect(api.builderStandingAnswers).toHaveBeenCalledWith('succeed_empty', 'ask')
+    expect(api.builderStandingAnswers).toHaveBeenCalledWith()
+    expect(container.querySelectorAll('input[type="radio"]')).toHaveLength(0)
   })
 
-  test('earlier answers (a second test run, an edit) are preselected', async () => {
-    await mountWith(session({ status: 'standing-questions', standingAnswers: { nothingFound: 'stop', several: 'ask' } }))
-    expect(container.querySelector<HTMLInputElement>('input[name="builder-nothingFound"][value="stop"]')?.checked).toBe(true)
-    expect(container.querySelector<HTMLInputElement>('input[name="builder-several"][value="ask"]')?.checked).toBe(true)
-    expect(buttonsWith('Confirm the answers')[0]?.disabled).toBe(false)
+  test('a test run that did not follow by itself can be started with one button', async () => {
+    await mountWith(session({ status: 'standing-questions' }))
+    expect(container.querySelector('[data-ready-to-test]')).not.toBeNull()
+    await clickButton('Run the test')
+    expect(api.builderStandingAnswers).toHaveBeenCalledWith()
   })
 })
 
@@ -1911,5 +1823,47 @@ describe('changing an earlier step (add-ai-judged-steps 6.6)', () => {
     expect(api.builderChangeAnswer).toHaveBeenLastCalledWith('keep-old')
     await press('[data-change-remove]')
     expect(api.builderChangeAnswer).toHaveBeenLastCalledWith('remove')
+  })
+})
+
+/* ------------------------------------------------------------------ */
+/* Technical details stay out of the way (add-ai-led-building 3.3)     */
+/* ------------------------------------------------------------------ */
+
+describe('BuilderView: technical details', () => {
+  async function show(status: BuilderSessionStatus): Promise<void> {
+    vi.mocked(api.builderGetState).mockResolvedValue(replyWith(status))
+    render(<BuilderView onDone={vi.fn()} onDraftReady={vi.fn()} />)
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+  }
+  /** What is on screen with every disclosure closed. */
+  const visible = (): string => {
+    const copy = container.cloneNode(true) as HTMLElement
+    copy.querySelectorAll('details > :not(summary)').forEach((node) => node.remove())
+    return copy.textContent ?? ''
+  }
+
+  test('an ordinary session shows no cost, no number of turns, no AI name and no request text', async () => {
+    await show(session({ turnsUsed: 3, turnsMax: 60, pendingRequest: { text: 'THE REQUEST', isFirst: false } }))
+    expect(visible()).toContain('Details')
+    expect(visible()).not.toMatch(/turns|cost|hosted|THE REQUEST|of 60|at most/i)
+  })
+
+  test('the number left is said by itself at 10 or fewer', async () => {
+    await show(session({ turnsUsed: 49, turnsMax: 60 }))
+    expect(container.querySelector('[data-few-turns]')).toBeNull()
+    act(() => root.render(null))
+    await show(session({ turnsUsed: 50, turnsMax: 60 }))
+    expect(container.querySelector('[data-few-turns]')?.textContent).toBe('The AI can be asked 10 more times for this workflow.')
+  })
+
+  test('an own key’s first request is closed until it is opened', async () => {
+    await show(session({ status: 'first-request', provider: 'anthropic', pendingRequest: { text: 'THE REQUEST', isFirst: true } }))
+    const text = container.querySelector<HTMLDetailsElement>('[data-first-request-text]')
+    expect(text?.open).toBe(false)
+    expect(text?.textContent).toContain('THE REQUEST')
   })
 })

@@ -23,19 +23,20 @@ export const PAIRING_CODE_HINT = 'XXXX-XXXX'
 /* ------------------------------------------------------------------ */
 
 /**
- * Pairing is OFFERED, never required (design decision 5 of
- * add-store-thin-build: the device is the source of truth; pairing adds
- * backup and email notices on top of a fully working local-only build).
+ * Pairing is OFFERED, never required for running workflows (design decision 5
+ * of add-store-thin-build: the device is the source of truth; pairing adds
+ * backup and email notices). Building with our AI does need an account, so the
+ * text says so (add-ai-led-building 2.5).
  * These strings frame the unpaired state that way and carry the explicit
  * skip action; the collapsed expander keeps pairing discoverable without
  * nagging.
  */
 export const PAIRING_OPTIONAL_NOTE =
-  'Optional: pairing adds account backup and email notices — everything already works without it.'
+  'Running your workflows works without an account. Building one with our AI needs a free account; pairing also adds backup and email notices.'
 export const PAIRING_SKIP_LABEL = 'Skip — keep this device local-only'
 export const PAIRING_DISMISSED_HEADLINE = 'This device stays local-only'
 export const PAIRING_DISMISSED_NOTE =
-  'Runs and schedules stay on this device. Pairing only adds backup and email notices.'
+  'Runs and schedules stay on this device. Building with our AI needs a free account; backup and email notices do too.'
 export const PAIRING_REOPEN_LABEL = 'Pairing options'
 
 /**

@@ -23,6 +23,8 @@ export type DraftingErrorKind =
   | 'provider'
   /** The hosted relay's 402: the account's plan lacks hosted AI (add-hosted-ai-drafting). */
   | 'plan_required'
+  /** No account is connected, so nothing was sent; never reported as a missing plan (add-ai-led-building 2.1). */
+  | 'not_connected'
   /** The hosted relay's 429 `ai-cap`: a server-enforced cap (add-hosted-ai-drafting). */
   | 'ai_cap'
   /**

@@ -2,37 +2,37 @@
 
 ## 1. Can the AI lead?
 
-- [ ] 1.1 Record the decision in `docs/decision-log.md` (amends 034, 038, 043, 046 and 024, "which AI"); verify that it names what is reversed and why asking before a step runs makes the difference
-- [ ] 1.2 Collect masked outlines, sentences and right answers for the 8 jobs of design decision 1, at least 40 decisions; verify that no real personal data is in the files
-- [ ] 1.3 First version of the new answers and the prompt in `packages/drafting` (design decisions 3 and 4), next to the old contract; verify with parser tests for every answer and for each refusal
-- [ ] 1.4 A script that asks a model for every decision and prints right, wrong and unusable answers, turns and cost; verify with a fake provider
-- [ ] 1.5 Run it on the present model and at least two others, with the owner's AI access; record the numbers and the chosen model in the decision log, and stop for the owner when none reaches the bar
+- [x] 1.1 Record the decision in `docs/decision-log.md` (amends 034, 038, 043, 046 and 024, "which AI"); verify that it names what is reversed and why asking before a step runs makes the difference
+- [x] 1.2 Collect masked outlines, sentences and right answers for the 8 jobs of design decision 1, at least 40 decisions; verify that no real personal data is in the files
+- [x] 1.3 First version of the new answers and the prompt in `packages/drafting` (design decisions 3 and 4), next to the old contract; verify with parser tests for every answer and for each refusal
+- [x] 1.4 A script that asks a model for every decision and prints right, wrong and unusable answers, turns and cost; verify with a fake provider
+- [x] 1.5 Run it on the present model and at least two others, with the owner's AI access; record the numbers and the chosen model in the decision log, and stop for the owner when none reaches the bar
 
 ## 2. Account without dead ends
 
-- [ ] 2.1 The error `not_connected` instead of `plan_required` without a device token, in building, editing and repair; verify with tests that no text about a plan is shown without an account
-- [ ] 2.2 Connection request in the extension: nonce, 10 minutes, one use, sender check; verify with tests for a wrong page, an old nonce, a second use and no started request
-- [ ] 2.3 The page `/connect` in the web app for sign-in, sign-up, an unverified email and the button with the account's name; verify with web tests for each
-- [ ] 2.4 "Create a free account" in the panel, with the sentence kept and the session started afterwards; verify with panel tests and an e2e test against the test backend
-- [ ] 2.5 Correct "everything already works without it" on the Account page; verify with the claims audit
-- [ ] 2.6 A fresh reviewer checks groups 2.1 to 2.4 for pairing to a wrong account; verify that every finding is fixed or answered
+- [x] 2.1 The error `not_connected` instead of `plan_required` without a device token, in building, editing and repair; verify with tests that no text about a plan is shown without an account
+- [x] 2.2 Connection request in the extension: nonce, 10 minutes, one use, sender check; verify with tests for a wrong page, an old nonce, a second use and no started request
+- [x] 2.3 The page `/connect` in the web app for sign-in, sign-up, an unverified email and the button with the account's name; verify with web tests for each
+- [x] 2.4 "Create a free account" in the panel, with the sentence kept and the session started afterwards; verify with panel tests and an e2e test against the test backend
+- [x] 2.5 Correct "everything already works without it" on the Account page; verify with the claims audit
+- [x] 2.6 A fresh reviewer checks groups 2.1 to 2.4 for pairing to a wrong account; verify that every finding is fixed or answered
 
 ## 3. Less to read and choose
 
-- [ ] 3.1 The AI setting in storage with hosted as default, and Settings, "Advanced" with keys and the choice; verify that an existing key user keeps the key as the choice
-- [ ] 3.2 Start screen with the sentence, the site, the line about page text and one button; verify with panel tests, also for a page that cannot be used
-- [ ] 3.3 One "Details" line for request text, costs and turns, and the notice at 10 turns left; own-key first request with its text closed; verify with panel tests
-- [ ] 3.4 One first-run card, the rest in Help; verify with the onboarding tests and the claims audit
-- [ ] 3.5 Default standing answers, their sentences on the approval, and the place to change them; verify with tests that the final questions are gone and an edit keeps earlier answers
-- [ ] 3.6 A switch for the early check on the approval instead of the text about `"earlyCheck": false`; verify with a panel test that switching it off is stored
-- [ ] 3.7 Test for the words of design decision 11 on the cards a new user meets; verify that it fails on "element"
+- [x] 3.1 The AI setting in storage with hosted as default, and Settings, "Advanced" with keys and the choice; verify that an existing key user keeps the key as the choice
+- [x] 3.2 Start screen with the sentence, the site, the line about page text and one button; verify with panel tests, also for a page that cannot be used
+- [x] 3.3 One "Details" line for request text, costs and turns, and the notice at 10 turns left; own-key first request with its text closed; verify with panel tests
+- [x] 3.4 One first-run card, the rest in Help; verify with the onboarding tests and the claims audit
+- [x] 3.5 Default standing answers, their sentences on the approval, and the place to change them; verify with tests that the final questions are gone and an edit keeps earlier answers
+- [x] 3.6 A switch for the early check on the approval instead of the text about `"earlyCheck": false`; verify with a panel test that switching it off is stored
+- [x] 3.7 Test for the words of design decision 11 on the cards a new user meets; verify that it fails on "element"
 
 ## 4. The AI leads
 
-- [ ] 4.1 Group numbers and the pager mark in the outline; verify with frame tests that no extra text is added and the size limit holds
-- [ ] 4.2 The turn after each step: sentence, corrections, steps, open repeat, unsaved values, fresh outline; verify with a test that no read value is in it
+- [x] 4.1 Group numbers and the pager mark in the outline; verify with frame tests that no extra text is added and the size limit holds
+- [x] 4.2 The turn after each step: sentence, corrections, steps, open repeat, unsaved values, fresh outline; verify with a test that no read value is in it
 - [ ] 4.3 The loop without waiting: start, propose, ask, run, check, next; verify with session tests that nothing is clicked before "Yes" and that a read shows its value
-- [ ] 4.4 The question's sentence made by the extension for every kind of step; verify with tests for link, button, download, read, type, condition, every item and result pages
+- [x] 4.4 The question's sentence made by the extension for every kind of step; verify with tests for link, button, download, read, type, condition, every item and result pages
 - [ ] 4.5 The question card with "Yes", "No", "Let me show you", the last result and "Undo"; verify with panel tests and screenshots at 320 px, light and dark
 - [ ] 4.6 "Did this work?" only after a failed check; verify with session tests for each of the three checks
 - [ ] 4.7 A stored session of the older version opens with its steps; verify with a test for each old state

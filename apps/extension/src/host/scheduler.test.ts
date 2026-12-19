@@ -681,6 +681,18 @@ describe('early check (tasks 6.5 + 4.1): alarm placement', () => {
     await scheduler.handleEarlyCheck('wf_optout')
     expect(h.alarms.cleared).toContain(earlyCheckAlarmName('wf_optout'))
   })
+  test('the approval’s switch arms no check either (add-ai-led-building 3.6)', async () => {
+    const doc = makeScheduledDoc('wf_switched', daily({}))
+    h.clock.set('2026-04-28T12:00:00Z')
+    await h.activate(doc)
+    await setEarlyCheckOff('wf_switched', true)
+    await scheduler.scheduleWorkflow('wf_switched', 1)
+    expect([...h.alarms.created.keys()]).toEqual(['workflow:wf_switched'])
+    await setEarlyCheckOff('wf_switched', false)
+    await scheduler.scheduleWorkflow('wf_switched', 1)
+    expect(h.alarms.created.has(earlyCheckAlarmName('wf_switched'))).toBe(true)
+  })
+
 })
 
 describe('early check (tasks 6.5 + 4.1): the probe + the grouped email', () => {
@@ -869,7 +881,7 @@ describe('early check (tasks 6.5 + 4.1): the probe + the grouped email', () => {
 /* Enablement (tasks 3.1/3.5 — design decision 6)                       */
 /* ------------------------------------------------------------------ */
 
-import { importWorkflow, recordApproval, setActiveVersion, saveSchedule, removeScheduleWatermark, saveScheduleWatermark, loadDeviceNotices, setSchedulePaused, claimEarlyCheckDay, loadEarlyCheckDays } from '../lib/stores'
+import { importWorkflow, recordApproval, setActiveVersion, saveSchedule, removeScheduleWatermark, saveScheduleWatermark, loadDeviceNotices, setSchedulePaused, claimEarlyCheckDay, loadEarlyCheckDays, setEarlyCheckOff } from '../lib/stores'
 import { pauseWorkflowScheduleNow } from './scheduler'
 
 const monthly = daily({ cron: '0 8 1 * *', lateRunDays: 40 })

@@ -13,6 +13,7 @@
  * the api layer.
  */
 
+import { NOT_CONNECTED_LINE } from './connect-logic'
 import { isTestedModel, type DraftingProviderId, type StandingAnswers } from '@bwa/drafting'
 import type { NothingFoundAction, SeveralAction } from '@bwa/workflow-schema'
 import type { OutlineEntry } from '../../content/outline'
@@ -318,10 +319,22 @@ export function toCheckView(stepResult: BuilderStepResultView | null): BuilderCh
 /* Attempt counter (task 4.1)                                          */
 /* ------------------------------------------------------------------ */
 
-/** The session header's counter line: the confirmed steps and the AI turns used (pointing uses none). */
+/** The session header's counter line: the confirmed steps. */
 export function builderCounterLine(session: BuilderSessionStatus): string {
-  const turns = session.turnsMax !== undefined ? ` · AI turns: ${session.turnsUsed ?? 0} of ${session.turnsMax}` : ''
-  return `Steps confirmed: ${session.stepCount}${turns}`
+  return `Steps confirmed: ${session.stepCount}`
+}
+
+/** How often the AI can still be asked, for "Details". */
+export function turnsLine(session: BuilderSessionStatus): string | null {
+  return session.turnsMax === undefined ? null : `The AI was asked ${session.turnsUsed ?? 0} of at most ${session.turnsMax} times for this workflow.`
+}
+
+export const FEW_TURNS = 10
+/** Said by itself only when few are left (teaching-loop spec "Technical details stay out of the way"). */
+export function fewTurnsLine(session: BuilderSessionStatus): string | null {
+  if (session.turnsMax === undefined) return null
+  const left = Math.max(0, session.turnsMax - (session.turnsUsed ?? 0))
+  return left > FEW_TURNS ? null : `The AI can be asked ${left} more ${left === 1 ? 'time' : 'times'} for this workflow.`
 }
 
 /* ------------------------------------------------------------------ */
@@ -904,10 +917,12 @@ export interface BuilderErrorView {
   line: string
   /** When it resets, in the user's local time — null when unknown. */
   resetLine: string | null
-  /** Always true: the own-key route is the offered way out. */
+  /** The own-key route is the offered way out (never for an account that is not connected yet). */
   offerOwnKey: boolean
   /** True when the hosted upgrade path renders beside the line (plan-required). */
   upgrade: boolean
+  /** True when the way on is connecting an account: no plan and no own key is mentioned. */
+  connect?: true
 }
 
 /** The reset instant in the panel's plain voice: the local date and time. */
@@ -940,6 +955,9 @@ export function capNoticeView(input: {
   const kind = input.reply?.errorKind ?? input.session?.lastError?.kind
   const scope = input.reply?.capScope ?? input.session?.lastError?.scope
   const resetsAt = input.reply?.resetsAt ?? input.session?.lastError?.resetsAt
+  if (kind === 'not-connected') {
+    return { line: NOT_CONNECTED_LINE, resetLine: null, offerOwnKey: false, upgrade: false, connect: true }
+  }
   if (kind === 'plan-required') {
     return { line: PLAN_REQUIRED_LINE, resetLine: null, offerOwnKey: true, upgrade: true }
   }
@@ -1069,4 +1087,23 @@ export function valueNameProblem(session: BuilderSessionStatus, name: string, ex
   if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) return 'Use letters, digits and underscores, starting with a letter.'
   if (valueNamesInUse(session, except).has(name)) return `The name “${name}” is taken by another step. Choose another.`
   return null
+}
+
+/* ------------------------------------------------------------------ */
+/* The start screen (add-ai-led-building 3.2)                          */
+/* ------------------------------------------------------------------ */
+
+export const START_QUESTION = 'What do you want done?'
+export const START_LABEL = 'Start'
+export const NO_PAGE_LINE = 'Open the page where the job starts, then come back here.'
+export const PAGE_TEXT_LINE = 'While you build, the text of the pages you work on is sent to the AI. What is typed into fields is hidden.'
+export const PAGE_TEXT_LINK_LABEL = 'What is sent, in full'
+const NAME_MAX = 40
+
+/** A first name for the workflow: the first words of the sentence (it can be changed later). */
+export function nameFromSentence(sentence: string): string {
+  const text = sentence.replace(/\s+/g, ' ').trim()
+  if (text === '') return ''
+  const cut = text.length <= NAME_MAX ? text : text.slice(0, NAME_MAX + 1).replace(/\s+\S*$/, '').slice(0, NAME_MAX)
+  return cut.charAt(0).toUpperCase() + cut.slice(1)
 }

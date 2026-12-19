@@ -9,13 +9,15 @@
   "scripts": {
     "generate": "tsx scripts/generate-schema-guide.ts",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "eval:led": "tsx scripts/eval-led.ts"
   },
   "dependencies": {
     "@bwa/workflow-schema": "workspace:*"
   },
   "devDependencies": {
     "@types/node": "^22.18.0",
+    "tsx": "^4.20.6",
     "typescript": "^5.9.3",
     "vitest": "^5.1.2"
   }

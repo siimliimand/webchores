@@ -85,3 +85,22 @@ export {
   type ScreenshotOutcome,
   type StepResultInput,
 } from './guidedPrompt'
+// AI-led building (add-ai-led-building tasks 1.3, 1.4): next to the user-led contract.
+export {
+  LED_ANSWER_CONTRACT,
+  LED_FILE_KINDS,
+  parseLedAnswer,
+  type LedAnswer,
+  type LedFileKind,
+  type LedSave,
+  type ParsedLedAnswer,
+} from './led'
+export {
+  buildLedTurn,
+  type LedConfirmedStep,
+  type LedCorrection,
+  type LedOutline,
+  type LedOutlineEntry,
+  type LedRefusedStep,
+  type LedTurnInput,
+} from './ledPrompt'

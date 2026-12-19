@@ -24,12 +24,10 @@
 
 import { useCallback, useEffect, useState } from 'react'
 import type { DraftingProviderId } from '@bwa/drafting'
-import type { NothingFoundAction, SeveralAction } from '@bwa/workflow-schema'
 import type { BuilderResultReply } from '../../../lib/protocol'
 import { loadWorkflowRecord } from '../../../lib/stores'
 import * as api from '../api'
 import {
-  EDIT_STANDING_DEFAULTS,
   EDIT_START_FAILED_NOTICE,
   editStartPayload,
   toEditDraftView,
@@ -38,7 +36,7 @@ import {
 } from '../edit-logic'
 import type { PlanPanelState } from '../plan-logic'
 import { BuilderSessionPane, useBuilderSession, type Feedback } from './BuilderSessionPane'
-import { BuilderKeySettings, BuilderRoutePicker, BuilderStandingChoices, useDraftingKeys, type BuilderRouteChoice } from './BuilderStartControls'
+import { BuilderKeySettings, BuilderRoutePicker, useDraftingKeys, type BuilderRouteChoice } from './BuilderStartControls'
 
 export interface EditViewProps {
   workflowId: string
@@ -62,8 +60,6 @@ export function EditView({ workflowId, onDone, onDraftValid, plan = null }: Edit
   const [loadError, setLoadError] = useState<string | null>(null)
   const [request, setRequest] = useState('')
   const [route, setRoute] = useState<BuilderRouteChoice | null>(null)
-  const [nothingFound, setNothingFound] = useState<NothingFoundAction | 'unset'>('unset')
-  const [several, setSeveral] = useState<SeveralAction | 'unset'>('unset')
 
   // Key settings state (shared with the build view's controls).
   const [keyProvider, setKeyProvider] = useState<DraftingProviderId>('anthropic')
@@ -95,12 +91,6 @@ export function EditView({ workflowId, onDone, onDraftValid, plan = null }: Edit
       setNotice({ kind: 'error', text: 'Pick a route first — hosted AI or your own key.' })
       return
     }
-    // The edit defaults are PRESELECTED ('ask' twice) and changeable — the
-    // 'unset' sentinel only survives an untouched form.
-    const standingAnswers = {
-      nothingFound: (nothingFound === 'unset' ? EDIT_STANDING_DEFAULTS.nothingFound : nothingFound) as NothingFoundAction,
-      several: (several === 'unset' ? EDIT_STANDING_DEFAULTS.several : several) as SeveralAction,
-    }
     // The reply travels in a HOLDER (not a plain let): TS's control flow
     // cannot see the closure assignment and would narrow it to never.
     const holder: { reply: BuilderResultReply | null } = { reply: null }
@@ -111,7 +101,6 @@ export function EditView({ workflowId, onDone, onDraftValid, plan = null }: Edit
           name: record?.name ?? workflowId,
           request,
           provider: route,
-          standingAnswers,
         }),
       )
       return holder.reply
@@ -252,14 +241,6 @@ export function EditView({ workflowId, onDone, onDraftValid, plan = null }: Edit
         onRemoveKey={(provider) => void removeKey(provider)}
       />
 
-      <h2 className="section-title">Two answers for the draft</h2>
-      <p className="muted">Preselected — change them if this edit needs different answers.</p>
-      <BuilderStandingChoices
-        nothingFound={nothingFound === 'unset' ? EDIT_STANDING_DEFAULTS.nothingFound : nothingFound}
-        several={several === 'unset' ? EDIT_STANDING_DEFAULTS.several : several}
-        onNothingFound={setNothingFound}
-        onSeveral={setSeveral}
-      />
       {!started && <p className="muted">Pick a route above to start.</p>}
 
       {draft !== null && (

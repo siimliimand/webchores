@@ -102,6 +102,8 @@ export const STORAGE_KEYS = {
   caseReplayResults: 'caseReplayResults',
   /** Site key → local date key ('YYYY-MM-DD') of its last morning early check (task 4.1 of harden-run-correctness). */
   earlyCheckDays: 'earlyCheckDays',
+  /** Workflow id → the user switched the early sign-in check off on the approval (add-ai-led-building 3.6). */
+  earlyCheckOff: 'earlyCheckOff',
   /** Run id → the attachment refs the download hooks kept (add-email-file-attachments tasks 3.1/3.2). */
   storedAttachments: 'storedAttachments',
   /**
@@ -1235,6 +1237,7 @@ export async function deleteWorkflowRecord(id: string): Promise<void> {
     }
     delete workflows[id]
     await driver.set(STORAGE_KEYS.workflows, workflows)
+    await setEarlyCheckOff(id, false)
     for (const stepId of googleSteps) {
       await driver.remove(googleFileKey(id, stepId))
       await driver.remove(googleWaitingKey(id, stepId))
@@ -2580,6 +2583,20 @@ export async function loadEarlyCheckDays(): Promise<Record<string, string>> {
   return (await getStorageDriver().get<Record<string, string>>(STORAGE_KEYS.earlyCheckDays)) ?? {}
 }
 
+export async function isEarlyCheckOff(workflowId: string): Promise<boolean> {
+  return ((await getStorageDriver().get<Record<string, true>>(STORAGE_KEYS.earlyCheckOff)) ?? {})[workflowId] === true
+}
+
+/** A choice about this device, not part of the workflow: switching it makes no new version. */
+export async function setEarlyCheckOff(workflowId: string, off: boolean): Promise<void> {
+  await withStoreLock(STORAGE_KEYS.earlyCheckOff, async () => {
+    const stored = (await getStorageDriver().get<Record<string, true>>(STORAGE_KEYS.earlyCheckOff)) ?? {}
+    if (off) stored[workflowId] = true
+    else delete stored[workflowId]
+    await getStorageDriver().set(STORAGE_KEYS.earlyCheckOff, stored)
+  })
+}
+
 /**
  * Claim today's check for `site`: returns true when this caller is the first
  * (the site was not checked on `dateKey` yet) and records the claim — the
@@ -2773,6 +2790,8 @@ export async function updateDevFlags(patch: DevFlags): Promise<DevFlags> {
 /* ------------------------------------------------------------------ */
 
 export interface DeviceSettings {
+  /** Which AI builds and repairs, once the user chose in Settings, "Advanced"; absent: see drafting/aiChoice.ts. */
+  aiChoice?: 'hosted' | 'anthropic' | 'google'
   /** Overrides `DEFAULT_BACKEND_URL` when set (tests/e2e point it at their fake). */
   backendUrl?: string
   /** The bearer token issued at pairing; the device is PAIRED exactly while this is a non-empty string. */

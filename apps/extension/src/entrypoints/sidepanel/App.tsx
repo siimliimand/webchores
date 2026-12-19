@@ -170,7 +170,7 @@ type Screen =
   // reopened from Help (focusCard absent → first card, spec "Skipped and
   // reopened"), and focused on the "what version 1 can do" card when a
   // write-refusal link opened it (focusCard set, task 2.4).
-  | { kind: 'onboarding'; focusCard?: 'whatVersion1CanDo' }
+  | { kind: 'onboarding'; focusCard?: 'whatVersion1CanDo'; firstRun?: true }
 
 interface Notice {
   kind: 'info' | 'error'
@@ -252,7 +252,7 @@ export function App() {
   useEffect(() => {
     let cancelled = false
     void loadOnboardingSeen().then((seen) => {
-      if (!cancelled && seen === undefined) setScreen((current) => (current.kind === 'page' ? { kind: 'onboarding' } : current))
+      if (!cancelled && seen === undefined) setScreen((current) => (current.kind === 'page' ? { kind: 'onboarding', firstRun: true } : current))
     })
     return () => {
       cancelled = true
@@ -719,7 +719,12 @@ export function App() {
   if (screen.kind === 'onboarding') {
     return (
       <main className="panel">
-        <OnboardingGuide startCard={screen.focusCard} onDone={backToPage} />
+        <OnboardingGuide
+          startCard={screen.focusCard}
+          firstRun={screen.firstRun}
+          // The first-run button leads to the start screen; the store-thin build has none.
+          onDone={screen.firstRun === true && !STORE_THIN ? () => setScreen({ kind: 'builder' }) : backToPage}
+        />
       </main>
     )
   }

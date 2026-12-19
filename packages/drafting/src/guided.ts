@@ -199,7 +199,7 @@ export const EDIT_ANSWER_CONTRACT = [
   '- To ask instead: { "say": "...", "questions": [ "..." ] } — at most THREE questions.',
 ].join('\n')
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
@@ -218,7 +218,7 @@ function isPlaceholderOrInputName(value: string): boolean {
 }
 
 /** One refusal, with the feedback turn the caller appends before resending. */
-function refused(reason: string, say?: string): GuidedAnswer {
+export function refused(reason: string, say?: string): GuidedAnswer {
   const content = [
     'Your reply could not be read as the guided answer format.',
     `What was wrong: ${reason}.`,
@@ -234,7 +234,7 @@ function refused(reason: string, say?: string): GuidedAnswer {
 }
 
 /** `say` is optional in the wire format (outline requests omit it); a non-string say is a format error. */
-function readSay(value: Record<string, unknown>): { say: string } | { error: string } {
+export function readSay(value: Record<string, unknown>): { say: string } | { error: string } {
   const raw = value.say
   if (raw === undefined) return { say: '' }
   if (typeof raw !== 'string') return { error: '"say" must be a string of plain words for the user' }
@@ -251,7 +251,7 @@ function describeMoney(raw: unknown): { money: GuidedMoney } | { error: string }
   return { money: { moves: raw.moves, why: raw.why.replace(/\s+/g, ' ').trim().slice(0, MONEY_WHY_MAX_LENGTH) } }
 }
 
-function describeAction(raw: unknown): { action: GuidedAction } | { error: string } {
+export function describeAction(raw: unknown): { action: GuidedAction } | { error: string } {
   if (Array.isArray(raw)) {
     return { error: 'ONE step per turn — "action" must be one step object, not an array of steps' }
   }
@@ -379,7 +379,7 @@ const MAX_ROW_COLUMNS = 20
 
 const CONDITION_KEYS = new Set(['target', 'is', 'text', 'as', 'decimal', 'further'])
 
-function describeCondition(raw: unknown): { condition: GuidedCondition } | { error: string } {
+export function describeCondition(raw: unknown): { condition: GuidedCondition } | { error: string } {
   if (!isRecord(raw)) return { error: '"condition" must be { "target": "e12", "is": "contains", "text": "..." }' }
   const extra = Object.keys(raw).find((key) => !CONDITION_KEYS.has(key))
   if (extra !== undefined) {
@@ -438,7 +438,7 @@ function describeRow(raw: unknown): { row: GuidedRow } | { error: string } {
   return { row: { columns: out, file: file.trim() } }
 }
 
-function describeNextPages(raw: unknown): { nextPages: GuidedNextPages } | { error: string } {
+export function describeNextPages(raw: unknown): { nextPages: GuidedNextPages } | { error: string } {
   if (!isRecord(raw) || typeof raw.target !== 'string' || !OUTLINE_ID_PATTERN.test(raw.target)) {
     return { error: '"nextPages" must be { "target": "e77" }: the outline id of the next link or of a number in the pager' }
   }

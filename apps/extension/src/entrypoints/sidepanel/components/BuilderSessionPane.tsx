@@ -28,7 +28,6 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { BuilderResultReply, BuilderSessionStatus, BuilderUsageReply } from '../../../lib/protocol'
-import { NOTHING_FOUND_OPTIONS, SEVERAL_OPTIONS } from '../drafting-logic'
 import { UPGRADE_LINK_LABEL, type PlanPanelState } from '../plan-logic'
 import * as api from '../api'
 import {
@@ -44,6 +43,8 @@ import {
   OWN_KEY_OFFER_LINE,
   SENT_TEXT_NOTE,
   builderCounterLine,
+  fewTurnsLine,
+  turnsLine,
   canKeepAnyway,
   builderPane,
   builderRouteLabel,
@@ -77,7 +78,6 @@ import {
   proposalExpectLine,
   proposalHeadline,
   proposalValueLine,
-  narrowStandingAnswers,
   replayLine,
   sentDataLines,
   similarAllLine,
@@ -94,7 +94,7 @@ import { SavingCard } from './SavingCard'
 import { siteFromInput } from '../../../lib/siteInput'
 import { WHEN_ROWS_ARE_ADDED } from '../google-logic'
 import { sessionChangeNoteLine } from '../edit-logic'
-import { StandingChoice } from './BuilderStartControls'
+import { ConnectAccount } from './ConnectAccount'
 
 /** The panel's polling habit (App.tsx): 2 s, but only while a turn is in flight. */
 const POLL_INTERVAL_MS = 2_000
@@ -144,6 +144,10 @@ export function useBuilderSession(onDraftReady: (workflowId: string, version: nu
       // carries the upgrade link.
       const cap = capNoticeView({ reply })
       if (cap !== null) {
+        if (cap.connect === true) {
+          setNotice({ kind: 'error', text: cap.line })
+          return
+        }
         setNotice({
           kind: 'error',
           text: cap.resetLine !== null ? `${cap.line} ${cap.resetLine} ${OWN_KEY_OFFER_LINE}` : `${cap.line} ${OWN_KEY_OFFER_LINE}`,
@@ -358,8 +362,7 @@ export function BuilderSessionPane({ controller, onDone, onDraftReady, plan = nu
         </span>
       </h1>
       <p className="builder-goal muted">
-        {session.goal !== '' ? `“${session.goal}” · ` : ''}
-        {builderRouteLabel(session.provider)}
+        {session.goal !== '' ? `“${session.goal}”` : ''}
       </p>
       {instructionLine(session) !== null && (
         <p className="builder-instruction muted" data-instruction-line>
@@ -367,6 +370,11 @@ export function BuilderSessionPane({ controller, onDone, onDraftReady, plan = nu
         </p>
       )}
       <p className="drafting-counter">{builderCounterLine(session)}</p>
+      {fewTurnsLine(session) !== null && (
+        <p className="notice notice--warn" role="status" data-few-turns>
+          {fewTurnsLine(session)}
+        </p>
+      )}
       {session.say !== '' && (
         <p className="builder-say" role="status">
           {session.say}
@@ -434,7 +442,7 @@ export function BuilderSessionPane({ controller, onDone, onDraftReady, plan = nu
           <h2 className="section-title">{FIRST_REQUEST_HEADING}</h2>
           <p className="muted">{FIRST_REQUEST_NOTE}</p>
           {pendingText !== null ? (
-            <details className="drafting-sent" open data-first-request-text>
+            <details className="drafting-sent" data-first-request-text>
               <summary>Show the request</summary>
               <pre>{pendingText}</pre>
             </details>
@@ -622,17 +630,25 @@ export function BuilderSessionPane({ controller, onDone, onDraftReady, plan = nu
         </div>
       )}
 
+      {/* Reached only when the test run did not follow by itself (the panel closed, or building the draft failed). */}
       {pane === 'standing-questions' && (
-        <StandingPane
-          answers={session.standingAnswers}
-          busy={busy}
-          onConfirm={(nothingFound, several) => {
-            // The test run downloads for real: Chrome's prompt FIRST, inside
-            // the click (no prompt when already allowed).
-            const access = session.needsDownloads === true ? api.requestDownloadsAccess() : Promise.resolve(true)
-            void access.then(() => run(() => api.builderStandingAnswers(nothingFound, several)))
-          }}
-        />
+        <div className="card" data-ready-to-test>
+          <h2 className="section-title">Ready to test</h2>
+          <div className="actions">
+            <button
+              type="button"
+              className="btn btn--primary"
+              disabled={busy}
+              onClick={() => {
+                // Chrome's prompt first, inside the click (none when already allowed).
+                const access = session.needsDownloads === true ? api.requestDownloadsAccess() : Promise.resolve(true)
+                void access.then(() => run(() => api.builderStandingAnswers()))
+              }}
+            >
+              Run the test
+            </button>
+          </div>
+        </div>
       )}
 
       {pane === 'replay' && draft !== null && (
@@ -733,12 +749,21 @@ export function BuilderSessionPane({ controller, onDone, onDraftReady, plan = nu
         </div>
       )}
 
-      {/* "Show what is sent": the REAL next request's text when the
-          session exposes it (it refreshes automatically); else the masked
-          pieces the session can send. */}
+      {/* Everything technical stays behind one line: the AI that is used, what
+          is sent and what it cost (counts only). Hidden while the
+          first-request gate holds (the gate stays minimal). */}
       {pane !== 'first-request' && (
-        <details className="drafting-sent">
-          <summary>Show what is sent</summary>
+        <details
+          className="drafting-sent"
+          data-details
+          onToggle={(event) => {
+            if ((event.target as HTMLDetailsElement).open && usage === null && !usageError) void loadUsage()
+          }}
+        >
+          <summary>Details</summary>
+          <p className="muted">{builderRouteLabel(session.provider)}</p>
+          {turnsLine(session) !== null && <p className="muted">{turnsLine(session)}</p>}
+          <h3 className="section-title">What is sent</h3>
           {pendingText !== null ? (
             <>
               <p className="muted">The next request’s text, exactly as it will be sent:</p>
@@ -754,36 +779,24 @@ export function BuilderSessionPane({ controller, onDone, onDraftReady, plan = nu
               </ul>
             </>
           )}
-        </details>
-      )}
-
-      {/* Task 6.1's debug view: counts only — totals over the stored
-          calls and the last request's outline size. Hidden while the
-          first-request gate holds (the gate stays minimal). */}
-      {pane !== 'first-request' && (
-        <details
-          className="drafting-sent"
-          data-usage
-          onToggle={(event) => {
-            if ((event.target as HTMLDetailsElement).open && usage === null && !usageError) void loadUsage()
-          }}
-        >
-          <summary>Request and cost</summary>
-          {usageError ? (
-            <p className="notice notice--warn" role="note">
-              The background did not answer — the totals could not be read.
-            </p>
-          ) : usage === null ? (
-            <p className="muted">Reading the totals…</p>
-          ) : (
-            <>
-              <p className="muted" data-usage-totals>
-                {usageTotalsLine(usage.totals)}
+          <div data-usage>
+            <h3 className="section-title">Request and cost</h3>
+            {usageError ? (
+              <p className="notice notice--warn" role="note">
+                The background did not answer — the totals could not be read.
               </p>
-              {usageOutlineLine(usage.rows) !== null && <p className="muted">{usageOutlineLine(usage.rows)}</p>}
-              <p className="muted">{USAGE_SCOPE_NOTE}</p>
-            </>
-          )}
+            ) : usage === null ? (
+              <p className="muted">Reading the totals…</p>
+            ) : (
+              <>
+                <p className="muted" data-usage-totals>
+                  {usageTotalsLine(usage.totals)}
+                </p>
+                {usageOutlineLine(usage.rows) !== null && <p className="muted">{usageOutlineLine(usage.rows)}</p>}
+                <p className="muted">{USAGE_SCOPE_NOTE}</p>
+              </>
+            )}
+          </div>
         </details>
       )}
 
@@ -825,7 +838,8 @@ function ErrorPane({ session, plan, busy, onRetry }: { session: BuilderSessionSt
         {cap.line}
       </p>
       {cap.resetLine !== null && <p className="muted">{cap.resetLine}</p>}
-      <p className="muted">{OWN_KEY_OFFER_LINE}</p>
+      {cap.offerOwnKey && <p className="muted">{OWN_KEY_OFFER_LINE}</p>}
+      {cap.connect === true && <ConnectAccount />}
       {cap.upgrade && plan?.plansUrl != null && (
         <div className="actions">
           <a className="btn btn--small" href={plan.plansUrl} target="_blank" rel="noreferrer">
@@ -833,56 +847,6 @@ function ErrorPane({ session, plan, busy, onRetry }: { session: BuilderSessionSt
           </a>
         </div>
       )}
-    </div>
-  )
-}
-
-/**
- * The two standing questions, asked once at the end (add-user-led-builder-
- * steps). A new workflow has no answers yet and nothing is preselected;
- * a second test run and an edit keep the earlier answers preselected.
- */
-function StandingPane({
-  answers,
-  busy,
-  onConfirm,
-}: {
-  answers: { nothingFound: string; several: string } | null
-  busy: boolean
-  onConfirm: (nothingFound: import('@bwa/workflow-schema').NothingFoundAction, several: import('@bwa/workflow-schema').SeveralAction) => void
-}) {
-  type Nothing = import('@bwa/workflow-schema').NothingFoundAction
-  type Several = import('@bwa/workflow-schema').SeveralAction
-  const [chosen, setChosen] = useState<{ nothingFound: Nothing | null; several: Several | null }>(() => {
-    const narrowed = answers === null ? null : narrowStandingAnswers(answers)
-    return { nothingFound: narrowed?.nothingFound ?? null, several: narrowed?.several ?? null }
-  })
-  const ready = chosen.nothingFound !== null && chosen.several !== null
-  return (
-    <div className="card builder-standing" data-standing-questions>
-      <h2 className="section-title">Two answers before the final test</h2>
-      <p className="muted">These are saved with the workflow and used on every run. Pick one answer for each question.</p>
-      <StandingChoice<Nothing>
-        view={{ name: 'nothingFound', legend: 'What should happen when nothing is found on the page?', options: NOTHING_FOUND_OPTIONS }}
-        chosen={chosen.nothingFound}
-        onChoose={(value) => setChosen((prev) => ({ ...prev, nothingFound: value }))}
-      />
-      <StandingChoice<Several>
-        view={{ name: 'several', legend: 'What should happen when several items match?', options: SEVERAL_OPTIONS }}
-        chosen={chosen.several}
-        onChoose={(value) => setChosen((prev) => ({ ...prev, several: value }))}
-      />
-      <div className="actions">
-        <button
-          type="button"
-          className="btn btn--primary"
-          data-confirm-standing
-          disabled={busy || !ready}
-          onClick={() => chosen.nothingFound !== null && chosen.several !== null && onConfirm(chosen.nothingFound, chosen.several)}
-        >
-          Confirm the answers
-        </button>
-      </div>
     </div>
   )
 }

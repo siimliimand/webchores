@@ -102,6 +102,10 @@ export function createBuilderFrame(deps: BuilderFrameDeps = {}): BuilderFrameCon
   let pickSessionId: string | null = null
   /** The MAIN-world observer's feed, oldest first (the data-sent windows). */
   const dataSentFeed: DataSentFeedEvent[] = []
+  /** Whether outlines carry list and pager marks, as the last outline command asked. */
+  let marks = false
+  const freshOutline = (): OutlineBuild => buildOutline(doc, { marks })
+
   /** The addresses the page opened in new tabs (the observer's open feed), oldest first. */
   const openedFeed: OpenedUrlEvent[] = []
 
@@ -116,7 +120,7 @@ export function createBuilderFrame(deps: BuilderFrameDeps = {}): BuilderFrameCon
     if (outlineBuild === null) return null
     const first = outlineBuild.index.pairs()[0]
     if (first !== undefined && outlineBuild.index.resolve(first.entry.id) === null) {
-      outlineBuild = buildOutline(doc)
+      outlineBuild = freshOutline()
       return { build: outlineBuild, rebuilt: true }
     }
     return { build: outlineBuild, rebuilt: false }
@@ -435,7 +439,8 @@ export function createBuilderFrame(deps: BuilderFrameDeps = {}): BuilderFrameCon
       case 'builder-outline': {
         // The picked element keeps its place in the new outline, under a new id.
         const keep = command.keep !== undefined ? (outlineBuild?.index.resolve(command.keep) ?? null) : null
-        const built = buildOutline(doc)
+        marks = command.marks === true
+        const built = freshOutline()
         outlineBuild = built
         overlayOf().clear()
         return {
@@ -565,7 +570,7 @@ export function createBuilderFrame(deps: BuilderFrameDeps = {}): BuilderFrameCon
         // fresh outline + masking back for the session to adopt.
         let fresh: OutlineBuild | null = null
         if (outlineBuild === null) {
-          outlineBuild = buildOutline(doc)
+          outlineBuild = freshOutline()
           fresh = outlineBuild
         } else {
           const indexed = ensureFreshIndex()

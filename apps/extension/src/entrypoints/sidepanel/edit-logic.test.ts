@@ -10,7 +10,6 @@ import { SCHEMA_VERSION, type WorkflowDocument } from '@bwa/workflow-schema'
 import type { WorkflowRecord } from '../../lib/stores'
 import {
   EDIT_START_FAILED_NOTICE,
-  EDIT_STANDING_DEFAULTS,
   changeNoteLine,
   editReplayLine,
   editStartPayload,
@@ -63,18 +62,16 @@ describe('edit availability + the start payload (the contract)', () => {
       name: 'Portal statements',
       request: '  download the PDF instead of the CSV  ',
       provider: 'hosted',
-      standingAnswers: EDIT_STANDING_DEFAULTS,
     })
     expect(payload).toEqual({
       workflowId: 'wf_portal',
       name: 'Portal statements',
       editRequest: 'download the PDF instead of the CSV',
       provider: 'hosted',
-      standingAnswers: { nothingFound: 'ask', several: 'ask' },
     })
     expect(JSON.stringify(payload)).not.toContain('"goal"')
-    // The standing answers are the schema enums the session narrows.
-    expect(['succeed_empty', 'stop', 'ask']).toContain(payload.standingAnswers.nothingFound)
+    // An edit sends no standing answers, so the workflow keeps its own.
+    expect(payload.standingAnswers).toBeUndefined()
   })
 
   test('the request box demands the user’s own words', () => {

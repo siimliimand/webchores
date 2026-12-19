@@ -15,6 +15,9 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { WorkflowDetails, type WorkflowDetailsProps } from './WorkflowDetails'
 import type { WorkflowRow } from '../view-model'
 
+// The workflow page renders without the browser; its standing-answers form loads the api only at a click.
+vi.mock('../api', () => ({}))
+
 let container: HTMLElement
 let root: Root
 

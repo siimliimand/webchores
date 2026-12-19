@@ -709,3 +709,60 @@ Revisit trigger: the default pause makes runs too slow; Sheet quota errors durin
 **Decision:** The repair request contains the complete current document. Default values of inputs can be the user's own (the recorder stores what was typed), so they are replaced by a marker and put back on the device; `previous_month` is a keyword and is sent. The AI may ask only what a person can see on the page or wants, in plain words; when unsure it proposes the most likely fix, because the user approves it anyway. The questions page has "I don’t know, let the AI decide". For pages in several languages the AI is told to check for an element instead of one wording.
 
 Revisit trigger: a repair still asks a technical question; proposals get worse because the AI no longer asks.
+
+## 051 — 2026-12-19 — assumed (proposed by OpenSpec change `add-ai-led-building`; the measurement of 1.5 decides whether it ships) — The AI leads building: it proposes each step, the user answers "Yes" or "No" before anything is pressed (amends 034, 038, 043 points 1 to 3, 046 point 5 and 024 "which AI")
+
+**Context:** The people this product is for are not technical and leave when it asks too much. Building today makes the user choose an AI, find every element, describe every step and decide about lists, pages and files. A new user without an account is promised a free first workflow and then refused at the first AI request with a text about a paid plan.
+
+**Decision:**
+
+1. **Reversed:** 043 points 1 to 3 (every step starts with pointing, the AI never chooses the element) and 046 point 5 ("point, describe, confirm"). The user writes one sentence; the AI proposes the next step, the element is marked on the page, and the panel asks "Yes" or "No". After "No" the user writes what is wrong, points at the right element, or both. Pointing stays available at any time.
+2. **Why asking before makes the difference.** 043 took the lead away after a session in which the AI ended a repeat too early and chose wrong elements, and at that time steps ran before the user was asked, so every wrong choice had already happened on the page. Now nothing is pressed before "Yes": a wrong proposal costs one click, not a changed page. A read runs first because it changes nothing and its value is what the user can judge. The sentence on the card is made by the extension from the step and the element's name, so it says what will really happen even when page text misled the AI. Payment buttons stay blocked (046) and the whole job is shown and approved at the end.
+3. **The AI also decides about lists, result pages, saving and the end**, each as a proposal the user confirms (`each`, `itemDone`, `nextPages`, `save`, `finished`). When it is stuck it says so and asks for help (`stuck`). The user always chooses where data is saved.
+4. **Which AI (amends 024):** our AI is used without a choice; own keys, costs and request texts move to Settings, "Advanced", or behind one "Details" line. Existing key users keep their key.
+5. **Measure first.** The script of task 1.4 replays at least 40 recorded decisions from 8 jobs. The bar: the right step in at least 80 % of them, a list or pager recognised in at least 90 % of the cases that have one, and no invented element ever shown to the user. The cheapest model that reaches it is used for `build-step`. If none does, the owner decides before the panel work (groups 4 to 8) starts. Groups 2 and 3 do not depend on it.
+6. **Not changed:** the workflow schema, the interpreter, the backend's API and database, the payment checks, Chrome's permission prompts, the approval before a version runs.
+
+**Not included:** AI at run time, AI-made conditions with two paths, AI opening named tabs, the thin Web Store build, extra trial runs for workflows that ask for a value.
+
+Revisit trigger: the measurement misses the bar; users answer "Yes" without looking (wrong steps found at the final approval); more AI requests than the caps of 025 allow.
+
+## 052 — 2026-12-19 — measured (owner allowed the key and asked for latest models) — The AI-led builder's model is `anthropic/claude-haiku-5.5` (task 1.5 of `add-ai-led-building`)
+
+**How:** `pnpm --filter @bwa/drafting eval:led`, on `eu.openrouter.ai` with `zdr` and `data_collection: deny`, temperature 0. 40 decisions of 8 jobs (`eval/decisions.ts`) and 14 held-out ones (`eval/holdout.ts`). ALL pages are invented, none is recorded from a real site. Prices are OpenRouter's list on the day, USD per million tokens in/out.
+
+**First run (first version of the prompt), right / lists and pagers:** deepseek-flash-latest (present) 68/86, claude-haiku-5.5 60/86, gpt-6-luna 55/79, mistral-5-flash 68/93. Nobody passed. The causes found in the replies were ours: decisions were replayed without the opening instructions, the prompt did not say that a finished repeat covered the list, and a few answer-key cases were not really impossible. The prompt got general rules, the steps of a repeat are marked open or finished, and two keys were corrected. The held-out set was written after the first run and before the second.
+
+**Three runs after the fix (right % / lists %; x = misses the bar 80/90 and no invented element):**
+
+| Model | Price | 40 decisions | 14 held out | USD per request |
+| --- | --- | --- | --- | --- |
+| `anthropic/claude-haiku-5.5` | 0.11/0.55 | 90/100, 92/100, 88/100 | 86/100 ×3 | 0.0004 |
+| `mistralai/mistral-5-flash` | 0.115/0.33 | 95/93, 92/86 x, 95/93 | 79 x ×3 | 0.0004 |
+| `openai/gpt-6-luna` | 0.12/0.6 | 85/79 x, 82/93, 88/93 | 79/67 x, 71/33 x, 79/67 x | 0.0003 |
+| `~deepseek/deepseek-flash-latest` | 0.15/0.8 | 92/93, 90/93, 92/93 | 86/67 x, 71/67 x, 86/67 x | 0.0009 |
+
+No model named an invented element in any run. Requests of the test pages are about 2,000 tokens in and 350 out for haiku; real pages are several times larger.
+
+**Decision:** `claude-haiku-5.5` for `build-step`: the only one that passed both sets every time.
+
+**Open before release:** (1) real masked pages (cvkeskus.ee) added to the set and measured again, because invented pages are cleaner than real ones; (2) the hosted relay has ONE `AI_MODEL` for drafting, repair and building, so either the model changes for all three or the relay gets a model per purpose; production is unchanged until then.
+
+Revisit trigger: the real-page measurement misses the bar; the model is replaced or its price changes.
+
+## 053 — 2026-12-19 — assumed (from the review of task 2.6) — The connect page gives a pairing code only to our own extension ids
+
+**Context:** `/connect` takes the extension's id from its own address. Any extension may allow our site to message it, so a crafted link could have made a signed-in user hand a pairing code for their account to a stranger's extension.
+
+**Decision:** on any host other than `localhost` the page sends the code only to ids listed in the build setting `VITE_EXTENSION_IDS`; with none listed it refuses. It also re-checks at the click that the signed-in account is the one it named, and the extension takes connection answers one at a time.
+
+Revisit trigger: the store id is known (put it in the deploy), or people need to connect unpacked builds often.
+
+
+## 054 — 2026-12-19 — assumed (add-ai-led-building tasks 3.6, 3.7, 4.1) — Three choices made while building
+
+**The early-check switch is stored on the device, not in the workflow.** A change to the document would make a new version that needs approval again. The scheduler honours both the switch and `earlyCheck: false` in the document. The switch is not part of the backup.
+
+**The forbidden-words test covers the new cards only.** The older building cards (pointing, approving a step) still say "element" and "session"; the AI-led cards replace them and join the test then.
+
+**List and pager marks are sent only when asked for**, so the outline of the older flow is unchanged.

@@ -663,3 +663,7 @@ Only the Google part waits for these. Conditions and tabs (groups 2 to 5) do not
   in the decision log and implemented by the assistant.
 - Any test, build, lint, migration file or doc edit: the assistant's work.
   If one appears above, it was deferred on purpose.
+
+## AI-led building: the connect page needs the extension's id (add-ai-led-building)
+
+- [ ] **[YOU]** Set `VITE_EXTENSION_IDS` (comma separated) when building the web app: the store item id, and the id of any unpacked build you use against production. Without it `/connect` on the real site refuses every extension, on purpose: the link names the extension that receives the pairing code. **Blocks:** releasing "Create a free account". Sign-up emails must also work (task 1.1).

@@ -23,6 +23,8 @@
  * through the self-apply path; either way the view ends at App's onDone.
  */
 
+import { NOT_CONNECTED_LINE } from '../connect-logic'
+import { ConnectAccount } from './ConnectAccount'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { WorkflowDocument } from '@bwa/workflow-schema'
 import type {
@@ -112,6 +114,8 @@ interface Feedback {
   text: string
   /** Optional link rendered under the text (the hosted upgrade path). */
   href?: string
+  /** The way on is connecting a free account. */
+  connect?: true
 }
 
 /** The route choices (the drafting set — repair spends the SAME key budget). */
@@ -180,6 +184,10 @@ export function RepairView({ workflowId, runId, onDone, onDraftValid, plan }: Re
       if (!reply.ok) {
         if (reply.outcome === 'provider_error' && reply.errorKind === 'ai_cap') {
           setNotice({ kind: 'error', text: repairCapNoticeCopy(reply.capScope ?? 'workflow', reply.resetsAt) })
+          return
+        }
+        if (reply.outcome === 'provider_error' && reply.errorKind === 'not_connected') {
+          setNotice({ kind: 'error', text: NOT_CONNECTED_LINE, connect: true })
           return
         }
         if (reply.outcome === 'provider_error' && reply.errorKind === 'plan_required') {
@@ -547,17 +555,20 @@ export function RepairView({ workflowId, runId, onDone, onDraftValid, plan }: Re
     )
   const topNotice =
     notice !== null && (
-      <p className={`notice notice--${notice.kind === 'error' ? 'error' : 'ok'}`} role="status">
-        {notice.text}
-        {notice.href !== undefined && (
-          <>
-            {' '}
-            <a href={notice.href} target="_blank" rel="noreferrer">
-              See plans and upgrade
-            </a>
-          </>
-        )}
-      </p>
+      <>
+        <p className={`notice notice--${notice.kind === 'error' ? 'error' : 'ok'}`} role="status">
+          {notice.text}
+          {notice.href !== undefined && (
+            <>
+              {' '}
+              <a href={notice.href} target="_blank" rel="noreferrer">
+                See plans and upgrade
+              </a>
+            </>
+          )}
+        </p>
+        {notice.connect === true && <ConnectAccount />}
+      </>
     )
 
   // The run is not waiting anymore (or repair is unavailable in this build).

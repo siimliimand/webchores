@@ -19,11 +19,14 @@
 import { act } from 'react'
 import { createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, test } from 'vitest'
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { WorkflowDetails } from './WorkflowDetails'
 import { WorkflowList } from './WorkflowList'
 import type { WorkflowRow } from '../view-model'
 import { toPlanPanelState, UPGRADE_LINK_LABEL, type PlanPanelState } from '../plan-logic'
+
+// The workflow page renders without the browser; its standing-answers form loads the api only at a click.
+vi.mock('../api', () => ({}))
 
 const FREE = { emailNotices: false, backup: false, attachments: false, watchEmails: false, hostedAi: false }
 const FULL = { emailNotices: true, backup: true, attachments: true, watchEmails: true, hostedAi: true }

@@ -306,10 +306,6 @@ async function startSession(h: Harness, text = 'open the reports page', id = 'e1
   const result = await h.service.start(startInput())
   expect(result.ok).toBe(true)
   expect((await describeStep(h, text, id)).ok).toBe(true)
-  // The first-request gate (privacy spec): the composed first turn waits
-  // for the panel's Send before anything goes out.
-  await waitForState((state) => state?.status === 'first-request', 'the first request')
-  expect((await h.service.sendRequest()).ok).toBe(true)
 }
 
 /** "That's everything": waits for the session to rest in 'next-step', then the user ends it (goal checks, no AI). */
@@ -356,7 +352,7 @@ describe('start (the start-page session, teaching-loop spec)', () => {
 
   test('the first description composes turn 1 with the goal, the element and the masked outline', async () => {
     const h = harness()
-    await h.service.start(startInput())
+    await h.service.start({ ...startInput(), provider: 'anthropic' })
     await describeStep(h, 'open the reports page')
     const state = await waitForState((s) => s?.status === 'first-request', 'the first request')
     expect(state.outline?.entries.map((entry) => entry.id)).toEqual(['e1', 'e2', 'e3', 'e4', 'e5'])
@@ -879,6 +875,14 @@ describe('the done gate + draft + cold replay (tasks 3.4/3.5, decisions 6 + 7)',
     return h
   }
 
+  test('without given answers a new workflow gets ask for both, and nothing is asked', async () => {
+    const h = await sessionWithDownload()
+    await finishBuilding(h)
+    expect((await h.service.setStandingAnswers()).ok).toBe(true)
+    expect(h.imports.at(-1)?.doc.cases).toMatchObject({ nothingFound: 'ask', several: 'ask' })
+    await settled()
+  })
+
   test('a confirmed step waits for the user; "That\'s everything" leads to the standing questions, then the draft + replay', async () => {
     const h = await sessionWithDownload()
     const waiting = await loadBuilderSession()
@@ -1077,7 +1081,7 @@ describe('the turn cap (decision-log 027)', () => {
   test('the session turn cap stops the loop with limit-reached, the session kept', async () => {
     const h = harness()
     h.answers = [QUESTIONS_ANSWER]
-    await h.service.start(startInput())
+    await h.service.start({ ...startInput(), provider: 'anthropic' })
     await describeStep(h, 'open the reports page')
     const held = (await loadBuilderSession()) as BuilderSessionState
     await saveBuilderSession({ ...held, turnsUsed: BUILDER_SESSION_MAX_TURNS })
@@ -1509,7 +1513,7 @@ describe('the device usage rows (task 6.1)', () => {
 describe('the first-request gate (privacy spec)', () => {
   test('the first description composes turn 1 and HOLDS: no send, pendingRequest masked with isFirst', async () => {
     const h = harness()
-    await h.service.start(startInput())
+    await h.service.start({ ...startInput(), provider: 'anthropic' })
     await describeStep(h, 'open the reports page')
     const held = await waitForState((s) => s?.status === 'first-request', 'first-request')
     // The composed request is viewable — masked placeholders, never values.
@@ -1522,7 +1526,7 @@ describe('the first-request gate (privacy spec)', () => {
 
   test('pointing at something else instead of sending drops the request: the next description is the first again', async () => {
     const h = harness()
-    await h.service.start(startInput())
+    await h.service.start({ ...startInput(), provider: 'anthropic' })
     await describeStep(h, 'open the reports page')
     expect((await h.service.pickStart()).ok).toBe(true)
     const dropped = (await loadBuilderSession()) as BuilderSessionState
@@ -1538,7 +1542,7 @@ describe('the first-request gate (privacy spec)', () => {
   test('builder-send-request releases the hold; later sends refresh pendingRequest with isFirst: false', async () => {
     const h = harness()
     h.answers = [QUESTIONS_ANSWER, QUESTIONS_ANSWER]
-    await h.service.start(startInput())
+    await h.service.start({ ...startInput(), provider: 'anthropic' })
     await describeStep(h, 'open the reports page')
     const outcome = await h.service.sendRequest()
     expect(outcome.ok).toBe(true)
@@ -1557,7 +1561,7 @@ describe('the first-request gate (privacy spec)', () => {
 
   test('builder-cancel still works from the first-request hold', async () => {
     const h = harness()
-    const started = await h.service.start(startInput())
+    const started = await h.service.start({ ...startInput(), provider: 'anthropic' })
     expect(started.ok).toBe(true)
     await describeStep(h, 'open the reports page')
     await waitForState((s) => s?.status === 'first-request', 'first-request')
@@ -1572,6 +1576,16 @@ describe('the first-request gate (privacy spec)', () => {
     const refused = await h.service.sendRequest()
     expect(refused.ok).toBe(false)
   await settled()
+  })
+
+  test('our AI sends without holding: starting was the agreement', async () => {
+    const h = harness()
+    h.answers = [QUESTIONS_ANSWER]
+    await h.service.start(startInput())
+    await describeStep(h, 'open the reports page')
+    await waitForState((s) => s?.status === 'questions', 'questions')
+    expect(h.sentTurnLists).toHaveLength(1)
+    await settled()
   })
 })
 
@@ -1605,6 +1619,26 @@ describe('structured cap errors on the session status', () => {
     await startSession(h)
     const state = await waitForState((s) => s?.status === 'error', 'error')
     expect(state.lastError).toEqual({ kind: 'trial-capacity', scope: 'trial', resetsAt: '2026-12-12T00:00:00.000Z', message: 'The hosted AI trial cap for your account is reached (the global daily trial limit).' })
+  await settled()
+  })
+
+  test('without an account the session says not-connected, never a plan, and goes on when sent again', async () => {
+    let connected = false
+    const h = harness({
+      createProvider: async () => ({
+        send: async () => {
+          if (!connected) throw new DraftingApiError('not_connected', 'Connect a free account to use the AI. Nothing was sent.')
+          throw new Error('offline')
+        },
+      }),
+    })
+    await startSession(h)
+    const state = await waitForState((s) => s?.status === 'error', 'error')
+    expect(state.lastError).toEqual({ kind: 'not-connected', message: 'Connect a free account to use the AI. Nothing was sent.' })
+    expect(state.error).not.toMatch(/plan/i)
+    connected = true
+    await h.service.retryTurn()
+    await waitForState((s) => s?.error?.includes('offline') === true, 'the second send')
   await settled()
   })
 
@@ -1688,14 +1722,13 @@ async function startEditSession(h: Harness): Promise<void> {
   const result = await h.service.start(editStartInput())
   expect(result.ok).toBe(true)
   await waitForState((s) => s !== null && s.outline !== null, 'the first outline')
-  expect((await h.service.sendRequest()).ok).toBe(true)
 }
 
 describe('guided EDIT sessions (design decision 8)', () => {
   test('start refuses honestly when the workflow has no approved version', async () => {
     const h = harness()
     h.editBaseline = null
-    const result = await h.service.start(editStartInput())
+    const result = await h.service.start({ ...editStartInput(), provider: 'anthropic' })
     if (result.ok) throw new Error('the start must refuse without an approved version')
     expect(result.error).toContain('no approved version to edit')
     expect(await loadBuilderSession()).toBeNull()
@@ -1705,7 +1738,7 @@ describe('guided EDIT sessions (design decision 8)', () => {
   test('the edit start turn carries the document view + the request, and holds for the first-request gate', async () => {
     const h = harness()
     h.editBaseline = { doc: editBaselineDoc(), nextVersion: 3 }
-    const result = await h.service.start(editStartInput())
+    const result = await h.service.start({ ...editStartInput(), provider: 'anthropic' })
     expect(result.ok).toBe(true)
     const held = await waitForState((s) => s?.status === 'first-request', 'first-request')
     expect(held.mode).toBe('edit')
@@ -2593,7 +2626,7 @@ describe('start: a name is enough (add-pointing-led-steps)', () => {
     const h = harness()
     expect((await h.service.start({ goal: '', name: ' ', provider: 'hosted' })).ok).toBe(false)
     expect(await loadBuilderSession()).toBeNull()
-    expect((await h.service.start({ goal: '', name: 'Fetch invoices', provider: 'hosted' })).ok).toBe(true)
+    expect((await h.service.start({ goal: '', name: 'Fetch invoices', provider: 'anthropic' })).ok).toBe(true)
     expect(await loadBuilderSession()).toMatchObject({ status: 'pick', goal: '', standingAnswers: null })
     await describeStep(h, 'open Billing')
     const held = await waitForState((s) => s?.status === 'first-request', 'the first request')
@@ -3489,7 +3522,7 @@ describe('every step on the page is described to the AI (add-ai-judged-steps)', 
 
   test('inside an open repeat a condition becomes the usual condition card', async () => {
     const h = harness()
-    await h.service.start(startInput())
+    await h.service.start({ ...startInput(), provider: 'anthropic' })
     const first = (await loadBuilderSession()) as BuilderSessionState
     await h.service.handlePickedReport(LINK, first.sessionId, { locator: 'css=ul > li > a', count: 3, names: ['Reports', 'Bills', 'Orders'] })
     await h.service.pickGroup('all')
@@ -4267,8 +4300,6 @@ describe('conditions with several comparisons and two paths (add-condition-paths
     await h.service.start({ ...startInput(), goal: 'keep the ads cheaper than 1500' })
     await pointAt(h, PRICE)
     await describeStep(h, wanted, 'e2')
-    await waitForState((s) => s?.status === 'first-request', 'the first request')
-    await h.service.sendRequest()
   }
 
   test('the AI may propose one number comparison with the user\'s own limit', async () => {
@@ -4696,7 +4727,7 @@ describe('cancelling the open step (add-ai-judged-steps 5.1, 5.2, 5.4)', () => {
 
   test('the first request before it is sent', async () => {
     const h = harness()
-    await h.service.start(startInput())
+    await h.service.start({ ...startInput(), provider: 'anthropic' })
     await describeStep(h, 'open the reports')
     expect((await stored()).status).toBe('first-request')
     expect((await h.service.cancelStep()).ok).toBe(true)

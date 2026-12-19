@@ -1,29 +1,24 @@
 /**
- * Builder view (add-guided-builder tasks 4.1/4.4, panel half): the BUILD
- * start screen over the shared session machinery. The session renderer,
- * the state hook, the route picker, the key settings and the standing
- * choices live in the shared modules (BuilderSessionPane /
- * BuilderStartControls) so the EDIT view composes the same pieces — one
- * session shape, one renderer.
- *
- * The start screen: the workflow's name + an optional goal + the route
- * (hosted or the user's own key). Starting sends no AI request. The session starts on the
- * ACTIVE tab (teaching-loop spec "Session started on the start page"), so
- * the screen says so before the click. Every status after start renders in
- * the shared pane — including the first-request privacy gate and the
- * debug "Request and cost" totals.
- *
- * `null` replies render the honest "the background did not answer" line;
- * nothing throws, no alert().
+ * Builder view: the BUILD start screen over the shared session machinery
+ * (BuilderSessionPane). The start screen (add-ai-led-building 3.2) asks one
+ * thing, what the user wants done, and names the site. It asks for no name, no
+ * AI and no key: the name comes from the sentence and the AI from Settings.
+ * Starting sends no AI request, and it is the user's agreement that page text
+ * goes to the AI, which the sentence beside the button says.
  */
 
-import { useState } from 'react'
-import type { DraftingProviderId } from '@bwa/drafting'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { resolveAiChoice } from '../../../drafting/aiChoice'
+import { loadSettings } from '../../../lib/stores'
 import * as api from '../api'
-import { validateBuilderStart } from '../builder-logic'
+import { effectiveBackendOrigin } from '../account-logic'
+import { nameFromSentence, NO_PAGE_LINE, PAGE_TEXT_LINE, PAGE_TEXT_LINK_LABEL, START_LABEL, START_QUESTION } from '../builder-logic'
 import type { PlanPanelState } from '../plan-logic'
-import { BuilderSessionPane, useBuilderSession, type Feedback } from './BuilderSessionPane'
-import { BuilderKeySettings, BuilderRoutePicker, useDraftingKeys, type BuilderRouteChoice } from './BuilderStartControls'
+import { BuilderSessionPane, useBuilderSession } from './BuilderSessionPane'
+import { ConnectAccount } from './ConnectAccount'
+
+/** How often a start that waits for an account is tried again. */
+const CONNECT_RETRY_MS = 2_000
 
 export interface BuilderViewProps {
   /** Back to the status view (App refreshes). */
@@ -41,82 +36,67 @@ export interface BuilderViewProps {
 export function BuilderView({ onDone, onDraftReady, plan = null }: BuilderViewProps) {
   const controller = useBuilderSession(onDraftReady, plan)
   const { session, loadState, notice, setNotice, busy, run } = controller
-  const { keys, reload: reloadKeys } = useDraftingKeys()
 
-  // Start screen state.
-  const [goal, setGoal] = useState('')
-  const [name, setName] = useState('')
-  const [route, setRoute] = useState<BuilderRouteChoice | null>(null)
+  const [sentence, setSentence] = useState('')
+  const [page, setPage] = useState<{ tabId: number; host: string } | null | undefined>(undefined)
+  const [privacyUrl, setPrivacyUrl] = useState<string | null>(null)
+  /** The start that waits for an account: the sentence and the tab stay as they were at the click. */
+  const [waiting, setWaiting] = useState<Parameters<typeof api.builderStart>[0] | null>(null)
+  const trying = useRef(false)
 
-  // Key settings state (saving goes through the background so the origin
-  // permission stays in the click; the key is never echoed back).
-  const [keyProvider, setKeyProvider] = useState<DraftingProviderId>('anthropic')
-  const [apiKeyInput, setApiKeyInput] = useState('')
-  const [modelInput, setModelInput] = useState('')
-  const [keyNotice, setKeyNotice] = useState<Feedback | null>(null)
-
-  const startSession = async (): Promise<void> => {
-    if (route === null) return
-    const valid = validateBuilderStart({ name })
-    if (!valid.ok) {
-      setNotice({ kind: 'error', text: valid.error })
-      return
+  useEffect(() => api.watchStartPage(setPage), [])
+  useEffect(() => {
+    let cancelled = false
+    void loadSettings()
+      .then((settings) => {
+        const origin = effectiveBackendOrigin(settings)
+        if (!cancelled && origin !== null) setPrivacyUrl(`${origin}/legal/privacy`)
+      })
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
     }
-    await run(() =>
-      api.builderStart({
-        ...(goal.trim() !== '' ? { goal: goal.trim() } : {}),
-        name: name.trim(),
-        provider: route,
-      }),
-    )
-  }
+  }, [])
 
-  const saveKey = async (): Promise<void> => {
-    const provider = keyProvider
-    const model = modelInput.trim()
-    setKeyNotice(null)
-    try {
-      // The gesture lives HERE: the origin permission is requested from
-      // the click before any message leaves the panel (decision 8).
-      const granted = await api.requestProviderOriginPermission(provider)
-      const reply = await api.draftingConfigureKey(provider, apiKeyInput, model)
-      if (reply === null) {
-        setKeyNotice({ kind: 'error', text: 'The background did not answer — the key was not saved.' })
+  const tryStart = useCallback(
+    async (request: Parameters<typeof api.builderStart>[0]): Promise<void> => {
+      const reply = await api.builderStart(request)
+      if (reply?.errorKind === 'not-connected') {
+        setWaiting(request)
         return
       }
-      if (!reply.ok) {
-        setKeyNotice({ kind: 'error', text: reply.error ?? 'The key could not be saved.' })
-        return
-      }
-      const originGranted = reply.originGranted ?? granted
-      setApiKeyInput('')
-      setKeyNotice(
-        originGranted
-          ? { kind: 'info', text: `Key saved for ${provider} — model ${model}.` }
-          : {
-              kind: 'error',
-              text: 'Key saved, but the site permission for the provider was NOT granted — a key session cannot send until it is granted. Remove the key or grant the permission and save again.',
-            },
-      )
-      await reloadKeys()
-    } finally {
-      // (no session busy state — the key settings are local operations)
-    }
-  }
+      setWaiting(null)
+      await run(async () => reply)
+    },
+    [run],
+  )
 
-  const removeKey = async (provider: DraftingProviderId): Promise<void> => {
-    setKeyNotice(null)
-    try {
-      const reply = await api.draftingRemoveKey(provider)
-      if (reply === null || !reply.ok) {
-        setKeyNotice({ kind: 'error', text: reply?.error ?? 'The background did not answer — the key was not removed.' })
+  useEffect(() => {
+    if (waiting === null) return
+    const timer = setInterval(() => {
+      if (trying.current) return
+      trying.current = true
+      void tryStart(waiting).finally(() => {
+        trying.current = false
+      })
+    }, CONNECT_RETRY_MS)
+    return () => clearInterval(timer)
+  }, [waiting, tryStart])
+
+  const start = (): void => {
+    const goal = sentence.trim()
+    if (goal === '' || page === null || page === undefined) return
+    setNotice(null)
+    // The permission prompt needs the click itself: it is asked before anything is awaited.
+    const access = api.requestBuilderSiteAccess(page.host)
+    void access.then(async (granted) => {
+      if (!granted) {
+        setNotice({ kind: 'error', text: `WebChores needs your permission for ${page.host} to work on it.` })
         return
       }
-      setKeyNotice({ kind: 'info', text: `Key removed — the ${provider} site permission was released with it.` })
-      await reloadKeys()
-    } finally {
-      // (no session busy state — the key settings are local operations)
-    }
+      const provider = resolveAiChoice(await loadSettings(), (await api.readDraftingKeys()) ?? {})
+      await tryStart({ goal, name: nameFromSentence(goal), provider, tabId: page.tabId })
+    })
   }
 
   if (loadState === 'loading') {
@@ -160,67 +140,53 @@ export function BuilderView({ onDone, onDraftReady, plan = null }: BuilderViewPr
         )}
       </p>
     )
-  const started = route !== null
-
   return (
     <section className="builder" aria-label="Build a workflow">
       <button type="button" className="btn btn--link" onClick={onDone}>
         ← Back
       </button>
-      <h1 className="approval-title">Build a workflow</h1>
-      <p className="muted">
-        You show the job on this page, one element at a time: point at it, choose what to do with it, and confirm the step. When you say that is everything, the
-        steps become a workflow you review and approve.
-      </p>
+      <h2>Build a workflow</h2>
       {topNotice}
 
       <label>
-        Workflow name
-        <input type="text" className="field-input" placeholder="e.g. Monthly invoice" value={name} onChange={(event) => setName(event.target.value)} />
-      </label>
-      <label>
-        What should the finished workflow do? (optional)
+        {START_QUESTION}
         <textarea
           className="field-input builder-goal-input"
-          rows={2}
-          placeholder="e.g. download last month’s invoice PDF"
-          value={goal}
-          onChange={(event) => setGoal(event.target.value)}
+          rows={3}
+          placeholder="e.g. download last month’s invoice"
+          value={sentence}
+          onChange={(event) => setSentence(event.target.value)}
         />
       </label>
-      <p className="muted">Starting sends nothing. This text goes to the AI only together with a step you describe in words, so leave out anything private.</p>
-      <p className="muted">The session starts on the page open in the current tab — open the page the job begins on first.</p>
-
-      <h2 className="section-title">Which AI should help?</h2>
-      <BuilderRoutePicker route={route} setRoute={setRoute} keys={keys} plan={plan} busy={busy} />
-
-      <BuilderKeySettings
-        keys={keys}
-        keyProvider={keyProvider}
-        setKeyProvider={setKeyProvider}
-        apiKeyInput={apiKeyInput}
-        setApiKeyInput={setApiKeyInput}
-        modelInput={modelInput}
-        setModelInput={setModelInput}
-        keyNotice={keyNotice}
-        setKeyNotice={setKeyNotice}
-        busy={busy}
-        onSaveKey={() => void saveKey()}
-        onRemoveKey={(provider) => void removeKey(provider)}
-      />
-
+      {page !== undefined && <p className="muted" data-start-site>{page === null ? NO_PAGE_LINE : `On ${page.host}`}</p>}
+      <p className="muted">
+        {PAGE_TEXT_LINE}
+        {privacyUrl !== null && (
+          <>
+            {' '}
+            <a href={privacyUrl} target="_blank" rel="noreferrer">
+              {PAGE_TEXT_LINK_LABEL}
+            </a>
+          </>
+        )}
+      </p>
       <div className="actions">
         <button
           type="button"
           className="btn btn--primary"
           data-start-builder
-          onClick={() => void startSession()}
-          disabled={busy || !started || name.trim() === ''}
+          onClick={start}
+          disabled={busy || page === null || page === undefined || sentence.trim() === ''}
         >
-          Start the session
+          {START_LABEL}
         </button>
       </div>
-      {!started && <p className="muted">Pick a route above to start.</p>}
+      {waiting !== null && (
+        <div className="card" data-needs-account>
+          <p>Your first workflow is free and needs a free account. What you wrote is kept.</p>
+          <ConnectAccount />
+        </div>
+      )}
     </section>
   )
 }

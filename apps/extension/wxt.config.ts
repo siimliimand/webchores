@@ -142,7 +142,10 @@ const BWA_DEFAULT_BACKEND_URL = (process.env.BWA_DEFAULT_BACKEND_URL ?? 'https:/
  * to a production origin).
  */
 const WEB_APP_ORIGINS = ['http://localhost:5173/*', 'http://127.0.0.1:5173/*']
-const EXTERNALLY_CONNECTABLE_MATCHES = E2E_AUTO_GRANT ? WEB_APP_ORIGINS : [...WEB_APP_ORIGINS, `${PROD_WEB_ORIGIN}/*`]
+// The e2e variant also allows localhost on any port, where the spec serves the real web app (the connect page).
+const EXTERNALLY_CONNECTABLE_MATCHES = E2E_AUTO_GRANT
+  ? [...WEB_APP_ORIGINS, 'http://localhost/*']
+  : [...WEB_APP_ORIGINS, `${PROD_WEB_ORIGIN}/*`]
 
 export default defineConfig({
   srcDir: 'src',
@@ -212,7 +215,7 @@ export default defineConfig({
     // variant only; the production manifest keeps it OPTIONAL ONLY (pinned by
     // src/manifest.test.ts, which never runs against this variant).
     ...(E2E_AUTO_GRANT
-      ? { host_permissions: [`*://*.${E2E_PORTAL_HOSTNAME}/*`, 'https://api.anthropic.com/*'] }
+      ? { host_permissions: [`*://*.${E2E_PORTAL_HOSTNAME}/*`, 'https://api.anthropic.com/*', 'http://localhost/*'] }
       : {}),
     externally_connectable: {
       // Dev origins always + the production web origin on the default build

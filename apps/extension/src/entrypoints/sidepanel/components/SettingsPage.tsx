@@ -2,8 +2,11 @@
 
 import type { DeliveryStatus } from '../../../lib/protocol'
 import { accountNeedsLook } from '../page-logic'
+import { AdvancedAi } from './AdvancedAi'
 import { GoogleSection } from './GoogleSection'
 import { Menu, MenuRow } from './Menu'
+
+declare const STORE_THIN: boolean
 
 export interface SettingsPageProps {
   deliveryStatus: DeliveryStatus | null
@@ -32,6 +35,7 @@ export function SettingsPage({ deliveryStatus, onOpenAccount, onOpenFiles, onOpe
         )}
       </Menu>
       <GoogleSection />
+      {!STORE_THIN && <AdvancedAi />}
       <Menu>
         <MenuRow icon="help" label="How WebChores works" hint="The short guide from your first visit" onClick={onOpenGuide} />
       </Menu>

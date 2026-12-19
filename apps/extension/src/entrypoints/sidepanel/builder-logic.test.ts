@@ -232,7 +232,7 @@ describe('confirm gate (no confirm when a check failed)', () => {
 describe('counter line', () => {
   test('the confirmed steps and the AI turns, when they are known', () => {
     expect(builderCounterLine(session({ stepCount: 2 }))).toBe('Steps confirmed: 2')
-    expect(builderCounterLine(session({ stepCount: 2, turnsUsed: 3, turnsMax: 60 }))).toBe('Steps confirmed: 2 · AI turns: 3 of 60')
+    expect(builderCounterLine(session({ stepCount: 2, turnsUsed: 3, turnsMax: 60 }))).toBe('Steps confirmed: 2')
   })
 })
 
@@ -447,6 +447,12 @@ describe('capNoticeView (WHICH cap, when it resets, own-key always)', () => {
       'daily attempt limit',
     )
     expect(capNoticeView({ session: session({ status: 'error', lastError: { kind: 'trial-capacity', scope: 'trial' } }) })?.line).toContain('trial')
+  })
+
+  test('not-connected offers an account and mentions no plan and no key', () => {
+    const view = capNoticeView({ reply: { type: 'builder-result', request: 'builder-get-state', ok: false, session: null, errorKind: 'not-connected' } })
+    expect(view).toMatchObject({ connect: true, upgrade: false, offerOwnKey: false })
+    expect(view?.line).not.toMatch(/plan|Solo|key/i)
   })
 
   test('plan-required renders the upgrade path; a nameless failure renders nothing', () => {

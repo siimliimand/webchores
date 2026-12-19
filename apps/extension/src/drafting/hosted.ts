@@ -103,9 +103,9 @@ export function createHostedProvider(deps: HostedProviderDeps): DraftingProvider
       const token = await deps.getToken()
       if (token === null || token === '') {
         // Spec: "MUST send a request only for a paired account with the
-        // hosted-AI entitlement" — an unpaired device refuses BEFORE any
-        // request, and the panel answers with the upgrade path.
-        throw new DraftingApiError('plan_required', 'Hosted AI drafting works with the paired Solo plan — pair this computer and choose a plan to use it.')
+        // hosted-AI entitlement" — an unconnected device refuses BEFORE any
+        // request, and the panel offers to connect an account.
+        throw new DraftingApiError('not_connected', 'Connect a free account to use the AI. Nothing was sent.')
       }
       let response: Response
       try {

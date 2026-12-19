@@ -22,6 +22,7 @@ import { MemorySection } from './MemorySection'
 import { Menu, MenuRow } from './Menu'
 import { PageHead } from './PageHead'
 import { ScheduleForm } from './ScheduleForm'
+import { StandingAnswersForm } from './StandingAnswersForm'
 import { RunButton, WorkflowRunArea, type RunControls } from './WorkflowRunArea'
 
 export interface WorkflowDetailsProps extends RunControls {
@@ -65,9 +66,9 @@ export function WorkflowDetails({
   planState = null,
   ...controls
 }: WorkflowDetailsProps) {
-  const [open, setOpen] = useState<'schedule' | 'rename' | 'delete' | null>(null)
+  const [open, setOpen] = useState<'schedule' | 'rename' | 'delete' | 'standing' | null>(null)
   const [name, setName] = useState('')
-  const toggle = (part: 'schedule' | 'rename' | 'delete'): void => setOpen(open === part ? null : part)
+  const toggle = (part: 'schedule' | 'rename' | 'delete' | 'standing'): void => setOpen(open === part ? null : part)
 
   const id = row.workflowId
   const state = workflowState(row)
@@ -173,6 +174,15 @@ export function WorkflowDetails({
           {open === 'schedule' && (
             <ScheduleForm name={row.name} trigger={row.schedule?.trigger} longestPauseSeconds={row.longestPauseSeconds ?? 0} onSave={(cron) => onSetSchedule(id, cron)} onClose={() => setOpen(null)} />
           )}
+        </MenuRow>
+        <MenuRow
+          icon="clock"
+          label="When something is off"
+          hint="What a run does if it finds nothing, or several things"
+          expanded={open === 'standing'}
+          onClick={() => toggle('standing')}
+        >
+          {open === 'standing' && <StandingAnswersForm workflowId={id} />}
         </MenuRow>
         <li>
           <label className="menu-row">

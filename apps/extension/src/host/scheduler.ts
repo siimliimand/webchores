@@ -109,6 +109,7 @@ import {
   recordScheduleChange,
   setSchedulePaused,
   claimEarlyCheckDay,
+  isEarlyCheckOff,
   addDeviceNotice,
   type AwaySummaryItem,
   type QueueEntry,
@@ -493,7 +494,8 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
     const loaded = await loadTrigger(workflowId, version)
     if (loaded === null) return
     const { trigger } = loaded
-    if (trigger.earlyCheck === false) return // opted out: no check is ever armed
+    // Opted out, in the document or by the approval's switch: no check is ever armed.
+    if (trigger.earlyCheck === false || (await isEarlyCheckOff(workflowId))) return
     const now = deps.now()
     let cursor = now
     for (let guard = 0; guard < 400; guard++) {
@@ -521,7 +523,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
     workflowId: string,
     trigger: ScheduleTrigger,
   ): Promise<{ dueTime: Date; dateKey: string } | null> {
-    if (trigger.earlyCheck === false) return null // task 4.2: opted out
+    if (trigger.earlyCheck === false || (await isEarlyCheckOff(workflowId))) return null // opted out
     const now = deps.now()
     const next = nextOccurrence(trigger, workflowId, now)
     if (next === null) return null

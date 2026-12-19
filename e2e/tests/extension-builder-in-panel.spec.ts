@@ -68,11 +68,10 @@ test('a repeat with a condition, a row and result pages is taught in the panel, 
     await expect.poll(async () => (await state()).status).toBe('pick')
   }
 
-  // The start screen: a name is enough.
+  // The start screen: one sentence and one button.
   await panel.getByRole('button', { name: 'New workflow' }).click()
-  await panel.getByLabel('Workflow name').fill('Part-time ads')
-  await panel.locator('input[name="builder-route"][value="hosted"]').check()
-  await panel.getByRole('button', { name: 'Start the session' }).click()
+  await panel.getByLabel('What do you want done?').fill('Part-time ads')
+  await panel.getByRole('button', { name: 'Start', exact: true }).click()
   await expect(panel.getByRole('heading', { name: 'Point at the first element' })).toBeVisible()
 
   // 1. Point at an ad, choose all, open it.
@@ -139,11 +138,9 @@ test('a repeat with a condition, a row and result pages is taught in the panel, 
 
   // 8. Finish. One request for each description, and none for the buttons.
   await press('That’s everything')
-  await expect.poll(async () => (await state()).status, { timeout: 15_000 }).toBe('standing-questions')
+  // No question follows: the test run starts by itself.
+  await expect.poll(async () => (await state()).status, { timeout: 100_000 }).toMatch(/replay|draft-ready|error/)
   expect((await state()).turnsUsed).toBe(4)
-  await panel.locator('input[name="builder-nothingFound"][value="stop"]').check()
-  await panel.locator('input[name="builder-several"][value="stop"]').check()
-  await press('Confirm the answers')
   await expect.poll(async () => (await state()).status, { timeout: 100_000 }).toMatch(/draft-ready|replay-failed|error/)
   const end = await state()
   expect(end, JSON.stringify({ error: end.error, draft: end.draft })).toMatchObject({ status: 'draft-ready', draft: { replayPassed: true } })

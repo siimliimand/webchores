@@ -61,6 +61,8 @@ import type { SaveFile } from '../host/memoryRun'
 import { createGoogleSender, parseGoogleSendAlarm } from '../google/sender'
 import { chromeGoogleAuth, type IdentityDep } from '../google/auth'
 import { acceptPick } from '../google/pick'
+import { acceptConnect } from '../account/connect'
+import { loadBuilderSession } from '../builder/store'
 import { isDisconnected } from '../google/panel'
 import type { GoogleDeps } from '../google/client'
 import { readActiveRunSnapshot, readRunCorrelation } from '../adapter/runReaders'
@@ -2229,7 +2231,10 @@ async function routePanelMessage(
         ...(raw.standingAnswers !== undefined ? { standingAnswers: raw.standingAnswers } : {}),
         ...(raw.workflowId !== undefined ? { workflowId: raw.workflowId } : {}),
         ...(raw.editRequest !== undefined ? { editRequest: raw.editRequest } : {}),
+        ...(raw.tabId !== undefined ? { tabId: raw.tabId } : {}),
       })
+      // A session started for a tab the user has since left (to connect an account) is brought back to it.
+      if (result.ok && raw.tabId !== undefined) void browser.tabs.update(raw.tabId, { active: true }).catch(() => {})
       const state = await builder.state()
       return {
         type: 'builder-result',
@@ -2239,6 +2244,7 @@ async function routePanelMessage(
         session: state,
         ...(result.ok ? { workflowId: result.workflowId } : {}),
         ...builderCapFieldsOf(state),
+        ...(!result.ok && result.errorKind !== undefined ? { errorKind: result.errorKind } : {}),
       }
     }
     case 'builder-cancel': {
@@ -2492,7 +2498,11 @@ function testGoogle(): GoogleDeps | undefined {
   return (globalThis as { __bwa_test_google?: GoogleDeps }).__bwa_test_google
 }
 
-function handleExternalMessage(host: Host, google?: (message: unknown, senderUrl: string | undefined) => Promise<{ ok: boolean; error?: string }>) {
+function handleExternalMessage(
+  host: Host,
+  google?: (message: unknown, senderUrl: string | undefined) => Promise<{ ok: boolean; error?: string }>,
+  connect?: (message: { nonce?: unknown; code?: unknown }, senderUrl: string | undefined) => Promise<{ ok: boolean; error?: string }>,
+) {
   return (raw: unknown, sender: unknown, sendResponse: (reply: BackgroundToExternal) => void): boolean => {
     if (!isExternalToBackground(raw)) return false
     if (raw.type === 'bring-window-forward') {
@@ -2504,6 +2514,15 @@ function handleExternalMessage(host: Host, google?: (message: unknown, senderUrl
         .catch((error: unknown) => {
           sendResponse({ type: 'bring-window-forward-result', ok: false, error: error instanceof Error ? error.message : String(error) })
         })
+      return true
+    }
+    if (raw.type === 'connect-device') {
+      if (connect === undefined) return false
+      const senderUrl = typeof (sender as { url?: unknown } | undefined)?.url === 'string' ? (sender as { url: string }).url : undefined
+      void connect(raw, senderUrl).then(
+        (result) => sendResponse({ type: 'connect-device-result', ok: result.ok, ...(result.error !== undefined ? { error: result.error } : {}) }),
+        () => sendResponse({ type: 'connect-device-result', ok: false, error: 'Connecting did not work. Try again from the panel.' }),
+      )
       return true
     }
     if (raw.type === 'google-file-chosen') {
@@ -2848,6 +2867,11 @@ export default defineBackground(() => {
     ? null
     : createBuilderSession({
         now: () => new Date(),
+        isConnected: async () => {
+          // E2E build only: specs run without an account unless one says it needs the real gate.
+          if (typeof E2E_AUTO_GRANT !== 'undefined' && E2E_AUTO_GRANT && !(globalThis as { __bwa_test_requireAccount?: boolean }).__bwa_test_requireAccount) return true
+          return Boolean((await loadSettings()).deviceToken)
+        },
         tabs: {
           query: recorderTabs.query,
           get: recorderTabs.get,
@@ -3154,6 +3178,23 @@ export default defineBackground(() => {
             return result.ok ? { ok: true } : { ok: false, error: result.message }
           }
         : undefined,
+      // Only /connect of our own web app, for a request the panel started (account/connect.ts).
+      async (message, senderUrl) => {
+        const result = await acceptConnect(message, senderUrl, {
+          now: Date.now(),
+          isConnected: async () => Boolean((await loadSettings()).deviceToken),
+          pair: async (code) => {
+            const paired = await pairDevice({ type: 'pair-device', code }, delivery)
+            return paired.ok ? { ok: true } : { ok: false, ...(paired.error !== undefined ? { error: paired.error } : {}) }
+          },
+        })
+        if (!result.ok) return { ok: false, error: result.message }
+        // The sentence is kept: a session that stopped for want of an account goes on by itself.
+        if (!STORE_THIN && builder !== null && (await loadBuilderSession())?.lastError?.kind === 'not-connected') {
+          void builder.retryTurn().catch(logHookFailure('connect(retry)'))
+        }
+        return { ok: true }
+      },
     ),
   )
 })

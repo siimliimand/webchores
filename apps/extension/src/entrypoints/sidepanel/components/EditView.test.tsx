@@ -239,7 +239,6 @@ describe('EditView edit-mode start (the contract)', () => {
       name: 'Portal statements',
       editRequest: 'download the PDF instead of the CSV',
       provider: 'hosted',
-      standingAnswers: { nothingFound: 'ask', several: 'ask' },
     })
     expect(JSON.stringify(payload)).not.toContain('"goal"')
     // No other AI route fired.
@@ -354,14 +353,11 @@ describe('EditView after a continuation (the shared pointing card)', () => {
     expect(container.querySelector('[data-change-request]')?.textContent).toContain('download the PDF instead of the CSV')
     expect(Array.from(container.querySelectorAll('[data-step] .steps__title')).map((li) => li.textContent)).toEqual(['Open “Statements”', 'Download “Statement”'])
     expect(api.builderFinish).not.toHaveBeenCalled()
+    vi.mocked(api.builderStandingAnswers).mockResolvedValue(replyWith(resumed({ status: 'replay' })))
     await clickButton('That’s everything')
     expect(api.builderFinish).toHaveBeenCalledTimes(1)
-  })
-
-  test('the final questions keep the workflow’s own answers preselected', async () => {
-    await mountResumed(resumed({ status: 'standing-questions', standingAnswers: { nothingFound: 'stop', several: 'ask' } }))
-    expect(container.querySelector<HTMLInputElement>('input[name="builder-nothingFound"][value="stop"]')?.checked).toBe(true)
-    expect(container.querySelector<HTMLInputElement>('input[name="builder-several"][value="ask"]')?.checked).toBe(true)
+    // No question follows, and no answers are sent: the workflow keeps its own.
+    expect(api.builderStandingAnswers).toHaveBeenCalledWith()
   })
 
   test('the open instruction can be dropped while the edit waits for an answer', async () => {

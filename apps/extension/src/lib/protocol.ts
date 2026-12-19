@@ -376,6 +376,8 @@ export type PanelToBackground =
       standingAnswers?: StandingAnswers
       workflowId?: string
       editRequest?: string
+      /** The tab the job starts on, fixed at the click. */
+      tabId?: number
     }
   /** Throw the session away (scripts unregistered; the day budget stays). */
   | { type: 'builder-cancel' }
@@ -460,7 +462,7 @@ export type PanelToBackground =
    * accepted (decision 7: asked before the cold replay). Values are the
    * schema enums; they are written into the draft's `cases`.
    */
-  | { type: 'builder-standing-answers'; nothingFound: StandingAnswers['nothingFound']; several: StandingAnswers['several'] }
+  | { type: 'builder-standing-answers'; nothingFound?: StandingAnswers['nothingFound']; several?: StandingAnswers['several'] }
   /**
    * The privacy spec's first-request gate (teaching-loop spec "viewable
    * before it is sent"): the session holds its FIRST model request in
@@ -1968,6 +1970,14 @@ export type ExternalToBackground =
   | { type: 'bring-window-forward'; site: string }
   /** The file page's answer (add-condition-paths-tabs-and-google-files 6.3): the nonce of the choice started in the panel and the picked file. */
   | { type: 'google-file-chosen'; nonce: string; fileId: string; name: string; mimeType: string }
+  /** The connect page's answer (add-ai-led-building 2.2): the panel's nonce and an ordinary pairing code. */
+  | { type: 'connect-device'; nonce: string; code: string }
+
+export interface ConnectDeviceReply {
+  type: 'connect-device-result'
+  ok: boolean
+  error?: string
+}
 
 export interface GoogleFileChosenReply {
   type: 'google-file-chosen-result'
@@ -1982,7 +1992,7 @@ export interface BringWindowForwardReply {
   error?: string
 }
 
-export type BackgroundToExternal = BringWindowForwardReply | GoogleFileChosenReply | NotImplementedReply
+export type BackgroundToExternal = BringWindowForwardReply | GoogleFileChosenReply | ConnectDeviceReply | NotImplementedReply
 
 /* ------------------------------------------------------------------ */
 /* Background ↔ builder frame content script (add-guided-builder)      */
@@ -2000,7 +2010,8 @@ export type BackgroundToExternal = BringWindowForwardReply | GoogleFileChosenRep
 export type BuilderToContent =
   /** Build a fresh outline; the frame KEEPS the id → element index and returns the masking ONCE. */
   /** `keep`: an id of the previous outline whose element is described again in the new one (`kept`). */
-  | { type: 'builder-outline'; sessionId: string; keep?: string }
+  /** `marks`: number list items and flag pagers (the AI-led building); the frame keeps doing so for this session. */
+  | { type: 'builder-outline'; sessionId: string; keep?: string; marks?: boolean }
   /** The `{"outline":"more","near":id}` follow-up from the already-built index. */
   | { type: 'builder-outline-more'; sessionId: string; near: string }
   /** The `{"outline":"region","landmark":name}` follow-up. */
@@ -2446,7 +2457,7 @@ const OFFSCREEN_TO_BACKGROUND_TYPES = [
   'delete-attachment-result',
 ] as const
 
-const EXTERNAL_MESSAGE_TYPES = ['bring-window-forward', 'google-file-chosen'] as const
+const EXTERNAL_MESSAGE_TYPES = ['bring-window-forward', 'google-file-chosen', 'connect-device'] as const
 
 const BACKGROUND_TO_PANEL_TYPES = [
   'pong',

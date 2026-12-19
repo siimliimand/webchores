@@ -49,6 +49,7 @@ import { approvalSchedulePlan } from '../settings-logic'
 import { ApprovalDiff, hasApprovalDiffContent } from './ApprovalDiff'
 import { ReadinessItemsList } from './ReadinessItems'
 import { VersionGateSection } from './VersionGateSection'
+import { EarlyCheckSwitch } from './EarlyCheckSwitch'
 import * as api from '../api'
 
 export interface ApprovalScreenProps {
@@ -356,6 +357,11 @@ export function ApprovalScreen({ workflowId, version, doc, effectByStep, baselin
         Approve “{view.name}” <span className="muted">version {version}</span>
       </h1>
       <p className="approval-summary">{view.summary}</p>
+      {view.standingLines.length > 0 && (
+        <p className="muted" data-standing-lines>
+          {view.standingLines.join(' ')}
+        </p>
+      )}
 
       {/* Task 2.2 (spec: approval leads with what changed): the diff BEFORE
           the full view. Warnings first comes from the diff ordering; the
@@ -425,6 +431,7 @@ export function ApprovalScreen({ workflowId, version, doc, effectByStep, baselin
             {view.scheduleLines.map((line) => (
               <p key={line}>{line}</p>
             ))}
+            {doc.trigger !== undefined && doc.trigger.earlyCheck !== false && <EarlyCheckSwitch workflowId={workflowId} />}
           </div>
         </div>
       )}

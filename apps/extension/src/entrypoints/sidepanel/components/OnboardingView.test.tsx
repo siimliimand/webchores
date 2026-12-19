@@ -290,3 +290,24 @@ describe('OnboardingView', () => {
     }
   })
 })
+
+describe('a first run (add-ai-led-building 3.4)', () => {
+  test('one card with one button, at most 40 words, marked seen when pressed', async () => {
+    const onDone = vi.fn()
+    render(<OnboardingView firstRun onDone={onDone} />)
+    expect(container.querySelectorAll('button')).toHaveLength(1)
+    expect(container.querySelectorAll('.card')).toHaveLength(1)
+    const words = [copy.firstRun.title, copy.firstRun.body, copy.firstRun.buttonLabel].join(' ').split(/\s+/)
+    expect(words.length).toBeLessThanOrEqual(40)
+    expect(container.textContent).toContain('never sees your passwords')
+    await clickButton(copy.firstRun.buttonLabel)
+    expect(onDone).toHaveBeenCalledTimes(1)
+    expect(await loadOnboardingSeen()).toBeDefined()
+  })
+
+  test('Help recommends the normal profile before any answer', async () => {
+    render(<OnboardingView onDone={vi.fn()} />)
+    await gotoProfileCard()
+    expect(container.textContent).toContain(copy.profile.normalAnswer)
+  })
+})

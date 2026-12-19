@@ -59,6 +59,21 @@ describe('builder-outline', () => {
   })
 })
 
+describe('builder-outline with marks (add-ai-led-building 4.1)', () => {
+  const list = '<ul><li><a href="/1">One</a></li><li><a href="/2">Two</a></li><li><a href="/3">Three</a></li></ul>'
+
+  test('the marks are there only when asked for', async () => {
+    stage(list)
+    const controller = frame()
+    const plain = await controller.handleCommand({ type: 'builder-outline', sessionId: 's1' })
+    if (plain === null || plain.type !== 'builder-outline-result') throw new Error('no outline reply')
+    expect(plain.outline.entries.some((entry) => entry.group !== undefined)).toBe(false)
+    const marked = await controller.handleCommand({ type: 'builder-outline', sessionId: 's1', marks: true })
+    if (marked === null || marked.type !== 'builder-outline-result') throw new Error('no outline reply')
+    expect(marked.outline.entries.filter((entry) => entry.group?.of === 3)).toHaveLength(3)
+  })
+})
+
 describe('builder-highlight-proposal', () => {
   test('resolves an outline id to the proposal state + the ranked candidates', async () => {
     stage('<a href="https://portal.example/reports" id="reports">Reports</a>')

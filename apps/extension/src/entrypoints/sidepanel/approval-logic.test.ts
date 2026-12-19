@@ -292,7 +292,8 @@ describe('singleSessionNoteLine (add-onboarding task 2.3, decision 4)', () => {
     // buildApprovalView's default keeps every pre-existing caller's
     // behaviour: the first approval view shows the note.
     expect(buildApprovalView(checkDoc).scheduleLines).toContain(onboardingCopy.singleSessionNote)
-    expect(onboardingCopy.singleSessionNote).toContain('"earlyCheck": false')
+    // A switch beside it, not a field to edit.
+    expect(onboardingCopy.singleSessionNote).not.toContain('earlyCheck')
   })
 
   test('with singleSessionNoteShown: true the note is absent (once per workflow)', () => {
@@ -574,5 +575,15 @@ describe('the version gate helpers', () => {
     expect(GATE_APPROVAL_BLOCKED_LINE).toBe('Approval unlocks when every saved case passes.')
     expect(GATE_PENDING_LINE).toContain('Checking the saved test cases')
     expect(RETIRE_STALE_LINE).toBe('This case was already retired.')
+  })
+})
+
+describe('what a run does when something is off (add-ai-led-building 3.5)', () => {
+  test('the default answers read as plain sentences', () => {
+    const view = buildApprovalView({ ...readDoc, cases: { nothingFound: 'ask', several: 'ask' } })
+    expect(view.standingLines).toEqual(['If I find nothing, I stop and ask you.', 'If several things match, I stop and ask you.'])
+  })
+  test('a workflow without answers says nothing about them', () => {
+    expect(buildApprovalView({ ...readDoc, cases: undefined }).standingLines).toEqual([])
   })
 })

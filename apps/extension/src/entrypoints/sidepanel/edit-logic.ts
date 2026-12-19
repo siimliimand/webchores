@@ -20,7 +20,6 @@
  */
 
 import type { DraftingProviderId, StandingAnswers } from '@bwa/drafting'
-import type { NothingFoundAction, SeveralAction } from '@bwa/workflow-schema'
 import type { WorkflowDocument } from '@bwa/workflow-schema'
 import type { WorkflowRecord } from '../../lib/stores'
 
@@ -49,15 +48,9 @@ export interface BuilderEditStartRequest {
   name: string
   editRequest: string
   provider: 'hosted' | DraftingProviderId
-  standingAnswers: StandingAnswers
+  standingAnswers?: StandingAnswers
 }
 
-/**
- * The standing answers' EDIT defaults, preselected in the edit view's
- * start form and changeable before starting. Typed with the schema enums
- * (assignable to the wire's plain-string StandingAnswers).
- */
-export const EDIT_STANDING_DEFAULTS: { nothingFound: NothingFoundAction; several: SeveralAction } = { nothingFound: 'ask', several: 'ask' }
 
 /** THE payload mapping — pure, pinned by the test beside this file. */
 export function editStartPayload(input: {
@@ -65,14 +58,14 @@ export function editStartPayload(input: {
   name: string
   request: string
   provider: 'hosted' | DraftingProviderId
-  standingAnswers: StandingAnswers
+  standingAnswers?: StandingAnswers
 }): BuilderEditStartRequest {
   return {
     workflowId: input.workflowId,
     name: input.name,
     editRequest: input.request.trim(),
     provider: input.provider,
-    standingAnswers: input.standingAnswers,
+    ...(input.standingAnswers !== undefined ? { standingAnswers: input.standingAnswers } : {}),
   }
 }
 

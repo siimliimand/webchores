@@ -38,6 +38,22 @@ import {
 } from '../builder-logic'
 import type { RunBuilderAction } from './BuilderSteps'
 
+/**
+ * "That's everything": the draft and its test run follow without a question
+ * (add-ai-led-building 3.5). Called inside the click, because a test run
+ * downloads for real and Chrome asks for that permission only then.
+ */
+function finishBuilding(session: BuilderSessionStatus, anyway = false) {
+  return () => {
+    const access = session.needsDownloads === true ? api.requestDownloadsAccess() : Promise.resolve(true)
+    return access.then(async () => {
+      const reply = await api.builderFinish(...(anyway ? ([true] as const) : ([] as const)))
+      return reply?.ok === true && reply.session?.status === 'standing-questions' ? api.builderStandingAnswers() : reply
+    })
+  }
+}
+
+
 export function BuilderPointing({ session, busy, run }: { session: BuilderSessionStatus; busy: boolean; run: RunBuilderAction }) {
   const moved = movedNotice(session)
   const picked = session.status === 'pick' ? session.picked : null
@@ -98,7 +114,7 @@ export function BuilderPointing({ session, busy, run }: { session: BuilderSessio
         <div className="builder-finish">
           <LooseEnds session={session} busy={busy} run={run} />
           <div className="actions">
-            <button type="button" className="btn" data-finish disabled={busy} onClick={() => void run(() => api.builderFinish())}>
+            <button type="button" className="btn" data-finish disabled={busy} onClick={() => void run(finishBuilding(session))}>
               {FINISH_LABEL}
             </button>
           </div>
@@ -179,7 +195,7 @@ function LooseEnds({ session, busy, run }: { session: BuilderSessionStatus; busy
         <button type="button" className="btn btn--primary" disabled={busy} onClick={() => setHidden(key)}>
           {LOOSE_GO_BACK_LABEL}
         </button>
-        <button type="button" className="btn" data-finish-anyway disabled={busy} onClick={() => void run(() => api.builderFinish(true))}>
+        <button type="button" className="btn" data-finish-anyway disabled={busy} onClick={() => void run(finishBuilding(session, true))}>
           {LOOSE_CONTINUE_LABEL}
         </button>
       </div>

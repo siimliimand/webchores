@@ -9,6 +9,8 @@
  * nothing here throws, and the panel never uses alert().
  */
 
+import { startConnect } from '../../account/connect'
+import { autoGrantOrRequest } from '../../lib/e2eGrant'
 import { browser } from '#imports'
 import type { StandingAnswers } from '@bwa/drafting'
 import type { WorkflowDocument } from '@bwa/workflow-schema'
@@ -839,7 +841,7 @@ export interface BuilderEditStartRequest {
   name: string
   editRequest: string
   provider: 'hosted' | DraftingProviderId
-  standingAnswers: StandingAnswers
+  standingAnswers?: StandingAnswers
 }
 
 /** The live session projection, or `session: null` when idle. */
@@ -1073,8 +1075,8 @@ export async function builderFixReplay(): Promise<BuilderResultReply | null> {
 }
 
 /** The two standing answers, confirmed or changed after the done claim. */
-export async function builderStandingAnswers(nothingFound: StandingAnswers['nothingFound'], several: StandingAnswers['several']): Promise<BuilderResultReply | null> {
-  return replyOf<BuilderResultReply>(await send({ type: 'builder-standing-answers', nothingFound, several }), 'builder-result')
+export async function builderStandingAnswers(nothingFound?: StandingAnswers['nothingFound'], several?: StandingAnswers['several']): Promise<BuilderResultReply | null> {
+  return replyOf<BuilderResultReply>(await send({ type: 'builder-standing-answers', ...(nothingFound !== undefined ? { nothingFound } : {}), ...(several !== undefined ? { several } : {}) }), 'builder-result')
 }
 
 /**
@@ -1166,5 +1168,50 @@ export async function dispatchSettingsMessage(message: SettingsDispatchMessage):
       return setSuccessNotices(message.workflowId, message.enabled)
     case 'workflow-rename':
       return workflowRename(message.workflowId, message.name)
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Connecting an account (add-ai-led-building 2.4)                     */
+/* ------------------------------------------------------------------ */
+
+/** Must be the first thing a click awaits: Chrome's permission prompt needs the click. */
+export function requestBackendAccess(webOrigin: string): Promise<boolean> {
+  if (typeof browser.permissions?.request !== 'function') return Promise.resolve(true)
+  return autoGrantOrRequest({ origins: [`${webOrigin}/*`], permissions: [] }, (request) =>
+    browser.permissions.request(request as Parameters<typeof browser.permissions.request>[0]),
+  )
+}
+
+/** Starts a connection request and opens our web app's `/connect` page for it. */
+export async function openConnectPage(webOrigin: string): Promise<void> {
+  const { url } = await startConnect({ now: Date.now(), webOrigin, extensionId: browser.runtime.id })
+  await browser.tabs.create({ url })
+}
+
+/** The front tab, as the start screen needs it: its id and site, or null on a page a workflow cannot use. */
+export function watchStartPage(onPage: (page: { tabId: number; host: string } | null) => void): () => void {
+  let stopped = false
+  let latest = 0
+  const read = (): void => {
+    const asked = ++latest
+    void browser.tabs
+      .query({ active: true, currentWindow: true })
+      .then(([tab]) => {
+        if (tab?.id === undefined || tab.url === undefined || !/^https?:/i.test(tab.url)) return null
+        return { tabId: tab.id, host: new URL(tab.url).hostname.toLowerCase() }
+      })
+      .catch(() => null)
+      .then((page) => {
+        if (!stopped && asked === latest) onPage(page)
+      })
+  }
+  browser.tabs.onActivated.addListener(read)
+  browser.tabs.onUpdated.addListener(read)
+  read()
+  return () => {
+    stopped = true
+    browser.tabs.onActivated.removeListener(read)
+    browser.tabs.onUpdated.removeListener(read)
   }
 }

@@ -16,7 +16,7 @@
  * - The single-session note keeps the three facts of the existing
  *   approval-logic.ts `earlyCheckOnboardingLine`: the early check opens the
  *   site, single-session sites can end the user's session elsewhere, and
- *   `"earlyCheck": false` turns it off.
+ *   the switch beside it turns it off.
  *
  * Claims discipline: every line is TRUE of THIS build (docs/store/
  * listing.md) — read-only jobs, the user's own computer, nothing runs on our
@@ -96,10 +96,10 @@ export const onboardingCopy = {
    * early-check switch). Modeled on approval-logic.ts
    * `earlyCheckOnboardingLine` and keeps its three facts: the early check
    * opens the site before runs, single-session sites can end the user's
-   * session in another tab, and `"earlyCheck": false` turns it off.
+   * session in another tab, and the switch beside it turns it off.
    */
   singleSessionNote:
-    'Before a run, the early check opens the site once to confirm you are still signed in. On sites that allow only one signed-in session at a time, this can end your session in another tab — set "earlyCheck": false in the trigger to turn the check off.',
+    'Before a run, the early check opens the site once to see that you are still signed in. On a site that allows only one sign-in at a time, this can sign you out in another tab. Switch the check off here if that happens.',
 
   /**
    * The card write refusals link to (task 2.4): what version 1 can do, one
@@ -146,6 +146,16 @@ export const onboardingCopy = {
       'You describe it in your own words, and the AI makes one step on that element. WebChores does not press buttons that clearly pay, like “Pay now”.',
     inspect:
       'The inspect view shows a workflow\'s steps in full detail — it is there for developers. You do not need it to build your first workflow.',
+  },
+
+  /**
+   * The one card of a first run (add-ai-led-building 3.4): at most 40 words;
+   * everything else about limits is in Help (the guide above).
+   */
+  firstRun: {
+    title: 'Welcome to WebChores',
+    body: 'Show a chore on a website once, and WebChores repeats it. It never sees your passwords. It works only while your computer and Chrome are on.',
+    buttonLabel: 'Get started',
   },
 } as const
 

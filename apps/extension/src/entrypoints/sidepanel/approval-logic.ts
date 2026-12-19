@@ -100,6 +100,8 @@ export interface ApprovalView {
   summary: string
   /** One plain-language sentence per step, in document order. */
   steps: string[]
+  /** What a run does when it finds nothing or several things, in plain words. */
+  standingLines: string[]
   /** The sites the workflow may visit. */
   sites: string[]
   /** "This will request access to a.example, b.example." */
@@ -150,6 +152,21 @@ function stripMatchPattern(pattern: string): string {
   return match === null ? pattern : (match[1] ?? pattern)
 }
 
+const NOTHING_FOUND_LINES = {
+  ask: 'If I find nothing, I stop and ask you.',
+  stop: 'If I find nothing, I stop and the run counts as failed.',
+  succeed_empty: 'If I find nothing, that counts as done.',
+} as const
+const SEVERAL_LINES = {
+  ask: 'If several things match, I stop and ask you.',
+  stop: 'If several things match, I stop and the run counts as failed.',
+} as const
+
+export function standingLines(doc: Pick<WorkflowDocument, 'cases'>): string[] {
+  const { nothingFound, several } = doc.cases ?? {}
+  return [...(nothingFound === undefined ? [] : [NOTHING_FOUND_LINES[nothingFound]]), ...(several === undefined ? [] : [SEVERAL_LINES[several]])]
+}
+
 /**
  * Builds the approval view. add-onboarding (task 2.3): `opts
  * .singleSessionNoteShown` is the stored once-per-workflow marker
@@ -170,6 +187,7 @@ export function buildApprovalView(
     name: doc.name,
     summary: rendered.summary,
     steps: rendered.steps,
+    standingLines: standingLines(doc),
     sites: rendered.sites,
     accessLine: `This will request access to ${domains.join(', ')}.`,
     downloadsLine: request.optionalPermissions.includes('downloads')

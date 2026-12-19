@@ -25,6 +25,8 @@
  * 8); the background only verifies the grant.
  */
 
+import { NOT_CONNECTED_LINE } from '../connect-logic'
+import { ConnectAccount } from './ConnectAccount'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { DraftingProviderId, SelfTestFailureReport } from '@bwa/drafting'
 import type { NothingFoundAction, SeveralAction } from '@bwa/workflow-schema'
@@ -137,6 +139,8 @@ interface Feedback {
   text: string
   /** Optional link rendered under the text (the hosted upgrade path). */
   href?: string
+  /** The way on is connecting a free account. */
+  connect?: true
 }
 
 /** The route choices (task 2.1 + add-hosted-ai-drafting task 3.1 + add-chat-connector task 4.1). Key routes need a configured key; routes A, C and D need none. */
@@ -236,6 +240,10 @@ export function DraftingView({ workflowId, onDone, onDraftValid, onOpenWhatVersi
             kind: 'error',
             text: aiCapNoticeCopy(reply.capScope ?? 'workflow', reply.resetsAt),
           })
+          return
+        }
+        if (reply.outcome === 'provider_error' && reply.errorKind === 'not_connected') {
+          setNotice({ kind: 'error', text: NOT_CONNECTED_LINE, connect: true })
           return
         }
         if (reply.outcome === 'provider_error' && reply.errorKind === 'plan_required') {
@@ -569,25 +577,28 @@ export function DraftingView({ workflowId, onDone, onDraftValid, onOpenWhatVersi
   // isWriteRefusal like every other surface.
   const topNotice =
     notice !== null && (
-      <p className={`notice notice--${notice.kind === 'error' ? 'error' : 'ok'}`} role="status">
-        {notice.text}
-        {notice.href !== undefined && (
-          <>
-            {' '}
-            <a href={notice.href} target="_blank" rel="noreferrer">
-              See plans and upgrade
-            </a>
-          </>
-        )}
-        {notice.kind === 'error' && onOpenWhatVersion1CanDo !== undefined && isWriteRefusal(notice.text) && (
-          <>
-            {' '}
-            <button type="button" className="btn btn--link" onClick={onOpenWhatVersion1CanDo}>
-              {onboardingCopy.whatVersion1CanDo.title}
-            </button>
-          </>
-        )}
-      </p>
+      <>
+        <p className={`notice notice--${notice.kind === 'error' ? 'error' : 'ok'}`} role="status">
+          {notice.text}
+          {notice.href !== undefined && (
+            <>
+              {' '}
+              <a href={notice.href} target="_blank" rel="noreferrer">
+                See plans and upgrade
+              </a>
+            </>
+          )}
+          {notice.kind === 'error' && onOpenWhatVersion1CanDo !== undefined && isWriteRefusal(notice.text) && (
+            <>
+              {' '}
+              <button type="button" className="btn btn--link" onClick={onOpenWhatVersion1CanDo}>
+                {onboardingCopy.whatVersion1CanDo.title}
+              </button>
+            </>
+          )}
+        </p>
+        {notice.connect === true && <ConnectAccount />}
+      </>
     )
 
   // Self-test passed: App switches to the approval screen; this is the beat in between.

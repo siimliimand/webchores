@@ -28,9 +28,10 @@ export interface OnboardingGuideProps {
   startCard?: 'whatVersion1CanDo'
   /** Called on finish AND skip (both mark the guide seen, decision 4). */
   onDone: () => void
+  firstRun?: boolean
 }
 
-export function OnboardingGuide({ startCard, onDone }: OnboardingGuideProps) {
+export function OnboardingGuide({ startCard, onDone, firstRun }: OnboardingGuideProps) {
   // The bundled list is fetched ONCE at mount (an extension-internal file,
   // not the network) so the first-site click stays synchronous over cached
   // state — the permission request must be the click's first call.
@@ -65,6 +66,7 @@ export function OnboardingGuide({ startCard, onDone }: OnboardingGuideProps) {
   return (
     <OnboardingView
       startCard={startCard}
+      firstRun={firstRun}
       onDone={onDone}
       requestSiteAccess={requestSiteAccess}
       restrictedSites={restrictedSites}

@@ -48,6 +48,7 @@ import type { InputType } from '@bwa/workflow-schema'
 import { computeA11yContext, composedAncestors, isSensitiveField } from '../recorder/a11y'
 import { createPlaceholderNamer, maskValue, type PlaceholderNamer } from '../recorder/mask'
 import { createOutlineIndex, type OutlineIndex } from './outlineIndex'
+import { markEntries } from './outlineMarks'
 
 /** One outline entry (design decision 4's exact shape). No selector fields, ever. */
 export interface OutlineEntry {
@@ -57,6 +58,10 @@ export interface OutlineEntry {
   nearby: string
   state?: string
   frame?: string
+  /** Item n of a list of alike entries (only with `marks`). */
+  group?: { n: number; of: number }
+  /** A control of result pages (only with `marks`). */
+  pager?: true
 }
 
 export interface PageOutline {
@@ -84,6 +89,8 @@ export interface OutlineDeps {
   frameLabel?(iframe: Element): string
   maxEntries?: number
   maxCharacters?: number
+  /** Mark lists and pagers (the AI-led building only: older prompts do not read them). */
+  marks?: boolean
 }
 
 /**
@@ -514,6 +521,8 @@ export function buildOutline(root: Document | DocumentFragment, deps: OutlineDep
   sorted.forEach((pair, index) => {
     pair.entry.id = `e${index + 1}`
   })
+  // Before the caps, so a mark counts towards the size limit like any field.
+  if (deps.marks === true) markEntries(sorted)
 
   const allEntries = sorted.map((pair) => pair.entry)
   const capped = applyCaps(allEntries, maxEntries, maxCharacters)

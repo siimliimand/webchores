@@ -155,6 +155,8 @@ export interface SpawnBackendOptions {
    * caps). Merged OVER the defaults below.
    */
   extraEnv?: Record<string, string>
+  /** Serve under this hostname (BASE_URL and WEB_ORIGIN), for specs whose browser opens the web app. */
+  publicHost?: string
 }
 
 /**
@@ -169,7 +171,8 @@ export async function spawnBackend(options: SpawnBackendOptions): Promise<Backen
     ...process.env,
     DATABASE_URL: options.databaseUrl,
     AUTH_SECRET: randomBytes(32).toString('hex'),
-    BASE_URL: baseUrl,
+    BASE_URL: options.publicHost === undefined ? baseUrl : `http://${options.publicHost}:${port}`,
+    ...(options.publicHost === undefined ? {} : { WEB_ORIGIN: `http://${options.publicHost}:${port}` }),
     PORT: String(port),
     MAILER: 'console',
     JOBS_ENABLED: 'true',

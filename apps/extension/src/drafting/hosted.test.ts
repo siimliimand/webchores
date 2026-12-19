@@ -63,10 +63,10 @@ describe('hosted drafting provider', () => {
     expect(calls[0]).not.toContain('token=')
   })
 
-  test('refuses BEFORE any request when no device token is stored (unpaired)', async () => {
+  test('refuses BEFORE any request when no device token is stored, without a word about a plan', async () => {
     const calls: string[] = []
     const provider = createHostedProvider(deps({ getToken: async () => null, fetch: fetchJson(200, { text: 'x' }, calls) }))
-    await expect(provider.send(TURNS)).rejects.toMatchObject({ kind: 'plan_required' })
+    await expect(provider.send(TURNS)).rejects.toMatchObject({ kind: 'not_connected', message: expect.not.stringMatching(/plan|Solo/i) })
     expect(calls).toHaveLength(0)
   })
 
@@ -144,8 +144,8 @@ describe('hosted drafting provider', () => {
   test('defaultHostedProvider binds the pairing and backend origin from settings', async () => {
     setStorageDriver(new MemoryDriver())
     const provider = await defaultHostedProvider({ workflowId: 'wf-9', sessionId: 'abc', purpose: 'draft' })
-    // An unpaired MemoryDriver answers settings {} → getToken refuses without a fetch.
-    await expect(provider.send(TURNS)).rejects.toMatchObject({ kind: 'plan_required' })
+    // An unconnected MemoryDriver answers settings {} → getToken refuses without a fetch.
+    await expect(provider.send(TURNS)).rejects.toMatchObject({ kind: 'not_connected' })
   })
 
   test('the outline SIZE rides the body when provided and is omitted when absent (task 6.1)', async () => {
