@@ -5923,6 +5923,7 @@ describe('the AI looks before it asks (add-ai-led-building 9)', () => {
           if (message.id === 'e1') return { ...(reply as object), similar: LIST }
           if (message.id === 'e4') return { ...(reply as object), locators: [{ locator: 'beside=Töö tüüp', matches: 1 }, { locator: 'css=aside > div', matches: 1 }, { locator: 'pos=1,2', matches: 1 }] }
           if (message.id === 'e3') return { ...(reply as object), href: ad(5) }
+          if (message.id === 'e2') return { ...(reply as object), locators: [{ locator: 'role=heading[name=Job details]', matches: 1 }, { locator: 'pos=1,1', matches: 1 }] }
         }
         if (message.type === 'builder-check-expect') return { type: 'builder-check-expect-result', checks: [{ check: 'elementPresent', passed: true }], url: START_URL }
         return reply
@@ -5935,6 +5936,7 @@ describe('the AI looks before it asks (add-ai-led-building 9)', () => {
           if (n === undefined && request.locators[0] === 'css=#e3' && h.page.url !== ad(1)) return { ok: false, error: 'not-found' }
           return { ok: true, matchCount: 1, url: n !== undefined ? ad(Number(n)) : request.locators[0] === 'css=#e3' ? h.page.url : ad(1), checks: [{ check: 'textVisible', passed: true }] }
         }
+        if (request.locators[0] === 'role=heading[name=Job details]') return { ok: true, matchCount: 1, url: h.page.url, checks: [{ check: 'elementPresent', passed: true }], extracted: [{ name: request.extractName as string, value: 'Job details' }] }
         const value = request.locators.filter((locator) => locator.startsWith('beside=')).map((locator) => shown()[locator.slice('beside='.length)]).find((text) => text !== undefined)
         if (value === undefined) return { ok: false, error: 'not-found' }
         return { ok: true, matchCount: 1, url: h.page.url, checks: [{ check: 'elementPresent', passed: true }], extracted: [{ name: request.extractName as string, value }] }
@@ -6012,6 +6014,25 @@ describe('the AI looks before it asks (add-ai-led-building 9)', () => {
     expect((await session()).log[1]?.capture.condition).toMatchObject({ comparisons: [{ value: 'osaline tööaeg' }] })
     // The next steps are made on an item that counts.
     expect(h.runCalls.some((call) => call.locators[0] === `nth=4|${LIST.locator}`)).toBe(true)
+  })
+
+  test('a value read from a heading cannot be looked at: the AI is told which step to drop, and reads the field by its caption', async () => {
+    const readHeading = led({ action: { kind: 'extract', target: 'e2', value: 'job_type' } })
+    const h = await start([openEach, readHeading, lookEnglish, led({ drop: { step: 2 } }), readType, look, lookEnglish, fullTime])
+    await yes(h, 'each of these 6')
+    await yes(h, 'as the job type')
+    expect(await asked(h, 'I will take this step out again')).toContain('Search')
+    expect(allTurns(h)).toContain('Answer "drop" for step 2, then read the field with an extract step on its caption entry')
+    await h.service.approveStep()
+    await yes(h, 'as the job type')
+    await asked(h, 'Which job type')
+  })
+
+  test('reading a name again says which step has it and that it can be dropped', async () => {
+    const h = await opened([readType, led({ drop: { step: 2 } })])
+    await asked(h, 'I will take this step out again')
+    expect(allTurns(h)).toContain('already used by confirmed step 2')
+    expect(allTurns(h)).toContain('answer "drop" for step 2 first')
   })
 
   test('asking the user for the words is sent back once with "look first"', async () => {

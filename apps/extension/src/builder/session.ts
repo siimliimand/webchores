@@ -1792,7 +1792,8 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
   async function ledProposalRefusal(session: BuilderSessionState, action: GuidedAction): Promise<string | null> {
     if ((session.change ?? null) !== null) return null
     if (action.kind === 'extract' && action.value !== undefined && readNamesOf(session).has(action.value)) {
-      return `the name "${action.value}" is already used by a confirmed step. A value that was read is known already: do not read it again. If you need a different value, give it another name`
+      const index = session.log.findIndex((step) => step.type === 'extract' && step.set === action.value)
+      return `the name "${action.value}" is already used by confirmed step ${index + 1}. A value that was read is known already: do not read it again. If that step read the wrong element, answer "drop" for step ${index + 1} first. If you need a different value, give it another name`
     }
     if ((action.kind === 'click' || action.kind === 'navigate') && session.log.some((step) => step.capture.pages !== undefined)) {
       const pager = await tabCommand(session, { type: 'builder-pager', sessionId: session.sessionId, id: action.target })
@@ -1933,6 +1934,18 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     if ((session.change ?? null) !== null) return refuse('a confirmed step is being changed: propose the step that replaces it')
     const step = captionedReads(session).find((read) => read.set === look.value)
     if (step === undefined) {
+      // The value was read, but not by a field's caption: say which step, and how to read it again.
+      const index = session.log.findIndex((read) => read.type === 'extract' && read.set === look.value)
+      const read = session.log[index]
+      if (read !== undefined && remindOnce(session, `uncaptioned:${read.id}`)) {
+        const wanted = new Set((look.names ?? []).map((name) => name.toLowerCase()))
+        const captions = (session.outline?.entries ?? []).filter((entry) => entry.role === 'caption' && wanted.has(entry.name.toLowerCase()))
+        const where = captions.length > 0 ? ` The outline has the caption ${captions.map((entry) => `"${entry.name}" (${entry.id})`).join(', ')}.` : ''
+        return remind(
+          session,
+          `step ${index + 1} reads "${stepLineOf(read)}", which is not a field read by its caption, so other items cannot be compared by it. Answer "drop" for step ${index + 1}, then read the field with an extract step on its caption entry.${where}`,
+        )
+      }
       const readable = captionedReads(session).map((read) => read.set)
       return refuse(
         readable.length > 0
