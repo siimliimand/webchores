@@ -228,7 +228,8 @@ const windows: WindowsDep = {
     const created = await browser.windows.create(createData)
     const id = created?.id
     if (id === undefined) throw new Error('chrome.windows.create returned no id')
-    return { id }
+    const tabId = created?.tabs?.[0]?.id
+    return { id, ...(tabId !== undefined ? { tabId } : {}) }
   },
   get: async (windowId) => {
     const found = await browser.windows.get(windowId)

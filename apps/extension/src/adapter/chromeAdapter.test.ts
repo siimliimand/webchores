@@ -316,6 +316,24 @@ describe('openPage', () => {
     expect(second).toBe(first)
   })
 
+  test('a navigate to another address loads it in the run\'s own tab: one run, one tab', async () => {
+    const h = makeHarness()
+    const pending = h.adapter.openPage('https://portal.example/statements')
+    h.runtime.notify(100, 0, 'https://portal.example/statements')
+    const first = await pending
+    const loads: string[] = []
+    Object.assign(h.bus, {
+      update: async (tabId: number, update: { url: string }) => {
+        loads.push(update.url)
+        h.runtime.notify(tabId, 0, update.url)
+      },
+    })
+    expect(await h.adapter.openPage('https://portal.example/item/1', { reuseExisting: true })).toBe(first)
+    expect(await h.adapter.openPage('https://portal.example/item/2', { load: true })).toBe(first)
+    expect(loads).toEqual(['https://portal.example/item/1', 'https://portal.example/item/2'])
+    expect(h.automation.opened).toHaveLength(1) // no second tab
+  })
+
   test('a resumed run leaves a sign-in page the user already passed in another tab', async () => {
     const h = makeHarness()
     const pending = h.adapter.openPage('https://portal.example/statements')

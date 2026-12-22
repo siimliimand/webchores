@@ -467,11 +467,12 @@ test.describe('extension recorder', () => {
         `failure: ${JSON.stringify(run1?.state.failure)} · log: ${JSON.stringify(run1?.state.log)}`,
       ).toBe('succeeded')
 
-      // Close the finished run's tab (tidy; run #2 opens its own anyway —
-      // openPage only ever reuses ITS OWN run tabs, never a second run's).
-      for (const page of extensionSession.context.pages()) {
-        if (page.url().startsWith(origin)) await page.close()
-      }
+      // The finished run closed its own tab (decision 062).
+      await pollFor(
+        'the first run closing its tab',
+        async () => extensionSession.context.pages().filter((page) => page.url().startsWith(origin)).length,
+        (count) => count === 0,
+      )
 
       // The run log names the matched PRIMARY locator, without warnings.
       const run1Click = run1?.state.log.find((entry) => entry.stepId === clickStep?.id)
@@ -502,16 +503,17 @@ test.describe('extension recorder', () => {
         `failure: ${JSON.stringify(run2?.state.failure)} · log: ${JSON.stringify(run2?.state.log)}`,
       ).toBe('succeeded')
 
-      // PROOF the run acted on the DRIFTED page: its tab shows the drift
-      // marker the fixture's own rewriter adds (fixtures/src/drift.ts) and the
-      // relabelled button. Without this the fallback assertions below could
-      // pass against a page that never drifted.
-      const run2Tabs = extensionSession.context.pages().filter((page) => page.url().startsWith(`${origin}/statements`))
-      expect(run2Tabs.length).toBeGreaterThanOrEqual(1)
-      const run2Tab = run2Tabs.at(0)
-      if (run2Tab === undefined) throw new Error('run 2 left no tab on the statements page')
+      // PROOF the run acted on the DRIFTED page: the run closed its tab when it
+      // ended (decision 062), so the same address is opened here and shows the
+      // drift marker the fixture's own rewriter adds (fixtures/src/drift.ts)
+      // and the relabelled button. Without this the fallback assertions below
+      // could pass against a page that never drifted.
+      expect(extensionSession.context.pages().filter((page) => page.url().startsWith(`${origin}/statements`))).toHaveLength(0)
+      const run2Tab = await extensionSession.context.newPage()
+      await run2Tab.goto(`${origin}/statements`)
       await expect(run2Tab.locator('[data-drift="moved-controls"]')).toBeVisible({ timeout: 20_000 })
       await expect(run2Tab.locator('#search-button')).toHaveText('Find')
+      await run2Tab.close()
 
       // THE FALLBACK WARNING PATH (task 5.1): the primary role locator no
       // longer matches (the drifted button reads "Find"), the ranked list's

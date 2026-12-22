@@ -598,7 +598,8 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
     }
     await clearSignInExpiry(deps.alarms, next.runId)
     waveTouched.delete(next.runId)
-    await automation.forgetRun(next.runId)
+    // A finished run closes every tab it opened (forgotten first, so no interruption is read).
+    await automation.closeRunTab(next.runId)
     await setActiveRun(null)
     keepAwake.release()
     await recomputeBadge()

@@ -126,6 +126,32 @@ describe('the tab registry', () => {
     expect(await wm.closeRunTab('run-exp')).toBe(false)
     expect(await wm.closeRunTab('run-unknown')).toBe(false)
   })
+
+  test('closing the last run tab closes the blank tab the window opened with, so the window goes; a waiting run keeps it', async () => {
+    let blank = 0
+    const wm = createWindowManager({
+      windows: {
+        ...browser.windowsDep,
+        create: async (createData) => {
+          const created = await browser.windowsDep.create(createData)
+          blank = (await browser.tabsDep.create({ windowId: created.id, url: 'about:blank' })).id
+          return { ...created, tabId: blank }
+        },
+      },
+      tabs: browser.tabsDep,
+    })
+    const first = await wm.openTab('https://portal.supplier.example/a', 'run-1')
+    await wm.openTab('https://portal.supplier.example/b', 'run-waiting')
+    expect(await wm.closeRunTab('run-1')).toBe(true)
+    expect(browser.tabs.has(first)).toBe(false)
+    expect(browser.tabs.has(blank)).toBe(true) // another run still holds a tab here
+
+    expect(await wm.closeRunTab('run-waiting')).toBe(true)
+    expect(browser.tabs.has(blank)).toBe(false)
+    expect(await driver.get('automationWindow')).toBeUndefined()
+    await wm.openTab('https://portal.supplier.example/c', 'run-2')
+    expect(browser.createdWindows).toHaveLength(2) // the next run opens a new window
+  })
 })
 
 describe('named tabs (task 4.3 of add-condition-paths-tabs-and-google-files)', () => {

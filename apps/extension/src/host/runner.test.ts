@@ -192,6 +192,20 @@ describe('on-demand run end-to-end', () => {
     expect(h.alarms.cleared).toContain(`step:${runId}:s2`) // finished run's watchdog cleared
   })
 
+  test('a finished run closes every tab it opened', async () => {
+    await h.activate(makeFetchDoc('wf_tabs', [assertStep()]))
+    const result = await h.host.runOnDemand('wf_tabs')
+    const runId = result.ok ? result.runId : ''
+    const main = await h.host.automation.openTab(`https://${portalDomain()}/statements`, runId)
+    const second = await h.host.automation.openTab(`https://${portalDomain()}/invoices`, runId, 'invoices')
+
+    await h.host.advanceActive({ type: 'step-completed' })
+    expect((await loadRunHistory()).map((record) => record.state.status)).toEqual(['succeeded'])
+    expect(h.browser.tabs.has(main)).toBe(false)
+    expect(h.browser.tabs.has(second)).toBe(false)
+    expect(await h.host.automation.tabsOfRun(runId)).toEqual([])
+  })
+
   test('runOnDemand without an active version is refused', async () => {
     const result = await h.host.runOnDemand('wf_missing')
     expect(result.ok).toBe(false)

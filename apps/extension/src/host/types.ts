@@ -52,7 +52,8 @@ export interface PermissionsDep {
 
 /** The `chrome.windows` slice the automation window manager uses (task 4.5). */
 export interface WindowsDep {
-  create(createData: { focused?: boolean; type?: 'normal' | 'popup'; url?: string }): Promise<{ id: number }>
+  /** `tabId` is the tab the window opened with, when Chrome names it. */
+  create(createData: { focused?: boolean; type?: 'normal' | 'popup'; url?: string }): Promise<{ id: number; tabId?: number }>
   /** Rejects when the window no longer exists (tab/window liveness probes). */
   get(windowId: number): Promise<{ id: number }>
   update(windowId: number, updateInfo: { focused?: boolean; state?: 'normal' | 'minimized' | 'maximized' | 'fullscreen' }): Promise<unknown>

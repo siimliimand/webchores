@@ -1045,6 +1045,18 @@ export function createChromePageAdapter(deps: ChromePageAdapterDeps): ChromePage
       let tabId: number
       if (runId !== '') {
         await settlePendingRegistration(runId)
+        // A run works in ONE tab: another address loads in the tab it already has.
+        if (deps.tabs.update !== undefined) {
+          for (const entry of [...sessions].reverse()) {
+            if (entry.name !== 'main' || entry.runId !== runId || !(await tabAlive(entry.tabId))) continue
+            entry.requestedUrl = url
+            await loadInTab(entry, url)
+            sessions.splice(sessions.indexOf(entry), 1)
+            sessions.push(entry)
+            activeName = 'main'
+            return entry.session
+          }
+        }
         tabId = await deps.automation.openTab(url, runId)
       } else {
         // The first navigate of a freshly started run: no correlation exists

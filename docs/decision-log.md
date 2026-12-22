@@ -862,3 +862,15 @@ The server counted 0.026/0.26, so the spending caps counted several times too li
 **Not looked at:** how a run of many thousands of items fares: the list of done items and page addresses grows with each item in the extension's storage, and the service worker must last that long.
 
 **Revisit trigger:** a run that stops or fills the storage before its list ends.
+
+## 062 — 2026-12-22 — decided by the owner — A run works in one tab and closes its tabs when it ends (amends 028 and the automation window of 006.3)
+
+**Context:** A trial run that collected rows into a CSV opened at least five tabs in the automation window and left them open after it finished. Each `navigate` to another address opened a new tab, and a finished run only forgot its tabs.
+
+**Decision:**
+
+1. **A run's `navigate` loads the address in the run's own tab** when it already has one, also when going back or retrying a set-aside item. Named tabs (`tab` steps, 045.2) are unchanged.
+2. **A run that ends closes every tab it opened**: succeeded, failed, stopped or skipped. A waiting run (sign-in, a question, a changed page) keeps its tab until it ends.
+3. **The automation window closes with the last run tab**: its blank first tab is closed when no run holds a tab, and the next run opens a new unfocused window.
+
+**Revisit trigger:** a user who wants to look at the page a failed run ended on.

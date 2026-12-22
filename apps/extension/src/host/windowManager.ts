@@ -29,6 +29,8 @@ const TABS_KEY = 'automationTabs'
 /** Persisted singleton-window bookkeeping. */
 export interface PersistedWindow {
   windowId: number
+  /** The blank tab the window was created with; closed with the last run tab, so the window goes too. */
+  blankTabId?: number
 }
 
 /** One tab the runner opened for a run, persisted for restart recovery. */
@@ -114,9 +116,11 @@ async function saveRegistry(registry: RegisteredTab[]): Promise<void> {
 export function createWindowManager(deps: WindowManagerDeps): AutomationWindowManager {
   let discovered = false
   let cachedWindowId: number | undefined
+  let blankTabId: number | undefined
 
   async function persistedWindowId(): Promise<number | undefined> {
     const stored = await getStorageDriver().get<PersistedWindow>(WINDOW_KEY)
+    blankTabId = stored?.blankTabId
     return stored?.windowId
   }
 
@@ -136,8 +140,31 @@ export function createWindowManager(deps: WindowManagerDeps): AutomationWindowMa
     }
     const created = await deps.windows.create({ focused: false, type: 'normal', url: 'about:blank' })
     cachedWindowId = created.id
-    await getStorageDriver().set(WINDOW_KEY, { windowId: created.id } satisfies PersistedWindow)
+    blankTabId = created.tabId
+    await getStorageDriver().set(WINDOW_KEY, { windowId: created.id, ...(created.tabId !== undefined ? { blankTabId: created.tabId } : {}) } satisfies PersistedWindow)
     return created.id
+  }
+
+  /**
+   * No run holds a tab any more: close the window's blank tab, so Chrome closes
+   * the window with it once nothing else is open there. The next run opens a new window.
+   */
+  async function closeWindowWhenIdle(): Promise<void> {
+    if (!discovered) {
+      cachedWindowId = await persistedWindowId()
+      discovered = true
+    }
+    if ((await loadRegistry()).length > 0 || cachedWindowId === undefined || deps.tabs.remove === undefined) return
+    const blank = blankTabId
+    cachedWindowId = undefined
+    blankTabId = undefined
+    await getStorageDriver().remove(WINDOW_KEY)
+    if (blank === undefined) return
+    try {
+      await deps.tabs.remove(blank)
+    } catch {
+      // Already closed.
+    }
   }
 
   async function openTab(url: string, runId: string, name: string = MAIN): Promise<number> {
@@ -267,6 +294,7 @@ export function createWindowManager(deps: WindowManagerDeps): AutomationWindowMa
         }
       }
     }
+    await closeWindowWhenIdle()
     return true
   }
 

@@ -187,6 +187,13 @@ test.describe('extension runner', () => {
       (text) => text === '',
     )
 
+    // The finished run closed the tab it opened.
+    await pollFor(
+      'the run tab closing after the run',
+      async () => extension.context.pages().filter((page) => page.url().startsWith(`${origin}/`)).length,
+      (count) => count === 0,
+    )
+
     // The panel shows the last run for the workflow.
     await expect(row.locator('.last-run')).toContainText('Succeeded', { timeout: 10_000 })
 
@@ -226,6 +233,6 @@ test.describe('extension runner', () => {
     ).toHaveLength(1)
     // No new automation tab was opened for the duplicate.
     const portalTabs = extension.context.pages().filter((page) => page.url().startsWith(`${origin}/`))
-    expect(portalTabs).toHaveLength(1)
+    expect(portalTabs).toHaveLength(0)
   })
 })
