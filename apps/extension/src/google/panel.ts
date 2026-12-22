@@ -47,17 +47,29 @@ export async function isConnected(deps: GooglePanelDeps): Promise<boolean> {
   }
 }
 
-/** Opens Google's own consent after the user's click. A closed or refused consent leaves everything as it was. */
-export async function connect(deps: GooglePanelDeps): Promise<{ ok: true } | { ok: false; error: string }> {
+/**
+ * Opens Google's own consent after the user's click. A closed or refused consent leaves everything as it was.
+ * `permission` is the answer to the permission prompt when the caller already asked it in the live click: Chrome
+ * refuses a second prompt once the click is over, even for a permission already granted.
+ */
+export async function connect(deps: GooglePanelDeps, permission?: Promise<boolean>): Promise<{ ok: true } | { ok: false; error: string }> {
+  const refused = 'Google was not connected. Nothing was changed.'
+  // The permission prompt first: it needs the live click.
+  if ((await (permission ?? deps.requestIdentity?.() ?? Promise.resolve(true))) === false) return { ok: false, error: refused }
   try {
-    // The permission prompt first: it needs the live click. An already granted permission answers at once.
-    if ((await deps.requestIdentity?.()) === false) return { ok: false, error: 'Google was not connected. Nothing was changed.' }
     await chromeGoogleAuth(deps.identity, true).token()
     await getStorageDriver().remove(DISCONNECTED_KEY)
     return { ok: true }
-  } catch {
-    return { ok: false, error: 'Google was not connected. Nothing was changed.' }
+  } catch (error) {
+    return { ok: false, error: `${refused}${chromeReason(error)}` }
   }
+}
+
+/** Chrome's own words for a failed sign-in, unless the person only closed or refused it. */
+function chromeReason(error: unknown): string {
+  const message = error instanceof Error ? error.message : typeof error === 'string' ? error : ''
+  if (message === '' || /did not approve|not approve access|canceled|cancelled|Google access is not connected/i.test(message)) return ''
+  return ` Chrome said: “${message.replace(/\.$/, '')}”.`
 }
 
 export interface GoogleStepInfo {

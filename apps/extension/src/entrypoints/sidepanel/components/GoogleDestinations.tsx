@@ -69,7 +69,7 @@ export function GoogleDestinations({ workflowId, version, access = realDestinati
         return
       }
       if (!(await isConnected(deps))) {
-        const outcome = await connect(deps)
+        const outcome = await connect(deps, permission)
         if (!outcome.ok) {
           setNote(outcome.error)
           return

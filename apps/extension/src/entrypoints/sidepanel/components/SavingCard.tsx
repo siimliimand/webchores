@@ -84,6 +84,7 @@ export function SavingCard({
   const [working, setWorking] = useState(false);
   const [suggested, setSuggested] = useState<Record<string, string> | null>(null);
   const [tabs, setTabs] = useState(false);
+  const [connected, setConnected] = useState<boolean | null>(null);
   const made = useRef<{ name: string; header: string; choice: GoogleChoice } | null>(null);
 
   const destination: BuilderSavingDestination = saving?.destination ?? "csv";
@@ -100,6 +101,16 @@ export function SavingCard({
   useEffect(() => {
     void reload();
   }, [reload]);
+  useEffect(() => {
+    if (!google) return;
+    let alive = true;
+    void isConnected(access.deps()).then((answer) => {
+      if (alive) setConnected(answer);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [google, access]);
   // The page the file is chosen on answers through the background into the slot: look again while it is awaited.
   useEffect(() => {
     if (!asked) return;
@@ -161,18 +172,22 @@ export function SavingCard({
         return;
       }
       if (!(await isConnected(deps))) {
-        const outcome = await connect(deps);
+        // The permission was asked in this click already: Chrome refuses a second prompt after the awaits.
+        const outcome = await connect(deps, permission);
         if (!outcome.ok) {
           setNote(`${outcome.error} A CSV file can be chosen instead.`);
           return;
         }
       }
+      setConnected(true);
       await action();
     } finally {
       await reload();
       setWorking(false);
     }
   };
+
+  const connectNow = (): void => void withAccess(async () => {});
 
   const left = saving.values.filter((value) => !value.ticked).map((value) => value.column);
   const state = columns === null ? null : matchingState(stepNames, columns.header, matching, left);
@@ -305,6 +320,23 @@ export function SavingCard({
         </p>
       )}
 
+      {google && destination !== "csv" && connected === false && (
+        <div className="notice" data-google-connect-line>
+          <p>Google is not connected. {CONNECT_EXPLAINER}</p>
+          <div className="actions">
+            <button
+              type="button"
+              className="btn btn--small"
+              data-saving-connect
+              disabled={busy || working}
+              onClick={connectNow}
+            >
+              Connect Google
+            </button>
+          </div>
+        </div>
+      )}
+
       {(destination === "new_sheet" || destination === "csv" || wantsDoc) && (
         <label>
           {destination === "csv"
@@ -385,7 +417,7 @@ export function SavingCard({
                 ))}
               </fieldset>
             )}
-          <p className="muted">{CONNECT_EXPLAINER}</p>
+          {connected !== false && <p className="muted">{CONNECT_EXPLAINER}</p>}
         </div>
       )}
 

@@ -21,6 +21,10 @@ let root: Root
 let google: FakeGoogle
 let opened: string[]
 let consent: boolean
+/** False until the person signs in to Google; true by default so most tests start connected. */
+let signedIn: boolean
+/** Like Chrome: the permission prompt answers only once per click, the live click being spent after it. */
+let prompts: number
 
 const reply = (session: BuilderSessionStatus | null = null): BuilderResultReply => ({ type: 'builder-result', request: 'builder-saving', ok: true, session })
 
@@ -45,8 +49,15 @@ const statusWith = (saving: BuilderSavingView): BuilderSessionStatus => ({ workf
 const access = (enabled = true): SavingAccess => ({
   enabled: () => enabled,
   deps: () => ({
-    identity: { getAuthToken: async () => ({ token: 'good' }), removeCachedAuthToken: async () => {} },
-    requestIdentity: async () => consent,
+    identity: {
+      getAuthToken: async ({ interactive }) => {
+        if (interactive) signedIn = true
+        if (!signedIn) throw new Error('OAuth2 not granted or revoked.')
+        return { token: 'good' }
+      },
+      removeCachedAuthToken: async () => {},
+    },
+    requestIdentity: async () => (prompts++ === 0 ? consent : false),
     fetch: google.fetch as typeof fetch,
     extensionId: 'ext',
     webOrigin: 'https://web.example',
@@ -66,6 +77,7 @@ async function show(saving: BuilderSavingView, enabled = true): Promise<void> {
 const press = async (selector: string): Promise<void> => {
   const element = container.querySelector<HTMLElement>(selector)
   expect(element, selector).not.toBeNull()
+  prompts = 0
   await act(async () => {
     element?.click()
     await new Promise((resolve) => setTimeout(resolve, 20))
@@ -87,6 +99,8 @@ beforeEach(() => {
   google = new FakeGoogle()
   opened = []
   consent = true
+  signedIn = true
+  prompts = 0
   container = document.createElement('div')
   document.body.appendChild(container)
   root = createRoot(container)
@@ -162,6 +176,34 @@ describe('a new Sheet (4.5)', () => {
     await press('[data-saving-confirm]')
     await press('[data-saving-confirm]')
     expect(google.files.size).toBe(1)
+  })
+
+  test('a Google not yet connected is connected in the same click, the permission asked only once', async () => {
+    signedIn = false
+    await show(view({ name: 'Lamp prices' }))
+    await press('[data-saving-confirm]')
+    expect(container.querySelector('[data-saving-note]')).toBeNull()
+    expect(google.files.size).toBe(1)
+    expect(confirms()).toBe(1)
+  })
+
+  test('a Google not connected offers to connect it, and the offer goes once connected', async () => {
+    signedIn = false
+    await show(view({ name: 'Lamp prices' }))
+    await act(async () => void (await new Promise((resolve) => setTimeout(resolve, 10))))
+    expect(container.querySelector('[data-google-connect-line]')?.textContent).toContain('Google is not connected.')
+    await press('[data-saving-connect]')
+    expect(signedIn).toBe(true)
+    expect(container.querySelector('[data-google-connect-line]')).toBeNull()
+    expect(google.files.size).toBe(0)
+    expect(confirms()).toBe(0)
+  })
+
+  test('the CSV file needs no Google, so no offer to connect is shown', async () => {
+    signedIn = false
+    await show(view({ destination: 'csv', name: 'prices' }))
+    await act(async () => void (await new Promise((resolve) => setTimeout(resolve, 10))))
+    expect(container.querySelector('[data-google-connect-line]')).toBeNull()
   })
 
   test('Google consent that is refused keeps the card, and a CSV file can be chosen instead', async () => {
