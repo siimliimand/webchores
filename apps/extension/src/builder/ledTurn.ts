@@ -33,7 +33,12 @@ export function confirmedStepsOf(log: readonly RecordingStep[]): LedConfirmedSte
     const state = repeated.get(step.id)
     return {
       // The file and its column names stay on the device (design decision 7).
-      sentence: step.type === 'collect' ? 'Save a row of values (done)' : stepLineOf(step),
+      sentence:
+        step.type === 'collect'
+          ? 'Save a row of values (done)'
+          : step.capture.pages !== undefined
+            ? 'The repeat before goes through ALL result pages (done: never open another result page)'
+            : stepLineOf(step),
       ...(step.type === 'extract' && step.set !== undefined ? { read: step.set } : {}),
       ...(state !== undefined ? { repeated: state } : {}),
     }

@@ -5792,6 +5792,27 @@ describe('the AI leads through lists, saving and the end (add-ai-led-building 6)
     expect((await session()).log.at(-1)?.capture.pages).toEqual({ by: 'number', count: 4 })
   })
 
+  test('after "Yes" to result pages the AI is told they are all done, and a click on the pager is sent back', async () => {
+    const h = await closedRepeat([pages, led({ action: { kind: 'click', target: 'e3', money } }), finished])
+    await yes(h, 'There are more pages')
+    await asked(h, 'Is something missing?')
+    const sent = JSON.stringify(h.sentTurnLists)
+    expect(sent).toContain('the repeat now goes through ALL result pages')
+    expect(sent).toContain('Never open another result page')
+    expect(sent).toContain('The repeat before goes through ALL result pages')
+    expect(sent).toContain('every item on every page is done. Never open another result page')
+    expect((await session()).log.filter((step) => step.type === 'click' && step.capture.pages === undefined)).toHaveLength(1)
+  })
+
+  test('a read under a name already used is sent back before the user is asked', async () => {
+    const h = await start([openEach, readSalary, readSalary, led({ action: { kind: 'extract', target: 'e4', value: 'town' } })])
+    await yes(h, 'each of these 3')
+    await yes(h, 'as the salary')
+    await asked(h, 'as the town')
+    expect(JSON.stringify(h.sentTurnLists)).toContain('the name \\"salary\\" is already used')
+    expect((await session()).log).toHaveLength(2)
+  })
+
   test('"Only this page" keeps the repeat and is not asked again (6.3)', async () => {
     const h = await closedRepeat([pages, pages, finished])
     await asked(h, 'There are more pages')

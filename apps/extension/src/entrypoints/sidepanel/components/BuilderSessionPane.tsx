@@ -345,6 +345,11 @@ export function BuilderSessionPane({ controller, onDone, onDraftReady, plan = nu
     session.movedByHand === null &&
     session.saving === null &&
     session.change?.broken == null
+  const sessionNotice = session.notice !== null && (
+    <p className="notice notice--warn" role="alert" data-session-notice>
+      {session.notice}
+    </p>
+  )
   const topNotice =
     notice !== null && (
       <p className={`notice notice--${notice.kind === 'error' ? 'error' : 'ok'}`} role="status">
@@ -396,12 +401,8 @@ export function BuilderSessionPane({ controller, onDone, onDraftReady, plan = nu
           {session.moneyBlocked}
         </p>
       )}
-      {topNotice}
-      {session.notice !== null && (
-        <p className="notice notice--warn" role="alert" data-session-notice>
-          {session.notice}
-        </p>
-      )}
+      {!ledCard && topNotice}
+      {!ledCard && sessionNotice}
 
       <BuilderSteps session={session} busy={busy} run={run} />
 
@@ -443,6 +444,9 @@ export function BuilderSessionPane({ controller, onDone, onDraftReady, plan = nu
         </div>
       )}
 
+      {/* The AI-led card sits below a long list of steps: its notices go with it, where the user looks. */}
+      {ledCard && topNotice}
+      {ledCard && sessionNotice}
       {ledCard && <LedCard session={session} busy={busy} run={run} />}
 
       {!ledCard && pane === 'working' && <WorkingCard running={session.status === 'running'} />}

@@ -1686,8 +1686,12 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     }
     if (parsed.name !== undefined && session.log.length === 0) session.name = parsed.name
     switch (parsed.type) {
-      case 'proposal':
+      case 'proposal': {
+        // Refused before anything runs: the user cannot answer these on the card.
+        const refused = await ledProposalRefusal(session, parsed.action)
+        if (refused !== null) return sendBack(session, refusedTurn(session, refused))
         return (await ledOnListOfItem(session, parsed.say, parsed.action)) ?? handleProposal(session, parsed.say, parsed.action)
+      }
       case 'condition':
         return handleCondition(session, parsed.say, parsed.condition)
       case 'stuck':
@@ -1778,6 +1782,25 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
         return false
       }
     }
+  }
+
+  /**
+   * Why a proposal of the AI cannot be shown to the user, or null. The card has no field for a value's name,
+   * so a name already used would only fail at "Yes"; and once a repeat goes through all result pages, opening
+   * another result page would start the list again.
+   */
+  async function ledProposalRefusal(session: BuilderSessionState, action: GuidedAction): Promise<string | null> {
+    if ((session.change ?? null) !== null) return null
+    if (action.kind === 'extract' && action.value !== undefined && readNamesOf(session).has(action.value)) {
+      return `the name "${action.value}" is already used by a confirmed step. A value that was read is known already: do not read it again. If you need a different value, give it another name`
+    }
+    if ((action.kind === 'click' || action.kind === 'navigate') && session.log.some((step) => step.capture.pages !== undefined)) {
+      const pager = await tabCommand(session, { type: 'builder-pager', sessionId: session.sessionId, id: action.target })
+      if (typeof pager === 'object' && pager !== null && (pager as { ok?: unknown }).ok === true) {
+        return 'the repeat already goes through ALL result pages, so every item on every page is done. Never open another result page. Propose what the job asks after the repeat, or answer "finished"'
+      }
+    }
+    return null
   }
 
   /**
@@ -4556,7 +4579,11 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
       session.ledLast = { stepId: step.id, line: stepLineOf(step) }
       delete session.ledNoes
       delete session.ledAbout
-      return { ok: true, stop: await ledNext(session, { lastResult: 'The last step was done and its checks passed.' }) }
+      const lastResult =
+        ran.proposal.pages !== undefined
+          ? 'The user confirmed the next result pages: the repeat now goes through ALL result pages, and every item on every page is done. Never open another result page. What remains is what the job asks after the repeat, or "finished".'
+          : 'The last step was done and its checks passed.'
+      return { ok: true, stop: await ledNext(session, { lastResult }) }
     }
     await finishInstruction(session, { held: joinHeld(session.heldTurn, told) ?? told })
     return { ok: true, stop: true }
