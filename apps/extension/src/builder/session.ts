@@ -113,7 +113,7 @@ import {
 } from '@bwa/workflow-schema'
 import { newRunId } from '../host/ids'
 import { turnsToSend } from './sendTurns'
-import { parseLedAnswer, type LedLook, type LedOnlyWhen, type LedSave, type ParsedLedAnswer } from '@bwa/drafting'
+import { LED_NO_GOOGLE, parseLedAnswer, type LedLook, type LedOnlyWhen, type LedSave, type ParsedLedAnswer } from '@bwa/drafting'
 import { filtersNothing, ledTurnOf } from './ledTurn'
 import { MAX_LOOKED, captionsOfRead, isChosen, itemsToLookAt, knownCaptions, lookReport, textOn, textsFound, withChosenTexts, type LookedPage } from './fieldLook'
 import { maskPageText } from '../repair/snapshots'
@@ -135,7 +135,7 @@ import { comparisonOf, editableOf, elementLocatorsOf, isChangeable, logUpTo, mer
 import { currentTabName, lastAddressIn, openedTabNames, tabLogStep, tabNameAt } from './tabs'
 import { localDateText } from '@bwa/interpreter'
 import { clearDraftChoice, loadDraftChoice, loadGoogleChoice, moveDraftChoice, saveDraftChoice } from '../google/choice'
-import { canSave, defaultTicks, offeredValues, placeOfSaving, renumberLog, savingScope, savingStepOf, ticksOfStep, unsavedReads } from './saving'
+import { canSave, closedRepeatOfStep, defaultTicks, offeredValues, placeOfSaving, renumberLog, savedKind, savingScope, savingStepOf, ticksOfStep, unsavedReads } from './saving'
 import { goalLogStepOf, rowLogStep, sessionRecordingFrom, stepFromRanStep } from './log'
 import { formatResultLine } from './resultLine'
 import { ownKeyCostMicroUsd, recordBuilderUsage, type BuilderUsageOutline, type BuilderUsagePurpose } from './usage'
@@ -1714,6 +1714,9 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
         const step = session.log[parsed.step - 1]
         if (step === undefined) return sendBack(session, refusedTurn(session, `there is no confirmed step ${parsed.step}`))
         if ((session.change ?? null) !== null) return sendBack(session, refusedTurn(session, 'a confirmed step is being changed: propose the step that replaces it'))
+        // A saving step of a finished repeat cannot be made again: the place it saves to is changed instead.
+        if (step.type === 'collect' && closedRepeatOfStep(session.log, step.id))
+          return sendBack(session, refusedTurn(session, `step ${parsed.step} saves inside a repeat that is finished, so it could not be made again. To change the file it saves to, answer "save" with the same values and the "kind" the user wants`))
         session.say = parsed.say
         session.ledDrop = step.id
         session.ledPending = 'drop'
@@ -1778,7 +1781,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
         const more = await requestOutline(session, parsed.request)
         if (more === null) return ledAsk(session, 'stuck')
         session.outline = more.outline
-        session.turns = [...session.turns, ledTurnOf({ goal: session.goal, origin: session.origin, log: session.log, corrections: correctionsFor(session, false), refused: (session.refused ?? []).map((step) => ({ sentence: step.sentence })), outline: session.outline })]
+        session.turns = [...session.turns, ledTurnOf({ goal: session.goal, origin: session.origin, log: session.log, corrections: correctionsFor(session, false), refused: (session.refused ?? []).map((step) => ({ sentence: step.sentence })), outline: session.outline, ...(googleOn() ? {} : { noGoogle: true }) })]
         return false
       }
     }
@@ -2143,10 +2146,15 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     const unread = save.values.filter((name) => !ticked.includes(name))
     if (unread.length > 0) return sendBack(session, refusedTurn(session, `these values were not read where they can be saved: ${unread.join(', ')}. Read them first`))
     const old = savingStepOf(session.log)
-    if (old !== null && ticked.every((id) => ticksOfStep(old).includes(id))) return sendBack(session, refusedTurn(session, 'these values are saved already'))
+    const destination = !googleOn() || save.kind === 'csv' ? ('csv' as const) : save.kind === 'doc' ? ('google_doc' as const) : ('new_sheet' as const)
+    // The same values again: only a change of the kind of file opens the card, to change where they go.
+    const otherKind = old !== null && save.kind !== undefined && savedKind(old) !== (destination === 'csv' ? 'csv' : destination === 'google_doc' ? 'doc' : 'sheet')
+    if (old !== null && !otherKind && ticked.every((id) => ticksOfStep(old).includes(id))) {
+      if (!googleOn() && save.kind !== undefined && save.kind !== 'csv') return sendBack(session, refusedTurn(session, `these values are saved already, into a CSV file. ${LED_NO_GOOGLE}`))
+      return sendBack(session, refusedTurn(session, 'these values are saved already. To change the kind of file they go to, answer "save" with the same values and "kind"'))
+    }
     clearInstruction(session)
     session.say = say
-    const destination = !googleOn() || save.kind === 'csv' ? ('csv' as const) : save.kind === 'sheet' ? ('existing_sheet' as const) : save.kind === 'doc' ? ('google_doc' as const) : ('new_sheet' as const)
     // Each opened item has an address of its own; rows read in the list share one.
     const address = old === null && scope.repeatId !== null && openRepeat(session.log)?.inItem === false ? values.filter((value) => value.kind === 'address').map((value) => value.id) : []
     session.saving = { destination, name: session.name, ticked: [...new Set([...(old === null ? [] : ticksOfStep(old)), ...ticked, ...address])], changing: old !== null }
@@ -2274,6 +2282,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
       // While a confirmed step is changed, the AI is told which one the next step replaces.
       ...(told !== '' ? { lastResult: told } : {}),
       ...(options.answered !== undefined ? { answered: options.answered } : {}),
+      ...(googleOn() ? {} : { noGoogle: true }),
     })
     // A turn that was never answered is out of date: the new one takes its place.
     session.turns = [...(session.turns.at(-1)?.role === 'user' ? session.turns.slice(0, -1) : session.turns), turn]

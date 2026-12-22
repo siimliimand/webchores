@@ -52,8 +52,9 @@ setup needs none (Chrome-extension clients have no secret, and the picker uses a
   PROD_WEB_ORIGIN=https://webchores.com pnpm --filter @bwa/extension build
   pnpm --filter @bwa/extension test:manifest
   ```
-  Dev id → dev client id; store id → store client id. Without the variable the build has no Google at all
-  (that is the thin store build). Or send me the ids and I run it.
+  Dev id → dev client id; store id → store client id. Without the variable the build reads
+  `BWA_GOOGLE_CLIENT_ID` from the repo-root `.env`; with neither it fails (decision 063). A build without
+  Google says so: the thin store build (`STORE_THIN=1`) or `BWA_NO_GOOGLE=1`. Or send me the ids and I run it.
 - **Web build** (on the server, then restart not needed, it is static): in
   `/var/www/ai-browser-automation`, build with the three values in the environment:
   ```sh

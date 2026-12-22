@@ -21,6 +21,8 @@ export interface LedTurnSource {
   lastResult?: string
   answered?: ReadonlyArray<{ question: string; answer: string }>
   first?: boolean
+  /** The build has no Google files. */
+  noGoogle?: boolean
   outline: LedOutline
 }
 
@@ -76,6 +78,7 @@ export function ledTurnOf(source: LedTurnSource): DraftingTurn {
     ...(source.lastResult !== undefined ? { lastResult: source.lastResult } : {}),
     ...(source.answered !== undefined ? { answered: source.answered } : {}),
     ...(source.first === true ? { first: true } : {}),
+    ...(source.noGoogle === true ? { noGoogle: true } : {}),
     outline: source.outline,
   })
 }

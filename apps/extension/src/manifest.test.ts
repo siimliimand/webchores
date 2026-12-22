@@ -16,6 +16,7 @@
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
+import { googleClientId } from "./buildConfig/googleClientId";
 
 /** Exactly the required set from wxt.config.ts (no install warnings). */
 const REQUIRED_PERMISSIONS = ["storage", "alarms", "sidePanel", "scripting", "power", "offscreen", "activeTab"];
@@ -106,7 +107,8 @@ describe(`built ${STORE_THIN ? "chrome-mv3-store" : "chrome-mv3"} manifest`, () 
 
   // `identity` is optional and exists ONLY in a build with a Google client id
   // (BWA_GOOGLE_CLIENT_ID, never the store-thin build): add-condition-paths-tabs-and-google-files 6.1.
-  const GOOGLE_BUILD = !STORE_THIN && (process.env.BWA_GOOGLE_CLIENT_ID ?? "").trim() !== "";
+  const GOOGLE_CLIENT_ID = googleClientId({ env: process.env, cwd: process.cwd() });
+  const GOOGLE_BUILD = !STORE_THIN && GOOGLE_CLIENT_ID !== "";
 
   test("downloads is the only optional permission (plus identity in a build with a Google client id)", () => {
     expect(permissionList(manifest.optional_permissions, "optional_permissions")).toEqual(
@@ -120,7 +122,7 @@ describe(`built ${STORE_THIN ? "chrome-mv3-store" : "chrome-mv3"} manifest`, () 
       expect(oauth2).toBeUndefined();
       return;
     }
-    expect(oauth2?.client_id).toBe((process.env.BWA_GOOGLE_CLIENT_ID ?? "").trim());
+    expect(oauth2?.client_id).toBe(GOOGLE_CLIENT_ID);
     expect(oauth2?.scopes).toEqual(["https://www.googleapis.com/auth/drive.file"]);
   });
 

@@ -47,6 +47,16 @@ function repeatOfStep(log: ReadonlyArray<RecordingStep>, stepId: string): Repeat
   return repeatsOf(log).find((repeat) => repeat.steps.some((step) => step.id === stepId)) ?? null
 }
 
+/** True when the step belongs to a repeat that has ended: a step made now could not join it. */
+export function closedRepeatOfStep(log: ReadonlyArray<RecordingStep>, stepId: string): boolean {
+  return repeatOfStep(log, stepId)?.closed === true
+}
+
+/** The kind of file a saving step writes, in the AI's words. */
+export function savedKind(step: SavingStep): 'csv' | 'sheet' | 'doc' {
+  return step.to === 'google_doc' ? 'doc' : step.to === 'google_sheet' ? 'sheet' : 'csv'
+}
+
 /** A new saving step goes where the user is: in the open repeat, else outside. A step that exists stays in its own. */
 export function savingScope(log: ReadonlyArray<RecordingStep>): SavingScope {
   const saving = savingStepOf(log)

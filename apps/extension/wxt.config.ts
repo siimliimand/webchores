@@ -1,4 +1,5 @@
 import { defineConfig } from 'wxt'
+import { googleClientId } from './src/buildConfig/googleClientId'
 
 /**
  * Permission policy (Final Plan "Permissions" table + design.md decision 8):
@@ -88,11 +89,13 @@ const STORE_THIN = process.env.STORE_THIN === '1'
 
 /**
  * The Google client id (task 6.1 of add-condition-paths-tabs-and-google-files,
- * design decision 10): a build setting, one client per extension id. Without it,
- * or in the store-thin build, there is NO `identity` permission, NO `oauth2` key
- * and the panel shows no Google choice.
+ * design decision 10): a build setting, one client per extension id, from the
+ * environment or the repo-root `.env`. A build without one fails unless it is
+ * the store-thin build or says `BWA_NO_GOOGLE=1` (see src/buildConfig/googleClientId.ts).
+ * Without it there is NO `identity` permission, NO `oauth2` key and the panel
+ * shows no Google choice.
  */
-const GOOGLE_CLIENT_ID = STORE_THIN ? '' : (process.env.BWA_GOOGLE_CLIENT_ID ?? '').trim()
+const GOOGLE_CLIENT_ID = googleClientId({ env: process.env, cwd: process.cwd() })
 
 /**
  * The fixture domain the e2e workflows declare. Kept in sync BY COMMENT with

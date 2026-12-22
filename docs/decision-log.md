@@ -874,3 +874,16 @@ The server counted 0.026/0.26, so the spending caps counted several times too li
 3. **The automation window closes with the last run tab**: its blank first tab is closed when no run holds a tab, and the next run opens a new unfocused window.
 
 **Revisit trigger:** a user who wants to look at the page a failed run ended on.
+
+## 063 — 2026-12-22 — decided by the owner — A build without a Google client id fails, and the AI knows when Google is missing (amends 045.4 and 047.1)
+
+**What happened:** the owner asked the AI-led builder to save full-time offers on cvkeskus.ee to "a new Google Drive Excel file". The extension had been built without `BWA_GOOGLE_CLIENT_ID`, so it had no Google at all: the save card offered only a CSV file, and the AI, which did not know, promised a Google file. When the owner asked again after "finished", the AI dropped the saving step of the finished repeat and was stuck, because a new one could not join that repeat.
+
+**Decision:**
+
+1. **The build takes the client id from the environment, else from the repo-root `.env`, and fails without one.** Builds without Google say so: the store-thin build (`STORE_THIN=1`) and `BWA_NO_GOOGLE=1` (CI's default build). The e2e build passes its fake id. The manifest guard reads the id the same way (`src/buildConfig/googleClientId.ts`).
+2. **In a build without Google every AI-led turn says so**, and that rows go to a CSV file that Google Sheets and Excel can open.
+3. **"Google Drive", "Google Sheets", "Excel" or "a spreadsheet" mean `kind: "sheet"`**, and the card opens with "A new Google Sheet"; the user can still choose one they have.
+4. **The kind of file of saved values is changed, never dropped.** "save" with the same values and another kind opens the card to change the step. Dropping a saving step of a finished repeat is sent back with that hint.
+
+**Revisit trigger:** a release build that must ship without Google but not as the store-thin build.

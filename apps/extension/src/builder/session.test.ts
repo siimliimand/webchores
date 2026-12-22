@@ -5830,6 +5830,33 @@ describe('the AI leads through lists, saving and the end (add-ai-led-building 6)
     expect(lastTurn(h)).toContain('cannot be used')
   })
 
+  test('a saving step of a finished repeat is not dropped: the AI is told to change its kind of file instead', async () => {
+    const h = await closedRepeat([led({ drop: { step: 3 } }), finished])
+    await asked(h, 'Is something missing?')
+    expect(JSON.stringify(h.sentTurnLists.at(-1))).toContain('saves inside a repeat that is finished')
+    expect((await session()).log.filter((step) => step.type === 'collect')).toHaveLength(1)
+  })
+
+  test('without Google every turn says so, and asking for a Sheet of saved values is sent back', async () => {
+    const h = await closedRepeat([led({ save: { values: ['salary'], kind: 'sheet' } }), finished])
+    await asked(h, 'Is something missing?')
+    expect(lastTurn(h)).toContain('cannot save to Google Drive')
+    expect(JSON.stringify(h.sentTurnLists.at(-1))).toContain('these values are saved already, into a CSV file')
+  })
+
+  test('with Google, the same values with another kind of file open the card to change where they go', async () => {
+    const global = globalThis as { GOOGLE_ENABLED?: boolean }
+    global.GOOGLE_ENABLED = true
+    try {
+      const h = await closedRepeat([led({ save: { values: ['salary'], kind: 'sheet' } })])
+      const state = await waitForState((s) => s?.saving != null, 'the saving card again')
+      expect(state.saving).toMatchObject({ destination: 'new_sheet', changing: true, ticked: ['salary', 'page_url'] })
+      expect(lastTurn(h)).not.toContain('cannot save to Google Drive')
+    } finally {
+      delete global.GOOGLE_ENABLED
+    }
+  })
+
   test('saving opens the card with the wanted value ticked; the AI names no file (6.4)', async () => {
     const h = await start([readSalary, led({ save: { values: ['title'] } }), save])
     await yes(h, 'as the salary')

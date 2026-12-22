@@ -100,6 +100,10 @@ describe('buildLedTurn', () => {
       ],
     },
   }
+  it('says in a build without Google that rows go to a CSV file, and says nothing about it otherwise', () => {
+    expect(buildLedTurn({ ...base, noGoogle: true }).content).toContain('cannot save to Google Drive, Google Sheets or Google Docs')
+    expect(buildLedTurn(base).content).not.toContain('cannot save to Google')
+  })
   it('has the job, numbered steps, open repeat, unsaved names, refusals, corrections and the marked outline', () => {
     const text = buildLedTurn({ ...base, first: true }).content
     expect(text).toContain('Save the title and salary of every ad')

@@ -77,8 +77,14 @@ export interface LedTurnInput {
   answered?: ReadonlyArray<{ question: string; answer: string }>
   /** True for the first turn of a session. */
   first?: boolean
+  /** The extension has no Google files in this build: rows go to a CSV file only. */
+  noGoogle?: boolean
   outline: LedOutline
 }
+
+/** Told on every turn of a build without Google, so the AI never promises a Google file. */
+export const LED_NO_GOOGLE =
+  'This version of the extension cannot save to Google Drive, Google Sheets or Google Docs: rows go to a CSV file in Downloads, which Google Sheets and Excel can open. Tell the user so when they asked for Google or Excel'
 
 function serializeLedOutline(outline: LedOutline): string {
   return JSON.stringify(
@@ -144,6 +150,7 @@ export function buildLedTurn(input: LedTurnInput): DraftingTurn {
       : 'No repeat is open.',
   )
   if (input.everyItem === true) lines.push('Nothing filters the items: EVERY item of the list is done. If the job wants only some of them, answer "lookAround" and "onlyWhen" before you save.')
+  if (input.noGoogle === true) lines.push(`${LED_NO_GOOGLE}.`)
   lines.push(input.unsaved.length > 0 ? `Values read and not saved: ${input.unsaved.join(', ')}.` : 'No read value is waiting to be saved.')
   if (input.pagesPossible === true) lines.push('Result pages are possible: the outline marks a pager.')
   if (input.refused.length > 0) {

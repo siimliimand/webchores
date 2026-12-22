@@ -38,11 +38,16 @@ jobs:
       - name: Unit tests
         run: pnpm test
 
+      # CI has no Google client id: the build says so (src/build/googleClientId.ts).
       - name: Build extension (WXT, chrome-mv3)
         run: pnpm --filter @bwa/extension build
+        env:
+          BWA_NO_GOOGLE: '1'
 
       - name: Extension manifest guard
         run: pnpm --filter @bwa/extension test:manifest
+        env:
+          BWA_NO_GOOGLE: '1'
 
   e2e:
     runs-on: ubuntu-latest
