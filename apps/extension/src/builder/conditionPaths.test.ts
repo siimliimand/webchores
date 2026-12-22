@@ -4,6 +4,7 @@ import { validateWorkflow, type RecordingStep, type WorkflowDocument } from '@bw
 import { createDraftFromRecording } from '../recorder/draft'
 import { sessionRecordingFrom, stepFromRanStep, type ConfirmedStepInput } from './log'
 import { withRepeats } from './repeat'
+import { withChosenTexts } from './fieldLook'
 import type { Condition } from './condition'
 
 const PAGE = 'https://shop.example/ads'
@@ -118,5 +119,28 @@ describe('conditions with paths inside a repeat (task 3.6)', () => {
     const loop = doc.steps.find((candidate) => candidate.type === 'loop')
     expect(loop).toMatchObject({ steps: ['s1', 's2', 'check_s2', 's3', 's4', 'rows_s1', 's5'] })
     expect(doc.steps.find((candidate) => candidate.id === 'check_s2')).toMatchObject({ thenStep: 's3', elseStep: 's4', paths: { then: ['s3'], else: ['s4'] } })
+  })
+})
+
+describe('a field under captions of two languages (add-ai-led-building 9.4)', () => {
+  const read = withChosenTexts(step({ step: 1, kind: 'extract', extractName: 'job_type', locators: loc('beside=Töö tüüp') }), ['Töö tüüp', 'Job type'], ['täistööaeg', 'Full-time'])
+  const each = { locator: 'css=li a', count: 2 }
+  const open = step({ step: 1, kind: 'click', locators: loc('css=li a'), each })
+  const log = [
+    open,
+    { ...read, id: 's2', capture: { ...read.capture, condition: { ...(read.capture.condition as Condition), comparisons: (read.capture.condition as Condition).comparisons.map((entry) => ({ ...entry, read: 's2' })) } } } as RecordingStep,
+    step({ step: 3, kind: 'extract', extractName: 'title', locators: loc('css=h1') }),
+    step({ step: 4, kind: 'navigate', navigateUrl: PAGE, endsEach: true }),
+  ]
+
+  test('the workflow validates, tries both captions, and goes on with either text', async () => {
+    const doc = await draft(log)
+    const steps = JSON.stringify(doc.steps)
+    expect(steps).toContain('"locators":["beside=Töö tüüp","beside=Job type"]')
+    // Opening an item must not wait for one caption: the other language would fail the run.
+    expect(doc.steps.find((entry) => entry.type === 'click')).toMatchObject({ expect: { elementPresent: 'css=body' } })
+    expect(doc.steps.find((entry) => entry.type === 'extract' && entry.set === 'job_type')).toMatchObject({ optional: true, expect: { timeoutMs: 5000 } })
+    expect(steps).toContain('"right":"täistööaeg"')
+    expect(steps).toContain('"any":[{"left":"{{job_type}}","op":"==","right":"Full-time","ignoreCase":true}]')
   })
 })

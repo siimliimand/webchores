@@ -77,7 +77,7 @@ export function captionOfValue(doc: Document, element: Element): string | null {
  * True when the element says exactly what the page's only main heading says: the title of an item. Its words are
  * another item's on the next page and its place may differ, but "the main heading" holds for all of them.
  */
-export function isMainHeading(doc: Document, element: Element): boolean {
+export function isMainHeading(doc: ParentNode, element: Element): boolean {
   const headings = [...doc.querySelectorAll('h1')].filter((heading) => isElementVisible(heading))
   const text = clean(element.textContent, Infinity)
   return headings.length === 1 && text !== '' && clean(headings[0]?.textContent, Infinity) === text
@@ -99,4 +99,26 @@ export function namedOtherCaption(words: string, own: string, others: ReadonlyAr
   // A caption that is part of a longer named one ("Töö" in "Töö tüüp") is the same mention.
   const longest = hits.filter((hit) => !hits.some((other) => other !== hit && spaced(other.caption).includes(spaced(hit.caption))))
   return longest.length === 1 ? (longest[0] as { caption: string; value: string }) : null
+}
+
+/** Longest text that counts as what a field says; longer text is a description. */
+export const FIELD_TEXT_MAX = 60
+const MAX_FIELDS = 80
+
+/**
+ * The page's fields with a short text, by caption (add-ai-led-building design decision 12). The same function finds
+ * them as a run does. Form fields are left out, and so is a caption that stands at two different texts.
+ */
+export function shortFields(doc: ParentNode): Array<{ caption: string; value: string }> {
+  const byCaption = new Map<string, { caption: string; value: string } | null>()
+  for (const pair of findCaptionPairs(doc)) {
+    if (pair.value.matches('input, select, textarea') || pair.value.querySelector('input, select, textarea') !== null) continue
+    const value = clean(pair.value.textContent, Infinity)
+    if (pair.captionText.length < CAPTION_MIN_LENGTH || value === '' || value.length > FIELD_TEXT_MAX) continue
+    const key = pair.captionText.toLowerCase()
+    const seen = byCaption.get(key)
+    if (seen === undefined) byCaption.set(key, { caption: pair.captionText, value })
+    else if (seen !== null && seen.value !== value) byCaption.set(key, null)
+  }
+  return [...byCaption.values()].filter((field) => field !== null).slice(0, MAX_FIELDS)
 }

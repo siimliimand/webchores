@@ -11,6 +11,11 @@ The start screen MUST ask only what the user wants done, in their own words. It 
 - **WHEN** the user opens an invoices page, writes "download the newest invoice" and starts
 - **THEN** a session starts on that page and the AI works on the first step
 
+#### Scenario: Site that is not allowed yet
+
+- **WHEN** Chrome hides the address of the current tab because the user has not allowed its site and has not clicked the icon there
+- **THEN** the screen asks for a click on the WebChores icon, and after that click names the site; it MUST NOT ask the user to type an address
+
 #### Scenario: Page that cannot be used
 
 - **WHEN** the current tab shows a Chrome page or an empty tab
@@ -67,6 +72,11 @@ After "No" the panel MUST let the user write what is wrong or how it should be, 
 
 - **WHEN** the user points at a price and writes "read this, not the old price"
 - **THEN** the next proposal reads the value the user pointed at
+
+#### Scenario: Element of an earlier page
+
+- **WHEN** the user pointed at an element two turns ago
+- **THEN** the turn names that element by its text and does not demand a step on its old id
 
 #### Scenario: AI ignores the element
 
@@ -133,6 +143,53 @@ When the user's sentence or the page means that the same is to be done for every
 
 - **WHEN** an opened ad has a list of files and the user wants all files
 - **THEN** the AI proposes a repeat over the files inside the repeat over the ads
+
+### Requirement: The AI looks at other items before it asks about wording
+
+When the job depends on what a field of an opened item says, the AI MUST be able to look at other items of the list. Looking MUST NOT add or change a step, MUST press nothing but the items themselves, and MUST end on the item shown before. A question to the user right after such a field was read MUST be sent back once with the request to look first.
+
+#### Scenario: Two languages
+
+- **WHEN** the user wants full-time jobs only, the first ad says "Töö tüüp: täistööaeg" and some other ads say "Job type: Full-time"
+- **THEN** the AI is told that the field is missing on those ads and which captions they have, and names "Job type" as the same field
+
+#### Scenario: The user shows an example
+
+- **WHEN** a repeat is open, the user goes back to the list by hand and points at an English ad
+- **THEN** pointing works without another question, that ad is looked at, no step for it is added, and the first item is shown again
+
+#### Scenario: AI asks for the words
+
+- **WHEN** the AI read the job type and asks the user which words mean full-time
+- **THEN** the question is not shown and the AI is told to look at other items
+
+### Requirement: The user ticks what counts
+
+The AI MUST be able to propose that only items whose field says one of several texts are done, naming every caption of that field. The panel MUST show all texts that were found with their counts, the proposed ones ticked, and use the user's ticks. A text that was not found MUST be refused. An item without the field MUST be left out.
+
+#### Scenario: Full-time in two languages
+
+- **WHEN** the texts found are "täistööaeg", "osaline tööaeg" and "Full-time" and the AI proposes the first and the last
+- **THEN** the panel shows three texts with two ticked, and after "Yes" one step reads the field under either caption and the job goes on when one of the two texts is there
+
+#### Scenario: Nothing ticked
+
+- **WHEN** the user takes away every tick and answers "Yes"
+- **THEN** nothing is added and the panel asks for at least one
+
+### Requirement: A repeat is tried before it ends
+
+Before the AI's proposal to end a repeat that opens items is shown, its steps MUST be tried on up to three other items. A step that works on none of them MUST be sent back to the AI, which MUST be able to propose taking it out. When no step filters the items, the AI MUST be told so once, and the question MUST say that no item is left out.
+
+#### Scenario: Step of one item
+
+- **WHEN** a step of the repeat presses "Software Engineer (Python)", which only one ad has
+- **THEN** the end of the repeat is not proposed to the user before the AI was told that this step fails on the other ads
+
+#### Scenario: Taking a step out
+
+- **WHEN** the AI proposes to take step 5 out and later steps depend on it
+- **THEN** the panel says that the later steps go too, and nothing changes before "Yes"
 
 ### Requirement: The AI says when it is finished
 
@@ -217,12 +274,27 @@ The user MUST be able to start a guided session from the side panel on the page 
 
 ### Requirement: The AI proposes one step at a time by outline id
 
-Each model turn MUST contain exactly one of: one proposed step or condition, the end of a repeat, result pages, what to save, at most three questions, a request to see more of the page, a request for help, or the statement that the job is finished. The step's type MUST be in the step vocabulary and its target MUST be an id of the latest outline. Any other answer MUST be refused and sent back as the next turn.
+Each model turn MUST contain exactly one of: one proposed step or condition, the end of a repeat, going back to the page before, a look at other items, a check on the texts found there, taking a confirmed step out, result pages, what to save, at most three questions, a request to see more of the page, a request for help, or the statement that the job is finished. The step's type MUST be in the step vocabulary and its target MUST be an id of the latest outline. Any other answer MUST be refused and sent back as the next turn.
 
 #### Scenario: Unknown id
 
 - **WHEN** the model proposes a click on "e999" and the latest outline has no such id
 - **THEN** nothing runs and the next turn names the unknown id
+
+#### Scenario: Looking at another item
+
+- **WHEN** a step opened an item, and the model answers that it wants to go back
+- **THEN** the panel asks, and on "Yes" shows the page before and takes the step that opened the item out of the workflow
+
+#### Scenario: The user went back by hand
+
+- **WHEN** the user goes back with the browser from the page the last step opened, and then answers a question or lets the AI go on
+- **THEN** the next turn holds the outline of the page shown now, and no step is proposed until the step that opened the other page is taken out
+
+#### Scenario: Opening an item from rows that are read
+
+- **WHEN** a repeat that reads in the rows of a list is open and the model proposes to open an item
+- **THEN** the proposal is sent back and the model is told to end that repeat first
 
 #### Scenario: Selector instead of id
 
@@ -342,6 +414,16 @@ When the user's sentence or a correction asks for values to be kept, the AI MUST
 
 - **WHEN** the user wrote "put them in my Google Sheet"
 - **THEN** the existing Google Sheet is preselected, and the user still picks the file
+
+#### Scenario: Address of each item
+
+- **WHEN** the saving card is opened for the items of a repeat for the first time
+- **THEN** the item's address is ticked as well
+
+#### Scenario: Google is not available
+
+- **WHEN** the user named a Google Sheet and this version cannot use one
+- **THEN** the card says so and offers the CSV file
 
 #### Scenario: Only a file is wanted
 

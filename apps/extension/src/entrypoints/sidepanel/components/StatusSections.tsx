@@ -13,6 +13,7 @@
  * it runs, when `onFlagRun` is provided.
  */
 
+import { useLedSetting } from '../use-led-setting'
 import { useState } from 'react'
 import type { StatusSnapshot } from '../../../lib/protocol'
 import { describePausing, toActiveRunView, toPendingQuestions, toQueuedRuns, toSiteByWorkflow, type PendingQuestionView } from '../view-model'
@@ -73,6 +74,7 @@ function StopRun({ runId, onStopRun }: { runId: string; onStopRun: (runId: strin
 
 /** The waiting runs, one card each. */
 export function QuestionList({ questions, onStopRun, onRepair }: { questions: PendingQuestionView[] } & Pick<StatusSectionsProps, 'onStopRun' | 'onRepair'>) {
+  const led = useLedSetting()
   return (
     <ul className="questions">
       {questions.map((question) => (
@@ -123,7 +125,7 @@ export function QuestionList({ questions, onStopRun, onRepair }: { questions: Pe
                 onClick={() => onRepair(question.workflowId as string, question.runId)}
                 title="Open the repair view for this run"
               >
-                Repair
+                {led ? 'Fix it' : 'Repair'}
               </button>
             )}
             <StopRun runId={question.runId} onStopRun={onStopRun} />

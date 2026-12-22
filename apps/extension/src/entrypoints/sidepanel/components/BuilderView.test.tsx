@@ -188,7 +188,7 @@ const block = (steps: BuilderStepView[], overrides: Partial<BuilderStepBlock> = 
 
 describe('BuilderView start screen', () => {
   const PAGE = { tabId: 7, host: 'portal.supplier.example' }
-  async function open(page: typeof PAGE | null = PAGE): Promise<void> {
+  async function open(page: api.StartPage | null = PAGE): Promise<void> {
     setStorageDriver(new MemoryDriver())
     vi.mocked(api.builderGetState).mockResolvedValue(replyWith(null))
     vi.mocked(api.watchStartPage).mockImplementation((onPage) => {
@@ -220,6 +220,26 @@ describe('BuilderView start screen', () => {
     await setInput('What do you want done?', 'download the invoice')
     expect(container.textContent).toContain('Open the page where the job starts')
     expect(buttonsWith('Start')[0]?.disabled).toBe(true)
+  })
+
+  test('a page Chrome still hides asks for a click on the icon, never for an address', async () => {
+    let show: (page: api.StartPage | null) => void = () => {}
+    setStorageDriver(new MemoryDriver())
+    vi.mocked(api.builderGetState).mockResolvedValue(replyWith(null))
+    vi.mocked(api.watchStartPage).mockImplementation((onPage) => {
+      show = onPage
+      onPage({ tabId: 7, host: null })
+      return () => {}
+    })
+    render(<BuilderView onDone={vi.fn()} onDraftReady={vi.fn()} />)
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 0)))
+    await setInput('What do you want done?', 'collect the ads')
+    expect(container.textContent).toContain('Click the WebChores icon')
+    expect(container.querySelectorAll('input')).toHaveLength(0)
+    expect(buttonsWith('Start')[0]?.disabled).toBe(true)
+    await act(async () => show({ tabId: 7, host: 'www.shop.example' }))
+    expect(container.textContent).toContain('On www.shop.example')
+    expect(buttonsWith('Start')[0]?.disabled).toBe(false)
   })
 
   test('one button asks for the site and starts with the sentence, a name from it and our AI', async () => {
@@ -551,6 +571,15 @@ describe('BuilderView questions + pick', () => {
       { id: 'q1', question: 'Which month?', answer: 'December 2026' },
       { id: 'q2', question: 'PDF or CSV?', answer: 'PDF' },
     ])
+  })
+
+  test('a question can be answered by pointing, and the words are there again for the new element', async () => {
+    const instruction = { kind: 'user' as const, text: 'open all items one by one' }
+    vi.mocked(api.builderPickStart).mockResolvedValue(replyWith(session({ status: 'pick', picked: entry, keptWords: instruction.text })))
+    await showSession(session({ status: 'questions', instruction, questions: [{ id: 'q1', question: 'Can you point at the whole card?' }] }))
+    await clickButton('Point at it on the page')
+    expect(api.builderPickStart).toHaveBeenCalledWith()
+    expect(container.querySelector<HTMLTextAreaElement>('.builder-describe textarea')?.value).toBe('open all items one by one')
   })
 
   test('a picked element is described in the user’s own words; without words nothing can be sent', async () => {

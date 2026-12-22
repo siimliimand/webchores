@@ -40,7 +40,7 @@ import { applyEvent, findNextPageControl, pagerOfControl, waitForInDocument } fr
 import { isDataSendWithin, openedUrlsSince, parseDataSentMessage, parseOpenedUrlMessage, type DataSentFeedEvent, type OpenedUrlEvent } from '../recorder/dataSent'
 import { computeLocatorCandidates } from '../recorder/locators'
 import { findGroup, findListAgain, type Group } from './similarItems'
-import { captionOfValue, captionsAround, isMainHeading } from './captions'
+import { captionOfValue, captionsAround, isMainHeading, shortFields } from './captions'
 import { rowAround } from './rows'
 import { isWebLink, paymentButtonName } from './paymentButton'
 
@@ -184,9 +184,24 @@ export function createBuilderFrame(deps: BuilderFrameDeps = {}): BuilderFrameCon
     } else overlayOf().setPickHover(pointed.picked)
   }
 
+  /**
+   * The link a box consists of, when there is nothing else in the box. A card is often a link inside an
+   * `<article>`: both look the same on the page, but only a click on the link opens the item.
+   */
+  function onlyLinkIn(element: Element): Element | null {
+    if (element.closest('a[href], button, [role="button"]') !== null) return null
+    const controls = element.querySelectorAll('a[href], button, input, select, textarea, [role="button"]')
+    const link = controls[0]
+    if (link === undefined || !link.matches('a[href]') || [...controls].some((control) => !link.contains(control))) return null
+    const textOf = (node: Element): string => (node.textContent ?? '').replace(/\s+/g, ' ').trim()
+    const text = textOf(link)
+    return text !== '' && text === textOf(element) ? link : null
+  }
+
   /** What the click landed on, as the outline's own element (the control around a label, the cell, …). */
-  function canonicalOf(element: Element): { element: Element; entry: ReturnType<typeof entryForPick> } | null {
+  function canonicalOf(clicked: Element): { element: Element; entry: ReturnType<typeof entryForPick> } | null {
     if (outlineBuild === null) return null
+    const element = onlyLinkIn(clicked) ?? clicked
     const entry = entryForPick(outlineBuild, element)
     if (entry === null) return null
     return { element: outlineBuild.index.resolve(entry.id) ?? element, entry }
@@ -602,6 +617,8 @@ export function createBuilderFrame(deps: BuilderFrameDeps = {}): BuilderFrameCon
         if (element === null) return { type: 'builder-captions-result', ok: false, others: [] }
         return { type: 'builder-captions-result', ok: true, ...captionsAround(doc, element) }
       }
+      case 'builder-fields':
+        return { type: 'builder-fields-result', fields: shortFields(doc) }
       case 'builder-caption-entry': {
         if (outlineBuild === null) return { type: 'builder-caption-entry-result', ok: false }
         const wanted = command.caption.replace(/\s+/g, ' ').trim().toLowerCase()

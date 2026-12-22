@@ -46,6 +46,7 @@
 import { computedRole, deepQueryAll, findCaptionPairs, isElementVisible } from '@bwa/interpreter'
 import type { InputType } from '@bwa/workflow-schema'
 import { computeA11yContext, composedAncestors, isSensitiveField } from '../recorder/a11y'
+import { isMainHeading } from './captions'
 import { createPlaceholderNamer, maskValue, type PlaceholderNamer } from '../recorder/mask'
 import { createOutlineIndex, type OutlineIndex } from './outlineIndex'
 import { markEntries } from './outlineMarks'
@@ -348,6 +349,8 @@ function captionPairs(root: Document | DocumentFragment, inViewportOf: (el: Elem
     // A control or a heading already has its own entry; a caption is plain text.
     const role = computedRole(pair.caption)
     if (role !== null && entryKind(pair.caption, role) !== null) continue
+    // The page's title written a second time names the page, not the text below it.
+    if (isMainHeading(root, pair.caption)) continue
     if (pair.caption.closest('a, button, label, [role="button"], [role="link"]') !== null) continue
     if (pair.caption.querySelector('a, button, input, select, textarea') !== null) continue
     const key = pair.captionText.toLowerCase()

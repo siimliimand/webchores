@@ -25,7 +25,7 @@
  *
  * Warning sources (retrieved 2026-12-09):
  *   https://developer.chrome.com/docs/extensions/reference/permissions-list
- *   — `storage`, `alarms`, `sidePanel`, `scripting`, `power`, `offscreen`
+ *   — `storage`, `alarms`, `sidePanel`, `scripting`, `power`, `offscreen`, `activeTab`
  *   each document NO "Warning displayed" line, i.e. no install-time
  *   warning. Optional permissions (`optional_permissions`) and
  *   `optional_host_permissions` add NO install warning: Chrome asks at the
@@ -46,7 +46,7 @@ const OUTPUT_DIR = join(EXTENSION_DIR, ".output", STORE_THIN ? "chrome-mv3-store
 const MANIFEST_PATH = join(OUTPUT_DIR, "manifest.json");
 
 /** Pinned required set — MUST match wxt.config.ts / src/manifest.test.ts. */
-const REQUIRED_PERMISSIONS = ["storage", "alarms", "sidePanel", "scripting", "power", "offscreen"];
+const REQUIRED_PERMISSIONS = ["storage", "alarms", "sidePanel", "scripting", "power", "offscreen", "activeTab"];
 
 /** Ship-without list — kept IDENTICAL to src/manifest.test.ts. */
 const FORBIDDEN_PERMISSIONS = [
@@ -70,6 +70,7 @@ const WARNING_TEXT = {
   scripting: null, // no warning by itself; host warnings come only with install-time host_permissions (we have NONE)
   power: null, // no "Warning displayed" in the official list
   offscreen: null, // no "Warning displayed" in the official list
+  activeTab: null, // no "Warning displayed" in the official list
   // OPTIONAL-only in our build → no install warning; the runtime grant
   // prompt says "Manage your downloads" (documented string, shown at the
   // approval click, not at install).

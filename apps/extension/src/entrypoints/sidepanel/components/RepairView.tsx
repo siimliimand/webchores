@@ -24,6 +24,10 @@
  */
 
 import { NOT_CONNECTED_LINE } from '../connect-logic'
+import { resolveAiChoice } from '../../../drafting/aiChoice'
+import { loadSettings } from '../../../lib/stores'
+import { useLedSetting } from '../use-led-setting'
+import { LedRepair } from './LedRepair'
 import { ConnectAccount } from './ConnectAccount'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { WorkflowDocument } from '@bwa/workflow-schema'
@@ -49,6 +53,7 @@ import {
   LET_AI_DECIDE_ANSWER,
   repairCapNoticeCopy,
   repairPane,
+  ledRepairQuestion,
   selfApplyRefusalCopy,
   toRepairLimitView,
   type RepairPane,
@@ -508,6 +513,32 @@ export function RepairView({ workflowId, runId, onDone, onDraftValid, plan }: Re
     await startRepair(providerForStart, evidence)
   }
 
+  /* "Fix it" (add-ai-led-building 7.3): the stored AI, no notes, no further click. */
+  const led = useLedSetting()
+  const [ledProvider, setLedProvider] = useState<RepairRouteChoice | null>(null)
+  useEffect(() => {
+    if (led !== true) return
+    let cancelled = false
+    void Promise.all([loadSettings(), api.readDraftingKeys()]).then(([settings, stored]) => {
+      const choice = resolveAiChoice(settings, stored ?? {})
+      if (!cancelled) {
+        setLedProvider(choice)
+        setRoute(choice)
+      }
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [led])
+  const ledNeedsAgreement = ledProvider === 'hosted' ? !hostedDisclosureSeen : ledProvider !== null && !disclosureSeen
+  const ledStarted = useRef(false)
+  useEffect(() => {
+    if (led !== true || ledProvider === null || ledNeedsAgreement || ledStarted.current) return
+    if (state === null || !state.found || state.session !== null) return
+    ledStarted.current = true
+    void startRepair(ledProvider)
+  }, [led, ledProvider, ledNeedsAgreement, state])
+
   /* ---------------------------------------------------------------- */
   /* Render                                                           */
   /* ---------------------------------------------------------------- */
@@ -643,6 +674,36 @@ export function RepairView({ workflowId, runId, onDone, onDraftValid, plan }: Re
           </button>
         </div>
       </section>
+    )
+  }
+
+  if (led === true && ledProvider !== null && (pane === 'idle' || pane === 'thinking' || pane === 'questions' || pane === 'proposing')) {
+    const proposal = session?.lastProposal ?? null
+    const doc = proposal === null ? null : api.asWorkflowDocument(proposal.doc)
+    const diff = doc !== null && baseline !== null ? buildApprovalDiff(doc, baseline) : null
+    return (
+      <>
+        {topNotice}
+        <LedRepair
+          pane={pane}
+          broken={state.failure !== null ? (failureHeadline(state.failure) ?? failureKindLabel(state.failure.kind)) : 'A step no longer works because the page changed.'}
+          question={ledRepairQuestion(baseline?.doc ?? null, doc)}
+          questions={session?.questions ?? []}
+          disclosure={ledNeedsAgreement ? (ledProvider === 'hosted' ? hostedDisclosureCopy() : disclosureCopy()) : null}
+          details={diff !== null ? <ApprovalDiff baselineVersion={diff.baselineVersion} changes={diff.changes} note={doc?.changeNote ?? null} /> : null}
+          busy={busy}
+          onAgree={() => void (ledProvider === 'hosted' ? ackHostedDisclosure() : ackDisclosure())}
+          onYes={() => {
+            if (proposal === null) return
+            if (proposal.selfApply.ok) void applyProposal()
+            else onDraftValid(workflowId, proposal.version)
+          }}
+          onSend={(words) => void startRepair(ledProvider, words)}
+          onAnswer={(words) => void submitAnswer(words)}
+          onShow={() => void doItMyself()}
+          onBack={onDone}
+        />
+      </>
     )
   }
 

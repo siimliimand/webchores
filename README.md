@@ -119,7 +119,7 @@ With `MAILER=console` (the dev default), emails such as verification links are p
 
 ## Permissions
 
-The extension requests only `storage`, `alarms`, `sidePanel`, `scripting`, `power` and `offscreen` at install, and none of these shows a warning. Two kinds of access are optional and requested per workflow when you approve it: access to that workflow's sites, and `downloads`. A test (`src/manifest.test.ts`) fails the build if `debugger`, `tabs`, `webNavigation`, `background` or other broad permissions are ever added.
+The extension requests only `storage`, `alarms`, `sidePanel`, `scripting`, `power`, `offscreen` and `activeTab` (the page in front, after a click on the icon) at install, and none of these shows a warning. Two kinds of access are optional and requested per workflow when you approve it: access to that workflow's sites, and `downloads`. A test (`src/manifest.test.ts`) fails the build if `debugger`, `tabs`, `webNavigation`, `background` or other broad permissions are ever added.
 
 ## Deployment
 

@@ -14,6 +14,9 @@ import { standingLines } from '../approval-logic'
 import { BuilderView } from './BuilderView'
 import { ConnectAccount } from './ConnectAccount'
 import { EarlyCheckSwitch } from './EarlyCheckSwitch'
+import { ledQuestion } from '../../../builder/ledSentence'
+import type { BuilderSessionStatus } from '../../../lib/protocol'
+import { LedCard } from './LedCard'
 import { OnboardingView } from './OnboardingView'
 
 const panel = vi.hoisted(() => ({
@@ -49,6 +52,14 @@ async function read(card: ReactElement, then?: (host: HTMLElement) => Promise<vo
 
 const builder = <BuilderView onDone={() => {}} onDraftReady={() => {}} />
 
+const ledCard = (status: string, help: NonNullable<BuilderSessionStatus['led']>['help'], noes = 0) => (
+  <LedCard
+    session={{ status, proposal: status === 'approval' ? { kind: 'click' } : null, picked: null, stepCount: 1, led: { question: ledQuestion({ kind: 'click', name: 'Invoices' }), say: '', last: { stepId: 's1', line: 'Click “Billing”' }, help, noes } } as unknown as BuilderSessionStatus}
+    busy={false}
+    run={async () => {}}
+  />
+)
+
 const CARDS: Record<string, () => Promise<string>> = {
   'first run': () => read(<OnboardingView firstRun onDone={() => {}} />),
   'start screen': () => read(builder),
@@ -66,6 +77,11 @@ const CARDS: Record<string, () => Promise<string>> = {
     })
   },
   'connect account': () => read(<ConnectAccount />),
+  'question for a step': () => read(ledCard('approval', null)),
+  'working': () => read(ledCard('proposing', null)),
+  'help after "No"': () => read(ledCard('pick', { reason: 'no' })),
+  'help when stuck': () => read(ledCard('pick', { reason: 'stuck', looked: 'your invoices' })),
+  'help after two "No"': () => read(ledCard('next-step', { reason: 'no' }, 2)),
   'early check switch and its note': async () => `${await read(<EarlyCheckSwitch workflowId="wf_1" />)} ${onboardingCopy.singleSessionNote}`,
   'what a run does when something is off': async () =>
     standingLines({ cases: { nothingFound: 'ask', several: 'ask' } }).join(' '),

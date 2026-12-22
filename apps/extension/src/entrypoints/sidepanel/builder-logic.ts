@@ -584,6 +584,7 @@ export const POINT_NEXT_HEADING = 'Point at the next element'
 export const POINT_PAUSED_HEADING = 'Pointing is paused'
 export const POINT_HINT = 'Click the element in the page that the next step is about. The page itself does not react to your clicks while you point.'
 export const POINT_PAUSED_HINT = 'The page works as usual now. What you click there does not become a step.'
+export const POINT_ANSWER_LABEL = 'Point at it on the page'
 export const POINT_RESUME_LABEL = 'Point at the next element'
 export const POINT_PAUSE_LABEL = 'Pause pointing'
 export const POINT_OTHER_TAB_LABEL = 'Point in the tab I am looking at'
@@ -700,6 +701,8 @@ export function savesRow(list: ReadonlyArray<BuilderStepView | BuilderStepBlock 
 
 /** Where the mark for the next step stands, or null once building is over. */
 export function nextStepMark(session: BuilderSessionStatus): string | null {
+  // A session the AI leads says it on its card.
+  if (session.led !== undefined && (session.status === 'pick' || session.status === 'next-step')) return 'Waiting for you'
   switch (session.status) {
     case 'pick':
       return session.picked === null ? (session.change != null ? `Point at the new element for step ${session.change.number}` : 'Point at the next element') : 'What should happen with the picked element?'
@@ -1096,6 +1099,7 @@ export function valueNameProblem(session: BuilderSessionStatus, name: string, ex
 export const START_QUESTION = 'What do you want done?'
 export const START_LABEL = 'Start'
 export const NO_PAGE_LINE = 'Open the page where the job starts, then come back here.'
+export const HIDDEN_PAGE_LINE = 'Click the WebChores icon in Chrome’s toolbar to use this page.'
 export const PAGE_TEXT_LINE = 'While you build, the text of the pages you work on is sent to the AI. What is typed into fields is hidden.'
 export const PAGE_TEXT_LINK_LABEL = 'What is sent, in full'
 const NAME_MAX = 40

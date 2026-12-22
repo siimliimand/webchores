@@ -100,7 +100,16 @@ export function BuilderSteps({ session, busy, run }: { session: BuilderSessionSt
       </ol>
       <SaveDataBar session={session} busy={busy} run={run} waiting={waiting} />
       <ConditionChoice session={session} busy={busy} run={run} />
-      <TabControls session={session} busy={busy} run={run} />
+      {session.led === undefined ? (
+        <TabControls session={session} busy={busy} run={run} />
+      ) : (
+        waiting && (
+          <details data-led-more>
+            <summary>More</summary>
+            <TabControls session={session} busy={busy} run={run} />
+          </details>
+        )
+      )}
       {session.removeQuestion != null && (
         <div className="notice notice--warn" role="group" aria-label="Remove steps" data-remove-question>
           <p>{removeQuestionLine(session.removeQuestion)}</p>

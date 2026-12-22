@@ -459,11 +459,12 @@ export function buildNextPagesResultTurn(input: { confirmed: boolean; itemsOnNex
  * The turn that sends back a proposal the extension refused (a condition text
  * the user never wrote, a column nobody read, a name already used, a second
  * condition outside a repeat …). The reason is the extension's own words.
+ * `contract` is the answer format of the session the turn belongs to.
  */
-export function buildProposalRefusedTurn(reason: string): DraftingTurn {
+export function buildProposalRefusedTurn(reason: string, contract: string = GUIDED_ANSWER_CONTRACT): DraftingTurn {
   return {
     role: 'user',
-    content: [`The extension did not accept your proposal: ${reason}`, 'Nothing ran and nothing was added. Propose something that fits, or ask a question.', '', GUIDED_ANSWER_CONTRACT].join('\n'),
+    content: [`The extension did not accept your proposal: ${reason}`, 'Nothing ran and nothing was added. Propose something that fits, or ask a question.', '', contract].join('\n'),
   }
 }
 

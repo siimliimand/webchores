@@ -233,6 +233,43 @@ export interface BuilderSessionState {
    * workflowId IS the edited lineage and its draft lands as a new version.
    */
   mode: 'build' | 'edit'
+  /** The AI leads this session (add-ai-led-building). */
+  led?: true
+  /** The user said "Yes" to the step that is running, so passed checks keep it. */
+  ledApproved?: boolean
+  ledLast?: { stepId: string; line: string }
+  /** The question last asked, which a correction is about. */
+  ledAbout?: string
+  /** How often the user said "No" since a step was last kept. */
+  ledNoes?: number
+  /** The user's corrections, oldest first; every turn carries them. */
+  corrections?: Array<{ about: string; words?: string; pointed?: string; pointedName?: string }>
+  /** Steps answered with "No": they are not shown again for the same page and element. */
+  refused?: Array<{ page: string; kind: string; locator: string; sentence: string }>
+  /** Why the help card is open; the session rests in 'pick' meanwhile. */
+  ledHelp?: { reason: 'no' | 'stuck' | 'take-over' | 'undo' | 'missing' | 'change'; looked?: string; items?: true }
+  /** A question about the whole job that waits for the user, next to the questions about steps. */
+  ledPending?: 'itemDone' | 'back' | 'finished' | 'onlyWhen' | 'drop'
+  /**
+   * What the fields of the items looked at say (design decision 12), for the read step `stepId`. Page content: on the
+   * device only, and dropped when the choice is made. `names` are the captions of the field; `n` is the item's number,
+   * 0 for one the user showed.
+   */
+  ledLook?: { stepId: string; names: string[]; surveyed: boolean; pages: Array<{ n: number; url: string; fields: Array<{ caption: string; value: string }> }> }
+  /** The texts the user ticks from, for the read step `stepId`. */
+  ledChoice?: { stepId: string; names: string[]; texts: Array<{ text: string; count: number; ticked: boolean }>; looked: number; without: number }
+  /** The step the AI wants taken out. */
+  ledDrop?: string
+  /** Other items are being looked at right now. */
+  ledLooking?: true
+  /** What the AI was reminded of already, so that each reminder comes once. */
+  ledGuards?: string[]
+  /** The user went back by hand from the page the last step opened: the page and the workflow disagree until that step is taken out. */
+  ledReturned?: true
+  /** The user wants this page only, or the next ones could not be used: they are not proposed again. */
+  ledNoPages?: boolean
+  /** The AI was told once that read values are not saved. */
+  ledFinishWarned?: boolean
   /** EDIT-mode context (design decision 8); present only on edit sessions. */
   edit?: {
     /** The user's change request, in their own words. */
@@ -341,6 +378,8 @@ export interface BuilderSessionState {
   pickPaused?: boolean
   /** Text the model has not seen yet (the last step's result, or "went back"); sent once, with the next turn. */
   heldTurn?: string | null
+  /** The user's words for a step whose question they answer by pointing: offered again with the new element. */
+  keptWords?: string
   /** The session tab's address where the last confirmed step ended (null/absent: unknown, the moved-page check is skipped). */
   restUrl?: string | null
   /** Waiting, and the tab is not at `restUrl`: waiting for "go back" or "continue anyway". */

@@ -8,7 +8,7 @@
 import { buildLedTurn, type DraftingTurn, type LedConfirmedStep, type LedCorrection, type LedOutline, type LedRefusedStep } from '@bwa/drafting'
 import type { RecordingStep } from '@bwa/workflow-schema'
 import { stepLineOf } from './log'
-import { closedRepeatAtEnd, openRepeatLevels, repeatsOf } from './repeat'
+import { closedRepeatAtEnd, openRepeat, openRepeatLevels, repeatsOf } from './repeat'
 
 export interface LedTurnSource {
   /** The user's sentence, sent every turn. */
@@ -19,6 +19,7 @@ export interface LedTurnSource {
   corrections?: readonly LedCorrection[]
   /** What happened with the last step, in the extension's words. */
   lastResult?: string
+  answered?: ReadonlyArray<{ question: string; answer: string }>
   first?: boolean
   outline: LedOutline
 }
@@ -31,7 +32,8 @@ export function confirmedStepsOf(log: readonly RecordingStep[]): LedConfirmedSte
   return log.map((step) => {
     const state = repeated.get(step.id)
     return {
-      sentence: stepLineOf(step),
+      // The file and its column names stay on the device (design decision 7).
+      sentence: step.type === 'collect' ? 'Save a row of values (done)' : stepLineOf(step),
       ...(step.type === 'extract' && step.set !== undefined ? { read: step.set } : {}),
       ...(state !== undefined ? { repeated: state } : {}),
     }
@@ -48,6 +50,12 @@ export function unsavedReads(log: readonly RecordingStep[]): string[] {
   return [...new Set(names)]
 }
 
+/** True while a repeat that opens its items is open and no condition decides which of them are done. */
+export function filtersNothing(log: readonly RecordingStep[]): boolean {
+  const repeat = openRepeat(log)
+  return repeat !== null && !repeat.inItem && !repeat.steps.some((step) => step.capture.condition !== undefined)
+}
+
 export function ledTurnOf(source: LedTurnSource): DraftingTurn {
   const log = [...source.log]
   return buildLedTurn({
@@ -57,9 +65,11 @@ export function ledTurnOf(source: LedTurnSource): DraftingTurn {
     refused: source.refused ?? [],
     corrections: source.corrections ?? [],
     repeatLevel: openRepeatLevels(log),
+    ...(filtersNothing(log) ? { everyItem: true } : {}),
     unsaved: unsavedReads(log),
     ...(closedRepeatAtEnd(log) !== null && source.outline.entries.some((entry) => entry.pager === true) ? { pagesPossible: true } : {}),
     ...(source.lastResult !== undefined ? { lastResult: source.lastResult } : {}),
+    ...(source.answered !== undefined ? { answered: source.answered } : {}),
     ...(source.first === true ? { first: true } : {}),
     outline: source.outline,
   })

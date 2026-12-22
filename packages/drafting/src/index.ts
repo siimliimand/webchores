@@ -92,6 +92,8 @@ export {
   parseLedAnswer,
   type LedAnswer,
   type LedFileKind,
+  type LedLook,
+  type LedOnlyWhen,
   type LedSave,
   type ParsedLedAnswer,
 } from './led'

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, test } from 'vitest'
-import { captionOfValue, captionsAround, isMainHeading, namedOtherCaption } from './captions'
+import { captionOfValue, captionsAround, isMainHeading, namedOtherCaption, shortFields } from './captions'
 
 const OTHERS = [
   { caption: 'Töö tüüp', value: 'täistööaeg' },
@@ -85,5 +85,12 @@ describe('the caption closest to the element', () => {
   test('a value in a definition list under a page heading is named by its own term, not by the heading', () => {
     document.body.innerHTML = '<main><h1>Ad number 0</h1><dl><dt>Töö tüüp</dt><dd id="v">osaline tööaeg</dd><dt>Asukoht</dt><dd>Tallinn</dd></dl></main>'
     expect(captionsAround(document, document.getElementById('v') as Element).own).toEqual({ caption: 'Töö tüüp', value: 'osaline tööaeg' })
+  })
+})
+
+describe('shortFields (add-ai-led-building 9.2)', () => {
+  test('gives each caption with its short text, and leaves out form fields, long texts and captions with two texts', () => {
+    document.body.innerHTML = `<dl><dt>Job type</dt><dd>Full-time</dd><dt>About</dt><dd>${'long '.repeat(20)}</dd><dt>Password</dt><dd><input type="password" value="secret"></dd><dt>Town</dt><dd>Tartu</dd></dl><dl><dt>Town</dt><dd>Narva</dd></dl>`
+    expect(shortFields(document)).toEqual([{ caption: 'Job type', value: 'Full-time' }])
   })
 })

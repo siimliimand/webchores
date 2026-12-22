@@ -314,6 +314,16 @@ describe('ai route config (env → route on/off)', () => {
     expect(config!.vendor.id).toBe('scripted')
   })
 
+  it('AI_BUILD_MODEL adds a second vendor with its own prices, and needs both prices', () => {
+    expect(buildAiRouteConfig(envFor('openrouter', FULL_AI_ENV))!.build).toBeUndefined()
+    const config = buildAiRouteConfig(
+      envFor('openrouter', { ...FULL_AI_ENV, AI_BUILD_MODEL: 'anthropic/claude-haiku-5.5', AI_BUILD_INPUT_USD_PER_MTOK: '0.11', AI_BUILD_OUTPUT_USD_PER_MTOK: '0.55' }),
+    )
+    expect(config!.build!.vendor.model).toBe('anthropic/claude-haiku-5.5')
+    expect(config!.build!.prices).toEqual({ inputUsdPerMtok: 0.11, outputUsdPerMtok: 0.55 })
+    expect(() => envFor('openrouter', { ...FULL_AI_ENV, AI_BUILD_MODEL: 'x' })).toThrow(/AI_BUILD_INPUT_USD_PER_MTOK is required/)
+  })
+
   it('a half-configured AI_* env fails at boot (never at the first turn)', () => {
     const { AI_API_KEY, ...withoutKey } = FULL_AI_ENV
     void AI_API_KEY

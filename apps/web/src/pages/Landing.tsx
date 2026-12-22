@@ -78,7 +78,7 @@ const FAQ = [
   },
   {
     q: 'What permissions does the extension ask for?',
-    a: 'At install only storage, alarms, the side panel, scripting, keep-awake and an offscreen page — none of which shows a warning. Access to a site, and to downloads, is asked for per workflow when you approve it.',
+    a: 'At install only storage, alarms, the side panel, scripting, keep-awake, an offscreen page and the page you are on when you click our icon — none of which shows a warning. Access to a site, and to downloads, is asked for per workflow when you approve it.',
   },
   {
     q: 'Is the code open?',

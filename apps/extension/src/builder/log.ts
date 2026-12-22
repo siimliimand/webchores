@@ -323,6 +323,13 @@ export function withUniqueTarget(step: RecordingStep): RecordingStep {
   return { ...step, target: { ...step.target, locators: actingLocators(step.capture.locators) } } as RecordingStep
 }
 
+/** How long a read waits for any of its captions; a page without the field costs this much for each item. */
+const SEVERAL_CAPTIONS_WAIT_MS = 5_000
+
+function hasSeveralCaptions(step: WorkflowDocument['steps'][number]): step is Extract<WorkflowDocument['steps'][number], { type: 'extract' }> {
+  return step.type === 'extract' && step.optional === true && step.target.locators.length > 1 && step.target.locators.every((locator) => locator.startsWith('beside='))
+}
+
 /**
  * A step that opens a page or clicks is done when the NEXT step's target is
  * there — true when the session ran, whether the click changed the page or
@@ -330,14 +337,18 @@ export function withUniqueTarget(step: RecordingStep): RecordingStep {
  * recorder's own checks are too strict after a click — "the clicked element
  * is still present" is false on another page — and too weak after opening
  * one: an error page has a body too.)
+ *
+ * A field with several captions may be missing, and which caption a page has is not known before: then the read itself
+ * waits for any of them.
  */
 export function withNextTargetExpects(doc: WorkflowDocument): WorkflowDocument {
   return {
     ...doc,
     steps: doc.steps.map((step, index) => {
+      if (hasSeveralCaptions(step)) return { ...step, expect: { ...step.expect, timeoutMs: SEVERAL_CAPTIONS_WAIT_MS } }
       if (step.type !== 'click' && step.type !== 'navigate') return step
       const next = doc.steps[index + 1]
-      const locator = next !== undefined && 'target' in next ? next.target?.locators[0] : undefined
+      const locator = next !== undefined && hasSeveralCaptions(next) ? undefined : next !== undefined && 'target' in next ? next.target?.locators[0] : undefined
       if (locator === undefined && step.type === 'navigate') return step
       // Another site may open slowly after the click: wait longer than the default.
       return { ...step, expect: { elementPresent: locator ?? 'css=body', timeoutMs: NEXT_TARGET_WAIT_MS } }

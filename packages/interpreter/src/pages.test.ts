@@ -104,6 +104,26 @@ describe('conditions and optional reads', () => {
     expect(done.failure?.message).toMatch(/no value on any of the 3 items/)
   })
 
+  test('a field under captions of two languages is read under either, waited for, and is no changed page', async () => {
+    const { adapter } = makeAdapter([
+      ...listPage(1, [null, null, null], { pager: 'none' }).slice(0, 1),
+      { urlPrefix: adUrl(1, 1), elements: [{ locators: ['css=h1'], text: 'Ad' }, { locators: ['beside=Töö tüüp'], text: 'täistööaeg' }] },
+      { urlPrefix: adUrl(1, 2), elements: [{ locators: ['css=h1'], text: 'Ad' }, { locators: ['beside=Job type'], text: 'Full-time' }] },
+      { urlPrefix: adUrl(1, 3), elements: [{ locators: ['css=h1'], text: 'Ad' }] },
+    ])
+    const both = steps(undefined).map((step) =>
+      step.id === 'kind'
+        ? { ...step, target: { locators: ['beside=Töö tüüp', 'beside=Job type'] }, expect: { timeoutMs: 5000 } }
+        : step.id === 'cond'
+          ? { ...step, op: '==', right: 'täistööaeg', any: [{ left: '{{kind}}', op: '==', right: 'Full-time', ignoreCase: true }] }
+          : step,
+    ) as WorkflowStep[]
+    const done = await drive(makeState(), doc(both), adapter)
+    expect(done.status).toBe('succeeded')
+    expect(rowsOf(done)).toEqual([adUrl(1, 1), adUrl(1, 2)])
+    expect(JSON.stringify(done.log)).not.toContain('fallback locator')
+  })
+
   test('one missing of three is only logged', async () => {
     const { adapter } = makeAdapter(listPage(1, ['osaline', null, 'osaline'], { pager: 'none' }))
     const done = await drive(makeState(), doc(steps(undefined)), adapter)

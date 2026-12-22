@@ -15,6 +15,10 @@ export interface ScheduleFormProps {
   /** Resolves to the refusal, or null once saved. */
   onSave: (cron: string | null) => Promise<string | null>
   onClose: () => void
+  /** In place of "When should … run?". */
+  heading?: string
+  /** What the first choice is when the workflow has no schedule. */
+  initial?: ScheduleChoice['every']
 }
 
 const EVERY: Array<{ value: ScheduleChoice['every']; label: string }> = [
@@ -40,9 +44,9 @@ export function pauseWarning(seconds: number, every: ScheduleChoice['every']): s
   return `This workflow can pause for ${pauseLength(seconds)} between items, which is longer than one ${word}. A run that is still going when the next one is due makes that one be skipped, and the panel says which run it waited for.`
 }
 
-export function ScheduleForm({ name, trigger, longestPauseSeconds = 0, onSave, onClose }: ScheduleFormProps) {
+export function ScheduleForm({ name, trigger, longestPauseSeconds = 0, onSave, onClose, heading, initial }: ScheduleFormProps) {
   const current = choiceOf(trigger)
-  const [every, setEvery] = useState<ScheduleChoice['every']>(current?.every ?? 'month')
+  const [every, setEvery] = useState<ScheduleChoice['every']>(initial ?? current?.every ?? 'month')
   const [time, setTime] = useState(current !== null && current.every !== 'never' ? current.time : '09:00')
   const [weekday, setWeekday] = useState(current?.every === 'week' ? current.weekday : 1)
   const [day, setDay] = useState(current?.every === 'month' ? current.day : 1)
@@ -67,7 +71,7 @@ export function ScheduleForm({ name, trigger, longestPauseSeconds = 0, onSave, o
 
   return (
     <div className="on-demand-form card schedule-form" aria-label={`When ${name} runs`}>
-      <h3 className="section-title">When should “{name}” run?</h3>
+      <h3 className="section-title">{heading ?? `When should “${name}” run?`}</h3>
       {current === null && <p className="notice notice--warn">It has its own schedule ({trigger?.cron}), which this form cannot show. Saving replaces it.</p>}
       <div className="on-demand-fields">
         <label className="on-demand-field">

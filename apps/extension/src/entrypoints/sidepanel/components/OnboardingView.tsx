@@ -78,6 +78,8 @@ export interface OnboardingViewProps {
   restrictedSites?: RestrictedSitesList
   /** Link to our terms of service for the warning (resolved by the wrapper). */
   termsUrl?: string
+  /** The AI-led building is switched on: Help says how it works and what is sent. */
+  ledBuilding?: boolean
 }
 
 /** One inline message of the first-site card (the RecordSection shape). */
@@ -86,7 +88,7 @@ interface SiteMessage {
   text: string
 }
 
-export function OnboardingView({ startCard, onDone, requestSiteAccess, restrictedSites, termsUrl, firstRun = false }: OnboardingViewProps) {
+export function OnboardingView({ startCard, onDone, requestSiteAccess, restrictedSites, termsUrl, firstRun = false, ledBuilding = false }: OnboardingViewProps) {
   const [cardIndex, setCardIndex] = useState<number>(
     startCard === 'whatVersion1CanDo' ? CARDS.indexOf('whatVersion1CanDo') : 0,
   )
@@ -184,6 +186,14 @@ export function OnboardingView({ startCard, onDone, requestSiteAccess, restricte
           <p>{copy.guide.intro.readOnly}</p>
           <p>{copy.guide.intro.noPasswordsSeen}</p>
           <p>{copy.guide.intro.asksYouToSignIn}</p>
+          {ledBuilding && (
+            <>
+              <h2 className="section-title">{copy.ledFlow.title}</h2>
+              <p>{copy.ledFlow.leads}</p>
+              <p>{copy.ledFlow.sent}</p>
+              <p>{copy.ledFlow.tested}</p>
+            </>
+          )}
         </div>
       )}
 

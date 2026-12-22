@@ -89,7 +89,7 @@ Decision-log entry:      (NNN + date, added at submission — not by this file)
 The store artefact and the soak artefact are the same build (design decision 7), so the
 following stay frozen until the verdict:
 
-- The manifest permission set (required six; optional downloads; optional host
+- The manifest permission set (required seven; optional downloads; optional host
   permissions) — anything added re-triggers review and can invalidate the soak's
   permission story. Guarded by `apps/extension/src/manifest.test.ts`.
 - `sample-workflow.json` (its id, steps, expectations) — the reviewer may run it any day.

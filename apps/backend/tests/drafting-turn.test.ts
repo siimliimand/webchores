@@ -142,6 +142,22 @@ describe.skipIf(!hasTestDatabase)('hosted drafting relay', () => {
     expect(workflow?.clientId).toBe('wf-hosted-1')
   })
 
+  it('a building turn uses the build model and its prices; drafting keeps AI_MODEL', async () => {
+    const two = await createTestApp(db, scriptedEnv({ AI_BUILD_MODEL: 'build-model', AI_BUILD_INPUT_USD_PER_MTOK: '7', AI_BUILD_OUTPUT_USD_PER_MTOK: '11' }))
+    const owner = await createVerifiedAccount(two, db, 'bilda@example.com')
+    const paired = await pairDevice(two, owner)
+    for (const purpose of ['build-step', 'draft']) {
+      const response = await two.app.inject({ method: 'POST', url: TURN, headers: withBearer(paired.token), payload: turnBody({ purpose }) })
+      expect(response.statusCode).toBe(200)
+    }
+    const rows = await db.db.select().from(aiUsage).where(eq(aiUsage.accountId, owner.userId))
+    const of = (purpose: string) => rows.find((row) => row.purpose === purpose)!
+    expect(of('build-step')).toMatchObject({ model: 'build-model', inputPriceMicroUsdPerMtok: 7_000_000, outputPriceMicroUsdPerMtok: 11_000_000 })
+    expect(of('build-step').costMicroUsd).toBe(computeCostMicroUsd(of('build-step').inputTokens, of('build-step').outputTokens, { inputUsdPerMtok: 7, outputUsdPerMtok: 11 }))
+    expect(of('draft')).toMatchObject({ model: 'scripted-model', inputPriceMicroUsdPerMtok: 500_000 })
+    await two.close()
+  })
+
   it('refuses the call past the monthly cap (429 ai-cap, month scope, next-month reset)', async () => {
     // A fresh app whose monthly cap is BELOW one request's worst case.
     const tiny = await createTestApp(db, scriptedEnv({ AI_MONTHLY_CAP_USD: '0.000001' }))

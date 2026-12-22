@@ -8,13 +8,15 @@
  * No react, no `chrome.*`, no messaging — every mapping is a function of its
  * inputs so vitest can pin it in plain Node (same rule as drafting-logic.ts
  * and view-model.ts). Types come from the REAL protocol (src/lib/protocol.ts,
- * the integration contract); no import of the component or the api layer.
+ * the integration contract); no
+ * import of the component or the api layer.
  *
  * The attempt budgets are SHARED with drafting (one rolling-day budget per
  * workflow, drafting/attempts.ts) — the counter and paste/truncated copy are
  * re-exported from drafting-logic rather than restated.
  */
 
+import type { WorkflowDocument } from '@bwa/workflow-schema'
 import type { RepairFailureInfo, RepairHandoverReply, RepairProposalStatus, RepairSessionStatus } from '../../lib/protocol'
 import {
   DAY_ATTEMPT_LIMIT,
@@ -243,3 +245,22 @@ function formatResetTime(resetsAtIso: string): string {
 /** The `402 plan-required` notice for the hosted repair route. */
 export const REPAIR_HOSTED_PLAN_NOTICE =
   'AI repair through our hosted service needs the Solo plan. Nothing was sent — the run keeps waiting and everything on this computer is untouched.'
+
+/** A name the new locator carries, when it says one. */
+function nameInLocator(locator: string): string | null {
+  return /\[name=["']?(.+?)["']?\]$/.exec(locator)?.[1] ?? /^text=["']?(.+?)["']?$/.exec(locator)?.[1] ?? null
+}
+
+/**
+ * The one sentence a repair is asked with (add-ai-led-building 7.3), made on
+ * the device from what changed between the two versions. Never the AI's words.
+ */
+export function ledRepairQuestion(before: WorkflowDocument | null, after: WorkflowDocument | null): string {
+  const old = new Map((before?.steps ?? []).map((step) => [step.id, step]))
+  const changed = (after?.steps ?? []).find((step) => JSON.stringify(old.get(step.id)) !== JSON.stringify(step))
+  const locator = (changed as { target?: { locators?: string[] } } | undefined)?.target?.locators?.[0]
+  const name = locator === undefined ? null : nameInLocator(locator)
+  if (name === null) return 'I found another way to do the step that stopped working. Shall I use it?'
+  const what = locator?.startsWith('role=button') === true ? 'button' : locator?.startsWith('role=link') === true ? 'link' : 'place'
+  return `The ${what} is now called “${name}”. Shall I use it?`
+}

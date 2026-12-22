@@ -350,7 +350,7 @@ function loopPagesIssues(doc: WorkflowDocument): ValidationIssue[] {
       fail('.pages', `Loop step "${step.id}" declares result pages but does not repeat for each item of a page list; result pages need "each".`)
     }
     if (step.pages.max === undefined) {
-      fail('.pages.max', `Loop step "${step.id}" declares result pages without "max", the most pages it opens (2..100).`)
+      fail('.pages.max', `Loop step "${step.id}" declares result pages without "max", the most pages it opens (2..10000).`)
     }
     for (const locator of step.pages.target) {
       if (parseLocator(locator) === null || parseItemLocator(locator) !== null) {

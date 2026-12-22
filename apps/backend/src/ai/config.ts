@@ -17,6 +17,8 @@ import { createGoogleAiVendor, createOpenRouterAiVendor, ScriptedAiVendor, type 
 export interface AiRouteConfig {
   vendor: AiVendor
   prices: AiPrices
+  /** The model and prices of building turns, when they differ from the above. */
+  build?: { vendor: AiVendor; prices: AiPrices }
   /** Monthly hosted-AI cost cap per account, micro-USD. */
   monthlyCapMicroUsd: number
   /** Hosted attempts per workflow per rolling day. */
@@ -49,18 +51,27 @@ export function buildAiRouteConfig(env: Env): AiRouteConfig | null {
     throw new Error('AI_VENDOR is set but the AI_* configuration is incomplete (AI_API_KEY, AI_MODEL, prices, caps)')
   }
   const prices = { inputUsdPerMtok: env.AI_INPUT_USD_PER_MTOK, outputUsdPerMtok: env.AI_OUTPUT_USD_PER_MTOK }
-  const vendor: AiVendor =
+  const apiKey = env.AI_API_KEY
+  const vendorFor = (model: string): AiVendor =>
     env.AI_VENDOR === 'scripted'
       ? new ScriptedAiVendor({
-          script: parseScriptedAnswers(env.AI_API_KEY),
-          model: env.AI_MODEL,
+          script: parseScriptedAnswers(apiKey),
+          model,
         })
       : env.AI_VENDOR === 'openrouter'
-        ? createOpenRouterAiVendor({ apiKey: env.AI_API_KEY, model: env.AI_MODEL })
-        : createGoogleAiVendor({ apiKey: env.AI_API_KEY, model: env.AI_MODEL })
+        ? createOpenRouterAiVendor({ apiKey, model })
+        : createGoogleAiVendor({ apiKey, model })
+  const build =
+    env.AI_BUILD_MODEL !== undefined && env.AI_BUILD_INPUT_USD_PER_MTOK !== undefined && env.AI_BUILD_OUTPUT_USD_PER_MTOK !== undefined
+      ? {
+          vendor: vendorFor(env.AI_BUILD_MODEL),
+          prices: { inputUsdPerMtok: env.AI_BUILD_INPUT_USD_PER_MTOK, outputUsdPerMtok: env.AI_BUILD_OUTPUT_USD_PER_MTOK },
+        }
+      : undefined
   return {
-    vendor,
+    vendor: vendorFor(env.AI_MODEL),
     prices,
+    ...(build !== undefined ? { build } : {}),
     monthlyCapMicroUsd: Math.round(env.AI_MONTHLY_CAP_USD * 1_000_000),
     workflowDailyAttempts: env.AI_WORKFLOW_DAILY_ATTEMPTS,
     // The trial caps (env defaults — decision-025 assumed values).

@@ -22,6 +22,7 @@ import * as api from '../api'
 import { autoGrantOrRequest } from '../../../lib/e2eGrant'
 import { onboardingSitePair } from '../../../onboarding/firstSite'
 import { OnboardingView } from './OnboardingView'
+import { useLedSetting } from '../use-led-setting'
 
 export interface OnboardingGuideProps {
   /** Rides through to OnboardingView (task 2.4's refusal links set it). */
@@ -63,8 +64,10 @@ export function OnboardingGuide({ startCard, onDone, firstRun }: OnboardingGuide
         // so report granted like RecordSection does — nothing runs either way
         // until a workflow for the site is approved.
         Promise.resolve(true)
+  const led = useLedSetting()
   return (
     <OnboardingView
+      ledBuilding={led === true}
       startCard={startCard}
       firstRun={firstRun}
       onDone={onDone}

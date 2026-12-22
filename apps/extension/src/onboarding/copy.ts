@@ -157,6 +157,17 @@ export const onboardingCopy = {
     body: 'Show a chore on a website once, and WebChores repeats it. It never sees your passwords. It works only while your computer and Chrome are on.',
     buttonLabel: 'Get started',
   },
+
+  /**
+   * Help about building when the AI leads (add-ai-led-building 8.3): shown
+   * only while that way of building is switched on.
+   */
+  ledFlow: {
+    title: 'How you create a workflow',
+    leads: 'You say what you want in one sentence. The AI proposes one step at a time, and you answer “Yes” or “No”. After “No” you can write what you want, point at it, or both.',
+    sent: 'While you build or fix a workflow, your words and the text of the pages you work on are sent to the AI. What is typed into fields is hidden.',
+    tested: 'The finished workflow is tested, and nothing runs on its own until you approve it.',
+  },
 } as const
 
 /** The copy's shape — the claims-audit enumeration (task 3.1) walks this type. */

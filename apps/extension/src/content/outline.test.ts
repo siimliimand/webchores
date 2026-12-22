@@ -348,6 +348,12 @@ describe('captions with a value (add-builder-conditions-and-paging 4.2)', () => 
     expect(JSON.stringify(outline)).not.toContain('Tallinn')
   })
 
+  test('the title of the page written again is no caption of the text below it', () => {
+    document.body.innerHTML = '<h1>Python developer</h1><div><div>Python developer</div><div>Acme 2000 €</div></div><div><div>Job type</div><div>Full-time</div></div>'
+    const captions = buildOutline(document).outline.entries.filter((entry) => entry.role === 'caption').map((entry) => entry.name)
+    expect(captions).toEqual(['Job type'])
+  })
+
   test('captions come last, so the size cap drops them before a button', () => {
     const build = buildOutline(docWith(`${ad}<button>Search</button><button>Save</button>`), { maxEntries: 3 })
     expect(build.outline.entries.map((entry) => entry.name)).toEqual(['Search', 'Save', 'Töö tüüp'])

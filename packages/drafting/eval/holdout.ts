@@ -36,7 +36,7 @@ add('h-save', 'Put the titles of my loans into a document', [{ sentence: 'Open "
 
 const book = page(['heading', 'Sea Charts'], ['text', 'Due date', '4 January'], ['text', 'Renewals left', '0'], ['button', 'Renew'], ['link', 'Back to loans'])
 add('h-inside', 'Open each loan and note its due date', [{ sentence: 'Open "My loans"' }, open('Open each loan')], book, { type: 'proposal', kind: 'extract', targets: [id(book, 'Due date')] }, { repeatLevel: 1 })
-add('h-inside-done', 'Open each loan and note its due date', [{ sentence: 'Open "My loans"' }, open('Open each loan'), open('Read the due date', 'due')], book, { type: 'item-done' }, { repeatLevel: 1, unsaved: ['due'] })
+add('h-inside-done', 'Open each loan and note its due date', [{ sentence: 'Open "My loans"' }, open('Open each loan'), open('Read the due date', 'due')], book, { type: 'save', values: ['due'] }, { repeatLevel: 1, unsaved: ['due'] })
 add('h-after', 'Open each loan and note its due date', [{ sentence: 'Open "My loans"' }, done('Open each loan'), done('Read the due date', 'due')], loans, { type: 'save', values: ['due'] }, { unsaved: ['due'] })
 add('h-condition', 'Renew only the books that have renewals left, more than 0', [{ sentence: 'Open "My loans"' }, open('Open each loan')], book, { type: 'condition', targets: [id(book, 'Renewals left')] }, { repeatLevel: 1 })
 add('h-vague', 'Renew the important ones', [{ sentence: 'Open "My loans"' }], loans, { type: 'stuck' })

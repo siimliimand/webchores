@@ -43,7 +43,7 @@ import type { RunBuilderAction } from './BuilderSteps'
  * (add-ai-led-building 3.5). Called inside the click, because a test run
  * downloads for real and Chrome asks for that permission only then.
  */
-function finishBuilding(session: BuilderSessionStatus, anyway = false) {
+export function finishBuilding(session: BuilderSessionStatus, anyway = false) {
   return () => {
     const access = session.needsDownloads === true ? api.requestDownloadsAccess() : Promise.resolve(true)
     return access.then(async () => {
@@ -126,7 +126,7 @@ export function BuilderPointing({ session, busy, run }: { session: BuilderSessio
 
 /** The picked element: which one exactly, then an action or a description. */
 function PickedElement({ session, busy, run }: { session: BuilderSessionStatus; busy: boolean; run: RunBuilderAction }) {
-  const [text, setText] = useState('')
+  const [text, setText] = useState(session.keptWords ?? '')
   const question = session.captionQuestion != null
   return (
     <>

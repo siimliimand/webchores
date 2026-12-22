@@ -66,7 +66,8 @@ in its own window while you keep working. Nothing runs on our servers.
   settings on your device), `alarms` (the schedule), `sidePanel` (the control panel),
   `scripting` (running steps on the pages a workflow was approved for), `power` (keeping
   the computer awake only during a run), `offscreen` (background page work some steps
-  need — for example saving a file the page builds in memory, and masking page text).
+  need — for example saving a file the page builds in memory, and masking page text),
+  `activeTab` (seeing which page you are on when you click our icon, so a workflow can start there).
 - Optional, asked only when a workflow needs it, inside the approve click: access to the
   specific site(s) that workflow names, and `downloads` when it saves a file.
 - Not requested at all: `background` (we do not keep Chrome alive after you close it),

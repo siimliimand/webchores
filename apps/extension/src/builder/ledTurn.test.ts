@@ -37,5 +37,6 @@ describe('the turn after each step (add-ai-led-building 4.2)', () => {
   test('a saved value is no longer waiting', () => {
     const row = rowLogStep({ step: 3, url: 'https://jobs.example/ad/1', columns: [{ name: 'Salary', from: 'salary' }], file: 'ads.csv', inRepeat: true })
     expect(unsavedReads([...log, row])).toEqual([])
+    expect(ledTurnOf({ goal: 'g', origin: 'o', log: [...log, row], outline: { entries: [] } }).content).not.toContain('ads.csv')
   })
 })

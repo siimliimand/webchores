@@ -56,7 +56,7 @@ Then verify the artefact behaves like the reviewer's first five minutes:
 
 Three layers, all must be clean before submission:
 
-**a) Local approximation (CI gate).** `node apps/extension/scripts/check-permission-warnings.mjs` reads the built manifest, splits required/optional/host, prints the expected warning per required permission, and enforces the store policy (required set exactly `storage alarms sidePanel scripting power offscreen`; the `manifest.test.ts` forbidden list — `debugger notifications tabs tabGroups webNavigation background` — absent everywhere; zero install-time `host_permissions`). Expected output ends `PASS: manifest is warning-clean — zero expected install-time warnings.`
+**a) Local approximation (CI gate).** `node apps/extension/scripts/check-permission-warnings.mjs` reads the built manifest, splits required/optional/host, prints the expected warning per required permission, and enforces the store policy (required set exactly `storage alarms sidePanel scripting power offscreen activeTab`; the `manifest.test.ts` forbidden list — `debugger notifications tabs tabGroups webNavigation background` — absent everywhere; zero install-time `host_permissions`). Expected output ends `PASS: manifest is warning-clean — zero expected install-time warnings.`
 
 The expected install-time warnings it prints (strings from <https://developer.chrome.com/docs/extensions/reference/permissions-list>, retrieved 2026-12-09):
 
@@ -68,6 +68,7 @@ The expected install-time warnings it prints (strings from <https://developer.ch
 | `scripting`                                 | none (host warnings only come with install-time `host_permissions`, of which the default build has zero) |
 | `power`                                     | none                                                                                                     |
 | `offscreen`                                 | none                                                                                                     |
+| `activeTab`                                 | none                                                                                                     |
 | `downloads` (OPTIONAL only)                 | none at install; the runtime grant prompt says "Manage your downloads."                                  |
 | `http://*/*`, `https://*/*` (OPTIONAL host) | none at install; per-site prompt inside the approval click                                               |
 

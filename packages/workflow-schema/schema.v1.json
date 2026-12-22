@@ -688,7 +688,7 @@
                 "max": {
                   "type": "integer",
                   "minimum": 2,
-                  "maximum": 100
+                  "maximum": 10000
                 }
               },
               "required": [

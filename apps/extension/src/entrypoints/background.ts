@@ -67,6 +67,7 @@ import { isDisconnected } from '../google/panel'
 import type { GoogleDeps } from '../google/client'
 import { readActiveRunSnapshot, readRunCorrelation } from '../adapter/runReaders'
 import { ensureOffscreenDocument } from '../offscreen/ensure'
+import { handleIconClick } from '../lib/iconClick'
 import { loadWorkflowRecord, importWorkflow, recordApproval, recordDecline, recordScheduleChange, resolveExportVersion, restoreVersion, setActiveVersion, setWorkflowTrigger, workflowOrigin, newestVersionOf, captureTestCasesFromRun, loadAutonomyStates, loadRatingForRun, loadRatings, loadRunFlags, retireTestCase, saveAutonomyState, saveRating, saveTestCase, setRunFlag, setVersionProvenance, loadLatestApprovedWorkflowDoc, renameWorkflow, STORAGE_KEYS, RATINGS_LIMIT, type RunRecord } from '../lib/stores'
 import { StoreError } from '../lib/errors'
 // Drafting self-test loop (task 4.1): the stored report the runner's terminal
@@ -2263,6 +2264,7 @@ async function routePanelMessage(
     case 'builder-approve-step':
     case 'builder-confirm-step':
     case 'builder-cancel-step':
+    case 'builder-led':
     case 'builder-change-step':
     case 'builder-change-answer':
     case 'builder-edit-step':
@@ -2352,11 +2354,13 @@ function dispatchBuilderDecision(
     case 'builder-send-request':
       return builder.sendRequest()
     case 'builder-approve-step':
-      return builder.approveStep(raw.site)
+      return builder.approveStep(raw.site, raw.each, raw.texts)
     case 'builder-confirm-step':
       return builder.confirmStep(raw.keepAnyway === true, raw.each, raw.valueName)
     case 'builder-cancel-step':
       return builder.cancelStep()
+    case 'builder-led':
+      return builder.ledAction(raw.action, raw.words)
     case 'builder-change-step':
       return builder.changeStep(raw.stepId)
     case 'builder-change-answer':
@@ -2548,8 +2552,15 @@ function logHookFailure(hook: string): (error: unknown) => void {
 export default defineBackground(() => {
   // Registered first, synchronously: a click's late new tab is looked up here.
   browser.tabs.onCreated.addListener((created) => createdTabs.record(created))
-  // A left click on the toolbar icon opens (or closes) the side panel (decision 039).
-  void browser.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(logHookFailure('sidePanelBehavior'))
+  // The icon opens the panel here, not by Chrome, so that the click gives access to the page in front (decision 058).
+  // Set to false on every start: Chrome remembers the `true` of older versions.
+  void browser.sidePanel.setPanelBehavior({ openPanelOnActionClick: false }).catch(logHookFailure('sidePanelBehavior'))
+  browser.action.onClicked.addListener((tab) => {
+    void handleIconClick(tab, Date.now(), {
+      openPanel: (windowId) => browser.sidePanel.open({ windowId }),
+      tellPanels: (message) => browser.runtime.sendMessage(message),
+    }).catch(logHookFailure('iconClick'))
+  })
   // Watchdog arms drive the chrome adapter's step pump (see chromeAdapter.ts).
   const observedAlarms = createObservedAlarms(alarms)
 
@@ -2917,7 +2928,7 @@ export default defineBackground(() => {
                   // the id is read from the latest outline in the request, as the model would.
                   // `@picked` is the element the user pointed at.
                   const text = turns.at(-1)?.content ?? ''
-                  let picked = /PICKED ELEMENT DATA BEGIN[\s\S]*?"id": "(e\d+)"/.exec(text)?.[1] ?? 'e0'
+                  let picked = /PICKED ELEMENT DATA BEGIN[\s\S]*?"id": "(e\d+)"/.exec(text)?.[1] ?? /the user pointed at element (e\d+)(?![\s\S]*the user pointed at element)/.exec(text)?.[1] ?? 'e0'
                   // As a real model, which may only use ids of the outline it was given.
                   if (!(text.split('--- OUTLINE DATA BEGIN ---')[1] ?? '').includes(`"id": "${picked}"`)) picked = 'e0'
                   let answer = scripted.shift() ?? '```json\n{ "say": "", "questions": ["What next?"] }\n```'

@@ -383,7 +383,9 @@ export type PanelToBackground =
   | { type: 'builder-cancel' }
   /** The panel APPROVED the pending proposal — the step may run now. */
   /** `site`: the site the user named for a new tab whose address could not be read. */
-  | { type: 'builder-approve-step'; site?: string }
+  /** `each`: the user's other choice on an AI-led question, every item or only this one. */
+  /** `texts`: the texts the user ticked, for the question which of them count. */
+  | { type: 'builder-approve-step'; site?: string; each?: boolean; texts?: string[] }
   /**
    * The panel REJECTED the pending proposal (before it ran) or rejected the
    * confirmed step (after it ran); `words` is the user's optional reason
@@ -421,6 +423,8 @@ export type PanelToBackground =
   | { type: 'builder-edit-step'; stepId: string; name?: string; file?: string; text?: string; is?: BuilderConditionIs; as?: 'number' | 'text'; decimal?: '.' | ',' }
   /** Drops the open step, also while the AI works; confirmed steps stay and nothing is sent. */
   | { type: 'builder-cancel-step' }
+  /** AI-led session: show the next step instead, undo the last one, send a correction (with what is pointed at), or let the AI go on. */
+  | { type: 'builder-led'; action: 'show-me' | 'undo' | 'send' | 'go-on'; words?: string }
   /** Pause pointing: clicks reach the page again until the next `builder-pick-start`. */
   | { type: 'builder-pick-stop' }
   /** Mean the surroundings of the picked element, or go back to the smaller one. */
@@ -1350,7 +1354,27 @@ export interface BuilderSaveHint {
   saves: boolean
 }
 
+export type LedHelpReason = 'no' | 'stuck' | 'take-over' | 'undo' | 'missing' | 'change'
+
 export interface BuilderSessionStatus {
+  /** Present on an AI-led session: what its card shows. */
+  led?: {
+    /** The question about the step that waits for "Yes" or "No"; null while none waits. */
+    question: string | null
+    /** What the question is about when it is not one step. */
+    ask?: 'itemDone' | 'back' | 'nextPages' | 'finished' | 'onlyWhen' | 'drop'
+    /** The texts found for a field, to tick; `without` pages of the `looked` ones do not have the field. */
+    choice?: { texts: Array<{ text: string; count: number; ticked: boolean }>; looked: number; without: number }
+    /** Other items are being looked at. */
+    looking?: true
+    say: string
+    /** What the last kept step did, offered to undo. */
+    last: { stepId: string; line: string } | null
+    /** Why the help card is open. */
+    help: { reason: LedHelpReason; looked?: string; items?: true } | null
+    /** Times "No" was said since a step was last kept: after two the card asks for pointing. */
+    noes: number
+  }
   workflowId: string
   name: string
   /** The granted origin (bare hostname). */
@@ -1413,6 +1437,8 @@ export interface BuilderSessionStatus {
   say: string
   /** The instruction the AI is carrying out now (null while waiting or on an older session). */
   instruction: { kind: 'user' | 'suggest' | 'fix'; text: string } | null
+  /** The words to offer again after a question was answered by pointing. */
+  keptWords?: string
   /** The confirmed steps as the workflow will run them, the steps for each item together. */
   stepList: Array<BuilderStepView | BuilderStepBlock | BuilderPathBlock>
   /** The condition that can still take comparisons, or its join and choice changed. */
@@ -1750,6 +1776,7 @@ export interface BackgroundToPanelMap {
   'builder-reject-step': BuilderResultReply
   'builder-confirm-step': BuilderResultReply
   'builder-cancel-step': BuilderResultReply
+  'builder-led': BuilderResultReply
   'builder-change-step': BuilderResultReply
   'builder-change-answer': BuilderResultReply
   'builder-edit-step': BuilderResultReply
@@ -2052,6 +2079,8 @@ export type BuilderToContent =
    * the AI never gets them (add-point-first-building design decision 5).
    */
   | { type: 'builder-captions'; sessionId: string; id: string }
+  /** The page's captions with their short texts (add-ai-led-building design decision 12). Only the checked field's texts may go to the AI. */
+  | { type: 'builder-fields'; sessionId: string }
   /** The outline's own entry for a caption on the page (a pick that names the caption, never its value). */
   | { type: 'builder-caption-entry'; sessionId: string; caption: string }
   /**
@@ -2168,6 +2197,7 @@ export interface BuilderContentReplyMap {
     own?: { caption: string; value: string }
     others: Array<{ caption: string; value: string }>
   }
+  'builder-fields': { type: 'builder-fields-result'; fields: Array<{ caption: string; value: string }> }
   'builder-run-step': {
     type: 'builder-run-step-result'
     ok: boolean
@@ -2353,6 +2383,7 @@ const PANEL_MESSAGE_TYPES = [
   'builder-reject-step',
   'builder-confirm-step',
   'builder-cancel-step',
+  'builder-led',
   'builder-change-step',
   'builder-change-answer',
   'builder-edit-step',
@@ -2406,6 +2437,7 @@ const BUILDER_TO_CONTENT_TYPES = [
   'builder-pick-mode',
   'builder-pick-resize',
   'builder-captions',
+  'builder-fields',
   'builder-caption-entry',
   'builder-row',
   'builder-run-step',

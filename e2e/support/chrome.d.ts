@@ -16,6 +16,7 @@ declare namespace chrome {
   namespace runtime {
     const id: string
     function sendMessage(message: unknown): Promise<unknown>
+    function getContexts(filter: { contextTypes: string[] }): Promise<unknown[]>
   }
 
   namespace alarms {
@@ -38,12 +39,8 @@ declare namespace chrome {
     function getTitle(details: { tabId?: number }): Promise<string | { title: string }>
   }
 
-  namespace sidePanel {
-    function getPanelBehavior(): Promise<{ openPanelOnActionClick?: boolean }>
-  }
-
   namespace tabs {
-    function query(query: { url?: string }): Promise<Array<{ id?: number; url?: string }>>
+    function query(query: { url?: string; active?: boolean }): Promise<Array<{ id?: number; url?: string }>>
   }
 
   namespace scripting {

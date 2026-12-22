@@ -104,7 +104,7 @@ RULES — the validator rejects the document when any of these fail:
 - LOCATOR_ORDER: target.locators are an ordered fallback list: role first, then label, then attr, then text, then css, pos last — never out of order
 - LOOP_CAP_MISSING: every loop step must declare maxIterations (1..1000)
 - LOOP_EACH_INVALID: a loop over the items of a page list names them in "each" (locators that match every item), without "over" or "while", and a step it repeats targets the current item with "nth={{<loop id>_item}}|<list locator>"
-- LOOP_PAGES_INVALID: result pages ("pages") belong to a loop over a page list ("each"), declare the most pages ("max", 2 to 100), name the pager, and the last body step must open {{<loop id>_page_url}}, not a fixed address
+- LOOP_PAGES_INVALID: result pages ("pages") belong to a loop over a page list ("each"), declare the most pages ("max", 2 to 10000), name the pager, and the last body step must open {{<loop id>_page_url}}, not a fixed address
 - LOOP_PAUSE_INVALID: a repeat over a page list may declare "pause": {"items": {unit, min, max?}, "pages": {...}} with unit seconds, minutes, hours, days, weeks or months (a month is 30 days), the lowest amount not above the highest, at most 365 days; "pages" only with result pages; a missing pause means the default (2 to 6 seconds between items, 5 to 15 between pages)
 - LOOP_NESTED_INVALID: a repeat may hold another repeat over a page list, at most three levels: the inner repeat and its steps stand together inside the outer repeat's "steps", and the inner way back opens {{<inner loop id>_page_url}}
 - TARGET_ITEM_INVALID: target.item names a loop over a list on the page that repeats the step, and is not combined with "within" or an "nth=" locator

@@ -57,6 +57,11 @@ export function expectedResultMet(checkResults: ReadonlyArray<{ check: string; p
   return checkResults.every((result) => result.passed)
 }
 
+/** Opening each item must lead somewhere: a click that did nothing would leave every later step on the list. */
+export const ITEM_OPENED_CHECK = 'itemOpened'
+const ITEM_NOT_OPENED_NOTE =
+  'The page is still at the same address, so the item was probably not opened. Point at its title or link instead. If the item did open on this page, keep the step.'
+
 /** Runs the three checks and names each failure in plain words. */
 export function evaluateStepChecks(input: StepCheckInput): StepChecks {
   const notes: string[] = []
@@ -65,7 +70,9 @@ export function evaluateStepChecks(input: StepCheckInput): StepChecks {
     notes.push('There is no automatic check for this step — confirm only if the page now shows what you expected.')
   } else {
     for (const result of input.checkResults) {
-      if (!result.passed) {
+      if (result.check === ITEM_OPENED_CHECK) {
+        if (!result.passed) notes.push(ITEM_NOT_OPENED_NOTE)
+      } else if (!result.passed) {
         notes.push(
           `The expected-result check "${result.check}" failed${result.expected !== undefined ? ` (expected ${JSON.stringify(result.expected)})` : ''}.`,
         )

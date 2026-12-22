@@ -766,3 +766,99 @@ Revisit trigger: the store id is known (put it in the deploy), or people need to
 **The forbidden-words test covers the new cards only.** The older building cards (pointing, approving a step) still say "element" and "session"; the AI-led cards replace them and join the test then.
 
 **List and pager marks are sent only when asked for**, so the outline of the older flow is unchanged.
+
+## 055 — 2026-12-19 — assumed (add-ai-led-building tasks 4–8) — Choices made while building the rest
+
+**"The AI needs help" is not a new session status.** It is the pointing or next-step status with a reason beside it, so the older flow and stored sessions keep their statuses.
+
+**The `questions` and `outline` answers stay in the contract**, because the specs require them.
+
+**The AI is told once about values that were read and not saved**, before a repeat or the session ends; a row cannot be added after its repeat has closed.
+
+**"Fix it" says its one question from the difference between the two versions**, made on the device: the new name when the new locator has one, otherwise a general sentence.
+
+**The texts about the AI leading say that it is switched off by default**, because the privacy page shows the policy file as it is.
+
+## 056 — 2026-12-19 — decided by the owner, measured — Building has its own model, `anthropic/claude-haiku-5.5`; drafting and repair stay on DeepSeek
+
+**How:** optional `AI_BUILD_MODEL` with `AI_BUILD_INPUT_USD_PER_MTOK` and `AI_BUILD_OUTPUT_USD_PER_MTOK` in the backend, for the purposes `build-step` and `edit`; unset, `AI_MODEL` builds too. Set in the local `.env`, and on production since the deploy of 2026-12-19 (the owner asked). The older building flow uses the same purposes, so it moves with it wherever this is set.
+
+**Measured again with the current prompt**, three runs each (right % / lists %). Three entries of the answer key (`opened-3`, `nested-3`, `h-inside-done`) still expected "item done" where the prompt now requires "save" first; they were corrected and the saved replies scored again.
+
+| Model | 40 decisions | 14 held out | USD per request |
+| --- | --- | --- | --- |
+| `anthropic/claude-haiku-5.5` | 82/100, 82/100, 85/100 | 86/100, 79/100 x, 86/100 | 0.0005 |
+| `~deepseek/deepseek-flash-latest` | 90/86 x, 90/100, 90/86 x | 79/67 x, 71/33 x, 79/67 x | 0.001 |
+
+**Weak spot of haiku:** conditions. Inside a repeat it asks for `each` on a single value, and it reads a value on an item that fails the condition.
+
+**Open:** real masked pages are still missing from the set. The production ledger prices DeepSeek at 0.026/0.26 (decision 026); OpenRouter's list on this day says 0.15/0.6, with double at some weekday hours.
+
+## 057 — 2026-12-19 — decided by the owner, measured — DeepSeek is priced at 0.15/0.80 USD per million tokens (amends 026's prices; caps unchanged)
+
+The server counted 0.026/0.26, so the spending caps counted several times too little. On `eu.openrouter.ai` the alias `~deepseek/deepseek-flash-latest` answered as `deepseek/deepseek-v4.1-flash-1017` from one provider at 0.15/0.80, with no time-of-day prices; a billed test request agreed. `claude-haiku-5.5` billed 0.11/0.55, as set (prompts of 100,000 tokens and more cost five times that). Usage rows written before keep their old price.
+
+**Revisit trigger:** the alias moves to a newer model, or the EU provider or its price changes.
+
+## 058 — 2026-12-19 — decided by the owner, measured — `activeTab` is a required permission, and the extension opens the side panel itself (amends 039, points 1 and 3)
+
+**Context:** Chrome hides a tab's address until its site is allowed. The start screen needed the address before Start could ask for the site, so no workflow could be started on a new site. Typing the address was tried and rejected by the owner.
+
+**Measured (Chromium for Playwright 1.65, click sent with `Extensions.triggerAction`):** with `openPanelOnActionClick` the click does not give `activeTab`; with `action.onClicked` and `sidePanel.open()` it does. The access stays within the same site and ends when the tab goes to another one.
+
+**Decision:**
+
+1. **`activeTab` joins the required permissions.** It shows no install warning. `tabs` ("Read your browsing history") and access to all sites stay out.
+2. **The icon opens the panel through our own code.** A second click still closes it, unless that click gave access to a page the panel could not see; then it stays open.
+3. **On a page Chrome hides, the start screen asks for a click on the icon.** Start still asks for lasting access to the site, because workflows run later without a click.
+
+**Revisit trigger:** Chrome gives `activeTab` when it opens the panel by itself.
+
+## 059 — 2026-12-19 — assumed, from the owner's cvkeskus.ee session (add-ai-led-building tasks 5.6–5.8) — The AI can go back a page
+
+**What happened:** the AI first read the cards of the list "for each item", and then opened an ad inside that repeat. Such a repeat only reads rows, so every read on the ad's page was refused. The AI then needed to go back, had no answer for it, and asked the user to press the browser's button. The user did, but answers to questions were sent without the new page, and with the answer format of the older flow ("say done"), which the AI-led flow refuses.
+
+**Decision:**
+
+1. **`back` is an answer again, with a new meaning.** When the last step opened this page, that step is taken out, so the workflow and the page stay together. When steps were made here since, going back becomes a step. On an item of a repeat with work done, `itemDone` stays the only way. The user is asked first.
+2. **It loads the address of the page before; it does not call the browser's history.** A run does the same. A page that only exists after sending a form does not come back this way.
+3. **After the user went back by hand, the AI must answer `back` before any step**, so no step is recorded on the wrong page.
+4. **A repeat that reads rows cannot open an item**; the AI is told to end it first.
+
+**Open:** the prompt changed after the measurement of decision 056 and was not measured again.
+
+**Revisit trigger:** a site where loading the address again does not show the same list.
+
+## 060 — 2026-12-20 — decided by the owner — The AI looks at other items itself, and gets the short texts of the checked field (amends 055 and 059)
+
+**What happened:** for "only full-time offers" on cvkeskus.ee the AI asked the owner which words mean full-time. The owner did not know and told it to open an English offer. It could not: the example became two steps of the repeat, and the read of "Töö tüüp" could not be widened to "Job type". The log also showed that ids of elements pointed at earlier were demanded on later pages, where they meant something else, and that a title was read as a caption.
+
+**Decision:**
+
+1. **The AI finds out wording by looking**, not by asking. Looking opens items of the list and adds no steps.
+2. **The short texts of the one checked field go to the AI**, masked, at most 60 characters each, with counts. Nothing else that is read is sent. The owner agreed on 2026-12-20; the privacy policy names it.
+3. **The user ticks which texts count.** The AI only preselects, and only among texts that were found.
+4. **One read step holds every caption of the field**, and no position.
+5. **The extension guards the order** (look before asking, try before ending a repeat), because a low-cost model forgets it.
+
+6. **Going back by hand asks nothing in a session the AI leads.** The old question "go back or continue?" covered the help card; the AI is told with its next turn where the page is.
+7. **A read with several captions waits for any of them itself** (up to 5 seconds), and the step before it does not wait for one. Found by the browser test: the finished workflow failed on every page in the other language.
+
+**Open:** a text that first appears in a later run is skipped without a notice (task 9.8). The prompt was not measured again (task 9.9).
+
+**Revisit trigger:** a site whose field has many different texts (towns, dates), where ticking is no help.
+
+## 061 — 2026-12-22 — decided by the owner — At most 10 000 result pages and 1 000 items on a page (amends 037.4 and 040.3)
+
+**Context:** The owner was asked "I will do the same on all of them, at most 100 pages" and found the limits too low for long result lists.
+
+**Decision:**
+
+1. **A repeat opens at most 10 000 result pages** (`loop.pages.max` 2 to 10 000; `MAX_RESULT_PAGES`). The run still ends at the last page.
+2. **A run does at most 1 000 items on one result page** (`maxIterations`, already capped at 1 000 by the schema; `MAX_REPEATED_ITEMS`). A longer page is cut with a warning, then the run goes on to the next page.
+3. **Test runs and trials are unchanged:** 2 pages and 3 items.
+4. **Workflows made before keep their limits** (100 pages, 100 items) until they are built or changed again.
+
+**Not looked at:** how a run of many thousands of items fares: the list of done items and page addresses grows with each item in the extension's storage, and the service worker must last that long.
+
+**Revisit trigger:** a run that stops or fills the storage before its list ends.

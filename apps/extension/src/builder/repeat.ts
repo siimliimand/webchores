@@ -24,10 +24,10 @@ function pauseOf(set: { items?: Pause; pages?: Pause } | undefined, hasPages: bo
 }
 
 /** The most result pages one run opens. */
-export const MAX_RESULT_PAGES = 100
+export const MAX_RESULT_PAGES = 10_000
 
-/** The most items one run does; the workflow says so, and a longer list is cut with a warning. */
-export const MAX_REPEATED_ITEMS = 100
+/** The most items one result page gives a run (the most iterations the schema allows); a longer list is cut with a warning. */
+export const MAX_REPEATED_ITEMS = 1000
 
 /** The most repeats inside one another (a list on an item's page of a list on an item's page...). */
 export const MAX_REPEAT_LEVELS = 3

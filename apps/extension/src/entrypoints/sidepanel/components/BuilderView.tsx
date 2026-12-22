@@ -12,7 +12,7 @@ import { resolveAiChoice } from '../../../drafting/aiChoice'
 import { loadSettings } from '../../../lib/stores'
 import * as api from '../api'
 import { effectiveBackendOrigin } from '../account-logic'
-import { nameFromSentence, NO_PAGE_LINE, PAGE_TEXT_LINE, PAGE_TEXT_LINK_LABEL, START_LABEL, START_QUESTION } from '../builder-logic'
+import { HIDDEN_PAGE_LINE, nameFromSentence, NO_PAGE_LINE, PAGE_TEXT_LINE, PAGE_TEXT_LINK_LABEL, START_LABEL, START_QUESTION } from '../builder-logic'
 import type { PlanPanelState } from '../plan-logic'
 import { BuilderSessionPane, useBuilderSession } from './BuilderSessionPane'
 import { ConnectAccount } from './ConnectAccount'
@@ -38,7 +38,7 @@ export function BuilderView({ onDone, onDraftReady, plan = null }: BuilderViewPr
   const { session, loadState, notice, setNotice, busy, run } = controller
 
   const [sentence, setSentence] = useState('')
-  const [page, setPage] = useState<{ tabId: number; host: string } | null | undefined>(undefined)
+  const [page, setPage] = useState<api.StartPage | null | undefined>(undefined)
   const [privacyUrl, setPrivacyUrl] = useState<string | null>(null)
   /** The start that waits for an account: the sentence and the tab stay as they were at the click. */
   const [waiting, setWaiting] = useState<Parameters<typeof api.builderStart>[0] | null>(null)
@@ -83,15 +83,17 @@ export function BuilderView({ onDone, onDraftReady, plan = null }: BuilderViewPr
     return () => clearInterval(timer)
   }, [waiting, tryStart])
 
+  const host = page?.host ?? null
+
   const start = (): void => {
     const goal = sentence.trim()
-    if (goal === '' || page === null || page === undefined) return
+    if (goal === '' || page === null || page === undefined || host === null) return
     setNotice(null)
     // The permission prompt needs the click itself: it is asked before anything is awaited.
-    const access = api.requestBuilderSiteAccess(page.host)
+    const access = api.requestBuilderSiteAccess(host)
     void access.then(async (granted) => {
       if (!granted) {
-        setNotice({ kind: 'error', text: `WebChores needs your permission for ${page.host} to work on it.` })
+        setNotice({ kind: 'error', text: `WebChores needs your permission for ${host} to work on it.` })
         return
       }
       const provider = resolveAiChoice(await loadSettings(), (await api.readDraftingKeys()) ?? {})
@@ -158,7 +160,11 @@ export function BuilderView({ onDone, onDraftReady, plan = null }: BuilderViewPr
           onChange={(event) => setSentence(event.target.value)}
         />
       </label>
-      {page !== undefined && <p className="muted" data-start-site>{page === null ? NO_PAGE_LINE : `On ${page.host}`}</p>}
+      {page !== undefined && (
+        <p className={page?.host === null ? 'notice notice--ok' : 'muted'} data-start-site>
+          {page === null ? NO_PAGE_LINE : page.host === null ? HIDDEN_PAGE_LINE : `On ${page.host}`}
+        </p>
+      )}
       <p className="muted">
         {PAGE_TEXT_LINE}
         {privacyUrl !== null && (
@@ -176,7 +182,7 @@ export function BuilderView({ onDone, onDraftReady, plan = null }: BuilderViewPr
           className="btn btn--primary"
           data-start-builder
           onClick={start}
-          disabled={busy || page === null || page === undefined || sentence.trim() === ''}
+          disabled={busy || page === null || page === undefined || host === null || sentence.trim() === ''}
         >
           {START_LABEL}
         </button>

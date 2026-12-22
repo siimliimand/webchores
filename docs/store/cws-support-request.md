@@ -35,7 +35,7 @@ outright, and validation errors are shown to the user before anything is stored.
    inside Chrome's permission prompt, which also asks per-site access and, if the
    workflow saves files, the optional downloads permission.
 
-**Permissions.** Required set is storage, alarms, sidePanel, scripting, power, offscreen
+**Permissions.** Required set is storage, alarms, sidePanel, scripting, power, offscreen, activeTab
 (no install warnings). Site access and downloads are optional and requested per workflow
 inside the approval gesture. No `background`, `debugger`, `notifications`, `tabs`,
 `tabGroups` or `webNavigation`. Zero install-time host permissions.

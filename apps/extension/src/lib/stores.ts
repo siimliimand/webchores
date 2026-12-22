@@ -2790,6 +2790,8 @@ export async function updateDevFlags(patch: DevFlags): Promise<DevFlags> {
 /* ------------------------------------------------------------------ */
 
 export interface DeviceSettings {
+  /** Development setting (add-ai-led-building): the AI leads the building. Off until the owner has tried it. */
+  ledBuilding?: boolean
   /** Which AI builds and repairs, once the user chose in Settings, "Advanced"; absent: see drafting/aiChoice.ts. */
   aiChoice?: 'hosted' | 'anthropic' | 'google'
   /** Overrides `DEFAULT_BACKEND_URL` when set (tests/e2e point it at their fake). */

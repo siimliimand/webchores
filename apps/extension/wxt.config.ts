@@ -3,7 +3,7 @@ import { defineConfig } from 'wxt'
 /**
  * Permission policy (Final Plan "Permissions" table + design.md decision 8):
  *
- * - Required set is EXACTLY `storage alarms sidePanel scripting power offscreen`
+ * - Required set is EXACTLY `storage alarms sidePanel scripting power offscreen activeTab`
  *   (no install warnings). It is pinned by src/manifest.test.ts — any addition
  *   or removal fails the build gate.
  * - Explicitly NOT requested: `debugger` (decision-log 001: ship without it),
@@ -14,7 +14,7 @@ import { defineConfig } from 'wxt'
  *   per-site inside the approval click (design.md decision 8) — never at
  *   install time. Same for the optional `downloads` permission.
  */
-const REQUIRED_PERMISSIONS = ['storage', 'alarms', 'sidePanel', 'scripting', 'power', 'offscreen'] as const
+const REQUIRED_PERMISSIONS = ['storage', 'alarms', 'sidePanel', 'scripting', 'power', 'offscreen', 'activeTab'] as const
 
 /**
  * Runner-host build flag (design.md decision 5: service worker first, the

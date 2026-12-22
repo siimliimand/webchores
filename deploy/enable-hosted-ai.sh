@@ -37,9 +37,9 @@ case "$VENDOR" in
   *) echo "AI_VENDOR=$VENDOR is not openrouter|google (env contract)" >&2; exit 1 ;;
 esac
 
-# Decision-log 026 (model + prices) and 016/017 (caps):
-AI_INPUT_USD_PER_MTOK=0.026
-AI_OUTPUT_USD_PER_MTOK=0.26
+# Decision-log 026 (model), 057 (prices: what eu.openrouter.ai bills) and 016/017 (caps):
+AI_INPUT_USD_PER_MTOK=0.15
+AI_OUTPUT_USD_PER_MTOK=0.80
 AI_MONTHLY_CAP_USD=5
 AI_WORKFLOW_DAILY_ATTEMPTS=10
 
@@ -54,9 +54,14 @@ chmod 600 "$BLOCK"
   printf 'AI_OUTPUT_USD_PER_MTOK=%s\n' "$AI_OUTPUT_USD_PER_MTOK"
   printf 'AI_MONTHLY_CAP_USD=%s\n' "$AI_MONTHLY_CAP_USD"
   printf 'AI_WORKFLOW_DAILY_ATTEMPTS=%s\n' "$AI_WORKFLOW_DAILY_ATTEMPTS"
+  # The building model (decision-log 056) goes along when .env has one: every
+  # AI_* line on the server is replaced, so it would otherwise be lost.
+  for name in AI_BUILD_MODEL AI_BUILD_INPUT_USD_PER_MTOK AI_BUILD_OUTPUT_USD_PER_MTOK; do
+    if [ -n "$(val "$name")" ]; then printf '%s=%s\n' "$name" "$(val "$name")"; fi
+  done
 } > "$BLOCK"
 
-echo "Installing: AI_VENDOR=$VENDOR AI_MODEL=$MODEL + prices/caps per decision-log 026 (API key not shown)."
+echo "Installing: AI_VENDOR=$VENDOR AI_MODEL=$MODEL + prices/caps per decision-log 026 and 057 (API key not shown)."
 echo "Existing AI_* lines in /etc/bwa/bwa.env are replaced; the rest is untouched."
 echo "You will be prompted for the server's sudo password."
 # The block flows via stdin into the remote `cat >>`; sudo reads the password

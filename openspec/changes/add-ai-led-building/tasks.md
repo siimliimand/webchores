@@ -31,40 +31,55 @@
 
 - [x] 4.1 Group numbers and the pager mark in the outline; verify with frame tests that no extra text is added and the size limit holds
 - [x] 4.2 The turn after each step: sentence, corrections, steps, open repeat, unsaved values, fresh outline; verify with a test that no read value is in it
-- [ ] 4.3 The loop without waiting: start, propose, ask, run, check, next; verify with session tests that nothing is clicked before "Yes" and that a read shows its value
+- [x] 4.3 The loop without waiting: start, propose, ask, run, check, next; verify with session tests that nothing is clicked before "Yes" and that a read shows its value
 - [x] 4.4 The question's sentence made by the extension for every kind of step; verify with tests for link, button, download, read, type, condition, every item and result pages
-- [ ] 4.5 The question card with "Yes", "No", "Let me show you", the last result and "Undo"; verify with panel tests and screenshots at 320 px, light and dark
-- [ ] 4.6 "Did this work?" only after a failed check; verify with session tests for each of the three checks
-- [ ] 4.7 A stored session of the older version opens with its steps; verify with a test for each old state
+- [x] 4.5 The question card with "Yes", "No", "Let me show you", the last result and "Undo"; verify with panel tests and screenshots at 320 px, light and dark
+- [x] 4.6 "Did this work?" only after a failed check; verify with session tests for each of the three checks
+- [x] 4.7 A stored session of the older version opens with its steps; verify with a test for each old state
 
 ## 5. Corrections and help
 
-- [ ] 5.1 The help card with words, pointing or both for "No", stuck, take-over and undo; verify with panel tests that one of the two is enough
-- [ ] 5.2 The AI must use the pointed element, and gets the words; verify with session tests for words only, pointing only and both
-- [ ] 5.3 Refused steps are remembered and not shown again; verify with tests for the same step, the same element on another page, and an element the user pointed at
-- [ ] 5.4 Help after `stuck`, two unusable answers and two refused repeats, and the request to point after two "No"; verify with session tests that no further request is sent
-- [ ] 5.5 Letting the user act on the page and the AI go on; verify with an e2e test with a cookie banner
+- [x] 5.1 The help card with words, pointing or both for "No", stuck, take-over and undo; verify with panel tests that one of the two is enough
+- [x] 5.2 The AI must use the pointed element, and gets the words; verify with session tests for words only, pointing only and both
+- [x] 5.3 Refused steps are remembered and not shown again; verify with tests for the same step, the same element on another page, and an element the user pointed at
+- [x] 5.4 Help after `stuck`, two unusable answers and two refused repeats, and the request to point after two "No"; verify with session tests that no further request is sent
+- [x] 5.5 Letting the user act on the page and the AI go on; verify with an e2e test with a cookie banner
+- [x] 5.6 The answer `back`, asked before it happens; verify with session tests for an item just opened, a page with steps made on it, and the cases that are sent back
+- [x] 5.7 Answers to questions travel with a fresh outline, and going back by hand is noticed; verify with a session test
+- [x] 5.8 A repeat that reads rows cannot open an item, and refusals carry the AI-led answer format; verify with session tests
 
 ## 6. Lists, pages, saving and the end
 
-- [ ] 6.1 `each` without a choice by the user, also inside an item, with "Only this one" on the card; verify with session tests for a list, a nested list, no similar items and a payment button among them
-- [ ] 6.2 `itemDone` as a question; verify with tests for "Yes", "No" with words, nothing done yet, and a list that is gone
-- [ ] 6.3 `nextPages` after a repeat without being asked; verify with tests for numbers, a next link, "only the first page", and a list not found
-- [ ] 6.4 `save` opens the saving card with the wanted values ticked and a named kind of file preselected; verify that no request holds a file name and that the user must choose the place
-- [ ] 6.5 The saving card asks for the place first; verify with screenshots at 320 px and the existing saving tests
-- [ ] 6.6 `finished` with the list of the whole job and "Something is missing"; verify with tests for goal checks that fail and values not saved
-- [ ] 6.7 A failed test run goes back to the step and the AI proposes it again with the reason; verify with session tests
+- [x] 6.1 `each` without a choice by the user, also inside an item, with "Only this one" on the card; verify with session tests for a list, a nested list, no similar items and a payment button among them
+- [x] 6.2 `itemDone` as a question; verify with tests for "Yes", "No" with words, nothing done yet, and a list that is gone
+- [x] 6.3 `nextPages` after a repeat without being asked; verify with tests for numbers, a next link, "only the first page", and a list not found
+- [x] 6.4 `save` opens the saving card with the wanted values ticked and a named kind of file preselected; verify that no request holds a file name and that the user must choose the place
+- [x] 6.5 The saving card asks for the place first; verify with screenshots at 320 px and the existing saving tests
+- [x] 6.6 `finished` with the list of the whole job and "Something is missing"; verify with tests for goal checks that fail and values not saved
+- [x] 6.7 A failed test run goes back to the step and the AI proposes it again with the reason; verify with session tests
 
 ## 7. After building
 
-- [ ] 7.1 "How often?" after the approval; verify with panel tests for each choice and for none
-- [ ] 7.2 Editing an approved workflow and changing a confirmed step with the same cards; verify with session and e2e tests
-- [ ] 7.3 "Fix it" without a choice of AI or notes, with one question and the help card; verify with the repair tests that the rules for applying itself are unchanged
+- [x] 7.1 "How often?" after the approval; verify with panel tests for each choice and for none
+- [x] 7.2 Editing an approved workflow and changing a confirmed step with the same cards; verify with session and e2e tests
+- [x] 7.3 "Fix it" without a choice of AI or notes, with one question and the help card; verify with the repair tests that the rules for applying itself are unchanged
 
 ## 8. Whole flow
 
-- [ ] 8.1 End-to-end tests with a scripted AI: one file; title and salary of every ad on all pages into a file; a wrong proposal corrected by words, by pointing and by both; a stuck AI; verify with `pnpm e2e`
+- [x] 8.1 End-to-end tests with a scripted AI: one file; title and salary of every ad on all pages into a file; a wrong proposal corrected by words, by pointing and by both; a stuck AI; verify with `pnpm e2e`
 - [ ] 8.2 Remove the old flow, its texts and its answers; verify that typecheck, lint, all unit tests, the build and its manifest test pass
-- [ ] 8.3 Privacy policy, reviewer notes, store claims and Help say that the AI leads and what is sent; verify with the claims audit
+- [x] 8.3 Privacy policy, reviewer notes, store claims and Help say that the AI leads and what is sent; verify with the claims audit
 - [ ] 8.4 The owner builds the cvkeskus.ee job with one sentence; record the number of "No", of requests and the cost in `docs/soak-findings.md`
 - [ ] 8.5 Three people who are not technical and have not seen the product each build one job without help; at least two finish, and every place of doubt is noted in `docs/soak-findings.md`
+
+## 9. The AI looks before it asks (design decision 12)
+
+- [x] 9.1 The answers `lookAround`, `onlyWhen` and `drop` in the contract and the prompt; verify with parser tests for each and for each refusal
+- [x] 9.2 The page's captions with their short texts as a frame command; verify with frame tests that password and form fields and long texts are left out
+- [x] 9.3 Looking at other items without adding steps, the stored pages, a second caption and the user's own example; verify with session tests
+- [x] 9.4 The card with the texts to tick and the one check it makes; verify with panel and session tests, and that the made workflow reads either caption
+- [x] 9.5 The guards: look before asking, nothing filters, steps tried on other items, taking a step out; verify with session tests for each
+- [x] 9.6 Old ids are not demanded, a page's title is no caption, the address is ticked, and a missing Google is said; verify with a test for each
+- [x] 9.7 Privacy policy, claims audit and decision log; verify that every claim names its code
+- [ ] 9.8 A run says when the field holds a text that was not there while building (needs a field in the workflow format); verify with interpreter tests
+- [ ] 9.9 Measure the changed prompt again (decision 056) with decisions for these answers in the set

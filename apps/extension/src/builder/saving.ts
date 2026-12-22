@@ -19,6 +19,8 @@ export interface SavingValue {
   kind: 'read' | 'address' | 'date'
   /** The step that reads it. */
   stepId?: string
+  /** The value decides which items are done. */
+  checked?: true
 }
 
 /** Where a saving step stands: inside the repeat with this first step, or outside every repeat. */
@@ -28,6 +30,10 @@ export interface SavingScope {
 
 const isPlainRead = (step: RecordingStep): step is RecordingStep & { type: 'extract'; set: string } =>
   step.type === 'extract' && step.set !== undefined && step.capture.condition === undefined && step.capture.conditionOf === undefined
+
+/** A value the user had read by name and that also decides which items are done: it can be saved, but is not ticked by itself. */
+const isCheckedRead = (step: RecordingStep): step is RecordingStep & { type: 'extract'; set: string } =>
+  step.type === 'extract' && step.set !== undefined && step.capture.condition !== undefined && !/^cond_\d+$/.test(step.set)
 
 /** The step that saves, or null. A workflow has at most one. */
 export type SavingStep = Extract<RecordingStep, { type: 'collect' }>
@@ -53,7 +59,7 @@ export function offeredValues(log: ReadonlyArray<RecordingStep>, scope: SavingSc
   const repeats = repeatsOf(log)
   const inAnyRepeat = new Set(repeats.flatMap((repeat) => repeat.steps.map((step) => step.id)))
   const own = new Set(repeats.find((repeat) => repeat.firstId === scope.repeatId)?.steps.map((step) => step.id) ?? [])
-  const reads = log.filter(isPlainRead).filter((step) => (scope.repeatId === null ? !inAnyRepeat.has(step.id) : own.has(step.id)))
+  const reads = log.filter((step) => isPlainRead(step) || isCheckedRead(step)).filter((step) => (scope.repeatId === null ? !inAnyRepeat.has(step.id) : own.has(step.id)))
   const taken = new Set<string>()
   const unique = (column: string): string => {
     let name = column
@@ -61,7 +67,7 @@ export function offeredValues(log: ReadonlyArray<RecordingStep>, scope: SavingSc
     taken.add(name.toLowerCase())
     return name
   }
-  const values: SavingValue[] = reads.map((step) => ({ id: step.set, column: unique(step.set), kind: 'read', stepId: step.id }))
+  const values: SavingValue[] = reads.map((step) => ({ id: step.set, column: unique(step.set), kind: 'read', stepId: step.id, ...(isCheckedRead(step) ? { checked: true as const } : {}) }))
   values.push({ id: ADDRESS_VALUE, column: unique('URL'), kind: 'address' })
   values.push({ id: DATE_VALUE, column: unique('Date'), kind: 'date' })
   return values
@@ -69,7 +75,7 @@ export function offeredValues(log: ReadonlyArray<RecordingStep>, scope: SavingSc
 
 /** What the card ticks at first: the read values and the address inside a repeat; outside also the date. */
 export function defaultTicks(values: ReadonlyArray<SavingValue>, scope: SavingScope): string[] {
-  return values.filter((value) => (value.kind === 'date' ? scope.repeatId === null : true)).map((value) => value.id)
+  return values.filter((value) => value.checked !== true && (value.kind === 'date' ? scope.repeatId === null : true)).map((value) => value.id)
 }
 
 /** The names of values that were read and that no saving step uses; the note beside "Save data". */

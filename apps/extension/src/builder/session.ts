@@ -78,6 +78,7 @@ import {
   buildNextPagesResultTurn,
   buildOutlineTurn,
   buildProposalRefusedTurn,
+  LED_ANSWER_CONTRACT,
   buildRowResultTurn,
   buildQuestionAnswersTurn,
   buildScreenshotOutcomeTurn,
@@ -112,14 +113,20 @@ import {
 } from '@bwa/workflow-schema'
 import { newRunId } from '../host/ids'
 import { turnsToSend } from './sendTurns'
+import { parseLedAnswer, type LedLook, type LedOnlyWhen, type LedSave, type ParsedLedAnswer } from '@bwa/drafting'
+import { filtersNothing, ledTurnOf } from './ledTurn'
+import { MAX_LOOKED, captionsOfRead, isChosen, itemsToLookAt, knownCaptions, lookReport, textOn, textsFound, withChosenTexts, type LookedPage } from './fieldLook'
+import { maskPageText } from '../repair/snapshots'
+import { ledQuestionOf } from './ledCard'
+import { ledQuestion } from './ledSentence'
 import { matchingRequest, parseMatching } from '../google/aiMatching'
 import { selfTestFailureReportFrom, type DraftingSelfTestRun } from '../drafting/service'
 import type { DraftingProviderWithUsage } from '../drafting/providerUsage'
 import { DraftingApiError } from '../drafting/errors'
-import type { LatestApprovedDoc, VersionProvenance } from '../lib/stores'
+import { loadSettings, type LatestApprovedDoc, type VersionProvenance } from '../lib/stores'
 import { namedOtherCaption } from '../content/captions'
-import { isOffscreenToBackground, type BuilderGroupInfo, type BuilderGroupReport, type BuilderLooseEnd, type BuilderOpenCondition, type BuilderProposalView, type BuilderPickedGroupView, type BuilderSavingPatch, type BuilderSavingView, type BuilderSessionStatus, type BuilderQuestionAnswer, type BuilderToContent } from '../lib/protocol'
-import { allChecksPass, evaluateStepChecks } from './checks'
+import { isOffscreenToBackground, type BuilderGroupInfo, type BuilderGroupReport, type BuilderLooseEnd, type BuilderOpenCondition, type BuilderProposalView, type BuilderPickedGroupView, type BuilderSavingPatch, type BuilderSavingView, type LedHelpReason, type BuilderSessionStatus, type BuilderQuestionAnswer, type BuilderToContent } from '../lib/protocol'
+import { allChecksPass, evaluateStepChecks, ITEM_OPENED_CHECK } from './checks'
 import { classifyEffect, moneyBlockNotice } from './effectGate'
 import { isClearPaymentName } from '../lib/paymentNames'
 import { goalChecks } from './goalChecks'
@@ -239,6 +246,8 @@ export interface BuilderTabTarget {
 }
 
 export interface BuilderSessionDeps {
+  /** The pause between two looks at a page that may still be loading (AI-led sessions). */
+  settleMs?: number
   /** Whether an account is connected (our AI needs one). Absent: not checked. */
   isConnected?: () => Promise<boolean>
   /** Injectable clock. */
@@ -324,6 +333,9 @@ export const BUILDER_FRAME_SCRIPT_ID = 'bwa-builder-frame'
  * outline follow-ups. The server enforces the same cap per session id.
  */
 export const BUILDER_SESSION_MAX_TURNS = 60
+
+/** The user named a Google file, and this version was built without Google. */
+export const GOOGLE_MISSING_NOTICE = 'This version cannot save to Google. The rows go to a CSV file instead, which Google Sheets and Excel can open.'
 
 /** Items a trial goes through: 3, or 10 while a condition has shown only one of its two results. */
 export const TRIAL_LIMIT = 3
@@ -552,6 +564,10 @@ interface ComparisonEdit {
 
 const NOT_WAITING = 'The session is busy. Wait until it asks for the next element.'
 
+/** The user went back by hand, but the step that opened the other page is still confirmed. */
+const RETURNED_BY_HAND =
+  'The user went back by hand: the page shows where the last confirmed step was made, but that step is still in the workflow. Answer "back" first, so it is taken out; then go on from here'
+
 /** Answers that cannot be used in one instruction: the first is sent back, the second ends it. */
 const MAX_REFUSALS = 2
 
@@ -671,7 +687,7 @@ export interface BuilderSession {
   handleGroupReport(report: BuilderGroupReport): Promise<void>
 
   /** `site`: the site the user named for a new tab whose address could not be read. */
-  approveStep(site?: string): Promise<BuilderOutcome>
+  approveStep(site?: string, each?: boolean, texts?: readonly string[]): Promise<BuilderOutcome>
   rejectStep(words?: string): Promise<BuilderOutcome>
   /** `keepAnyway`: keep a step whose only failed check is the expected result (the user saw it work). */
   /** `valueName`: the user's own name for the value a read step reads. */
@@ -684,6 +700,8 @@ export interface BuilderSession {
   editStep(stepId: string, change: { name?: string; file?: string } & ComparisonEdit): Promise<BuilderOutcome>
   /** "Cancel this step": drops the open step in any state, keeps every confirmed step, and sends nothing. */
   cancelStep(): Promise<BuilderOutcome>
+  /** AI-led sessions: show the next step instead, undo the last one, send a correction, or let the AI go on. */
+  ledAction(action: 'show-me' | 'undo' | 'send' | 'go-on', words?: string): Promise<BuilderOutcome>
   /** Waiting: "That's everything" — the goal checks run here, no AI request. */
   finish(anyway?: boolean): Promise<BuilderOutcome>
   /** Waiting with an open repeat: back to the list, no AI request. */
@@ -795,6 +813,27 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     }
   }
 
+  async function ledViewOf(session: BuilderSessionState): Promise<NonNullable<BuilderSessionStatus['led']>> {
+    const proposal = session.status === 'approval' ? session.pendingProposal : null
+    const pending = session.status === 'approval' ? session.ledPending : undefined
+    const ask = pending ?? (proposal?.pages !== undefined ? ('nextPages' as const) : undefined)
+    return {
+      question:
+        pending !== undefined
+          ? ledPendingQuestion(session, pending)
+          : proposal === null
+            ? null
+            : ledQuestionOf(proposal, session.ranStep, await deps.loadMappingEntries(session.workflowId)),
+      ...(ask !== undefined ? { ask } : {}),
+      ...(pending === 'onlyWhen' && session.ledChoice !== undefined ? { choice: { texts: session.ledChoice.texts, looked: session.ledChoice.looked, without: session.ledChoice.without } } : {}),
+      ...(session.ledLooking === true ? { looking: true as const } : {}),
+      say: session.say,
+      last: session.ledLast ?? null,
+      help: session.ledHelp ?? null,
+      noes: session.ledNoes ?? 0,
+    }
+  }
+
   async function statusOf(session: BuilderSessionState): Promise<BuilderSessionStatus> {
     const proposal = session.pendingProposal
     // A change that is not finished leaves the workflow as it was: the panel keeps showing every step.
@@ -807,6 +846,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     })
     const changed = change === null ? undefined : stepList.flatMap((entry) => ('steps' in entry ? entry.steps : [entry])).find((step) => step.id === change.stepId)
     return {
+      ...(session.led === true ? { led: await ledViewOf(session) } : {}),
       workflowId: session.workflowId,
       name: session.name,
       origin: session.origin,
@@ -847,6 +887,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
               ...(proposal.pages !== undefined ? { pages: { by: proposal.pages.by, itemsOnNextPage: proposal.pages.itemsOnNextPage, itemsOnFirstPage: proposal.pages.itemsOnFirstPage } } : {}),
             },
       instruction: session.instruction ?? null,
+      ...(session.keptWords !== undefined ? { keptWords: session.keptWords } : {}),
       stepList,
       change:
         change === null
@@ -1083,6 +1124,8 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     if (deps.injectFrame === undefined) return
     await deps.injectFrame(session.tabId).catch(() => {})
   }
+
+  type OutlineReply = { type: string; outline: ContentPageOutline; masking?: Array<{ placeholderName: string; type: InputType; value: string }>; url?: string }
 
   function isOutlineReply(
     value: unknown,
@@ -1441,7 +1484,9 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
           const stop =
             session.mode === 'edit' && session.edit !== undefined && session.edit.continueAfter === undefined
               ? await handleEditParsed(session, parseEditAnswer(answer))
-              : await handleParsed(session, parseGuidedAnswer(answer))
+              : session.led === true
+                ? await handleLed(session, parseLedAnswer(answer))
+                : await handleParsed(session, parseGuidedAnswer(answer))
           return { next: session, result: stop }
         })
         await emitFresh()
@@ -1530,9 +1575,18 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     })
   }
 
+  /** What sends a proposal back, with the answer format this session uses: the two formats contradict each other. */
+  function refusedTurn(session: BuilderSessionState, reason: string): DraftingTurn {
+    return session.led === true ? buildProposalRefusedTurn(reason, LED_ANSWER_CONTRACT) : buildProposalRefusedTurn(reason)
+  }
+
+  function unrunnableTurn(session: BuilderSessionState, reason: string): DraftingTurn {
+    return session.led === true ? buildProposalRefusedTurn(`the step could not run on the page: ${reason}`, LED_ANSWER_CONTRACT) : buildUnrunnableTurn(reason)
+  }
+
   /** The turn for an answer about another element than the picked one. */
-  function notThePickedElement(target: string, wanted: string): DraftingTurn {
-    return buildProposalRefusedTurn(`"${target}" is not the element the user pointed at. The step must use "${wanted}"; when another element is needed, ask the user to point at it`)
+  function notThePickedElement(session: BuilderSessionState, target: string, wanted: string): DraftingTurn {
+    return refusedTurn(session, `"${target}" is not the element the user pointed at. The step must use "${wanted}"; when another element is needed, ask the user to point at it`)
   }
 
   /** Acts on one parsed model answer; true = stop the loop (external wait or terminal). */
@@ -1551,21 +1605,21 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
         return handleCondition(session, parsed.say, parsed.condition)
       // The user steers (add-pointing-led-steps design decision 3): these have their own buttons.
       case 'row':
-        return sendBack(session, buildProposalRefusedTurn('the user saves a row for each item with the button "Save a row for each item"; you only do ONE step on the element they pointed at'))
+        return sendBack(session, refusedTurn(session, 'the user saves a row for each item with the button "Save a row for each item"; you only do ONE step on the element they pointed at'))
       case 'next-pages': {
         session.say = parsed.say
         const target = session.instructionTarget
         if (session.instructionPager !== true || target === undefined || target === null || closedRepeatAtEnd(session.log) === null) {
-          return sendBack(session, buildProposalRefusedTurn('result pages are only possible when the user points at the pager right after a repeat was ended; you only do ONE step on the element they pointed at'))
+          return sendBack(session, refusedTurn(session, 'result pages are only possible when the user points at the pager right after a repeat was ended; you only do ONE step on the element they pointed at'))
         }
-        if (parsed.nextPages.target !== target) return sendBack(session, notThePickedElement(parsed.nextPages.target, target))
+        if (parsed.nextPages.target !== target) return sendBack(session, notThePickedElement(session, parsed.nextPages.target, target))
         const refused = await whileActing(session, () => proposeNextPages(session, target))
         // What the page did is told to the user; the AI could not do better.
         if (refused !== null) await finishInstruction(session, { notice: refused, keepRestUrl: true })
         return true
       }
       case 'back':
-        return sendBack(session, buildProposalRefusedTurn('the user goes back to the list with the button "Done with this item"; you only do ONE step on the element they pointed at'))
+        return sendBack(session, refusedTurn(session, 'the user goes back to the list with the button "Done with this item"; you only do ONE step on the element they pointed at'))
       case 'outline-request': {
         session.say = parsed.say
         const more = await requestOutline(session, parsed.request)
@@ -1594,6 +1648,601 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
       case 'proposal':
         return handleProposal(session, parsed.say, parsed.action)
     }
+  }
+
+  /* ---------------- the AI leads (add-ai-led-building) ---------------- */
+
+  /**
+   * A session stored by the older version opens on the help card with its
+   * confirmed steps (design decision 6). What was not finished is dropped and
+   * nothing is sent. Once building is over, the session stays as it is.
+   */
+  async function adoptAsLed(): Promise<void> {
+    if ((await loadSettings()).ledBuilding !== true) return
+    await mutateBuilderSession(async (current) => {
+      const over: ReadonlyArray<BuilderSessionState['status']> = ['standing-questions', 'replay', 'replay-failed', 'draft-ready', 'limit-reached']
+      if (current === null || current.led === true || current.mode !== 'build' || over.includes(current.status)) return { next: current, result: null }
+      const session = withoutOldInstruction(current)
+      clearInstruction(session)
+      delete session.requestId
+      session.awaitingReply = false
+      session.led = true
+      session.ledHelp = { reason: 'take-over' }
+      session.status = 'next-step'
+      session.turns = []
+      session.heldTurn = null
+      session.pendingRequest = null
+      session.notice = null
+      if (session.goal === '') session.goal = session.name
+      return { next: session, result: null }
+    })
+  }
+
+  /** Acts on one answer of an AI-led session; true = stop the loop. */
+  async function handleLed(session: BuilderSessionState, parsed: ParsedLedAnswer): Promise<boolean> {
+    if (parsed.type === 'refused') {
+      session.say = parsed.say ?? ''
+      return sendBack(session, parsed.feedbackTurn)
+    }
+    if (parsed.name !== undefined && session.log.length === 0) session.name = parsed.name
+    switch (parsed.type) {
+      case 'proposal':
+        return (await ledOnListOfItem(session, parsed.say, parsed.action)) ?? handleProposal(session, parsed.say, parsed.action)
+      case 'condition':
+        return handleCondition(session, parsed.say, parsed.condition)
+      case 'stuck':
+        return ledAsk(session, 'stuck', parsed.looked)
+      case 'questions': {
+        const unknown = wordingToLookUp(session)
+        if (unknown !== null && remindOnce(session, `ask:${unknown.id}`)) {
+          return remind(session, `the user does not know how the site words "${unknown.set}" on other items. If your question is about that, answer "lookAround" with this value and find out yourself. Ask again only about what the user wants`)
+        }
+        session.say = parsed.say
+        session.pendingQuestions = questionsWithOptions(parsed.questions, parsed.options)
+        session.status = 'questions'
+        return true
+      }
+      case 'look':
+        return ledLookAround(session, parsed.say, parsed.look)
+      case 'only-when':
+        return ledOnlyWhen(session, parsed.say, parsed.onlyWhen)
+      case 'drop': {
+        const step = session.log[parsed.step - 1]
+        if (step === undefined) return sendBack(session, refusedTurn(session, `there is no confirmed step ${parsed.step}`))
+        if ((session.change ?? null) !== null) return sendBack(session, refusedTurn(session, 'a confirmed step is being changed: propose the step that replaces it'))
+        session.say = parsed.say
+        session.ledDrop = step.id
+        session.ledPending = 'drop'
+        session.status = 'approval'
+        return true
+      }
+      case 'item-done': {
+        const repeat = openRepeat(session.log)
+        if (repeat === null) return sendBack(session, refusedTurn(session, 'no repeat is open, so there is no item to be done with'))
+        if (onlyOpensItems(repeat)) return sendBack(session, refusedTurn(session, 'nothing was done on this item yet: propose what to read or open on it'))
+        // Once the repeat has ended, what was read in it cannot be saved any more.
+        const own = new Set(repeat.steps.map((step) => step.id))
+        const left = session.log.filter((step) => own.has(step.id) && step.type === 'extract' && step.set !== undefined && unsavedReads(session.log).includes(step.set)).map((step) => (step as { set: string }).set)
+        const reminders = [
+          ...(left.length > 0 && remindOnce(session, `unsaved:${left.join(',')}`)
+            ? [`these values of this item are not saved and cannot be saved after the repeat: ${left.join(', ')}. If the user wants them saved, answer "save" now`]
+            : []),
+          ...(filtersNothing(session.log) && remindOnce(session, `filter:${repeat.firstId}`)
+            ? ['nothing filters the items, so EVERY item of the list is done. If the job wants only some of them, read the field that decides and answer "lookAround"']
+            : []),
+        ]
+        // Told here, so the end of the job does not tell it again.
+        if (left.length > 0) session.ledFinishWarned = true
+        if (reminders.length > 0) return remind(session, `${reminders.join('. Also: ')}. Else answer "itemDone" again`)
+        const fails = await whileActing(session, () => tryBeforeEnd(session, repeat))
+        if (fails !== null) return remind(session, fails)
+        session.say = parsed.say
+        session.ledPending = 'itemDone'
+        session.status = 'approval'
+        return true
+      }
+      case 'back': {
+        const way = ledWayBack(session)
+        if ('refused' in way) return sendBack(session, refusedTurn(session, way.refused))
+        session.say = parsed.say
+        session.ledPending = 'back'
+        session.status = 'approval'
+        return true
+      }
+      case 'next-pages': {
+        const last = session.log.at(-1)
+        if (session.ledNoPages === true || closedRepeatAtEnd(session.log) === null || last?.capture.pages !== undefined) {
+          return sendBack(session, refusedTurn(session, 'result pages are only possible right after a repeat ended, and not when the user wants this page only'))
+        }
+        session.say = parsed.say
+        const refused = await whileActing(session, () => proposeNextPages(session, parsed.nextPages.target))
+        if (refused === null) {
+          session.status = 'approval'
+          return true
+        }
+        // The repeat for this page stays; the user reads why there are no more pages.
+        session.ledNoPages = true
+        const stop = await ledNext(session, { lastResult: 'The next result pages cannot be used. Do not propose them again.' })
+        session.notice = refused
+        return stop
+      }
+      case 'save':
+        return ledSave(session, parsed.say, parsed.save)
+      case 'finished':
+        return ledFinished(session, parsed.say)
+      case 'outline-request': {
+        const more = await requestOutline(session, parsed.request)
+        if (more === null) return ledAsk(session, 'stuck')
+        session.outline = more.outline
+        session.turns = [...session.turns, ledTurnOf({ goal: session.goal, origin: session.origin, log: session.log, corrections: correctionsFor(session, false), refused: (session.refused ?? []).map((step) => ({ sentence: step.sentence })), outline: session.outline })]
+        return false
+      }
+    }
+  }
+
+  /**
+   * What "back" means here, so that the workflow and the page stay together. The step that opened this page
+   * is the last one: it is taken out. Steps were made here since: going back becomes a step. Inside a repeat
+   * the address belongs to one item, so there "itemDone" is the way.
+   */
+  function ledWayBack(session: BuilderSessionState): { leavesOut: string } | { url: string } | { refused: string } {
+    if ((session.change ?? null) !== null) return { refused: 'a confirmed step is being changed: propose the step that replaces it' }
+    const { log } = session
+    const last = log.at(-1)
+    if (last === undefined) return { refused: 'no step has opened a page yet, so there is no page to go back to' }
+    if (last.capture.endsEach === true) return { refused: 'the repeat has ended and its list is shown already' }
+    const opened = last.type === 'click' && (last.capture.each !== undefined || session.ledReturned === true || (session.restUrl ?? last.capture.url) !== last.capture.url)
+    if (opened || last.type === 'navigate') return { leavesOut: last.id }
+    if (openRepeat(log) !== null) return { refused: 'steps were made on this item already: answer "itemDone" when nothing more is to be done on it' }
+    let index = log.length - 1
+    while (index >= 0 && (log[index]?.capture.endsEach === true || !movesThePage(log, index))) index -= 1
+    const opener = log[index]
+    if (opener === undefined || tabNameAt(log, index) !== currentTabName(log)) return { refused: 'no step opened this page, so there is no page to go back to' }
+    return { url: opener.capture.url }
+  }
+
+  /** "Yes" to going back: the page before is shown, and the AI goes on from there. */
+  async function ledGoBack(session: BuilderSessionState): Promise<StepMutation> {
+    const way = ledWayBack(session)
+    if ('refused' in way) return { ok: false, error: 'There is no page to go back to.' }
+    const from = (await pageUrl(session)) ?? session.restUrl ?? session.startUrl
+    if ('leavesOut' in way) {
+      await finishInstruction(session, { keepRestUrl: true })
+      const removed = await removeLogStep(session, way.leavesOut, 'yes')
+      if (!removed.ok) return removed
+      await disarm(session)
+      delete session.ledAbout
+      return { ok: true, stop: await ledNext(session, { lastResult: 'The page before is shown again, and the step that opened the other page was taken out of the workflow.' }) }
+    }
+    delete session.ledPending
+    const stepNumber = session.log.length + 1
+    const outcome = await whileActing(session, () => deps.runStep(session, { step: stepNumber, kind: 'navigate', locators: [], url: way.url }))
+    const step = outcome.ok ? stepFromRanStep({ step: stepNumber, kind: 'navigate', locators: [], entry: null, url: from, dataSent: false, navigateUrl: way.url }) : null
+    if (step === null) {
+      await ledAsk(session, 'stuck')
+      session.notice = `Going back failed: ${outcome.error ?? 'the page did not open'}.`
+      return { ok: true, stop: true }
+    }
+    session.log = [...session.log, step]
+    session.ledLast = { stepId: step.id, line: stepLineOf(step) }
+    return { ok: true, stop: await ledNext(session, { lastResult: 'The page before is shown again. Going back is a step of the workflow.' }) }
+  }
+
+  function ledPendingQuestion(session: BuilderSessionState, pending: NonNullable<BuilderSessionState['ledPending']>): string {
+    if (pending === 'back') return ledQuestion({ kind: 'back', leavesOut: 'leavesOut' in ledWayBack(session) })
+    if (pending === 'finished') return ledQuestion({ kind: 'finished' })
+    if (pending === 'onlyWhen') {
+      const read = session.log.find((step) => step.id === session.ledChoice?.stepId)
+      return ledQuestion({ kind: 'onlyWhen', value: read?.type === 'extract' ? (read.set ?? 'text') : 'text' })
+    }
+    if (pending === 'drop') {
+      const index = session.log.findIndex((step) => step.id === session.ledDrop)
+      const step = session.log[index]
+      return ledQuestion({ kind: 'drop', line: step === undefined ? '' : stepLineOf(step), later: step !== undefined && movesThePage(session.log, index) ? session.log.length - index - 1 : 0 })
+    }
+    const count = openRepeat(session.log)?.each.count
+    return ledQuestion({ kind: 'itemDone', ...(count !== undefined ? { left: count - 1 } : {}), ...(filtersNothing(session.log) ? { all: true } : {}) })
+  }
+
+  /** True the first time something is said in this session: a reminder comes once for the same state. */
+  function remindOnce(session: BuilderSessionState, about: string): boolean {
+    if ((session.ledGuards ?? []).includes(about)) return false
+    session.ledGuards = [...(session.ledGuards ?? []), about]
+    return true
+  }
+
+  /** Tells the AI what it overlooked. Its answer was usable, so it does not count towards "stuck". */
+  function remind(session: BuilderSessionState, text: string): Promise<boolean> {
+    session.refusals = 0
+    return sendBack(session, refusedTurn(session, text))
+  }
+
+  type NamedRead = Extract<RecordingStep, { type: 'extract' }> & { set: string }
+
+  /** The reads of the open item that are found by a caption and decide nothing yet. */
+  function captionedReads(session: BuilderSessionState): NamedRead[] {
+    const repeat = openRepeat(session.log)
+    if (repeat === null || repeat.inItem) return []
+    return repeat.steps.filter((step): step is NamedRead => step.type === 'extract' && step.set !== undefined && step.capture.condition === undefined && step.capture.conditionOf === undefined && captionsOfRead(step).length > 0)
+  }
+
+  /** The field that was just read and that no other item was looked at for, or null. */
+  function wordingToLookUp(session: BuilderSessionState): NamedRead | null {
+    const last = captionedReads(session).at(-1)
+    return last !== undefined && last.id === session.log.at(-1)?.id && session.ledLook?.stepId !== last.id ? last : null
+  }
+
+  /** The short fields of the page shown, once it has stopped adding to them. */
+  async function fieldsShown(session: BuilderSessionState): Promise<LookedPage['fields'] | null> {
+    let latest: LookedPage['fields'] | null = null
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      const reply = (await tabCommand(session, { type: 'builder-fields', sessionId: session.sessionId })) as { fields?: LookedPage['fields'] } | null
+      if (!Array.isArray(reply?.fields)) return latest
+      if (latest !== null && latest.length === reply.fields.length) return reply.fields
+      latest = reply.fields
+      await new Promise((resolve) => setTimeout(resolve, deps.settleMs ?? 400))
+    }
+    return latest
+  }
+
+  /** Shows the repeat's own item again, from its list. False when that did not work. */
+  async function showItemAgain(session: BuilderSessionState, n?: number): Promise<boolean> {
+    const open = openRepeat(session.log)
+    if (open === null) return false
+    if (!(await openList(session, open)).ok) return false
+    const repeat = openRepeat(session.log) ?? open
+    const shown = n === undefined ? await reopenItem(session, repeat) : await openItemAt(session, repeat, n)
+    await waitForFrame(session)
+    session.restUrl = (await pageUrl(session)) ?? null
+    return shown
+  }
+
+  async function itemLost(session: BuilderSessionState): Promise<true> {
+    await ledAsk(session, 'stuck')
+    session.notice = 'The item could not be opened again. Open it on the page yourself, then let the AI go on.'
+    return true
+  }
+
+  /** Looks at what a field says on other items (design decision 12). Adds no step, and ends on the item shown before. */
+  async function ledLookAround(session: BuilderSessionState, say: string, look: LedLook): Promise<boolean> {
+    session.say = say
+    const refuse = (reason: string): Promise<boolean> => sendBack(session, refusedTurn(session, reason))
+    if ((session.change ?? null) !== null) return refuse('a confirmed step is being changed: propose the step that replaces it')
+    const step = captionedReads(session).find((read) => read.set === look.value)
+    if (step === undefined) {
+      const readable = captionedReads(session).map((read) => read.set)
+      return refuse(
+        readable.length > 0
+          ? `"${look.value}" is not a value with a caption that was read on this item. These are: ${readable.join(', ')}`
+          : 'no value with a caption was read on an opened item of the open repeat. Open one item with "each": true and read the field by its caption first',
+      )
+    }
+    // A page in another tab is not what opening an item shows.
+    if (tabOfStep(session, step.id) !== tabOfStep(session, openRepeat(session.log)?.firstId ?? step.id)) return refuse('this value is read in another tab, where other items cannot be looked at')
+    if (session.ledLook?.stepId !== step.id) session.ledLook = { stepId: step.id, names: captionsOfRead(step), surveyed: false, pages: [] }
+    const state = session.ledLook
+    const open = !state.surveyed || look.more === true || look.target !== undefined
+    if (open && state.pages.length >= MAX_LOOKED) return refuse('enough items were looked at: go on with the texts that were found')
+    if (open) {
+      session.ledLooking = true
+      const shown = await whileActing(session, () => visitItems(session, state, look))
+      delete session.ledLooking
+      if (!shown) return itemLost(session)
+    }
+    if (state.pages.length === 0) return refuse('no other item could be read. Go on without looking, or answer "stuck"')
+    const { known, unknown } = knownCaptions(state.pages, look.names)
+    state.names = [...new Set([...state.names, ...known])]
+    const entries = await deps.loadMappingEntries(session.workflowId)
+    const report = lookReport(step.set, state.names, state.pages, (text) => maskPageText(text, entries))
+    return ledNext(session, { lastResult: unknown.length > 0 ? `${report} No page has the caption ${unknown.map((name) => JSON.stringify(name)).join(', ')}.` : report })
+  }
+
+  /**
+   * The user went back to the list by hand while an item is open in the repeat: a step made there would be done on
+   * every item's page. A click there is the user's example and is only looked at; before anything else the item is
+   * shown again. Null when the page is not that list.
+   */
+  async function ledOnListOfItem(session: BuilderSessionState, say: string, action: GuidedAction): Promise<boolean | null> {
+    const repeat = openRepeat(session.log)
+    if (repeat === null || repeat.inItem || (session.change ?? null) !== null) return null
+    if (!repeat.steps.slice(1).some((step) => step.capture.url !== repeat.listUrl) || (await pageUrl(session)) !== repeat.listUrl) return null
+    const field = captionedReads(session).at(-1)
+    if (action.kind === 'click' && field !== undefined) return ledLookAround(session, say, { value: field.set, names: [], target: action.target })
+    if (!(await whileActing(session, () => showItemAgain(session)))) return itemLost(session)
+    return ledNext(session, { lastResult: 'The page was the list, where no step of the open item can be made. The item is shown again and nothing was added. To see other items answer "lookAround".' })
+  }
+
+  /** Opens the items, notes their fields and shows the first item again. False when that item could not be shown. */
+  async function visitItems(session: BuilderSessionState, state: NonNullable<BuilderSessionState['ledLook']>, look: LedLook): Promise<boolean> {
+    const note = async (n: number): Promise<void> => {
+      const fields = await fieldsShown(session)
+      if (fields === null || fields.length === 0) return
+      // The user's example is an item of the list too: it counts once.
+      const url = (await pageUrl(session)) ?? ''
+      const seen = state.pages.find((page) => url !== '' && page.url === url)
+      if (seen === undefined) state.pages.push({ n, url, fields: [...fields] })
+      else if (seen.n === 0) seen.n = n
+    }
+    const repeat = openRepeat(session.log)
+    if (repeat === null) return false
+    const here = await pageUrl(session)
+    if (here === repeat.listUrl && look.target !== undefined) {
+      // The user's own example: its address is opened, nothing is pressed.
+      const highlight = (await tabCommand(session, { type: 'builder-highlight-proposal', sessionId: session.sessionId, id: look.target, step: session.log.length + 1, kind: 'click' })) as { href?: string } | null
+      const url = highlight?.href
+      if (url !== undefined && sessionCovers(session, url)) {
+        const opened = await deps.runStep(session, { step: session.log.length + 1, kind: 'navigate', locators: [], url })
+        if (opened.ok && (await waitForFrame(session))) await note(0)
+      }
+    } else if (here !== undefined && here !== repeat.listUrl && here === session.restUrl && !state.pages.some((page) => page.n === 1)) {
+      await note(1)
+    }
+    if (look.target === undefined) {
+      state.surveyed = true
+      let failed = 0
+      for (const n of itemsToLookAt(repeat.each.count, new Set(state.pages.map((page) => page.n)))) {
+        if (failed >= 3 || !(await openList(session, openRepeat(session.log) ?? repeat)).ok) break
+        if ((await openItemAt(session, openRepeat(session.log) ?? repeat, n)) && (await waitForFrame(session))) await note(n)
+        else failed += 1
+      }
+    }
+    return showItemAgain(session)
+  }
+
+  /** Asks the user which of the texts found count, with the AI's ticked. */
+  async function ledOnlyWhen(session: BuilderSessionState, say: string, only: LedOnlyWhen): Promise<boolean> {
+    session.say = say
+    const refuse = (reason: string): Promise<boolean> => sendBack(session, refusedTurn(session, reason))
+    const look = session.ledLook
+    const step = captionedReads(session).find((read) => read.set === only.value)
+    if (step === undefined) return refuse(`"${only.value}" is not a value with a caption that was read on an opened item and decides nothing yet`)
+    if (step.capture.path !== undefined) return refuse('this value is read inside a path of another condition, so it cannot decide about the whole item')
+    if (look === undefined || look.stepId !== step.id) return refuse(`answer "lookAround" with "${only.value}" first: the texts must be ones that were found on the items`)
+    const { known, unknown } = knownCaptions(look.pages, only.names)
+    if (unknown.length > 0) return refuse(`no item has the caption ${unknown.map((name) => JSON.stringify(name)).join(', ')}. Use the captions exactly as you were told them`)
+    const names = [...new Set([...look.names, ...known])]
+    const { texts, without } = textsFound(look.pages, names)
+    const entries = await deps.loadMappingEntries(session.workflowId)
+    const masked = texts.map((entry) => maskPageText(entry.text, entries))
+    const missing = only.texts.filter((text) => !isChosen(text, masked))
+    if (missing.length > 0) return refuse(`these texts were not found: ${missing.map((text) => JSON.stringify(text)).join(', ')}. Found were: ${masked.map((text) => JSON.stringify(text)).join(', ')}`)
+    session.ledChoice = { stepId: step.id, names, texts: texts.map((entry, index) => ({ ...entry, ticked: isChosen(masked[index], only.texts) })), looked: look.pages.length, without: without.length }
+    session.ledPending = 'onlyWhen'
+    session.status = 'approval'
+    return true
+  }
+
+  /** "Yes" to the ticked texts: the read step holds every caption of the field and decides which items are done. */
+  async function ledKeepChoice(session: BuilderSessionState, ticked: readonly string[] | undefined): Promise<StepMutation> {
+    const choice = session.ledChoice
+    const step = session.log.find((other) => other.id === choice?.stepId)
+    if (choice === undefined || step === undefined || step.type !== 'extract') return { ok: false, error: 'There is nothing to choose from any more.' }
+    const wanted = ticked ?? choice.texts.filter((entry) => entry.ticked).map((entry) => entry.text)
+    const chosen = choice.texts.map((entry) => entry.text).filter((text) => wanted.includes(text))
+    if (chosen.length === 0) return { ok: false, error: 'Tick at least one, or answer “No”.' }
+    if (chosen.length > MAX_COMPARISONS) return { ok: false, error: `Tick at most ${MAX_COMPARISONS}.` }
+    const checked = withChosenTexts(step, choice.names, chosen)
+    session.log = session.log.map((other) => (other.id === step.id ? checked : other))
+    session.goalExpect = goalExpectOf(session.log, session.goalExpect)
+    session.trial = null
+    const repeat = openRepeat(session.log)
+    if (repeat !== null) session.triedRepeats = (session.triedRepeats ?? []).filter((id) => id !== repeat.firstId)
+    const pages = session.ledLook?.pages ?? []
+    const shown = step.set === undefined ? undefined : session.shownValues?.[step.set]
+    let matched = isChosen(shown, chosen)
+    // The next steps are made on an item that counts, when one is known.
+    const fitting = matched ? undefined : pages.find((page) => page.n >= 2 && isChosen(textOn(page, choice.names), chosen))
+    const value = fitting === undefined ? shown : textOn(fitting, choice.names)
+    delete session.ledLook
+    delete session.ledNoes
+    if (fitting !== undefined) {
+      clearInstruction(session)
+      if (!(await whileActing(session, () => showItemAgain(session, fitting.n)))) return { ok: true, stop: await itemLost(session) }
+      matched = true
+    }
+    session.shownMatched = matched
+    session.conditionValues = { ...(session.conditionValues ?? {}), [step.id]: { [step.id]: value ?? '' } }
+    session.ledLast = { stepId: step.id, line: stepLineOf(checked) }
+    return {
+      ok: true,
+      stop: await ledNext(session, {
+        lastResult: `The check is in force: the user chose which texts of "${step.set}" count, and only items with one of them are done. Do not check this again. The item shown ${matched ? 'is one of them' : 'is NOT one of them, but steps can still be made on it'}. Go on with what is done on each of these items.`,
+      }),
+    }
+  }
+
+  /** "Yes" to taking a step out. */
+  async function ledDropStep(session: BuilderSessionState): Promise<StepMutation> {
+    const stepId = session.ledDrop
+    if (stepId === undefined) return { ok: false, error: 'There is no step to take out.' }
+    const before = session.log.length
+    await finishInstruction(session, { keepRestUrl: true })
+    const removed = await removeLogStep(session, stepId, 'yes')
+    if (!removed.ok) return removed
+    await disarm(session)
+    delete session.ledAbout
+    if (session.log.length === before) return { ok: true, stop: await ledNext(session, { lastResult: `Nothing was taken out: ${session.notice ?? 'another step needs this one'}` }) }
+    const open = openRepeat(session.log)
+    // A step made on the list inside the repeat is gone: the item is the place to go on.
+    if (open !== null && !open.inItem && (await pageUrl(session)) === open.listUrl && !(await whileActing(session, () => showItemAgain(session)))) return { ok: true, stop: await itemLost(session) }
+    return { ok: true, stop: await ledNext(session, { lastResult: 'The step was taken out of the workflow, with the steps that depended on it.' }) }
+  }
+
+  /**
+   * Tries the open repeat's steps on other items before the user is asked whether the item is done. The reason for the
+   * AI when a step works on none of them; null when all is well, or when trying was not possible.
+   */
+  async function tryBeforeEnd(session: BuilderSessionState, repeat: Repeat): Promise<string | null> {
+    if (repeat.inItem || !canBeTried(repeat) || tabOfStep(session, repeat.firstId) !== currentTabName(session.log)) return null
+    if (!remindOnce(session, `tried:${repeat.steps.map((step) => `${step.id}${stepLineOf(step)}`).join('|')}`)) return null
+    const current = (): Repeat => openRepeat(session.log) ?? repeat
+    const items: BuilderTrialItem[] = []
+    if ((await openList(session, repeat)).ok) {
+      for (const n of itemsToLookAt(repeat.each.count, new Set(), TRIAL_LIMIT)) {
+        const result = await tryItem(session, current(), n, session.eachNames?.[n - 1] ?? '')
+        items.push(result.item)
+        if (result.stop) break
+      }
+    }
+    if (!(await showItemAgain(session))) session.notice = 'The item could not be opened again after its steps were tried on others.'
+    if (items.length === 0) return null
+    const hasCondition = !filtersNothing(session.log)
+    session.trial = { repeatId: repeat.firstId, items, ended: 'limit', hasCondition, limit: TRIAL_LIMIT }
+    session.triedRepeats = [...new Set([...(session.triedRepeats ?? []), repeat.firstId])]
+    // An item that is left out needs none of the later steps.
+    const wanted = items.filter((item) => item.matched !== false)
+    const failing = wanted[0]?.failed?.stepId
+    const index = session.log.findIndex((step) => step.id === failing)
+    const step = session.log[index]
+    if (step === undefined || step.capture.condition !== undefined || !wanted.every((item) => item.failed?.stepId === failing)) return null
+    return `the steps were tried on ${wanted.length} other item${wanted.length === 1 ? '' : 's'}, and step ${index + 1} (${stepLineOf(step)}) worked on none of them: it fits only the item it was made on. Answer "drop" with step ${index + 1}, then do it in a way that holds for every item. If it is right as it is, answer "itemDone" again`
+  }
+
+  /** Opens the saving card with the values the AI named ticked. The user chooses the place. */
+  async function ledSave(session: BuilderSessionState, say: string, save: LedSave): Promise<boolean> {
+    const scope = savingScope(session.log)
+    const values = offeredValues(session.log, scope)
+    // A read value by its name; the address and the date by "page_url" and "run_date", never read from the page.
+    const ticked = values.filter((value) => save.values.includes(value.id)).map((value) => value.id)
+    const unread = save.values.filter((name) => !ticked.includes(name))
+    if (unread.length > 0) return sendBack(session, refusedTurn(session, `these values were not read where they can be saved: ${unread.join(', ')}. Read them first`))
+    const old = savingStepOf(session.log)
+    if (old !== null && ticked.every((id) => ticksOfStep(old).includes(id))) return sendBack(session, refusedTurn(session, 'these values are saved already'))
+    clearInstruction(session)
+    session.say = say
+    const destination = !googleOn() || save.kind === 'csv' ? ('csv' as const) : save.kind === 'sheet' ? ('existing_sheet' as const) : save.kind === 'doc' ? ('google_doc' as const) : ('new_sheet' as const)
+    // Each opened item has an address of its own; rows read in the list share one.
+    const address = old === null && scope.repeatId !== null && openRepeat(session.log)?.inItem === false ? values.filter((value) => value.kind === 'address').map((value) => value.id) : []
+    session.saving = { destination, name: session.name, ticked: [...new Set([...(old === null ? [] : ticksOfStep(old)), ...ticked, ...address])], changing: old !== null }
+    if (!googleOn() && (save.kind === 'sheet' || save.kind === 'doc')) session.notice = GOOGLE_MISSING_NOTICE
+    session.status = 'next-step'
+    return true
+  }
+
+  /** The AI says the job is covered. The goal checks decide whether the user is asked. */
+  async function ledFinished(session: BuilderSessionState, say: string): Promise<boolean> {
+    if (openRepeat(session.log) !== null) return sendBack(session, refusedTurn(session, 'a repeat is still open: answer "itemDone" when nothing more is to be done on the item'))
+    const goal = goalChecks(session.log.map(goalLogStepOf), session.goalExpect)
+    if (!goal.passed) return sendBack(session, refusedTurn(session, `the job is not finished: ${goal.failedChecks.join('; ')}`))
+    const unsaved = unsavedReads(session.log)
+    // Told once: a value may have been read only to be seen.
+    if (unsaved.length > 0 && session.ledFinishWarned !== true) {
+      session.ledFinishWarned = true
+      // A reminder, told once: the answer itself was usable, so it does not count towards \"stuck\".
+      session.refusals = 0
+      return sendBack(session, refusedTurn(session, `these values were read and are not saved: ${unsaved.join(', ')}. If the user wants them saved, answer "save"; else answer "finished" again`))
+    }
+    session.say = say
+    session.ledPending = 'finished'
+    session.status = 'approval'
+    return true
+  }
+
+  /** Opens the help card: nothing is sent until the user helps. Always true (the loop stops). */
+  async function ledAsk(session: BuilderSessionState, reason: LedHelpReason, looked?: string): Promise<boolean> {
+    session.ledHelp = { reason, ...(looked !== undefined ? { looked } : {}) }
+    await finishInstruction(session)
+    return true
+  }
+
+  /** The page's outline with list and pager marks, once the page has stopped adding to it. */
+  async function settledOutline(session: BuilderSessionState, keep?: string): Promise<OutlineReply | null> {
+    const read = async () => {
+      const reply = await tabCommand(session, { type: 'builder-outline', sessionId: session.sessionId, marks: true, ...(keep !== undefined ? { keep } : {}) })
+      return isOutlineReply(reply) ? reply : null
+    }
+    let latest = await read()
+    for (let attempt = 0; latest !== null && attempt < 4; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, deps.settleMs ?? 400))
+      const next = await read()
+      if (next === null) break
+      const settled = next.outline.entries.length === latest.outline.entries.length
+      latest = next
+      if (settled) break
+    }
+    return latest
+  }
+
+  interface LedNextOptions {
+    first?: boolean
+    lastResult?: string
+    keep?: WireOutlineEntry
+    answered?: ReadonlyArray<{ question: string; answer: string }>
+    /** The user had the page since the last turn and may have moved it. */
+    userHadPage?: true
+  }
+
+  /** What the AI must know when the user moved the page by hand; undefined when they did not. */
+  function movedNote(session: BuilderSessionState, here: string | undefined, userHadPage: boolean): string | undefined {
+    const before = session.restUrl ?? null
+    const moved = userHadPage && before !== null && here !== undefined && here !== before
+    const last = session.log.at(-1)
+    if (!userHadPage || moved) delete session.ledReturned
+    if (moved && last?.type === 'click' && here === last.capture.url) session.ledReturned = true
+    if (session.ledReturned === true) return RETURNED_BY_HAND
+    return moved ? 'The user moved the page by hand. The outline below is the page they are on now.' : undefined
+  }
+
+  /** The corrections for a turn. Ids belong to one outline, so only the element this turn's outline was made around keeps its id. */
+  function correctionsFor(session: BuilderSessionState, pointedNow: boolean): NonNullable<BuilderSessionState['corrections']> {
+    const all = session.corrections ?? []
+    return all.map((correction, index) => {
+      if (correction.pointed === undefined || (pointedNow && index === all.length - 1)) return correction
+      const rest = { ...correction }
+      delete rest.pointed
+      return rest
+    })
+  }
+
+  /**
+   * Asks the AI for the next step, on the page as it is now. False: the
+   * request is ready and the loop goes on. True: the page could not be read.
+   */
+  async function ledNext(session: BuilderSessionState, options: LedNextOptions = {}): Promise<boolean> {
+    clearInstruction(session)
+    delete session.ledHelp
+    session.say = ''
+    session.notice = null
+    await tabCommand(session, { type: 'builder-clear-highlight', sessionId: session.sessionId })
+    await waitForFrame(session)
+    const here = await pageUrl(session)
+    const told = [options.lastResult ?? session.change?.told, movedNote(session, here, options.userHadPage === true)].filter((text) => text !== undefined).join(' ')
+    if (here !== undefined) session.restUrl = here
+    // A pointed element is described anew in the latest outline, so its id is read from that one reply.
+    const reply =
+      options.keep === undefined
+        ? await settledOutline(session)
+        : await tabCommand(session, { type: 'builder-outline', sessionId: session.sessionId, marks: true, keep: options.keep.id }).then((value) => (isOutlineReply(value) ? value : null))
+    if (reply === null) {
+      session.status = 'error'
+      session.error = 'The page could not be read. Reload it and try again.'
+      return true
+    }
+    const kept = (reply as { kept?: ContentPageOutline['entries'][number] | null }).kept ?? null
+    const adopted = await adoptOutline(session, kept === null ? reply.outline : { ...reply.outline, entries: [...reply.outline.entries, kept] }, reply.masking ?? [])
+    if (kept === null) session.outline = adopted
+    else {
+      const entry = adopted.entries.at(-1) as WireOutlineEntry
+      session.outline = withPickedEntry({ ...adopted, entries: adopted.entries.slice(0, -1) }, entry)
+      const pointed = session.corrections?.at(-1)
+      if (pointed !== undefined) pointed.pointed = entry.id
+    }
+    const turn = ledTurnOf({
+      goal: session.goal,
+      origin: session.origin,
+      log: session.log,
+      outline: session.outline,
+      corrections: correctionsFor(session, kept !== null),
+      refused: (session.refused ?? []).map((step) => ({ sentence: step.sentence })),
+      ...(options.first === true ? { first: true } : {}),
+      // While a confirmed step is changed, the AI is told which one the next step replaces.
+      ...(told !== '' ? { lastResult: told } : {}),
+      ...(options.answered !== undefined ? { answered: options.answered } : {}),
+    })
+    // A turn that was never answered is out of date: the new one takes its place.
+    session.turns = [...(session.turns.at(-1)?.role === 'user' ? session.turns.slice(0, -1) : session.turns), turn]
+    session.status = 'proposing'
+    return false
   }
 
   /* ---------------- the edit session (design decision 8) ---------------- */
@@ -1699,6 +2348,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
       return true
     }
     session.goalExpect = goalExpectFromDocSteps(baseline.doc.steps.slice(0, continueAfter))
+    if (session.led === true) return ledNext(session, { first: true, lastResult: 'The steps before the change were run again. The job now is the change the user asked for.' })
     // From here the user points, as in a build; "That's everything" ends the session.
     await finishInstruction(session, { held: buildContinuationResumedText(continueAfter), keepSay: true })
     return true
@@ -1946,7 +2596,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     group.refusedOnce = true
     session.turns = [
       ...session.turns,
-      buildUnrunnableTurn(`the user chose ALL ${group.count} similar elements while pointing, so this step must be for each of them: answer again with "each": true`),
+      unrunnableTurn(session, `the user chose ALL ${group.count} similar elements while pointing, so this step must be for each of them: answer again with "each": true`),
     ]
     return false
   }
@@ -1962,8 +2612,9 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     // (add-pointing-led-steps design decision 3).
     const wanted = session.instructionTarget
     if (wanted !== undefined && wanted !== null && action.target !== wanted) {
-      return sendBack(session, notThePickedElement(action.target, wanted))
+      return sendBack(session, notThePickedElement(session, action.target, wanted))
     }
+    if (session.ledReturned === true) return sendBack(session, refusedTurn(session, RETURNED_BY_HAND))
     const changing = session.change ?? null
     if (changing !== null) {
       const old = changing.logBefore[changing.index]
@@ -1994,6 +2645,8 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
       }),
     )
     if (highlight === null || !highlight.ok || highlight.entry === undefined || highlight.locators === undefined) {
+      // The AI named something that is not there: it is told, and asks again.
+      if (session.led === true) return sendBack(session, refusedTurn(session, `"${action.target}" is not in the latest outline: use an id from it, or answer "stuck"`))
       await finishInstruction(session, { notice: ELEMENT_GONE_NOTICE, keepRestUrl: true })
       return true
     }
@@ -2038,9 +2691,11 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     // The chosen group is the user's: a value is read in every row, also when the AI leaves that out a second time.
     const readsGroup = action.kind === 'extract' && !isCondition && forPickedElement && pointedGroup.chosen && groupBlock(session) === null
     if (readsGroup && action.each !== true && pointedGroup.refusedOnce !== true) return tellOfGroup(session, pointedGroup)
-    if (action.kind === 'extract' && (extras.inRows === true || readsGroup || repeatNow?.inItem === true)) {
+    const ledRows = session.led === true && action.each === true && !isCondition
+    if (action.kind === 'extract' && (extras.inRows === true || ledRows || readsGroup || repeatNow?.inItem === true)) {
       // The page decides this, not the AI: asking it again would change nothing, so the user hears why.
       const refuseRows = async (reason: string): Promise<boolean> => {
+        if (session.led === true) return sendBack(session, refusedTurn(session, reason))
         await finishInstruction(session, {
           held: joinHeld(session.heldTurn, `The read you proposed was not possible, and nothing was added: ${reason}`) ?? '',
           notice: reason,
@@ -2077,9 +2732,30 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
       proposal.each = { locator: pointedGroup.locator, count: pointedGroup.count, names: pointedGroup.names }
     }
 
+    // Rows read in the list itself stay on the list: a page opened from there would end every later read.
+    if (session.led === true && repeatNow?.inItem === true && action.kind === 'click' && (action.each === true || highlight.href !== undefined)) {
+      return sendBack(session, refusedTurn(session, 'the open repeat only reads in the rows of the list, so it cannot open an item. Answer "itemDone" to end it; then propose this click with "each": true to open every item'))
+    }
+
+    // The AI leads: it sees the list, the extension finds the items, and the question says how many.
+    if (session.led === true && action.each === true && proposal.each === undefined && (action.kind === 'click' || action.kind === 'download')) {
+      if (highlight.similar === undefined || openRepeatLevels(session.log) >= MAX_REPEAT_LEVELS || paymentButtonsIn(highlight.similar).length > 0) {
+        // A second time: the user shows the list by pointing at two of its items.
+        if (highlight.similar === undefined && (session.refusals ?? 0) > 0) {
+          await ledAsk(session, 'stuck')
+          session.ledHelp = { reason: 'stuck', items: true }
+          return true
+        }
+        return sendBack(session, refusedTurn(session, 'no similar items can be repeated from this element: propose the step without "each"'))
+      }
+      proposal.each = highlight.similar
+      proposal.similar = highlight.similar
+      await tabCommand(session, { type: 'builder-highlight-locator', sessionId: session.sessionId, locator: highlight.similar.locator })
+    }
+
     // "For each item" is the user's choice, made while pointing or on the card.
     if (action.each === true && proposal.each === undefined) {
-      return sendBack(session, buildProposalRefusedTurn('the user did not choose all similar elements, so the step is for this one only: leave out "each". They choose it themselves with "All similar" while pointing'))
+      return sendBack(session, refusedTurn(session, 'the user did not choose all similar elements, so the step is for this one only: leave out "each". They choose it themselves with "All similar" while pointing'))
     }
     // The user's choice (add-user-led-builder-steps decision 5): a click or
     // download that is one of several similar items offers "only this one" or
@@ -2100,7 +2776,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     // first (design decision 1's risk table) — the panel asks for both.
     let offSite = false
     if (action.kind === 'navigate' && highlight.href === undefined) {
-      return sendBack(session, buildUnrunnableTurn('a navigate step needs a LINK target that carries an address — propose the click on it instead'))
+      return sendBack(session, unrunnableTurn(session, 'a navigate step needs a LINK target that carries an address — propose the click on it instead'))
     }
     if ((action.kind === 'navigate' || action.kind === 'click') && highlight.href !== undefined && !sessionCovers(session, highlight.href)) {
       offSite = true
@@ -2134,7 +2810,26 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
       }
     }
 
+    if (session.led === true) {
+      const refused = session.refused ?? []
+      const page = withoutQuery((await pageUrl(session)) ?? session.startUrl)
+      const same = (step: (typeof refused)[number]): boolean => step.page === page && step.kind === action.kind && proposal.locators.some((candidate) => candidate.locator === step.locator)
+      // What the user pointed at is wanted, whatever was said about it before.
+      if (session.instructionTarget === action.target) session.refused = refused.filter((step) => !same(step))
+      else if (refused.some(same)) return sendBack(session, refusedTurn(session, 'the user already said "No" to this step: propose another one, or answer "stuck"'))
+    }
+
     session.pendingProposal = proposal
+    // Every step is one question, asked before. A read runs first: it changes nothing, and its value is what the user judges.
+    if (session.led === true) {
+      if (offSite) proposal.effect = 'needs-approval'
+      if ((action.kind !== 'extract' && action.kind !== 'wait_for') || offSite) {
+        session.status = 'approval'
+        return true
+      }
+      const ran = await runPendingProposal(session)
+      return ran.ok ? ran.stop !== false : true
+    }
     // A download step is only seen to work with Chrome's `downloads` access:
     // the approval card asks for it (the panel requests it with the click).
     if (action.kind === 'download' && deps.downloadsGranted !== undefined && !(await deps.downloadsGranted().catch(() => false))) {
@@ -2301,7 +2996,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
   async function handleCondition(session: BuilderSessionState, say: string, condition: GuidedCondition): Promise<boolean> {
     const refuse = (reason: string): Promise<boolean> => {
       session.say = say
-      return sendBack(session, buildProposalRefusedTurn(reason))
+      return sendBack(session, refusedTurn(session, reason))
     }
     if (session.openPath !== undefined && session.openPath !== null) {
       return refuse('a path is open: the user ends it first, then a condition can follow')
@@ -2688,9 +3383,15 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     session.instructionTarget = null
     delete session.instructionPager
     session.openTurn = null
+    delete session.keptWords
     session.refusals = 0
     delete session.ownStep
     session.pendingProposal = null
+    delete session.ledApproved
+    delete session.ledPending
+    delete session.ledChoice
+    delete session.ledDrop
+    delete session.ledLooking
     session.ranStep = null
     session.pendingQuestions = null
     session.screenshotReason = null
@@ -2743,6 +3444,8 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
   /** True when the page is not where the last step ended: the panel then asks "go back" or "continue". */
   async function movedAway(session: BuilderSessionState): Promise<boolean> {
     session.movedByHand = null
+    // The AI is told with the next turn where the page is now (`movedNote`): nothing to ask the user.
+    if (session.led === true) return false
     const rest = session.restUrl ?? null
     if (rest === null) return false
     const here = await pageUrl(session)
@@ -2774,6 +3477,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
   async function sendBack(session: BuilderSessionState, turn: DraftingTurn): Promise<boolean> {
     session.refusals = (session.refusals ?? 0) + 1
     if (session.refusals >= MAX_REFUSALS) {
+      if (session.led === true) return ledAsk(session, 'stuck')
       await finishInstruction(session, {
         held: joinHeld(session.heldTurn, 'Your last answers could not be used, so that instruction ended without a step.') ?? '',
         notice: AI_COULD_NOT_NOTICE,
@@ -2877,6 +3581,16 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     return typeof url === 'string' ? url : undefined
   }
 
+  /** True as soon as the tab shows another address than `from`; a slow page gets a few seconds. */
+  async function leftPage(session: BuilderSessionState, from: string): Promise<boolean> {
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, retryMs))
+      const here = await pageUrl(session)
+      if (here !== undefined && here !== from) return true
+    }
+    return false
+  }
+
   /** Runs the pending proposal and holds for confirm/reject (or the effect question). */
   async function runPendingProposal(session: BuilderSessionState): Promise<StepMutation> {
     const proposal = session.pendingProposal
@@ -2930,7 +3644,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
           ok: true,
           stop: await sendBack(
             session,
-            buildUnrunnableTurn('the click ran, but no file started downloading within 5 seconds. Nothing was added. The element may open a page instead of a file — ask the user'),
+            unrunnableTurn(session, 'the click ran, but no file started downloading within 5 seconds. Nothing was added. The element may open a page instead of a file — ask the user'),
           ),
         }
       }
@@ -2950,7 +3664,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
       }
       // The step failed to act: nothing entered the log (decision 6).
       const reason = outcome.error ?? 'the step could not act on the page'
-      return { ok: true, stop: await sendBack(session, buildUnrunnableTurn(reason)) }
+      return { ok: true, stop: await sendBack(session, unrunnableTurn(session, reason)) }
     }
 
     const ran: BuilderRanStep = {
@@ -2983,6 +3697,8 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     if (openedTab !== undefined) {
       const followed = followOpenedTab(session, openedTab)
       if (followed !== null) return followed
+    } else if (proposal.action.kind === 'click' && proposal.each !== undefined && fromUrl !== undefined && !(await leftPage(session, fromUrl))) {
+      ran.checkResults = [...ran.checkResults, { check: ITEM_OPENED_CHECK, passed: false }]
     }
 
     // The data-sent hold (decision 2): an unexpected send asks the existing
@@ -3197,7 +3913,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
         ok: true,
         stop: await sendBack(
           session,
-          buildUnrunnableTurn('the step opened a new tab, but its page could not be read within 20 seconds'),
+          unrunnableTurn(session, 'the step opened a new tab, but its page could not be read within 20 seconds'),
         ),
       }
     }
@@ -3690,8 +4406,380 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
       await tabCommand(session, { type: 'builder-clear-highlight', sessionId: session.sessionId })
     }
 
+    if (session.led === true && allChecksPass(ran.checks) && ran.needsDecimal !== true) {
+      // "Yes" was said before the step ran: it is kept without a second question.
+      if (session.ledApproved === true) return keepStep(session, {})
+      session.status = 'approval'
+      return { ok: true, stop: true }
+    }
     session.status = 'confirm'
     return { ok: true, stop: true }
+  }
+
+  /** Keeps the step that ran: it joins the log, and the AI is told. */
+  async function keepStep(session: BuilderSessionState, options: { keepAnyway?: boolean; each?: boolean; valueName?: string }): Promise<StepMutation> {
+    const { keepAnyway = false, each, valueName } = options
+    const ran = session.ranStep
+    if (ran === null) return { ok: false, error: 'No step is awaiting confirmation.' }
+    // Decision 3, softened (owner decision 2026-12-14): the user may keep
+    // a step whose ONLY failed check is the expected result — they saw
+    // it work, the model's expectation was wrong. A target that is not
+    // found uniquely, or an open effect question, still blocks: a replay
+    // could not repeat that step.
+    // A tab the click opened after the run stopped watching (the page
+    // fetched the address first): follow it now instead of confirming a
+    // step whose result lives in a tab the session cannot see.
+    if (ran.proposal.action.kind === 'click' && ran.followedTab !== true && deps.openedTabSince !== undefined) {
+      const late = await deps.openedTabSince(session, ran.startedAtIso, 0).catch(() => null)
+      // Only with a known address: by now a nameless tab may as well be
+      // one the user opened for something else.
+      if (late !== null && late.url !== '') {
+        const followed = followOpenedTab(session, late)
+        if (followed !== null) return followed
+      }
+    }
+    if (ran.needsDecimal === true) return { ok: false, error: 'Say first whether the number uses a decimal point or a decimal comma.' }
+    const keptAnyway = keepAnyway && !ran.checks.expectedMet && ran.checks.locatorUnique && ran.checks.noOpenEffectQuestion
+    if (!allChecksPass(ran.checks) && !keptAnyway) {
+      return { ok: false, error: 'A check failed for this step — it cannot be confirmed.' }
+    }
+    // The user's choice for a similar item (decision 5): "all N items"
+    // needs the offer; "only this one" overrides the AI's preselection.
+    if (ran.proposal.inRow !== undefined) {
+      // The repeat is the rows of the list: not a choice on this card.
+    } else if (each === true) {
+      if (ran.proposal.similar === undefined) return { ok: false, error: 'This step is not one of several similar items, so it cannot be repeated for every item.' }
+      ran.proposal.each = ran.proposal.similar
+    } else if (each === false) {
+      delete ran.proposal.each
+    }
+    const isExtract = ran.proposal.action.kind === 'extract'
+    if (isExtract && ran.proposal.condition === undefined && ran.proposal.further === undefined) {
+      const name = valueName?.trim() ?? ran.proposal.action.value ?? ''
+      const refused = valueNameRefusal(session, name)
+      if (refused !== null) return { ok: false, error: refused }
+      ran.proposal.action = { ...ran.proposal.action, value: name }
+    }
+    const rowSpec = ran.proposal.row
+    const step =
+      rowSpec !== undefined
+        ? rowLogStep({ step: ran.proposal.step, url: ran.fromUrl ?? ran.url, columns: rowSpec.columns, file: rowSpec.file, inRepeat: openRepeat(session.log) !== null, ...(rowSpec.to !== undefined ? { to: rowSpec.to } : {}) })
+        : stepFromRanStep({
+      step: ran.proposal.step,
+      kind: ran.proposal.action.kind,
+      locators: ran.proposal.locators,
+      entry: ran.proposal.entry,
+      url: ran.proposal.action.kind === 'navigate' ? ran.url : (ran.fromUrl ?? ran.url),
+      dataSent: ran.dataSent,
+      ...(ran.effectAnswer !== undefined ? { effectAnswer: ran.effectAnswer } : {}),
+      ...(ran.proposal.action.value !== undefined && !isExtract ? { value: ran.proposal.action.value } : {}),
+      ...(isExtract && ran.proposal.action.value !== undefined
+        ? { extractName: bareInputName(ran.proposal.action.value) ?? placeholderName(ran.proposal.action.value) ?? undefined }
+        : {}),
+      ...(ran.proposal.action.kind === 'navigate' && ran.url !== undefined ? { navigateUrl: ran.url } : {}),
+      ...(ran.proposal.each !== undefined ? { each: { locator: ran.proposal.each.locator, count: ran.proposal.each.count } } : {}),
+      ...(ran.proposal.inRow !== undefined ? { inItem: true as const } : {}),
+      ...(ran.proposal.condition !== undefined ? { condition: toCondition(`s${ran.proposal.step}`, ran.proposal.condition) } : {}),
+      ...(ran.proposal.further !== undefined ? { conditionOf: ran.proposal.further.of } : {}),
+      ...(session.openPath !== undefined && session.openPath !== null && ran.proposal.further === undefined && ran.proposal.condition === undefined ? { path: session.openPath } : {}),
+    })
+    if (step === null) {
+      return { ok: false, error: 'This step kind cannot become part of the workflow.' }
+    }
+    // Result pages are an entry of their own, so removing them is one step too.
+    if (ran.proposal.pages !== undefined) step.capture.pages = { by: ran.proposal.pages.by, count: ran.proposal.pages.itemsOnNextPage }
+    session.log = [...session.log, step]
+    // A further comparison joins the condition it belongs to; what was read stays on the device for the card.
+    const ownValue = ran.extracted.map((read) => read.value).join(' ')
+    if (step.type === 'extract' && step.set !== undefined && step.capture.condition === undefined && ran.proposal.further === undefined) {
+      session.shownValues = { ...(session.shownValues ?? {}), [step.set]: ownValue }
+    }
+    if (ran.proposal.further !== undefined) {
+      const of = ran.proposal.further.of
+      session.log = session.log.map((entry) => {
+        if (entry.id !== of || entry.capture.condition === undefined) return entry
+        const condition = toCondition(of, entry.capture.condition)
+        return { ...entry, capture: { ...entry.capture, condition: { ...condition, comparisons: [...condition.comparisons, { ...(ran.proposal.further as { comparison: CaptureComparison }).comparison, read: step.id }] } } } as RecordingStep
+      })
+      session.conditionValues = { ...(session.conditionValues ?? {}), [of]: { ...(session.conditionValues?.[of] ?? {}), [step.id]: ownValue } }
+      session.shownMatched = ran.conditionMatched === true
+    } else if (ran.proposal.condition !== undefined) {
+      session.conditionValues = { ...(session.conditionValues ?? {}), [step.id]: { [step.id]: ownValue } }
+    }
+    // For the trial on other items: the list's item names, and whether the shown item met the condition.
+    if (ran.proposal.each !== undefined) {
+      session.eachNames = ran.proposal.each.names
+      session.shownMatched = null
+      session.trial = null
+    }
+    if (ran.proposal.condition !== undefined && session.shownMatched === null) session.shownMatched = ran.conditionMatched === true
+    // A repeat that grew is not tried with its new step yet.
+    const grown = openRepeat(session.log)
+    if (grown !== null && (step.type === 'extract' || step.type === 'click')) session.triedRepeats = (session.triedRepeats ?? []).filter((id) => id !== grown.firstId)
+    // Goal evidence (task 3.5): a confirmed download declares the
+    // download goal; a confirmed extract with a set name declares it.
+    if (step.type === 'download') {
+      session.goalExpect = { kind: 'download' }
+    } else if (step.type === 'collect') {
+      session.goalExpect = { kind: 'row' }
+    } else if (step.type === 'extract' && step.set !== undefined && step.capture.condition === undefined && session.goalExpect.kind !== 'row') {
+      const names = session.goalExpect.kind === 'extract' ? [...session.goalExpect.names, step.set] : [step.set]
+      session.goalExpect = { kind: 'extract', names }
+    }
+    // One element, one step (add-pointing-led-steps): the result is held
+    // and goes out with the user's next description.
+    const resultTurn =
+      ran.proposal.pages !== undefined
+        ? buildNextPagesResultTurn({ confirmed: true, itemsOnNextPage: ran.proposal.pages.itemsOnNextPage })
+        : rowSpec !== undefined
+        ? buildRowResultTurn({ columns: rowSpec.columns.map((column) => column.name), file: rowSpec.file, confirmed: true })
+        : ran.proposal.condition !== undefined || ran.proposal.further !== undefined
+          ? buildConditionResultTurn({ matched: ran.conditionMatched === true, ...conditionTurnFields(session, ran), confirmed: true })
+          : buildStepResultTurn({
+              action: ran.proposal.action,
+              checks: {
+                expectedMet: ran.checks.expectedMet,
+                locatorUnique: ran.checks.locatorUnique,
+                noOpenEffectQuestion: ran.checks.noOpenEffectQuestion,
+              },
+              ...(ran.checkNotes.length > 0 ? { checkNotes: ran.checkNotes } : {}),
+              resultLine: ran.resultLine,
+              user: keptAnyway ? { kind: 'confirmed', keptAnyway: true } : { kind: 'confirmed' },
+            })
+    const told = ran.proposal.userMade === true ? `The user made the following step by pointing at the page, without asking you.\n${resultTurn.content}` : resultTurn.content
+    session.notice = null
+    if ((session.change ?? null) !== null) {
+      await completeChange(session, session.change as BuilderChange, joinHeld(session.heldTurn, told) ?? told)
+      return { ok: true, stop: true }
+    }
+    if (session.led === true) {
+      session.ledLast = { stepId: step.id, line: stepLineOf(step) }
+      delete session.ledNoes
+      delete session.ledAbout
+      return { ok: true, stop: await ledNext(session, { lastResult: 'The last step was done and its checks passed.' }) }
+    }
+    await finishInstruction(session, { held: joinHeld(session.heldTurn, told) ?? told })
+    return { ok: true, stop: true }
+  }
+
+  /** A step the user refused, in words: what the next turn lists and a correction is about. */
+  function stepSentence(proposal: BuilderPendingProposal): string {
+    const name = proposal.entry?.name ?? ''
+    if (proposal.action.kind === 'extract') return `Read “${proposal.action.value ?? 'a value'}” from “${name}”`
+    return `${proposal.action.kind} “${name}”${proposal.each !== undefined ? ' for every item' : ''}`
+  }
+
+  const withoutQuery = (url: string): string => url.split(/[?#]/)[0] ?? url
+
+  /** The user's correction: words, an element pointed at, or both. The AI answers it on the page as it is now. */
+  async function ledSend(session: BuilderSessionState, words: string): Promise<StepMutation> {
+    const picked = session.status === 'pick' ? (session.picked ?? null) : null
+    if (picked === null && words === '') return { ok: false, error: 'Write what should be different, or point at the right place on the page.' }
+    const group = session.pickedGroup ?? null
+    if (session.status === 'pick') await tabCommand(session, { type: 'builder-pick-stop', sessionId: session.sessionId })
+    const kept = picked === null ? null : await pointedAgain(session, picked)
+    if (picked !== null && kept === null) {
+      await finishInstruction(session, { notice: ELEMENT_GONE_NOTICE })
+      return { ok: true, stop: true }
+    }
+    if (words !== '') rememberWords(session, words)
+    const about = session.ledAbout ?? 'the next step'
+    session.refusals = 0
+    const correction = { about, ...(words !== '' ? { words } : {}), ...(kept !== null ? { pointed: kept.id, pointedName: kept.name } : {}) }
+    session.corrections = [...(session.corrections ?? []), correction]
+    return ledAskAbout(session, kept, group, { userHadPage: true })
+  }
+
+  /** Every outline gives new ids: the pointed element, as the page describes it now. Null when it is gone. */
+  async function pointedAgain(session: BuilderSessionState, picked: WireOutlineEntry): Promise<WireOutlineEntry | null> {
+    return (await outlineAround(session, picked))?.kept ?? null
+  }
+
+  /** The next turn, with the element the user pointed at (if any) still the one the AI must use. */
+  async function ledAskAbout(session: BuilderSessionState, kept: WireOutlineEntry | null, group: PickedGroup | null, options: LedNextOptions): Promise<StepMutation> {
+    const failed = await ledNext(session, kept !== null ? { ...options, keep: kept } : options)
+    if (kept !== null && !failed) {
+      session.instructionTarget = session.corrections?.at(-1)?.pointed ?? kept.id
+      if (group !== null) session.pickedGroup = { ...group, entryId: session.instructionTarget }
+    }
+    return { ok: true, stop: failed }
+  }
+
+  /** The same after a question: an element that is gone with its page is no longer asked for. */
+  async function ledNextKeeping(session: BuilderSessionState, pointed: WireOutlineEntry | null, group: PickedGroup | null, options: LedNextOptions): Promise<StepMutation> {
+    const kept = pointed === null ? null : await pointedAgain(session, pointed)
+    return ledAskAbout(session, kept, group, options)
+  }
+
+  async function removeLogStep(session: BuilderSessionState, stepId: string, answer: Parameters<BuilderSession['removeStep']>[1]): Promise<StepMutation> {
+    const notReady = whyNotReady(session)
+    if (notReady !== null) return { ok: false, error: notReady }
+    session.looseEnds = null
+    if (answer === 'no') {
+      session.removeQuestion = null
+      return { ok: true, stop: true }
+    }
+    const index = session.log.findIndex((step) => step.id === stepId)
+    const step = session.log[index]
+    if (step === undefined) return { ok: false, error: 'That step is not in the workflow any more.' }
+    session.notice = null
+    if (step.type === 'tab') {
+      if (index !== session.log.length - 1) {
+        session.notice = 'The steps after this one are made in this tab. Remove them first, or leave the tab as it is.'
+        return { ok: true, stop: true }
+      }
+      // The last step: the tab is left, and a tab it opened is closed.
+      const previousName = tabNameAt(session.log, index)
+      const registry = session.namedTabs ?? []
+      const opened = step.url !== undefined ? registry.find((tab) => tab.name === step.name) : undefined
+      const back = registry.find((tab) => tab.name === previousName)
+      session.log = session.log.slice(0, index)
+      if (opened !== undefined) {
+        session.namedTabs = registry.filter((tab) => tab.name !== step.name)
+        await deps.tabs.remove?.(opened.tabId).catch(() => {})
+      }
+      if (back !== undefined) {
+        session.tabId = back.tabId
+        await deps.tabs.update(back.tabId, { active: true }).catch(() => {})
+      }
+      await disarm(session)
+      await waitForFrame(session)
+      await finishInstruction(session, {})
+      return { ok: true, stop: true }
+    }
+    const later = session.log.slice(index + 1)
+    const repeats = repeatsOf(session.log)
+    const endedRepeat = step.capture.endsEach === true ? repeats.find((repeat) => repeat.steps.some((other) => other.id === stepId)) : undefined
+    const takesLater = later.length > 0 && movesThePage(session.log, index)
+    // A value that a later step uses is not removed alone.
+    if (!takesLater && step.type === 'extract' && step.set !== undefined) {
+      const user = later.find((other) => other.type === 'collect' && Object.values(other.values ?? {}).some((value) => value.includes(`{{${step.set}}}`)))
+      if (user !== undefined) {
+        session.removeQuestion = null
+        session.notice = `“${step.capture.a11y?.name ?? step.set}” is used by the step “${stepLineOf(user)}”. Remove that step first.`
+        return { ok: true, stop: true }
+      }
+    }
+    // A condition goes with its further comparisons and the steps of its paths, after the user agrees.
+    const family =
+      step.capture.condition !== undefined
+        ? session.log.filter((other) => other.id !== stepId && (other.capture.conditionOf === stepId || other.capture.path?.condition === stepId))
+        : []
+    if (family.length > 0 && answer !== 'yes') {
+      session.removeQuestion = { stepId, steps: family.map(stepLineOf), condition: true }
+      return { ok: true, stop: true }
+    }
+    if (takesLater && answer !== 'yes') {
+      session.removeQuestion = { stepId, steps: titlesFrom(session.log, index + 1) }
+      return { ok: true, stop: true }
+    }
+    const familyIds = new Set([stepId, ...family.map((other) => other.id)])
+    const removed = takesLater ? session.log.slice(index) : family.length > 0 ? session.log.filter((other) => familyIds.has(other.id)) : [step]
+    const kept = (takesLater ? session.log.slice(0, index) : session.log.filter((other) => !familyIds.has(other.id))).map((other) => {
+      // A further comparison that goes takes its comparison out of the condition.
+      if (step.capture.conditionOf === undefined || other.id !== step.capture.conditionOf || other.capture.condition === undefined) return other
+      const condition = toCondition(other.id, other.capture.condition)
+      return { ...other, capture: { ...other.capture, condition: { ...condition, comparisons: condition.comparisons.filter((comparison) => comparison.read !== stepId) } } } as RecordingStep
+    })
+    // Ids follow the order again, so the next step is never given an id that is taken.
+    const newIds = new Map(kept.map((other, position) => [other.id, `s${position + 1}`]))
+    const renumber = (id: string): string => newIds.get(id) ?? id
+    session.log = kept.map((other) => {
+      const capture = { ...other.capture }
+      if (capture.conditionOf !== undefined) capture.conditionOf = renumber(capture.conditionOf)
+      if (capture.path !== undefined) capture.path = { ...capture.path, condition: renumber(capture.path.condition) }
+      if (capture.condition !== undefined) {
+        const condition = toCondition(other.id, capture.condition)
+        capture.condition = { ...condition, comparisons: condition.comparisons.map((comparison) => ({ ...comparison, read: renumber(comparison.read) })) }
+      }
+      return { ...other, id: renumber(other.id), capture } as RecordingStep
+    })
+    // The open path and what was read for the open conditions follow the new ids, or go with a removed condition.
+    if (session.openPath !== undefined && session.openPath !== null) session.openPath = newIds.has(session.openPath.condition) ? { ...session.openPath, condition: renumber(session.openPath.condition) } : null
+    if (session.conditionValues !== undefined) {
+      session.conditionValues = Object.fromEntries(
+        Object.entries(session.conditionValues)
+          .filter(([id]) => newIds.has(id))
+          .map(([id, reads]) => [renumber(id), Object.fromEntries(Object.entries(reads).filter(([read]) => newIds.has(read)).map(([read, value]) => [renumber(read), value]))]),
+      )
+    }
+    session.triedRepeats = (session.triedRepeats ?? []).map((id) => newIds.get(id)).filter((id): id is string => id !== undefined)
+    // The names and the verdict belong to the last repeat only.
+    if (newIds.get(repeats.at(-1)?.firstId ?? '') === undefined) {
+      session.eachNames = []
+      session.shownMatched = null
+    }
+    session.removeQuestion = null
+    session.goalExpect = goalExpectOf(session.log, session.goalExpect)
+    session.trial = null
+    // Where the workflow would stand now: the step before a removed page change, else the page the step was made on.
+    const before = session.log[index - 1]
+    session.restUrl = step.type === 'navigate' ? (before?.capture.url ?? session.startUrl) : step.capture.url
+    session.heldTurn = joinHeld(
+      session.heldTurn,
+      `The user REMOVED ${removed.length === 1 ? 'a confirmed step' : `${removed.length} confirmed steps`} (${removed.map(stepLineOf).join('; ')}). ${removed.length === 1 ? 'It is' : 'They are'} no longer part of the workflow, and the page may still show what ${removed.length === 1 ? 'it' : 'they'} did.`,
+    )
+    if (endedRepeat !== undefined) {
+      // The repeat is open again: its item is shown, so the next step is made there.
+      await disarm(session)
+      const repeat = repeatsOf(session.log).find((candidate) => candidate.firstId === newIds.get(endedRepeat.firstId))
+      if (repeat !== undefined) {
+        const listed: { ok: true } | { ok: false; reason: string } = (await pageUrl(session)) === repeat.listUrl ? { ok: true } : await openList(session, repeat)
+        // Items read inside the list are never opened: the list itself is the place.
+        const reopened = listed.ok && (repeat.inItem || (await reopenItem(session, repeat)))
+        const here = reopened ? await pageUrl(session) : undefined
+        // Not reopened: where the user goes by hand is where the next step is made.
+        session.restUrl = here ?? null
+        if (!reopened) session.notice = `The item could not be opened again. ${listed.ok ? '' : `${listed.reason} `}Pause pointing, open the item yourself, and then point at the next element on it.`
+      }
+    }
+    if (session.led === true) {
+      // The page before the undone step, then the card that asks what was wrong.
+      const back = session.restUrl ?? null
+      if (endedRepeat === undefined && back !== null && (await pageUrl(session)) !== back) {
+        await deps.runStep(session, { step: session.log.length + 1, kind: 'navigate', locators: [], url: back })
+        await waitForFrame(session)
+        session.restUrl = (await pageUrl(session)) ?? back
+      }
+      session.heldTurn = null
+      session.ledHelp = { reason: 'undo' }
+      session.ledAbout = stepLineOf(step)
+      delete session.ledLast
+    }
+    await waitForElement(session)
+    return { ok: true, stop: true }
+  }
+
+  /** Ends the open repeat: the way back to its list joins the log. The reason when the list could not be reached. */
+  async function leaveItem(session: BuilderSessionState, repeat: Repeat): Promise<string | null> {
+    session.notice = null
+    session.trial = null
+    // An item ends in the tab its list is in: the way back goes there first.
+    const listTab = tabNameAt(session.log, session.log.findIndex((entry) => entry.id === repeat.firstId))
+    if (currentTabName(session.log) !== listTab) {
+      const there = await switchToTab(session, listTab)
+      if (!there.ok) return there.reason
+    }
+    await disarm(session)
+    const back = await wayBack(session, repeat)
+    if (!back.ok) return back.reason
+    session.log = [...session.log, back.step]
+    return null
+  }
+
+  /** "Yes" to "I am done with this one": back to the list, and the AI goes on. */
+  async function ledEndRepeat(session: BuilderSessionState): Promise<StepMutation> {
+    const repeat = openRepeat(session.log)
+    if (repeat === null) return { ok: false, error: 'No repeat for every item is open.' }
+    delete session.ledPending
+    const failed = await whileActing(session, () => leaveItem(session, repeat))
+    if (failed !== null) {
+      await ledAsk(session, 'stuck')
+      session.notice = `${failed} The repeat stays open.`
+      return { ok: true, stop: true }
+    }
+    delete session.ledNoes
+    return { ok: true, stop: await ledNext(session, { lastResult: 'The repeat was ended: it will run for every item of the list.' }) }
   }
 
   /* ---------------- draft + replay (decisions 6 + 7) ---------------- */
@@ -4017,6 +5105,23 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
       // The open start page loaded BEFORE the registration: inject now.
       await ensureFrame(session)
 
+      // An edit is led by the same loop once the AI has said where the change begins.
+      if (editMode && (await loadSettings()).ledBuilding === true) session.led = true
+
+      // The AI leads (development setting): the first request is made at once.
+      if (!editMode && goal !== '' && (await loadSettings()).ledBuilding === true) {
+        session.led = true
+        rememberWords(session, goal)
+        if (!(await ledNext(session, { first: true }))) {
+          const own = session.provider !== 'hosted'
+          session.pendingRequest = { text: session.turns[0]?.content ?? '', isFirst: own }
+          if (own) session.status = 'first-request'
+        }
+        await saveAndEmit(session)
+        if (session.status === 'proposing') void drive(session.workflowId)
+        return { ok: true, workflowId: session.workflowId }
+      }
+
       // A build waits for the user's first element: no request is made, so
       // nothing is sent (add-pointing-led-steps design decision 2).
       if (!editMode || baseline === null) {
@@ -4080,11 +5185,13 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     },
 
     async state() {
+      await adoptAsLed()
       const existing = await openSession()
       return existing === null ? null : statusOf(withoutOldInstruction(existing))
     },
 
     async reattach() {
+      await adoptAsLed()
       const stored = await openSession()
       if (stored === null) return
       const existing = withoutOldInstruction(stored)
@@ -4183,10 +5290,22 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
       await emitFresh()
     },
 
-    async approveStep(site) {
+    async approveStep(site, each, texts) {
       return thisStep(async (session) => {
+        if (session.led === true && session.status === 'approval' && session.ledPending === 'itemDone') return ledEndRepeat(session)
+        if (session.led === true && session.status === 'approval' && session.ledPending === 'back') return ledGoBack(session)
+        if (session.led === true && session.status === 'approval' && session.ledPending === 'onlyWhen') return ledKeepChoice(session, texts)
+        if (session.led === true && session.status === 'approval' && session.ledPending === 'drop') return ledDropStep(session)
         if (session.status !== 'approval' || session.pendingProposal === null) {
           return { ok: false, error: 'No proposal is waiting for approval.' }
+        }
+        // The read was already shown in the question: "Yes" keeps it.
+        if (session.led === true && session.ranStep !== null && session.pendingNewTab === undefined) return keepStep(session, each !== undefined ? { each } : {})
+        if (session.led === true) {
+          session.ledApproved = true
+          // The user's other choice: only this item, or every one of the similar ones.
+          if (each === false) delete session.pendingProposal.each
+          else if (each === true && session.pendingProposal.similar !== undefined) session.pendingProposal.each = session.pendingProposal.similar
         }
         // The step opened a tab whose address was unreadable: the user
         // named the site and allowed it, so the tab can be checked now.
@@ -4223,6 +5342,33 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
         if (session.status === 'approval' && session.pendingNewTab !== undefined && session.ranStep !== null) {
           delete session.pendingNewTab
           session.status = 'confirm'
+        }
+        if (session.led === true && (session.status === 'approval' || session.status === 'confirm')) {
+          delete session.pendingNewTab
+          if (session.ledPending !== undefined) {
+            const missing = session.ledPending === 'finished'
+            session.ledAbout = ledPendingQuestion(session, session.ledPending)
+            if (words !== undefined && words.trim() !== '') session.corrections = [...(session.corrections ?? []), { about: session.ledAbout, words: words.trim() }]
+            await ledAsk(session, missing ? 'missing' : 'no')
+            return { ok: true, stop: true }
+          }
+          // "Only this page": nothing to correct, the AI goes on.
+          if (session.pendingProposal?.pages !== undefined) {
+            session.ledNoPages = true
+            return { ok: true, stop: await ledNext(session, { lastResult: 'The user wants this page only. Do not propose result pages again.' }) }
+          }
+          const proposal = session.pendingProposal
+          if (proposal !== null) {
+            const page = withoutQuery(session.ranStep?.fromUrl ?? (await pageUrl(session)) ?? session.startUrl)
+            const locator = proposal.locators[0]?.locator
+            const sentence = stepSentence(proposal)
+            if (locator !== undefined) session.refused = [...(session.refused ?? []), { page, kind: proposal.action.kind, locator, sentence }]
+            session.ledAbout = sentence
+          }
+          if (words !== undefined && words.trim() !== '') session.corrections = [...(session.corrections ?? []), { about: session.ledAbout ?? 'the last step', words: words.trim() }]
+          session.ledNoes = (session.ledNoes ?? 0) + 1
+          await ledAsk(session, 'no')
+          return { ok: true, stop: true }
         }
         if (session.status === 'approval' && session.pendingProposal !== null) {
           // Rejected BEFORE it ran: nothing entered the log (decision 6).
@@ -4270,143 +5416,10 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
 
     async confirmStep(keepAnyway = false, each, valueName) {
       return thisStep(async (session) => {
-        const ran = session.ranStep
-        if (session.status !== 'confirm' || ran === null) {
+        if (session.status !== 'confirm' || session.ranStep === null) {
           return { ok: false, error: 'No step is awaiting confirmation.' }
         }
-        // Decision 3, softened (owner decision 2026-12-14): the user may keep
-        // a step whose ONLY failed check is the expected result — they saw
-        // it work, the model's expectation was wrong. A target that is not
-        // found uniquely, or an open effect question, still blocks: a replay
-        // could not repeat that step.
-        // A tab the click opened after the run stopped watching (the page
-        // fetched the address first): follow it now instead of confirming a
-        // step whose result lives in a tab the session cannot see.
-        if (ran.proposal.action.kind === 'click' && ran.followedTab !== true && deps.openedTabSince !== undefined) {
-          const late = await deps.openedTabSince(session, ran.startedAtIso, 0).catch(() => null)
-          // Only with a known address: by now a nameless tab may as well be
-          // one the user opened for something else.
-          if (late !== null && late.url !== '') {
-            const followed = followOpenedTab(session, late)
-            if (followed !== null) return followed
-          }
-        }
-        if (ran.needsDecimal === true) return { ok: false, error: 'Say first whether the number uses a decimal point or a decimal comma.' }
-        const keptAnyway = keepAnyway && !ran.checks.expectedMet && ran.checks.locatorUnique && ran.checks.noOpenEffectQuestion
-        if (!allChecksPass(ran.checks) && !keptAnyway) {
-          return { ok: false, error: 'A check failed for this step — it cannot be confirmed.' }
-        }
-        // The user's choice for a similar item (decision 5): "all N items"
-        // needs the offer; "only this one" overrides the AI's preselection.
-        if (ran.proposal.inRow !== undefined) {
-          // The repeat is the rows of the list: not a choice on this card.
-        } else if (each === true) {
-          if (ran.proposal.similar === undefined) return { ok: false, error: 'This step is not one of several similar items, so it cannot be repeated for every item.' }
-          ran.proposal.each = ran.proposal.similar
-        } else if (each === false) {
-          delete ran.proposal.each
-        }
-        const isExtract = ran.proposal.action.kind === 'extract'
-        if (isExtract && ran.proposal.condition === undefined && ran.proposal.further === undefined) {
-          const name = valueName?.trim() ?? ran.proposal.action.value ?? ''
-          const refused = valueNameRefusal(session, name)
-          if (refused !== null) return { ok: false, error: refused }
-          ran.proposal.action = { ...ran.proposal.action, value: name }
-        }
-        const rowSpec = ran.proposal.row
-        const step =
-          rowSpec !== undefined
-            ? rowLogStep({ step: ran.proposal.step, url: ran.fromUrl ?? ran.url, columns: rowSpec.columns, file: rowSpec.file, inRepeat: openRepeat(session.log) !== null, ...(rowSpec.to !== undefined ? { to: rowSpec.to } : {}) })
-            : stepFromRanStep({
-          step: ran.proposal.step,
-          kind: ran.proposal.action.kind,
-          locators: ran.proposal.locators,
-          entry: ran.proposal.entry,
-          url: ran.proposal.action.kind === 'navigate' ? ran.url : (ran.fromUrl ?? ran.url),
-          dataSent: ran.dataSent,
-          ...(ran.effectAnswer !== undefined ? { effectAnswer: ran.effectAnswer } : {}),
-          ...(ran.proposal.action.value !== undefined && !isExtract ? { value: ran.proposal.action.value } : {}),
-          ...(isExtract && ran.proposal.action.value !== undefined
-            ? { extractName: bareInputName(ran.proposal.action.value) ?? placeholderName(ran.proposal.action.value) ?? undefined }
-            : {}),
-          ...(ran.proposal.action.kind === 'navigate' && ran.url !== undefined ? { navigateUrl: ran.url } : {}),
-          ...(ran.proposal.each !== undefined ? { each: { locator: ran.proposal.each.locator, count: ran.proposal.each.count } } : {}),
-          ...(ran.proposal.inRow !== undefined ? { inItem: true as const } : {}),
-          ...(ran.proposal.condition !== undefined ? { condition: toCondition(`s${ran.proposal.step}`, ran.proposal.condition) } : {}),
-          ...(ran.proposal.further !== undefined ? { conditionOf: ran.proposal.further.of } : {}),
-          ...(session.openPath !== undefined && session.openPath !== null && ran.proposal.further === undefined && ran.proposal.condition === undefined ? { path: session.openPath } : {}),
-        })
-        if (step === null) {
-          return { ok: false, error: 'This step kind cannot become part of the workflow.' }
-        }
-        // Result pages are an entry of their own, so removing them is one step too.
-        if (ran.proposal.pages !== undefined) step.capture.pages = { by: ran.proposal.pages.by, count: ran.proposal.pages.itemsOnNextPage }
-        session.log = [...session.log, step]
-        // A further comparison joins the condition it belongs to; what was read stays on the device for the card.
-        const ownValue = ran.extracted.map((read) => read.value).join(' ')
-        if (step.type === 'extract' && step.set !== undefined && step.capture.condition === undefined && ran.proposal.further === undefined) {
-          session.shownValues = { ...(session.shownValues ?? {}), [step.set]: ownValue }
-        }
-        if (ran.proposal.further !== undefined) {
-          const of = ran.proposal.further.of
-          session.log = session.log.map((entry) => {
-            if (entry.id !== of || entry.capture.condition === undefined) return entry
-            const condition = toCondition(of, entry.capture.condition)
-            return { ...entry, capture: { ...entry.capture, condition: { ...condition, comparisons: [...condition.comparisons, { ...(ran.proposal.further as { comparison: CaptureComparison }).comparison, read: step.id }] } } } as RecordingStep
-          })
-          session.conditionValues = { ...(session.conditionValues ?? {}), [of]: { ...(session.conditionValues?.[of] ?? {}), [step.id]: ownValue } }
-          session.shownMatched = ran.conditionMatched === true
-        } else if (ran.proposal.condition !== undefined) {
-          session.conditionValues = { ...(session.conditionValues ?? {}), [step.id]: { [step.id]: ownValue } }
-        }
-        // For the trial on other items: the list's item names, and whether the shown item met the condition.
-        if (ran.proposal.each !== undefined) {
-          session.eachNames = ran.proposal.each.names
-          session.shownMatched = null
-          session.trial = null
-        }
-        if (ran.proposal.condition !== undefined && session.shownMatched === null) session.shownMatched = ran.conditionMatched === true
-        // A repeat that grew is not tried with its new step yet.
-        const grown = openRepeat(session.log)
-        if (grown !== null && (step.type === 'extract' || step.type === 'click')) session.triedRepeats = (session.triedRepeats ?? []).filter((id) => id !== grown.firstId)
-        // Goal evidence (task 3.5): a confirmed download declares the
-        // download goal; a confirmed extract with a set name declares it.
-        if (step.type === 'download') {
-          session.goalExpect = { kind: 'download' }
-        } else if (step.type === 'collect') {
-          session.goalExpect = { kind: 'row' }
-        } else if (step.type === 'extract' && step.set !== undefined && step.capture.condition === undefined && session.goalExpect.kind !== 'row') {
-          const names = session.goalExpect.kind === 'extract' ? [...session.goalExpect.names, step.set] : [step.set]
-          session.goalExpect = { kind: 'extract', names }
-        }
-        // One element, one step (add-pointing-led-steps): the result is held
-        // and goes out with the user's next description.
-        const resultTurn =
-          ran.proposal.pages !== undefined
-            ? buildNextPagesResultTurn({ confirmed: true, itemsOnNextPage: ran.proposal.pages.itemsOnNextPage })
-            : rowSpec !== undefined
-            ? buildRowResultTurn({ columns: rowSpec.columns.map((column) => column.name), file: rowSpec.file, confirmed: true })
-            : ran.proposal.condition !== undefined || ran.proposal.further !== undefined
-              ? buildConditionResultTurn({ matched: ran.conditionMatched === true, ...conditionTurnFields(session, ran), confirmed: true })
-              : buildStepResultTurn({
-                  action: ran.proposal.action,
-                  checks: {
-                    expectedMet: ran.checks.expectedMet,
-                    locatorUnique: ran.checks.locatorUnique,
-                    noOpenEffectQuestion: ran.checks.noOpenEffectQuestion,
-                  },
-                  ...(ran.checkNotes.length > 0 ? { checkNotes: ran.checkNotes } : {}),
-                  resultLine: ran.resultLine,
-                  user: keptAnyway ? { kind: 'confirmed', keptAnyway: true } : { kind: 'confirmed' },
-                })
-        const told = ran.proposal.userMade === true ? `The user made the following step by pointing at the page, without asking you.\n${resultTurn.content}` : resultTurn.content
-        session.notice = null
-        if ((session.change ?? null) !== null) {
-          await completeChange(session, session.change as BuilderChange, joinHeld(session.heldTurn, told) ?? told)
-          return { ok: true, stop: true }
-        }
-        await finishInstruction(session, { held: joinHeld(session.heldTurn, told) ?? told })
-        return { ok: true, stop: true }
+        return keepStep(session, { keepAnyway, ...(each !== undefined ? { each } : {}), ...(valueName !== undefined ? { valueName } : {}) })
       })
     },
 
@@ -4450,6 +5463,11 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
           await finishInstruction(session, { notice: ELEMENT_GONE_NOTICE, keepRestUrl: true })
           return { ok: true, stop: true }
         }
+        if (session.led === true && !beforeContinuation(session)) {
+          // The user may have used the page meanwhile: the AI gets the page as it is now with the answers.
+          const pointed = session.outline?.entries.find((entry) => entry.id === session.instructionTarget) ?? null
+          return ledNextKeeping(session, pointed, session.pickedGroup ?? null, { answered: answers, userHadPage: true })
+        }
         session.turns = [...session.turns, buildQuestionAnswersTurn(answers)]
         session.pendingQuestions = null
         session.status = 'proposing'
@@ -4481,7 +5499,14 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
         delete session.tabMove
         if (!isWaiting(session)) {
           // Pointing at something else drops the step that waited.
+          // At a question it is the answer: the words stay, and the AI hears why the element changed.
+          const words = session.status === 'questions' && session.led !== true && session.instruction?.kind === 'user' ? session.instruction.text : undefined
+          const heldBefore = session.heldTurn
           await dropOpen(session)
+          if (words !== undefined) {
+            session.keptWords = words
+            session.heldTurn = joinHeld(heldBefore, 'The user answers your question by pointing: the element below is the one they mean. The step you asked about was not kept, and the confirmed steps are unchanged.')
+          }
           return { ok: true, stop: true }
         }
         session.notice = null
@@ -4564,6 +5589,12 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
           if (!opened || found?.item == null) session.notice = `No item that leads to “${pathName(path.side)}” was found. Pause pointing to open one yourself, or cancel.`
         }
         session.restUrl = (await pageUrl(session)) ?? null
+        if (session.led === true) {
+          // The same card as after "Undo": the user says or shows what the step should be.
+          session.ledHelp = { reason: 'change' }
+          session.ledAbout = `The step being changed: ${stepLineOf(step)}`
+          delete session.ledLast
+        }
         await waitForElement(session)
         return { ok: true, stop: true }
       })
@@ -5059,130 +6090,31 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     },
 
     async removeStep(stepId, answer) {
+      return thisStep((session) => removeLogStep(session, stepId, answer))
+    },
+
+    async ledAction(action, words) {
       return thisStep(async (session) => {
-        const notReady = whyNotReady(session)
-        if (notReady !== null) return { ok: false, error: notReady }
-        session.looseEnds = null
-        if (answer === 'no') {
-          session.removeQuestion = null
+        if (session.led !== true) return { ok: false, error: 'This is not a session the AI leads.' }
+        if (session.status === 'running' || session.status === 'effect-question') return { ok: false, error: 'Wait until the step has ended.' }
+        if (action === 'send') return ledSend(session, words?.trim() ?? '')
+        if (action === 'go-on') {
+          if (session.status === 'pick') await tabCommand(session, { type: 'builder-pick-stop', sessionId: session.sessionId })
+          session.refusals = 0
+          return { ok: true, stop: await ledNext(session, { userHadPage: true }) }
+        }
+        // An answer that is still on its way finds no request any more.
+        delete session.requestId
+        session.awaitingReply = false
+        if (session.turns.at(-1)?.role === 'user') session.turns = session.turns.slice(0, -1)
+        if (action === 'show-me') {
+          await ledAsk(session, 'take-over')
           return { ok: true, stop: true }
         }
-        const index = session.log.findIndex((step) => step.id === stepId)
-        const step = session.log[index]
-        if (step === undefined) return { ok: false, error: 'That step is not in the workflow any more.' }
-        session.notice = null
-        if (step.type === 'tab') {
-          if (index !== session.log.length - 1) {
-            session.notice = 'The steps after this one are made in this tab. Remove them first, or leave the tab as it is.'
-            return { ok: true, stop: true }
-          }
-          // The last step: the tab is left, and a tab it opened is closed.
-          const previousName = tabNameAt(session.log, index)
-          const registry = session.namedTabs ?? []
-          const opened = step.url !== undefined ? registry.find((tab) => tab.name === step.name) : undefined
-          const back = registry.find((tab) => tab.name === previousName)
-          session.log = session.log.slice(0, index)
-          if (opened !== undefined) {
-            session.namedTabs = registry.filter((tab) => tab.name !== step.name)
-            await deps.tabs.remove?.(opened.tabId).catch(() => {})
-          }
-          if (back !== undefined) {
-            session.tabId = back.tabId
-            await deps.tabs.update(back.tabId, { active: true }).catch(() => {})
-          }
-          await disarm(session)
-          await waitForFrame(session)
-          await finishInstruction(session, {})
-          return { ok: true, stop: true }
-        }
-        const later = session.log.slice(index + 1)
-        const repeats = repeatsOf(session.log)
-        const endedRepeat = step.capture.endsEach === true ? repeats.find((repeat) => repeat.steps.some((other) => other.id === stepId)) : undefined
-        const takesLater = later.length > 0 && movesThePage(session.log, index)
-        // A value that a later step uses is not removed alone.
-        if (!takesLater && step.type === 'extract' && step.set !== undefined) {
-          const user = later.find((other) => other.type === 'collect' && Object.values(other.values ?? {}).some((value) => value.includes(`{{${step.set}}}`)))
-          if (user !== undefined) {
-            session.removeQuestion = null
-            session.notice = `“${step.capture.a11y?.name ?? step.set}” is used by the step “${stepLineOf(user)}”. Remove that step first.`
-            return { ok: true, stop: true }
-          }
-        }
-        // A condition goes with its further comparisons and the steps of its paths, after the user agrees.
-        const family =
-          step.capture.condition !== undefined
-            ? session.log.filter((other) => other.id !== stepId && (other.capture.conditionOf === stepId || other.capture.path?.condition === stepId))
-            : []
-        if (family.length > 0 && answer !== 'yes') {
-          session.removeQuestion = { stepId, steps: family.map(stepLineOf), condition: true }
-          return { ok: true, stop: true }
-        }
-        if (takesLater && answer !== 'yes') {
-          session.removeQuestion = { stepId, steps: titlesFrom(session.log, index + 1) }
-          return { ok: true, stop: true }
-        }
-        const familyIds = new Set([stepId, ...family.map((other) => other.id)])
-        const removed = takesLater ? session.log.slice(index) : family.length > 0 ? session.log.filter((other) => familyIds.has(other.id)) : [step]
-        const kept = (takesLater ? session.log.slice(0, index) : session.log.filter((other) => !familyIds.has(other.id))).map((other) => {
-          // A further comparison that goes takes its comparison out of the condition.
-          if (step.capture.conditionOf === undefined || other.id !== step.capture.conditionOf || other.capture.condition === undefined) return other
-          const condition = toCondition(other.id, other.capture.condition)
-          return { ...other, capture: { ...other.capture, condition: { ...condition, comparisons: condition.comparisons.filter((comparison) => comparison.read !== stepId) } } } as RecordingStep
-        })
-        // Ids follow the order again, so the next step is never given an id that is taken.
-        const newIds = new Map(kept.map((other, position) => [other.id, `s${position + 1}`]))
-        const renumber = (id: string): string => newIds.get(id) ?? id
-        session.log = kept.map((other) => {
-          const capture = { ...other.capture }
-          if (capture.conditionOf !== undefined) capture.conditionOf = renumber(capture.conditionOf)
-          if (capture.path !== undefined) capture.path = { ...capture.path, condition: renumber(capture.path.condition) }
-          if (capture.condition !== undefined) {
-            const condition = toCondition(other.id, capture.condition)
-            capture.condition = { ...condition, comparisons: condition.comparisons.map((comparison) => ({ ...comparison, read: renumber(comparison.read) })) }
-          }
-          return { ...other, id: renumber(other.id), capture } as RecordingStep
-        })
-        // The open path and what was read for the open conditions follow the new ids, or go with a removed condition.
-        if (session.openPath !== undefined && session.openPath !== null) session.openPath = newIds.has(session.openPath.condition) ? { ...session.openPath, condition: renumber(session.openPath.condition) } : null
-        if (session.conditionValues !== undefined) {
-          session.conditionValues = Object.fromEntries(
-            Object.entries(session.conditionValues)
-              .filter(([id]) => newIds.has(id))
-              .map(([id, reads]) => [renumber(id), Object.fromEntries(Object.entries(reads).filter(([read]) => newIds.has(read)).map(([read, value]) => [renumber(read), value]))]),
-          )
-        }
-        session.triedRepeats = (session.triedRepeats ?? []).map((id) => newIds.get(id)).filter((id): id is string => id !== undefined)
-        // The names and the verdict belong to the last repeat only.
-        if (newIds.get(repeats.at(-1)?.firstId ?? '') === undefined) {
-          session.eachNames = []
-          session.shownMatched = null
-        }
-        session.removeQuestion = null
-        session.goalExpect = goalExpectOf(session.log, session.goalExpect)
-        session.trial = null
-        // Where the workflow would stand now: the step before a removed page change, else the page the step was made on.
-        const before = session.log[index - 1]
-        session.restUrl = step.type === 'navigate' ? (before?.capture.url ?? session.startUrl) : step.capture.url
-        session.heldTurn = joinHeld(
-          session.heldTurn,
-          `The user REMOVED ${removed.length === 1 ? 'a confirmed step' : `${removed.length} confirmed steps`} (${removed.map(stepLineOf).join('; ')}). ${removed.length === 1 ? 'It is' : 'They are'} no longer part of the workflow, and the page may still show what ${removed.length === 1 ? 'it' : 'they'} did.`,
-        )
-        if (endedRepeat !== undefined) {
-          // The repeat is open again: its item is shown, so the next step is made there.
-          await disarm(session)
-          const repeat = repeatsOf(session.log).find((candidate) => candidate.firstId === newIds.get(endedRepeat.firstId))
-          if (repeat !== undefined) {
-            const listed: { ok: true } | { ok: false; reason: string } = (await pageUrl(session)) === repeat.listUrl ? { ok: true } : await openList(session, repeat)
-            // Items read inside the list are never opened: the list itself is the place.
-            const reopened = listed.ok && (repeat.inItem || (await reopenItem(session, repeat)))
-            const here = reopened ? await pageUrl(session) : undefined
-            // Not reopened: where the user goes by hand is where the next step is made.
-            session.restUrl = here ?? null
-            if (!reopened) session.notice = `The item could not be opened again. ${listed.ok ? '' : `${listed.reason} `}Pause pointing, open the item yourself, and then point at the next element on it.`
-          }
-        }
-        await waitForElement(session)
-        return { ok: true, stop: true }
+        const last = session.ledLast
+        if (last === undefined) return { ok: false, error: 'There is no step to undo.' }
+        await finishInstruction(session, { keepRestUrl: true })
+        return removeLogStep(session, last.stepId, 'yes')
       })
     },
 
@@ -5269,6 +6201,11 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
       return thisStep(async (session) => {
         if (session.saving === undefined || session.saving === null) return { ok: true, stop: true }
         session.saving = null
+        if (session.led === true) {
+          session.ledAbout = 'Saving the values'
+          await ledAsk(session, 'no')
+          return { ok: true, stop: true }
+        }
         await waitForElement(session)
         return { ok: true, stop: true }
       })
@@ -5330,6 +6267,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
         session.notice = null
         const names = ticked.map((value) => value.column).join(', ')
         const told = `The user ${old === null ? 'saved' : 'changed what is saved: now'} ${ticked.length === 1 ? 'one value' : `${ticked.length} values`} (${names}) ${scope.repeatId !== null ? 'for each item' : 'for each run'}, ${to === undefined ? 'into a CSV file' : to === 'google_sheet' ? 'into a Google Sheet' : 'into a Google Doc'}, by pressing "Save data". No step ran on the page.`
+        if (session.led === true) return { ok: true, stop: await ledNext(session, { lastResult: `The values ${names} are saved. Do not save them again.` }) }
         await finishInstruction(session, { held: joinHeld(session.heldTurn, told) ?? told })
         return { ok: true, stop: true }
       })
@@ -5570,6 +6508,11 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
 
     async finish(anyway = false) {
       return thisStep(async (session) => {
+        // "That's everything" is also the answer to the AI's own "finished".
+        if (session.led === true && session.ledPending === 'finished') {
+          delete session.ledPending
+          session.status = 'next-step'
+        }
         const notReady = whyNotReady(session)
         if (notReady !== null) return { ok: false, error: notReady }
         session.notice = null
@@ -5613,26 +6556,13 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
           session.notice = 'Nothing is done on the item yet. Point at what should be read or opened on this page first.'
           return { ok: true, stop: true }
         }
-        session.notice = null
-        session.trial = null
-        // An item ends in the tab its list is in: the way back goes there first.
-        const listTab = tabNameAt(session.log, session.log.findIndex((entry) => entry.id === repeat.firstId))
-        if (currentTabName(session.log) !== listTab) {
-          const there = await switchToTab(session, listTab)
-          if (!there.ok) {
-            session.notice = `${there.reason} The repeat stays open.`
-            await waitForElement(session)
-            return { ok: true, stop: true }
-          }
-        }
-        await disarm(session)
-        const back = await wayBack(session, repeat)
-        if (!back.ok) {
-          session.notice = `${back.reason} The repeat stays open.`
+        const failed = await leaveItem(session, repeat)
+        if (failed !== null) {
+          session.notice = `${failed} The repeat stays open.`
           await waitForElement(session)
           return { ok: true, stop: true }
         }
-        session.log = [...session.log, back.step]
+        if (session.led === true) return { ok: true, stop: await ledNext(session, { lastResult: 'The user ended the repeat: it will run for every item of the list.' }) }
         await finishInstruction(session, { held: joinHeld(session.heldTurn, buildWentBackTurn({ repeated: { count: repeatsOf(session.log).at(-1)?.each.count ?? repeat.each.count } }).content) ?? '' })
         return { ok: true, stop: true }
       })
@@ -5674,6 +6604,11 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
         const rewound = await rewindToFailure(session, report.stepId)
         if ('error' in rewound) return { ok: false, error: rewound.error }
         session.notice = null
+        if (session.led === true) {
+          delete session.ledLast
+          const reason = `The test run failed at ${report.step}: ${report.message ?? report.check}. The steps from there on were removed; propose that step again, in another way.`
+          return { ok: true, stop: await ledNext(session, { lastResult: reason }) }
+        }
         // No request: the AI hears of the failure with the user's next description.
         await finishInstruction(session, { held: joinHeld(session.heldTurn, buildGuidedReplayFeedback(report), rewound.note) ?? '' })
         return { ok: true, stop: true }

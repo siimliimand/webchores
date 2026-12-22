@@ -329,7 +329,7 @@ const OPTION_MAX_LENGTH = 120
 const OPTIONS_MIN = 2
 const OPTIONS_MAX = 6
 
-function describeQuestions(raw: unknown): { questions: string[]; options?: Array<string[] | null> } | { error: string } {
+export function describeQuestions(raw: unknown): { questions: string[]; options?: Array<string[] | null> } | { error: string } {
   if (!Array.isArray(raw)) return { error: '"questions" must be an array of question strings' }
   const questions: string[] = []
   const options: Array<string[] | null> = []
@@ -445,7 +445,7 @@ export function describeNextPages(raw: unknown): { nextPages: GuidedNextPages } 
   return { nextPages: { target: raw.target } }
 }
 
-function describeOutlineRequest(
+export function describeOutlineRequest(
   raw: unknown,
   near: unknown,
   landmark: unknown,

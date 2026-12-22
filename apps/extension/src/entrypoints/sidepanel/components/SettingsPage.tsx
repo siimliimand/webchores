@@ -3,6 +3,7 @@
 import type { DeliveryStatus } from '../../../lib/protocol'
 import { accountNeedsLook } from '../page-logic'
 import { AdvancedAi } from './AdvancedAi'
+import { LedSwitch } from './LedSwitch'
 import { GoogleSection } from './GoogleSection'
 import { Menu, MenuRow } from './Menu'
 
@@ -36,6 +37,7 @@ export function SettingsPage({ deliveryStatus, onOpenAccount, onOpenFiles, onOpe
       </Menu>
       <GoogleSection />
       {!STORE_THIN && <AdvancedAi />}
+      {!STORE_THIN && <LedSwitch />}
       <Menu>
         <MenuRow icon="help" label="How WebChores works" hint="The short guide from your first visit" onClick={onOpenGuide} />
       </Menu>

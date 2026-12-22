@@ -2,7 +2,13 @@ import type { FastifyInstance } from 'fastify'
 import { eq } from 'drizzle-orm'
 import type { Db } from '../db/client.js'
 import type { Alerts } from '../jobs/alerts.js'
-import { checkCapsAndReserve, failReservation, resolveOrCreateWorkflow, settleReservation } from '../ai/relay.js'
+import {
+  checkCapsAndReserve,
+  failReservation,
+  resolveOrCreateWorkflow,
+  settleReservation,
+  isGuidedPurpose,
+} from '../ai/relay.js'
 import { estimateWorstCaseMicroUsd } from '../ai/pricing.js'
 import { AiVendorError } from '../ai/errors.js'
 import type { AiRouteConfig } from '../ai/config.js'
@@ -116,8 +122,10 @@ export function registerDraftingRoutes(app: FastifyInstance, deps: DraftingRoute
       // account's workflows row (resolve-or-create — the daily cap counts
       // ai_usage rows, so EVERY request must have one).
       const workflowId = await resolveOrCreateWorkflow(deps.db, device.accountId, body.workflowClientId)
+      // Building turns may have a model of their own (decision-log 056).
+      const use = ai.build !== undefined && isGuidedPurpose(body.purpose) ? ai.build : ai
       const requestChars = body.turns.reduce((sum, turn) => sum + turn.content.length, 0)
-      const worstCaseMicroUsd = estimateWorstCaseMicroUsd(requestChars, ai.prices)
+      const worstCaseMicroUsd = estimateWorstCaseMicroUsd(requestChars, use.prices)
 
       // The locked cap check + worst-case reservation (design decision 4).
       // Trial-account requests run the trial rules in the same transaction
@@ -130,9 +138,9 @@ export function registerDraftingRoutes(app: FastifyInstance, deps: DraftingRoute
         workflowId,
         purpose: body.purpose,
         sessionId: body.sessionId,
-        vendor: ai.vendor.id,
-        model: ai.vendor.model,
-        prices: ai.prices,
+        vendor: use.vendor.id,
+        model: use.vendor.model,
+        prices: use.prices,
         monthlyCapMicroUsd: billing.enforced && trialAccount ? null : ai.monthlyCapMicroUsd,
         workflowDailyAttempts: ai.workflowDailyAttempts,
         guidedSessionMaxTurns: ai.guidedSessionMaxTurns,
@@ -179,32 +187,32 @@ export function registerDraftingRoutes(app: FastifyInstance, deps: DraftingRoute
       // The vendor call (one server-side retry on 5xx lives in the vendor).
       // NO body content in any log line below — ids only.
       try {
-        const completion = await ai.vendor.complete(body.turns)
+        const completion = await use.vendor.complete(body.turns)
         if (completion.usage === null) {
           // Design decision 3: no usage reported → the reservation's worst
           // case STANDS (the row is already at it) and an alert fires, so
           // the caps keep meaning something while someone checks the vendor.
-          request.log.warn(`[drafting] usage missing vendor=${ai.vendor.id} account=${device.accountId} workflow=${workflowId}`)
+          request.log.warn(`[drafting] usage missing vendor=${use.vendor.id} account=${device.accountId} workflow=${workflowId}`)
           await deps.alerts.alert({
             kind: 'ai-usage-missing',
-            message: `Hosted AI vendor ${ai.vendor.id} answered a ${body.purpose} turn without usage data — the request was billed at the worst case; check the vendor's usage reporting`,
-            details: { vendor: ai.vendor.id, model: ai.vendor.model, accountId: device.accountId, workflowId },
+            message: `Hosted AI vendor ${use.vendor.id} answered a ${body.purpose} turn without usage data — the request was billed at the worst case; check the vendor's usage reporting`,
+            details: { vendor: use.vendor.id, model: use.vendor.model, accountId: device.accountId, workflowId },
           })
         } else {
-          await settleReservation(deps.db, check.reservationId, completion.usage, ai.prices, new Date())
+          await settleReservation(deps.db, check.reservationId, completion.usage, use.prices, new Date())
         }
         request.log.info(
-          `[drafting] turn ok account=${device.accountId} workflow=${workflowId} purpose=${body.purpose} vendor=${ai.vendor.id} bytes=${completion.text.length}`,
+          `[drafting] turn ok account=${device.accountId} workflow=${workflowId} purpose=${body.purpose} vendor=${use.vendor.id} bytes=${completion.text.length}`,
         )
         return reply.code(200).send({ text: completion.text })
       } catch (error) {
         // The attempt counted (the reservation stands, settled to zeros) but
         // no cost was incurred — and the device gets the honest mapped kind.
-        await failReservation(deps.db, check.reservationId, ai.prices, new Date())
+        await failReservation(deps.db, check.reservationId, use.prices, new Date())
         const kind = error instanceof AiVendorError ? error.kind : 'provider'
         const message = error instanceof Error ? error.message : String(error)
         request.log.warn(
-          `[drafting] vendor error kind=${kind} account=${device.accountId} workflow=${workflowId} vendor=${ai.vendor.id}`,
+          `[drafting] vendor error kind=${kind} account=${device.accountId} workflow=${workflowId} vendor=${use.vendor.id}`,
         )
         return reply.code(502).send({ error: 'ai-vendor', kind, message })
       }

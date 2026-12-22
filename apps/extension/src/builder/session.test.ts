@@ -33,6 +33,7 @@ import { loadMappingEntries, saveMappingEntry, saveRecording, loadRecording } fr
 import { DraftingApiError } from '../drafting/errors'
 import { BUILDER_SESSION_MAX_TURNS, LATE_TAB_WAIT_MS, createBuilderSession, type BuilderSessionDeps, type BuilderRunOutcome } from './session'
 import { loadBuilderSession, saveBuilderSession, type BuilderSessionState } from './store'
+import { updateSettings } from '../lib/stores'
 import { loadBuilderUsage } from './usage'
 
 const NOW = 1_800_000_000_000
@@ -2467,7 +2468,7 @@ describe('result pages (add-builder-conditions-and-paging)', () => {
     await h.service.setStandingAnswers('stop', 'stop')
     const doc = h.imports.at(-1)?.doc
     expect(validateWorkflow(doc).ok).toBe(true)
-    expect(doc?.steps.find((step) => step.type === 'loop')).toMatchObject({ pages: { by: 'number', target: ['css=ul.pager'], max: 100 } })
+    expect(doc?.steps.find((step) => step.type === 'loop')).toMatchObject({ pages: { by: 'number', target: ['css=ul.pager'], max: 10_000 } })
     expect(doc?.steps.some((step) => step.type === 'click' && step.id === state.log.at(-1)?.id)).toBe(false)
   })
 
@@ -2790,6 +2791,20 @@ describe('pointing at something else drops the open step', () => {
     expect(state.log).toHaveLength(1)
     expect(state.heldTurn).toContain('DROPPED')
     expect(h.sentTurnLists).toHaveLength(2)
+  })
+
+  test('at a question it is the answer: the words are kept and the AI hears why', async () => {
+    const h = harness()
+    h.answers = [QUESTIONS_ANSWER, proposalAnswer('e2', 'click')]
+    await startSession(h, 'open all items', 'e1')
+    const state = await dropAt(h, 'questions')
+    expect(state.keptWords).toBe('open all items')
+    expect(state.heldTurn).toContain('answers your question by pointing')
+    expect(state.heldTurn).not.toContain('DROPPED')
+    await describeStep(h, 'open all items', 'e2')
+    await waitForState((s) => s?.status === 'approval' || s?.status === 'confirm', 'the new step')
+    expect(JSON.stringify(h.sentTurnLists.at(-1))).toContain('answers your question by pointing')
+    expect((await loadBuilderSession())?.keptWords).toBeUndefined()
   })
 
   test('at questions and a value hold', async () => {
@@ -3292,6 +3307,16 @@ describe('a group chosen while pointing (add-point-first-building 3.1 to 3.3)', 
     await h.service.handleGroupReport({ type: 'builder-group', sessionId: picked.sessionId, change: 'no-rule', entry: null, group: null })
     expect((await h.service.state())?.notice).toContain('cannot be told apart')
     await settled()
+  })
+
+  test('“open each item” that leaves the page where it was is not a success', async () => {
+    const h = harness({ retryMs: 0, runStep: async () => ({ ok: true, matchCount: 1, checks: [] }) })
+    await pointedAt(h, GROUP, [proposalAnswer('e1', 'click', 'Open', ', "each": true')])
+    await h.service.pickGroup('all')
+    await h.service.pickChoice('open each')
+    const state = await waitForState((s) => s?.status === 'confirm', 'the card')
+    expect(state?.ranStep?.checks.expectedMet).toBe(false)
+    expect(state?.ranStep?.checkNotes.join(' ')).toContain('probably not opened')
   })
 
   test('all N chosen: the step opens the repeat over the group and the card only states it', async () => {
@@ -5260,3 +5285,805 @@ describe('changing a confirmed step (add-ai-judged-steps 6.1 to 6.5)', () => {
     })
   })
 })
+
+describe('the AI leads (add-ai-led-building 4.3)', () => {
+  const led = (answer: Record<string, unknown>): string => ['```json', JSON.stringify({ say: 'Next', ...answer }), '```'].join('\n')
+  const openReports = led({ action: { kind: 'click', target: 'e1', money: { moves: false, why: 'opens a page' } }, name: 'Monthly reports' })
+  const openHistory = led({ action: { kind: 'click', target: 'e3', money: { moves: false, why: 'opens a list' } } })
+  const readQuery = led({ action: { kind: 'extract', target: 'e4', value: 'query_text' } })
+
+  const ranSteps = (h: Harness) => h.runCalls
+
+  async function startLed(answers: string[]): Promise<Harness> {
+    const h = harness({ settleMs: 0 })
+    await updateSettings({ ledBuilding: true })
+    h.answers.push(...answers)
+    expect((await h.service.start(startInput())).ok).toBe(true)
+    return h
+  }
+
+  test('it asks the AI at once, with the sentence and a marked outline, and clicks nothing before "Yes"', async () => {
+    const h = await startLed([openReports])
+    await waitForState((s) => s?.status === 'approval', 'the question')
+
+    expect(h.sentTurnLists).toHaveLength(1)
+    expect(h.sentTurnLists[0]?.[0]?.content).toContain('download last month’s invoice PDF')
+    expect(h.sent.some((message) => message.type === 'builder-outline' && message.marks === true)).toBe(true)
+    expect(h.sent.some((message) => message.type === 'builder-pick-start')).toBe(false)
+    const state = await h.service.state()
+    expect(state?.led?.question).toBe('I will open “Reports”. Is this right?')
+    expect(state?.name).toBe('Monthly reports')
+    expect(ranSteps(h)).toHaveLength(0)
+  })
+
+  test('"Yes" runs the step, keeps it without a second question and asks for the next one', async () => {
+    const h = await startLed([openReports, openHistory])
+    await waitForState((s) => s?.status === 'approval', 'the first question')
+    expect((await h.service.approveStep()).ok).toBe(true)
+    const next = await waitForState((s) => s?.status === 'approval' && s.log.length === 1, 'the second question')
+
+    expect(ranSteps(h)).toHaveLength(1)
+    expect(next.log[0]?.type).toBe('click')
+    expect(h.sentTurnLists).toHaveLength(2)
+    expect(h.sentTurnLists[1]?.at(-1)?.content).toContain('1. ')
+    const state = await h.service.state()
+    expect(state?.led?.last?.line).toContain('Reports')
+    expect(state?.led?.question).toBe('I will open “Payment history”. Is this right?')
+  })
+
+  test('a read runs before the question, shows the value, and the AI is never told it', async () => {
+    const h = harness({ settleMs: 0 })
+    await updateSettings({ ledBuilding: true })
+    h.service = h.rebuild({ settleMs: 0, runStep: async (_tab, request) => {
+      h.runCalls.push({ kind: request.kind, locators: request.locators })
+      return { ok: true, matchCount: 1, url: 'https://portal.example/reports', checks: [{ check: 'elementPresent', passed: true }], ...(request.kind === 'extract' ? { extracted: [{ name: 'query_text', value: '2000 euros' }] } : {}) }
+    } })
+    h.answers.push(readQuery, openReports)
+    await h.service.start(startInput())
+    await waitForState((s) => s?.status === 'approval', 'the question about the read')
+
+    expect(ranSteps(h)).toHaveLength(1)
+    expect((await h.service.state())?.led?.question).toBe('I read “2000 euros” as the query text. Is this right?')
+    expect((await h.service.state())?.stepCount).toBe(0)
+
+    expect((await h.service.approveStep()).ok).toBe(true)
+    await waitForState((s) => s?.status === 'approval' && s.log.length === 1, 'the next question')
+    expect(ranSteps(h)).toHaveLength(1)
+    expect(h.sentTurnLists[1]?.at(-1)?.content).toContain('[read as "query_text"]')
+    expect(JSON.stringify(h.sentTurnLists)).not.toContain('2000 euros')
+  })
+
+  test('"No" keeps nothing, clicks nothing and waits for the user', async () => {
+    const h = await startLed([openReports])
+    await waitForState((s) => s?.status === 'approval', 'the question')
+    expect((await h.service.rejectStep()).ok).toBe(true)
+
+    const state = await h.service.state()
+    expect(state?.status).toBe('pick')
+    expect(state?.led?.help?.reason).toBe('no')
+    expect(state?.stepCount).toBe(0)
+    expect(ranSteps(h)).toHaveLength(0)
+    expect(h.sentTurnLists).toHaveLength(1)
+  })
+
+  test('a stuck AI opens the help card with what it looked for', async () => {
+    const h = await startLed([led({ stuck: { looked: 'your invoices' } })])
+    await waitForState((s) => s?.status === 'pick', 'the help card')
+    expect((await h.service.state())?.led?.help).toEqual({ reason: 'stuck', looked: 'your invoices' })
+    expect(h.sentTurnLists).toHaveLength(1)
+  })
+
+  const pointAt = async (h: Harness, id: string): Promise<void> => {
+    const state = (await loadBuilderSession()) as BuilderSessionState
+    await h.service.handlePickedReport(entryOf(id) ?? null, state.sessionId)
+  }
+  const lastTurn = (h: Harness): string => h.sentTurnLists.at(-1)?.at(-1)?.content ?? ''
+
+  async function refuse(h: Harness): Promise<void> {
+    await waitForState((s) => s?.status === 'approval', 'the question')
+    await h.service.rejectStep()
+  }
+
+  test('words alone are enough to correct, and the AI gets them', async () => {
+    const h = await startLed([openReports, openHistory])
+    await refuse(h)
+    expect((await h.service.ledAction('send', '  ')).ok).toBe(false)
+    expect((await h.service.ledAction('send', 'the payments, not the reports')).ok).toBe(true)
+    await waitForState((s) => s?.status === 'approval', 'the next question')
+    expect(lastTurn(h)).toContain('the payments, not the reports')
+    expect(lastTurn(h)).toContain('STEPS THE USER REFUSED')
+    expect((await h.service.state())?.led?.question).toBe('I will open “Payment history”. Is this right?')
+  })
+
+  test('pointing alone is enough, and another element than the pointed one is not shown', async () => {
+    const h = await startLed([openReports, openReports, openHistory])
+    await refuse(h)
+    await pointAt(h, 'e3')
+    expect((await h.service.ledAction('send')).ok).toBe(true)
+    await waitForState((s) => s?.status === 'approval', 'the question about the pointed element')
+    expect(h.sentTurnLists[1]?.at(-1)?.content).toContain('the user pointed at element e3')
+    expect(h.sentTurnLists).toHaveLength(3)
+    expect(lastTurn(h)).toContain('is not the element the user pointed at')
+    expect((await h.service.state())?.led?.question).toBe('I will open “Payment history”. Is this right?')
+  })
+
+  test('words and pointing go together', async () => {
+    const h = await startLed([openReports, openHistory])
+    await refuse(h)
+    await pointAt(h, 'e3')
+    await h.service.ledAction('send', 'this one')
+    await waitForState((s) => s?.status === 'approval', 'the next question')
+    expect(lastTurn(h)).toContain('"this one"')
+    expect(lastTurn(h)).toContain('pointed at element e3')
+  })
+
+  test('a refused step is not shown again, and after two repeats the user is asked for help', async () => {
+    const h = await startLed([openReports, openReports, openReports, openHistory])
+    await refuse(h)
+    await h.service.ledAction('go-on')
+    await waitForState((s) => s?.status === 'pick', 'the help card')
+    expect((await h.service.state())?.led?.help?.reason).toBe('stuck')
+    // Start, then two repeats of the refused step; no further request.
+    expect(h.sentTurnLists).toHaveLength(3)
+  })
+
+  test('a refused step is shown when the user points at its element', async () => {
+    const h = await startLed([openReports, openReports])
+    await refuse(h)
+    await pointAt(h, 'e1')
+    await h.service.ledAction('send')
+    await waitForState((s) => s?.status === 'approval', 'the question')
+    expect((await h.service.state())?.led?.question).toBe('I will open “Reports”. Is this right?')
+  })
+
+  test('two "No" are counted, and a kept step starts the count again', async () => {
+    const h = await startLed([openReports, openHistory, readQuery])
+    await refuse(h)
+    await h.service.ledAction('go-on')
+    await refuse(h)
+    expect((await h.service.state())?.led?.noes).toBe(2)
+  })
+
+  test('"Let me show you" drops the question and sends nothing', async () => {
+    const h = await startLed([openReports])
+    await waitForState((s) => s?.status === 'approval', 'the question')
+    expect((await h.service.ledAction('show-me')).ok).toBe(true)
+    const state = await h.service.state()
+    expect(state?.led?.help?.reason).toBe('take-over')
+    expect(state?.stepCount).toBe(0)
+    expect(h.sentTurnLists).toHaveLength(1)
+  })
+
+  test('"Undo" takes the last step away, returns to its page and asks what was wrong', async () => {
+    const h = await startLed([openReports, openHistory])
+    await waitForState((s) => s?.status === 'approval', 'the question')
+    await h.service.approveStep()
+    await waitForState((s) => s?.status === 'approval' && s.log.length === 1, 'the next question')
+    expect((await h.service.ledAction('undo')).ok).toBe(true)
+    const state = await h.service.state()
+    expect(state?.stepCount).toBe(0)
+    expect(state?.led?.help?.reason).toBe('undo')
+    expect(h.runCalls.at(-1)).toMatchObject({ kind: 'navigate', url: START_URL })
+    expect(h.sentTurnLists).toHaveLength(2)
+  })
+
+  test('two answers that cannot be used open the help card, and no third request is sent', async () => {
+    const h = harness({ settleMs: 0 })
+    await updateSettings({ ledBuilding: true })
+    h.answers.push('no json here', 'still none')
+    await h.service.start(startInput())
+    await waitForState((s) => s?.status === 'pick', 'the help card')
+    expect((await h.service.state())?.led?.help?.reason).toBe('stuck')
+    expect(h.sentTurnLists).toHaveLength(2)
+  })
+
+  test('the same element on another page is not the refused step', async () => {
+    const h = await startLed([openReports, openReports])
+    await refuse(h)
+    h.page.url = 'https://portal.example/archive'
+    await h.service.ledAction('go-on')
+    await waitForState((s) => s?.status === 'approval', 'the question')
+    expect((await h.service.state())?.led?.question).toBe('I will open “Reports”. Is this right?')
+  })
+
+  async function answeredYes(overrides: Partial<BuilderSessionDeps>): Promise<Harness> {
+    const h = harness({ settleMs: 0 })
+    await updateSettings({ ledBuilding: true })
+    h.service = h.rebuild({ settleMs: 0, ...overrides })
+    h.answers.push(openReports, openHistory)
+    await h.service.start(startInput())
+    await waitForState((s) => s?.status === 'approval', 'the question')
+    await h.service.approveStep()
+    return h
+  }
+
+  test('a failed expected result asks again, and nothing more is sent until then (4.6)', async () => {
+    const h = await answeredYes({ runStep: async () => ({ ok: true, matchCount: 1, url: 'https://portal.example/reports', checks: [{ check: 'textVisible', passed: false }] }) })
+    await waitForState((s) => s?.status === 'confirm', '"Did this work?"')
+    expect((await h.service.state())?.stepCount).toBe(0)
+    expect(h.sentTurnLists).toHaveLength(1)
+    await h.service.confirmStep(true)
+    await waitForState((s) => s?.status === 'approval' && s.log.length === 1, 'the next question')
+  })
+
+  test('a place that cannot be found again cannot be kept (4.6)', async () => {
+    const h = harness({ settleMs: 0 })
+    await updateSettings({ ledBuilding: true })
+    const base = h.deps.sendToTab
+    h.service = h.rebuild({
+      settleMs: 0,
+      sendToTab: async (tab, message) => {
+        const reply = await base(tab, message)
+        return message.type === 'builder-highlight-proposal' ? { ...(reply as object), locators: [{ locator: 'css=a', matches: 3 }] } : reply
+      },
+    })
+    h.answers.push(openReports)
+    await h.service.start(startInput())
+    await waitForState((s) => s?.status === 'approval', 'the question')
+    await h.service.approveStep()
+    await waitForState((s) => s?.status === 'confirm', 'the card')
+    expect((await h.service.confirmStep(true)).ok).toBe(false)
+  })
+
+  test('a step that sent data asks the effect question, and "it only shows" keeps it (4.6)', async () => {
+    const h = harness({ settleMs: 0 })
+    await updateSettings({ ledBuilding: true })
+    h.frame.dataSent.push(true)
+    h.answers.push(openReports, openHistory)
+    await h.service.start(startInput())
+    await waitForState((s) => s?.status === 'approval', 'the question')
+    await h.service.approveStep()
+    await waitForState((s) => s?.status === 'effect-question', 'the effect question')
+    await h.service.answerEffect('show-only')
+    await waitForState((s) => s?.status === 'approval' && s.log.length === 1, 'the next question')
+  })
+
+  const OLD_STATES: ReadonlyArray<BuilderSessionState['status']> = ['goal-set', 'first-request', 'proposing', 'next-step', 'approval', 'running', 'confirm', 'effect-question', 'questions', 'pick', 'screenshot', 'value', 'error']
+
+  test.each(OLD_STATES)('a session stored by the older version in "%s" opens on the help card with its steps (4.7)', async (status) => {
+    const h = await startLed([openReports, openHistory])
+    await waitForState((s) => s?.status === 'approval', 'the question')
+    await h.service.approveStep()
+    const built = await waitForState((s) => s?.status === 'approval' && s.log.length === 1, 'the next question')
+    const { led: _led, ledLast: _last, ...old } = built
+    void _led
+    void _last
+    await saveBuilderSession({ ...old, status })
+    const sends = h.sentTurnLists.length
+    const state = await h.service.state()
+    expect(state?.status).toBe('next-step')
+    expect(state?.led?.help?.reason).toBe('take-over')
+    expect(state?.stepCount).toBe(1)
+    expect(h.sentTurnLists).toHaveLength(sends)
+  })
+
+  test('the old states stay as they are while the setting is off', async () => {
+    const h = harness()
+    await startSession(h)
+    expect((await h.service.state())?.led).toBeUndefined()
+  })
+})
+
+
+describe('the AI leads through lists, saving and the end (add-ai-led-building 6)', () => {
+  const led = (answer: Record<string, unknown>): string => ['```json', JSON.stringify({ say: 'Next', ...answer }), '```'].join('\n')
+  const money = { moves: false, why: 'opens a page' }
+  const SIMILAR = { locator: 'css=ul > li > a', count: 3, names: ['Ad 1', 'Ad 2', 'Ad 3'] }
+  const openEach = led({ action: { kind: 'click', target: 'e1', each: true, money } })
+  const readSalary = led({ action: { kind: 'extract', target: 'e4', value: 'salary' } })
+  const itemDone = led({ itemDone: true })
+  const save = led({ save: { values: ['salary'], kind: 'csv' } })
+  const finished = led({ finished: true })
+  const pages = led({ nextPages: { target: 'e3' } })
+
+  interface Options {
+    similar?: (typeof SIMILAR & { paymentButtons?: string[] }) | null
+    listThere?: boolean
+    rows?: true
+    matches?: number[]
+  }
+
+  async function start(answers: string[], options: Options = {}): Promise<Harness> {
+    const h = harness({ settleMs: 0 })
+    await updateSettings({ ledBuilding: true })
+    const similar = options.similar === undefined ? SIMILAR : options.similar
+    const matches = [...(options.matches ?? [3, 4])]
+    const base = h.deps.sendToTab
+    h.service = h.rebuild({
+      settleMs: 0,
+      sendToTab: async (tab, message) => {
+        if (message.type === 'builder-row' && options.rows === true) return { type: 'builder-row-result', ok: true, rows: { locator: SIMILAR.locator, count: 3 }, position: 1, presentIn: 3, fields: ['css=span'] }
+        if (message.type === 'builder-pager') return { type: 'builder-pager-result', ok: true, by: 'number', target: ['css=ul.pager'] }
+        if (message.type === 'builder-highlight-locator') return { type: 'builder-highlight-locator-result', matched: true, matches: matches.length > 1 ? matches.shift() : matches[0] }
+        const reply = await base(tab, message)
+        if (message.type === 'builder-highlight-proposal' && message.id === 'e1' && similar !== null) return { ...(reply as object), similar }
+        if (message.type === 'builder-check-expect' && message.expect.elementPresent === SIMILAR.locator) {
+          return { type: 'builder-check-expect-result', checks: [{ check: 'elementPresent', passed: options.listThere !== false }], url: START_URL }
+        }
+        return reply
+      },
+      runStep: async (_tab, request) => {
+        h.runCalls.push({ kind: request.kind, locators: request.locators })
+        const url = request.kind === 'next-page' ? `${START_URL}?page=2` : request.kind === 'navigate' && request.url !== undefined ? request.url : 'https://portal.example/reports'
+          // An item of a list inside an item has a page of its own.
+          + (request.kind === 'click' && h.page.url === 'https://portal.example/reports' ? '/1' : '')
+        if (request.kind !== 'next-page') h.page.url = url
+        return { ok: true, matchCount: 1, url, checks: [{ check: 'elementPresent', passed: true }], ...(request.kind === 'extract' ? { extracted: [{ name: 'salary', value: '2000' }] } : {}) }
+      },
+    })
+    h.answers.push(...answers)
+    expect((await h.service.start(startInput())).ok).toBe(true)
+    return h
+  }
+
+  const asked = async (h: Harness, what: string): Promise<string> => {
+    let question = ''
+    for (let attempt = 0; attempt < 200; attempt += 1) {
+      question = (await h.service.state())?.led?.question ?? ''
+      if (question.includes(what)) return question
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+    const state = (await loadBuilderSession()) as BuilderSessionState
+    throw new Error(`never asked "${what}": ${state.status} ${question} ${JSON.stringify(state.ledHelp)} ${state.notice} ${h.sentTurnLists.at(-1)?.at(-1)?.content.slice(0, 200)}`)
+  }
+  const yes = async (h: Harness, what: string): Promise<void> => {
+    await asked(h, what)
+    expect((await h.service.approveStep()).ok).toBe(true)
+  }
+  const lastTurn = (h: Harness): string => h.sentTurnLists.at(-1)?.at(-1)?.content ?? ''
+  const session = async (): Promise<BuilderSessionState> => (await loadBuilderSession()) as BuilderSessionState
+
+  test('a list is recognised without being told, with "Only this one" as the other choice (6.1)', async () => {
+    const h = await start([openEach, readSalary])
+    await asked(h, 'I will open each of these 3 items')
+    expect((await h.service.state())?.proposal?.each?.count).toBe(3)
+    await h.service.approveStep(undefined, false)
+    await asked(h, 'as the salary')
+    expect((await session()).log[0]?.capture.each).toBeUndefined()
+  })
+
+  test('"Yes" keeps the repeat, and a list inside an item is a repeat inside it (6.1)', async () => {
+    const h = await start([openEach, openEach, readSalary])
+    await yes(h, 'each of these 3')
+    await asked(h, 'each of these 3')
+    expect((await session()).log[0]?.capture.each?.count).toBe(3)
+    await h.service.approveStep()
+    await asked(h, 'as the salary')
+    expect((await session()).log.filter((step) => step.capture.each !== undefined)).toHaveLength(2)
+  })
+
+  test('no similar items: sent back once, then the user is asked to point at two (6.1)', async () => {
+    const h = await start([openEach, openEach], { similar: null })
+    await waitForState((s) => s?.status === 'pick', 'the help card')
+    expect((await h.service.state())?.led?.help).toEqual({ reason: 'stuck', items: true })
+    expect(h.sentTurnLists).toHaveLength(2)
+  })
+
+  test('a payment button among the similar items rules out every item (6.1)', async () => {
+    const h = await start([openEach, led({ action: { kind: 'click', target: 'e1', money } })], { similar: { ...SIMILAR, paymentButtons: ['Pay now'] } })
+    await asked(h, 'I will open “Reports”')
+    expect((await h.service.state())?.proposal?.each).toBeUndefined()
+    expect(lastTurn(h)).toContain('without "each"')
+  })
+
+  test('"I am done with this one": "Yes" goes back to the list (6.2)', async () => {
+    const h = await start([openEach, readSalary, itemDone, itemDone, finished])
+    await yes(h, 'each of these 3')
+    await yes(h, 'as the salary')
+    expect(await asked(h, 'I am done with this one')).toBe('I am done with this one and will do the same for the other 2, without leaving any out. Is this right?')
+    await h.service.approveStep()
+    await waitForState((s) => s?.log.length === 3 && s.status === 'approval', 'the next question')
+    expect(JSON.stringify(h.sentTurnLists.at(-1))).toContain('are not saved and cannot be saved after the repeat')
+    expect((await session()).log.at(-1)?.capture.endsEach).toBe(true)
+  })
+
+  const back = led({ back: true })
+  const readRows = led({ action: { kind: 'extract', target: 'e4', value: 'job_type', each: true } })
+
+  test('"back" from an item just opened is asked, and takes the step that opened it out (5.6)', async () => {
+    const h = await start([openEach, back, openEach])
+    await yes(h, 'each of these 3')
+    expect(await asked(h, 'go back')).toBe('I will go back to the page before, and take out the step that opened this one. Is this right?')
+    expect((await session()).log).toHaveLength(1)
+    await h.service.approveStep()
+    await asked(h, 'each of these 3')
+    expect((await session()).log).toHaveLength(0)
+    expect(h.page.url).toBe(START_URL)
+    expect(lastTurn(h)).toContain('The page before is shown again')
+  })
+
+  test('"back" after a read on a page opened once becomes a step (5.6)', async () => {
+    const h = await start([led({ action: { kind: 'click', target: 'e1', money } }), readSalary, back, openEach])
+    await yes(h, 'I will open')
+    await yes(h, 'as the salary')
+    expect(await asked(h, 'go back')).toBe('I will go back to the page before. Is this right?')
+    await h.service.approveStep()
+    await asked(h, 'each of these 3')
+    const { log } = await session()
+    expect(log).toHaveLength(3)
+    expect(log[2]).toMatchObject({ type: 'navigate', url: START_URL })
+  })
+
+  test('"back" with nothing opened, or with work done on an item, is sent back in the format of this session (5.6)', async () => {
+    const none = await start([back, openEach])
+    await asked(none, 'each of these 3')
+    expect(lastTurn(none)).toContain('no step has opened a page yet')
+    expect(lastTurn(none)).toContain('"itemDone": true')
+    expect(lastTurn(none)).not.toContain('GUIDED ANSWER FORMAT')
+
+    const item = await start([openEach, readSalary, back, save])
+    await yes(item, 'each of these 3')
+    await yes(item, 'as the salary')
+    await waitForState((s) => (s?.saving ?? null) !== null, 'the saving card')
+    expect(lastTurn(item)).toContain('answer "itemDone"')
+  })
+
+  test('answers to questions come with the page as it is now; after going back by hand only "back" goes on (5.7)', async () => {
+    const h = await start([openEach, led({ questions: ['Which words mean full time?'] }), openEach, back, openEach])
+    await yes(h, 'each of these 3')
+    const waiting = await waitForState((s) => s?.status === 'questions', 'the question')
+    h.page.url = waiting.log[0]?.capture.url ?? ''
+    expect((await h.service.answerQuestions([{ id: 'q1', question: 'Which words mean full time?', answer: 'Täistööaeg' }])).ok).toBe(true)
+    await asked(h, 'go back')
+    const turn = h.sentTurnLists[2]?.at(-1)?.content ?? ''
+    expect(turn).toContain('answer: "Täistööaeg"')
+    expect(turn).toContain('PAGE OUTLINE')
+    expect(turn).toContain('went back by hand')
+    expect(turn).not.toContain('say "done"')
+    await h.service.approveStep()
+    await asked(h, 'each of these 3')
+    expect((await session()).log).toHaveLength(0)
+    expect((await session()).ledReturned).toBeUndefined()
+  })
+
+  test('a repeat that reads rows cannot open an item: the AI is told to end it first (5.8)', async () => {
+    const h = await start([readRows, openEach, itemDone, itemDone, openEach], { rows: true })
+    await yes(h, 'from each of these')
+    await asked(h, 'I am done with this one')
+    expect(JSON.stringify(h.sentTurnLists)).toContain('only reads in the rows of the list')
+    expect((await session()).log).toHaveLength(1)
+    await h.service.approveStep()
+    await asked(h, 'each of these 3')
+  })
+
+  test('"No" with words leaves the repeat open (6.2)', async () => {
+    const h = await start([openEach, readSalary, itemDone, itemDone, led({ action: { kind: 'extract', target: 'e4', value: 'town' } })])
+    await yes(h, 'each of these 3')
+    await yes(h, 'as the salary')
+    await asked(h, 'I am done with this one')
+    await h.service.rejectStep()
+    await h.service.ledAction('send', 'also read the town')
+    await asked(h, 'as the town')
+    expect((await session()).log).toHaveLength(2)
+    expect(lastTurn(h)).toContain('A repeat is OPEN')
+  })
+
+  test('nothing done on the item yet, or a list that is gone (6.2)', async () => {
+    const early = await start([openEach, itemDone, readSalary])
+    await yes(early, 'each of these 3')
+    await asked(early, 'as the salary')
+    expect(lastTurn(early)).toContain('nothing was done on this item yet')
+
+    const gone = await start([openEach, readSalary, itemDone, itemDone], { listThere: false })
+    await yes(gone, 'each of these 3')
+    await yes(gone, 'as the salary')
+    await asked(gone, 'I am done with this one')
+    await gone.service.approveStep()
+    await waitForState((s) => s?.status === 'pick', 'the help card')
+    expect((await session()).notice).toContain('The repeat stays open')
+    expect((await session()).log).toHaveLength(2)
+  })
+
+  async function closedRepeat(answers: string[], options: Options = {}): Promise<Harness> {
+    const h = await start([openEach, readSalary, save, itemDone, itemDone, ...answers], options)
+    await yes(h, 'each of these 3')
+    await yes(h, 'as the salary')
+    await waitForState((s) => s?.saving != null, 'the saving card')
+    await h.service.confirmSaving()
+    await yes(h, 'I am done with this one')
+    return h
+  }
+
+  test('result pages are proposed after a repeat, and "Yes" adds them (6.3)', async () => {
+    const h = await closedRepeat([pages, finished])
+    expect(await asked(h, 'There are more pages')).toContain('the next one shows 4 items')
+    await h.service.approveStep()
+    await asked(h, 'Is something missing?')
+    expect((await session()).log.at(-1)?.capture.pages).toEqual({ by: 'number', count: 4 })
+  })
+
+  test('"Only this page" keeps the repeat and is not asked again (6.3)', async () => {
+    const h = await closedRepeat([pages, pages, finished])
+    await asked(h, 'There are more pages')
+    await h.service.rejectStep()
+    await asked(h, 'Is something missing?')
+    expect((await session()).log.some((step) => step.capture.pages !== undefined)).toBe(false)
+    expect((await session()).refusals ?? 0).toBeLessThan(2)
+  })
+
+  test('a list that is not found on the next page is said, and the repeat is kept (6.3)', async () => {
+    const h = await closedRepeat([pages, finished], { matches: [3, 0] })
+    await asked(h, 'Is something missing?')
+    expect((await session()).log.some((step) => step.capture.pages !== undefined)).toBe(false)
+    expect((await session()).notice).toContain('the list of items was not found')
+    expect(lastTurn(h)).toContain('cannot be used')
+  })
+
+  test('saving opens the card with the wanted value ticked; the AI names no file (6.4)', async () => {
+    const h = await start([readSalary, led({ save: { values: ['title'] } }), save])
+    await yes(h, 'as the salary')
+    const state = await waitForState((s) => s?.saving != null, 'the saving card')
+    expect(state.saving).toMatchObject({ destination: 'csv', ticked: ['salary'] })
+    expect((await session()).log.some((step) => step.type === 'collect')).toBe(false)
+    h.answers.push(finished)
+    expect((await h.service.confirmSaving()).ok).toBe(true)
+    await asked(h, 'Is something missing?')
+    expect((await session()).log.filter((step) => step.type === 'collect')).toHaveLength(1)
+  })
+
+  test('the AI saves the address and the date without reading them from the page', async () => {
+    const h = await start([readSalary, led({ save: { values: ['salary', 'page_url', 'run_date'] } })])
+    await yes(h, 'as the salary')
+    const state = await waitForState((s) => s?.saving != null, 'the saving card')
+    expect(state.saving?.ticked).toEqual(['salary', 'page_url', 'run_date'])
+    expect(h.sentTurnLists.flat().map((turn) => turn.content).join('\n')).not.toContain('were not read where they can be saved')
+  })
+
+  test('"finished" too early is sent back: nothing to save, then values not saved (6.6)', async () => {
+    const h = await start([finished, readSalary, finished, finished])
+    await yes(h, 'as the salary')
+    await asked(h, 'Is something missing?')
+    const turns = JSON.stringify(h.sentTurnLists.at(-1))
+    expect(turns).toContain('the job is not finished')
+    expect(turns).toContain('read and are not saved')
+  })
+
+  test('"Something is missing" goes on with the user\'s words, and "That\'s everything" ends (6.6)', async () => {
+    const h = await start([readSalary, finished, finished, led({ action: { kind: 'extract', target: 'e4', value: 'town' } })])
+    await yes(h, 'as the salary')
+    await asked(h, 'Is something missing?')
+    await h.service.rejectStep('I also need the town')
+    expect((await h.service.state())?.led?.help?.reason).toBe('missing')
+    await h.service.ledAction('send', 'I also need the town')
+    await asked(h, 'as the town')
+
+    const done = await start([readSalary, finished, finished])
+    await yes(done, 'as the salary')
+    await asked(done, 'Is something missing?')
+    expect((await done.service.finish(true)).ok).toBe(true)
+    expect((await session()).status).toBe('standing-questions')
+  })
+
+  test('a failed test run goes back and the AI is asked again with the reason (6.7)', async () => {
+    const h = await start([readSalary, finished, finished, readSalary])
+    await yes(h, 'as the salary')
+    await asked(h, 'Is something missing?')
+    await h.service.finish(true)
+    await saveBuilderSession({ ...(await session()), status: 'replay-failed', lastReport: { step: 'Read “salary”', stepId: 's1', check: 'elementPresent', message: 'the value was not found' } as never })
+    expect((await h.service.fixReplay()).ok).toBe(true)
+    await asked(h, 'as the salary')
+    expect(lastTurn(h)).toContain('the value was not found')
+    expect((await session()).log).toHaveLength(0)
+  })
+})
+
+describe('the AI looks before it asks (add-ai-led-building 9)', () => {
+  const led = (answer: Record<string, unknown>): string => ['```json', JSON.stringify({ say: 'Next', ...answer }), '```'].join('\n')
+  const money = { moves: false, why: 'opens a page' }
+  const LIST = { locator: 'css=ul > li > a', count: 6, names: ['1', '2', '3', '4', '5', '6'] }
+  const ad = (n: number): string => `https://portal.example/ad/${n}`
+  /** Ads 3 and 5 are in English; ad 4 is part time. */
+  const FIELDS: Record<number, Record<string, string>> = {
+    1: { 'Töö tüüp': 'täistööaeg', Asukoht: 'Tallinn' },
+    2: { 'Töö tüüp': 'täistööaeg', Asukoht: 'Tartu' },
+    3: { 'Job type': 'Full-time', Location: 'Narva' },
+    4: { 'Töö tüüp': 'osaline tööaeg', Asukoht: 'Pärnu' },
+    5: { 'Job type': 'Full-time', Location: 'Viljandi' },
+    6: { 'Töö tüüp': 'täistööaeg', Asukoht: 'Valga' },
+  }
+  const openEach = led({ action: { kind: 'click', target: 'e1', each: true, money } })
+  const readType = led({ action: { kind: 'extract', target: 'e4', value: 'job_type' } })
+  const look = led({ lookAround: { value: 'job_type' } })
+  const lookEnglish = led({ lookAround: { value: 'job_type', names: ['Job type'] } })
+  const fullTime = led({ onlyWhen: { value: 'job_type', names: ['Töö tüüp', 'Job type'], texts: ['täistööaeg', 'Full-time'] } })
+  const itemDone = led({ itemDone: true })
+
+  async function start(answers: string[], fields = FIELDS): Promise<Harness> {
+    const h = harness({ settleMs: 0 })
+    await updateSettings({ ledBuilding: true })
+    const base = h.deps.sendToTab
+    const shown = (): Record<string, string> => fields[Number(/\/ad\/(\d+)/.exec(h.page.url)?.[1] ?? 0)] ?? {}
+    h.service = h.rebuild({
+      settleMs: 0,
+      sendToTab: async (tab, message) => {
+        if (message.type === 'builder-fields') return { type: 'builder-fields-result', fields: Object.entries(shown()).map(([caption, value]) => ({ caption, value })) }
+        const reply = await base(tab, message)
+        if (message.type === 'builder-highlight-proposal') {
+          if (message.id === 'e1') return { ...(reply as object), similar: LIST }
+          if (message.id === 'e4') return { ...(reply as object), locators: [{ locator: 'beside=Töö tüüp', matches: 1 }, { locator: 'css=aside > div', matches: 1 }, { locator: 'pos=1,2', matches: 1 }] }
+          if (message.id === 'e3') return { ...(reply as object), href: ad(5) }
+        }
+        if (message.type === 'builder-check-expect') return { type: 'builder-check-expect-result', checks: [{ check: 'elementPresent', passed: true }], url: START_URL }
+        return reply
+      },
+      runStep: async (_tab, request) => {
+        h.runCalls.push({ kind: request.kind, locators: request.locators, ...(request.url !== undefined ? { url: request.url } : {}) })
+        if (request.kind === 'navigate') return { ok: true, matchCount: 1, url: request.url as string, checks: [] }
+        if (request.kind === 'click') {
+          const n = /^nth=(\d+)\|/.exec(request.locators[0] ?? '')?.[1]
+          if (n === undefined && request.locators[0] === 'css=#e3' && h.page.url !== ad(1)) return { ok: false, error: 'not-found' }
+          return { ok: true, matchCount: 1, url: n !== undefined ? ad(Number(n)) : request.locators[0] === 'css=#e3' ? h.page.url : ad(1), checks: [{ check: 'textVisible', passed: true }] }
+        }
+        const value = request.locators.filter((locator) => locator.startsWith('beside=')).map((locator) => shown()[locator.slice('beside='.length)]).find((text) => text !== undefined)
+        if (value === undefined) return { ok: false, error: 'not-found' }
+        return { ok: true, matchCount: 1, url: h.page.url, checks: [{ check: 'elementPresent', passed: true }], extracted: [{ name: request.extractName as string, value }] }
+      },
+    })
+    h.answers.push(...answers)
+    expect((await h.service.start(startInput())).ok).toBe(true)
+    return h
+  }
+
+  const session = async (): Promise<BuilderSessionState> => (await loadBuilderSession()) as BuilderSessionState
+  const asked = async (h: Harness, what: string): Promise<string> => {
+    for (let attempt = 0; attempt < 300; attempt += 1) {
+      const question = (await h.service.state())?.led?.question ?? ''
+      if (question.includes(what)) return question
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+    const state = await session()
+    throw new Error(`never asked "${what}": ${state.status} ${JSON.stringify(state.ledHelp)} ${state.notice} ${lastTurn(h).slice(0, 400)}`)
+  }
+  const yes = async (h: Harness, what: string): Promise<void> => {
+    await asked(h, what)
+    expect(await h.service.approveStep()).toMatchObject({ ok: true })
+  }
+  const lastTurn = (h: Harness): string => h.sentTurnLists.at(-1)?.at(-1)?.content ?? ''
+  const allTurns = (h: Harness): string => (h.sentTurnLists.at(-1) ?? []).filter((turn) => turn.role === 'user').map((turn) => turn.content).join('\n')
+  const opened = async (answers: string[], fields = FIELDS): Promise<Harness> => {
+    const h = await start([openEach, readType, ...answers], fields)
+    await yes(h, 'each of these 6')
+    await yes(h, 'as the job type')
+    return h
+  }
+
+  test('two languages become one step: the field is found under both captions and the user ticks the texts', async () => {
+    const h = await opened([look, lookEnglish, fullTime, itemDone])
+    expect(await asked(h, 'Which job type do you want?')).toBe('I looked at other items too. Which job type do you want?')
+    const view = (await h.service.state())?.led
+    expect(view?.ask).toBe('onlyWhen')
+    expect(view?.choice).toEqual({ looked: 6, without: 0, texts: [{ text: 'täistööaeg', count: 3, ticked: true }, { text: 'Full-time', count: 2, ticked: true }, { text: 'osaline tööaeg', count: 1, ticked: false }] })
+    // Looking added nothing, and the stored pages answered the second look.
+    expect((await session()).log).toHaveLength(2)
+    expect(h.runCalls.filter((call) => call.locators[0]?.startsWith('nth='))).toHaveLength(5)
+    expect(h.page.url).toBe(ad(1))
+
+    expect((await h.service.approveStep()).ok).toBe(true)
+    await asked(h, 'I am done with this one')
+    const { log } = await session()
+    expect(log).toHaveLength(2)
+    const read = log[1]
+    expect(read?.type === 'extract' && read.target?.locators).toEqual(['beside=Töö tüüp', 'beside=Job type'])
+    expect(read?.capture.condition).toMatchObject({ join: 'any', otherwise: 'skip', comparisons: [{ is: 'equals', value: 'täistööaeg' }, { is: 'equals', value: 'Full-time' }] })
+    expect((await h.service.state())?.led?.question).not.toContain('without leaving any out')
+  })
+
+  test('the AI hears the texts of this field only; of pages without it, the captions', async () => {
+    const h = await opened([look, lookEnglish, fullTime])
+    await asked(h, 'Which job type')
+    const told = allTurns(h)
+    expect(told).toContain('"täistööaeg" on 3')
+    expect(told).toContain('On 2 of them there is no such field')
+    expect(told).toContain('"Job type"')
+    expect(told).toContain('"Full-time" on 2')
+    for (const town of ['Tartu', 'Narva', 'Pärnu', 'Viljandi', 'Valga']) expect(told).not.toContain(town)
+  })
+
+  test('the user decides: their ticks are used, none is refused, and a text that was not found never reaches them', async () => {
+    const invented = led({ onlyWhen: { value: 'job_type', names: ['Töö tüüp'], texts: ['täiskoht'] } })
+    const h = await opened([look, invented, lookEnglish, fullTime, itemDone])
+    await asked(h, 'Which job type')
+    expect(allTurns(h)).toContain('these texts were not found: "täiskoht"')
+    expect((await h.service.approveStep(undefined, undefined, [])).ok).toBe(false)
+    expect((await session()).log[1]?.capture.condition).toBeUndefined()
+    expect((await h.service.approveStep(undefined, undefined, ['osaline tööaeg'])).ok).toBe(true)
+    await asked(h, 'I am done with this one')
+    expect((await session()).log[1]?.capture.condition).toMatchObject({ comparisons: [{ value: 'osaline tööaeg' }] })
+    // The next steps are made on an item that counts.
+    expect(h.runCalls.some((call) => call.locators[0] === `nth=4|${LIST.locator}`)).toBe(true)
+  })
+
+  test('asking the user for the words is sent back once with "look first"', async () => {
+    const ask = led({ questions: ['Which words mean full-time?'] })
+    const h = await opened([ask, look, lookEnglish, fullTime])
+    await asked(h, 'Which job type')
+    expect(allTurns(h)).toContain('the user does not know how the site words "job_type"')
+  })
+
+  test('onlyWhen without looking is sent back', async () => {
+    const h = await opened([fullTime, look, lookEnglish, fullTime])
+    await asked(h, 'Which job type')
+    expect(allTurns(h)).toContain('answer "lookAround" with "job_type" first')
+  })
+
+  test('the user goes back to the list and points at an English item: it is looked at, and no step is made', async () => {
+    const clickExample = led({ action: { kind: 'click', target: 'e3', money } })
+    const h = await opened([led({ stuck: { looked: 'the English words' } }), clickExample, look, lookEnglish, fullTime])
+    await waitForState((s) => s?.status === 'pick', 'the help card')
+    h.page.url = START_URL
+    await h.service.handlePickedReport(entryOf('e3') ?? null, (await session()).sessionId)
+    expect((await h.service.ledAction('send', 'this one is in English')).ok).toBe(true)
+    await asked(h, 'Which job type')
+    expect((await h.service.state())?.led?.choice?.looked).toBe(6)
+    expect((await session()).log).toHaveLength(2)
+    expect(h.runCalls.some((call) => call.kind === 'navigate' && call.url === ad(5))).toBe(true)
+    expect(h.page.url).toBe(ad(1))
+    // The id of the pointed element was right in one outline only.
+    const demands = (h.sentTurnLists.at(-1) ?? []).filter((turn) => turn.content.includes('the user pointed at element'))
+    expect(demands).toHaveLength(1)
+    expect(lastTurn(h)).toContain('— the user pointed at “Payment history”')
+  })
+
+  test('a step that works on this item only is found before the repeat ends, and can be taken out', async () => {
+    const onlyHere = led({ action: { kind: 'click', target: 'e3', money } })
+    const h = await opened([look, lookEnglish, fullTime, onlyHere, itemDone, led({ drop: { step: 3 } }), itemDone])
+    await yes(h, 'Which job type')
+    await yes(h, 'I will open “Payment history”')
+    expect(await asked(h, 'I will take this step out again')).toContain('Payment history')
+    expect(allTurns(h)).toContain('worked on none of them')
+    expect((await session()).log).toHaveLength(3)
+    await h.service.approveStep()
+    await asked(h, 'I am done with this one')
+    expect((await session()).log).toHaveLength(2)
+  })
+
+  test('the saving card ticks the address of each item, and says when Google is missing', async () => {
+    const h = await opened([led({ save: { values: ['job_type'], kind: 'sheet' } })])
+    await waitForState((s) => s?.saving !== undefined && s.saving !== null, 'the saving card')
+    const state = await session()
+    expect(state.saving?.ticked).toEqual(['job_type', 'page_url'])
+    if (state.saving?.destination === 'csv') expect(state.notice).toContain('cannot save to Google')
+    void h
+  })
+})
+
+describe('the AI leads a change and an edit (add-ai-led-building 7.2)', () => {
+  const led = (answer: Record<string, unknown>): string => ['```json', JSON.stringify({ say: 'Next', ...answer }), '```'].join('\n')
+  const open = (target: string): string => led({ action: { kind: 'click', target, money: { moves: false, why: 'opens a page' } } })
+  const lastTurn = (h: Harness): string => h.sentTurnLists.at(-1)?.at(-1)?.content ?? ''
+
+  test('a confirmed step is changed with the same cards', async () => {
+    const h = harness({ settleMs: 0 })
+    await updateSettings({ ledBuilding: true })
+    h.answers.push(open('e1'), open('e3'), open('e3'))
+    await h.service.start(startInput())
+    await waitForState((s) => s?.status === 'approval', 'the question')
+    await h.service.approveStep()
+    await waitForState((s) => s?.status === 'approval' && s.log.length === 1, 'the next question')
+
+    await h.service.ledAction('show-me')
+    expect((await h.service.changeStep('s1')).ok).toBe(true)
+    expect((await h.service.state())?.led?.help?.reason).toBe('change')
+    expect((await h.service.ledAction('send', 'the payment history instead')).ok).toBe(true)
+    await waitForState((s) => s?.status === 'approval', 'the question about the new step')
+    expect(lastTurn(h)).toContain('CHANGING a confirmed step')
+    await h.service.approveStep()
+    const state = await waitForState((s) => s?.status === 'pick' && s.change === undefined, 'the changed workflow')
+    expect(state.log).toHaveLength(1)
+    expect(state.log[0]?.capture.a11y?.name).toBe('Payment history')
+  })
+
+  test('an edit of an approved workflow goes on led after the AI said where it begins', async () => {
+    const h = harness({ settleMs: 0 })
+    await updateSettings({ ledBuilding: true })
+    h.editBaseline = { doc: editBaselineDoc(), nextVersion: 3 }
+    h.answers.push(continuationAnswer(1), open('e3'))
+    expect((await h.service.start({ ...editStartInput(), editRequest: 'open the payment history too' })).ok).toBe(true)
+    if ((await loadBuilderSession())?.status === 'first-request') await h.service.sendRequest()
+    await waitForState((s) => s?.status === 'approval', 'the question')
+    expect(lastTurn(h)).toContain('open the payment history too')
+    expect((await h.service.state())?.led?.question).toBe('I will open “Payment history”. Is this right?')
+    expect((await h.service.state())?.stepCount).toBe(1)
+  })
+})
+

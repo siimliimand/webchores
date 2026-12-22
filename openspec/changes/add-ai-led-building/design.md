@@ -63,16 +63,20 @@ The last step's result stays on the next card with "Undo". Undo uses `removeStep
 | `action`, `condition` | as today; the target may be any id of the latest outline | id exists; money checks; not refused before |
 | `action` with `each` | the AI sees a repeated job | the frame finds the similar items; fewer than 2 is sent back |
 | `itemDone` | nothing more to do on this item | a repeat is open and more than its opening step was done |
+| `back` | show the page before this one | the step that opened this page is the last one: it is taken out; steps were made here since: going back becomes a step; on an item with work done: sent back, `itemDone` is the way |
 | `nextPages` | go through the result pages | a repeat just ended; the next page has the list |
 | `save` | names of read values, and the kind of file if the user named one | the values were read in this scope; opens the saving card |
+| `lookAround` | see what a read field says on other items (decision 12) | a repeat that opens items is open and the field was read by its caption |
+| `onlyWhen` | go on only with items whose field says one of these texts | every text was found by `lookAround`; the user ticks the texts |
+| `drop` | take a confirmed step out again | the step exists; asked before |
 | `stuck` | what it looked for, in plain words | opens the help card |
 | `finished` | the job is covered | goal checks and loose ends; otherwise sent back with what is missing |
 
-`row`, `back` and `done` leave the contract. When the user pointed, the old rule stays: the target must be that element.
+`row` and `done` leave the contract. `back` left it too and came back with a new meaning (decision 059). When the user pointed, the old rule stays: the target must be that element.
 
 ### 4. What the AI is told
 
-Each turn has the user's sentence as the job to do (today it is "background only"), all corrections so far, the numbered confirmed steps, whether a repeat is open and at which level, names of values read and not saved, and a fresh outline. A read is reported as "read", never with its value.
+Each turn has the user's sentence as the job to do (today it is "background only"), all corrections so far, the numbered confirmed steps, whether a repeat is open and at which level, names of values read and not saved, and a fresh outline. A read is reported as "read", never with its value; the one exception is decision 12.
 
 The device adds two hints it can know without the AI: the outline's entries that belong to one group get the same group number and its size, and entries that look like a pager are marked. This makes lists visible to a weak model without sending more text than today.
 
@@ -116,7 +120,30 @@ After approval the panel asks "How often?" with the existing schedule form: only
 
 No card uses these words: element, outline, locator, session, turn, route, hosted, key, draft, replay, background, pair. A test goes through the texts of the cards a new user meets and fails on them. "Workflow" stays, because the store page and the website use it.
 
+### 12. The AI looks before it asks
+
+From the owner's cvkeskus.ee session of 2026-12-20. The job was "only full-time", on pages in Estonian and English. The AI asked the user which words mean full-time; the user did not know and asked it to find out. It had no way to look at another ad, so the example became steps of the repeat.
+
+`lookAround` names a value that was read. The extension opens up to 8 items spread over the list, and 8 more when the AI asks, notes each page's captions with their short texts on the device, and shows the first item again. Nothing becomes a step. The AI hears how often each text of THAT field was found, and for pages without the field only the names of their captions. When it names a caption that means the same ("Job type"), the stored pages answer without another visit. The user's own example, a click on an item of the list while the repeat is open, is a look as well.
+
+`onlyWhen` carries the captions and the texts the AI thinks fit. The panel shows every text found with its count, the AI's ticked; the user's ticks decide. The read step then holds all captions, and nothing but captions: a position would read another field on a page in the other language. The comparisons are joined with "or". An item without the field is skipped.
+
+A read with several captions may find none, and which caption a page has is not known before it opens. So the step that opens an item does not wait for a caption; the read waits up to 5 seconds for any of them (`expect.timeoutMs`, already in the workflow format). A second caption that matches is not logged as a changed page.
+
+Sending these texts changes the rule of decision 4. The owner allowed it on 2026-12-20, for the checked field only, texts of at most 60 characters, masked like the outline.
+
+The device guards what a weak model forgets, each at most once for the same state: a question right after a field was read is sent back with "look first"; before the end of a repeat the AI is told when nothing filters the items, and the question to the user says "without leaving any out"; and the steps are tried on up to 3 other items, where a step that works on none of them is sent back so that the AI can `drop` it.
+
+Ids belong to one outline. An element the user pointed at is an id only in the turn right after; later turns name it.
+
+*Alternative:* ask the user to tick texts without telling the AI. Nothing new would be sent, but the AI could not preselect, and could not tell which caption is the same field.
+
+*Alternative:* let the AI judge each item while running. Rejected here: it costs a request for every item of every run.
+
 ## Risks / Trade-offs
+
+- [A text that none of the looked-at items had, such as "Full time", is skipped later without notice] → the card says how many items were looked at; a notice during runs needs a field in the workflow format and is task 9.8.
+- [Opening up to 16 pages takes time] → one after the other, with a line that says what happens; nothing is pressed on them.
 
 - [The model proposes wrong steps and the user is tired by "No"] → measured first (decision 1); after two "No" the panel asks for pointing; the user can lead the whole way.
 - [Users press "Yes" without looking] → the sentence is made by the device, payment buttons stay blocked, the effect question stays, and the whole job is shown and approved at the end.

@@ -31,6 +31,7 @@ import type { BuilderResultReply, BuilderSessionStatus, BuilderUsageReply } from
 import { UPGRADE_LINK_LABEL, type PlanPanelState } from '../plan-logic'
 import * as api from '../api'
 import {
+  POINT_ANSWER_LABEL,
   CONDITION_KEEP_LABEL,
   CONDITION_POINT_AGAIN_LABEL,
   comparisonResultLine,
@@ -89,6 +90,7 @@ import {
   USAGE_SCOPE_NOTE,
 } from '../builder-logic'
 import { BuilderPointing } from './BuilderPointing'
+import { LedCard } from './LedCard'
 import { BuilderSteps } from './BuilderSteps'
 import { SavingCard } from './SavingCard'
 import { siteFromInput } from '../../../lib/siteInput'
@@ -334,6 +336,15 @@ export function BuilderSessionPane({ controller, onDone, onDraftReady, plan = nu
   const draft = session.draft
   const pendingText = pendingRequestText(session)
   const editMode = isEditMode(session)
+  // What the AI-led card covers; its open questions about the whole workflow stay on the cards that have them.
+  const ledCard =
+    session.led !== undefined &&
+    ['approval', 'working', 'pick', 'next-step', 'confirm'].includes(pane) &&
+    session.stepResult?.needsDecimal !== true &&
+    session.looseEnds === null &&
+    session.movedByHand === null &&
+    session.saving === null &&
+    session.change?.broken == null
   const topNotice =
     notice !== null && (
       <p className={`notice notice--${notice.kind === 'error' ? 'error' : 'ok'}`} role="status">
@@ -350,7 +361,7 @@ export function BuilderSessionPane({ controller, onDone, onDraftReady, plan = nu
     )
 
   return (
-    <section className="builder" aria-label={`${editMode ? 'Editing' : 'Guided session'}: ${session.name}`}>
+    <section className="builder" aria-label={`${editMode ? 'Editing' : session.led !== undefined ? 'Building' : 'Guided session'}: ${session.name}`}>
       <button type="button" className="btn btn--link" onClick={onDone}>
         ← Back
       </button>
@@ -375,7 +386,7 @@ export function BuilderSessionPane({ controller, onDone, onDraftReady, plan = nu
           {fewTurnsLine(session)}
         </p>
       )}
-      {session.say !== '' && (
+      {!ledCard && session.say !== '' && (
         <p className="builder-say" role="status">
           {session.say}
         </p>
@@ -432,7 +443,9 @@ export function BuilderSessionPane({ controller, onDone, onDraftReady, plan = nu
         </div>
       )}
 
-      {pane === 'working' && <WorkingCard running={session.status === 'running'} />}
+      {ledCard && <LedCard session={session} busy={busy} run={run} />}
+
+      {!ledCard && pane === 'working' && <WorkingCard running={session.status === 'running'} />}
 
       {/* THE FIRST-REQUEST GATE (privacy spec: the first request's full
           text MUST be viewable before it is sent): the session waits in
@@ -460,7 +473,7 @@ export function BuilderSessionPane({ controller, onDone, onDraftReady, plan = nu
       {/* The proposal card (decision 2): the Approve button exists ONLY for
           a needs-approval proposal — an auto proposal never waits here.
           Reject (with optional words) is available BEFORE anything runs. */}
-      {pane === 'approval' && proposal !== null && (
+      {!ledCard && pane === 'approval' && proposal !== null && (
         <div className="card builder-proposal" data-proposal-card>
           <h2 className="section-title">{proposalHeadline(proposal)}</h2>
           <p>{proposalEffectLine(proposal)}</p>
@@ -518,7 +531,7 @@ export function BuilderSessionPane({ controller, onDone, onDraftReady, plan = nu
         </div>
       )}
 
-      {pane === 'confirm' && (
+      {!ledCard && pane === 'confirm' && (
         <ConfirmPane
           session={session}
           busy={busy}
@@ -584,13 +597,19 @@ export function BuilderSessionPane({ controller, onDone, onDraftReady, plan = nu
             >
               Send answers
             </button>
+            {/* The AI often asks for another element: pointing answers that better than words. */}
+            {session.instruction?.kind === 'user' && (
+              <button type="button" className="btn" data-answer-by-pointing disabled={busy} onClick={() => void run(() => api.builderPickStart())}>
+                {POINT_ANSWER_LABEL}
+              </button>
+            )}
           </div>
         </div>
       )}
 
       {/* Waiting for the user's next element: the only way to a new step. */}
       {(pane === 'pick' || pane === 'next-step') && session.saving != null && <SavingCard session={session} busy={busy} run={run} />}
-      {(pane === 'pick' || pane === 'next-step') && session.saving == null && session.change?.broken == null && <BuilderPointing key={session.picked?.id ?? 'none'} session={session} busy={busy} run={run} />}
+      {!ledCard && (pane === 'pick' || pane === 'next-step') && session.saving == null && session.change?.broken == null && <BuilderPointing key={session.picked?.id ?? 'none'} session={session} busy={busy} run={run} />}
 
       {pane === 'screenshot' && (
         <div className="card builder-screenshot" role="alert">
@@ -741,7 +760,7 @@ export function BuilderSessionPane({ controller, onDone, onDraftReady, plan = nu
         <ErrorPane session={session} plan={plan} busy={busy} onRetry={() => void run(api.builderRetryTurn)} />
       )}
 
-      {canCancelStep(session) && (
+      {!ledCard && canCancelStep(session) && (
         <div className="actions">
           <button type="button" className="btn" data-cancel-step disabled={busy || session.status === 'running'} onClick={() => void run(api.builderCancelStep)}>
             {CANCEL_STEP_LABEL}
@@ -803,7 +822,7 @@ export function BuilderSessionPane({ controller, onDone, onDraftReady, plan = nu
       {pane !== 'draft-ready' && (
         <div className="actions">
           <button type="button" className="btn btn--link btn--hold" onClick={() => void cancelSession()} disabled={busy}>
-            Stop the session
+            {session.led !== undefined ? 'Stop' : 'Stop the session'}
           </button>
         </div>
       )}

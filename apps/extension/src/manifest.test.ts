@@ -18,7 +18,7 @@ import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 
 /** Exactly the required set from wxt.config.ts (no install warnings). */
-const REQUIRED_PERMISSIONS = ["storage", "alarms", "sidePanel", "scripting", "power", "offscreen"];
+const REQUIRED_PERMISSIONS = ["storage", "alarms", "sidePanel", "scripting", "power", "offscreen", "activeTab"];
 
 /** Ship-without list: decision-log 001 (`background`, `debugger`) + Final Plan ("Avoided"). */
 const FORBIDDEN_PERMISSIONS = [

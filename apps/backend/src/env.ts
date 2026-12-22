@@ -205,6 +205,14 @@ export const envSchema = z.object({
   AI_INPUT_USD_PER_MTOK: z.coerce.number().positive().optional(),
   /** Output price in USD per million tokens. Required when AI_VENDOR is set. */
   AI_OUTPUT_USD_PER_MTOK: z.coerce.number().positive().optional(),
+  /**
+   * A second model for building (purposes build-step and edit), with its own
+   * price version (decision-log 056). UNSET: AI_MODEL builds too. The three
+   * go together. Vendor and key are the same as for AI_MODEL.
+   */
+  AI_BUILD_MODEL: z.string().min(1).optional(),
+  AI_BUILD_INPUT_USD_PER_MTOK: z.coerce.number().positive().optional(),
+  AI_BUILD_OUTPUT_USD_PER_MTOK: z.coerce.number().positive().optional(),
   /** Monthly hosted-AI cost cap per account, USD (decision-log 016: 5). Required when AI_VENDOR is set. */
   AI_MONTHLY_CAP_USD: z.coerce.number().positive().optional(),
   /** Hosted attempts per workflow per rolling day (decision-log 016: 10, the device's own day limit). Required when AI_VENDOR is set. */
@@ -330,6 +338,15 @@ export const envSchema = z.object({
       for (const [key, label] of aiRequired) {
         if (env[key] === undefined) {
           ctx.addIssue({ code: 'custom', path: [key], message: `${label} is required when AI_VENDOR is set` })
+        }
+      }
+      // A build model without its prices would be billed at another model's.
+      const build = ['AI_BUILD_MODEL', 'AI_BUILD_INPUT_USD_PER_MTOK', 'AI_BUILD_OUTPUT_USD_PER_MTOK'] as const
+      if (build.some((key) => env[key] !== undefined)) {
+        for (const key of build) {
+          if (env[key] === undefined) {
+            ctx.addIssue({ code: 'custom', path: [key], message: `${key} is required when another AI_BUILD_* setting is set` })
+          }
         }
       }
       if (env.NODE_ENV === 'production' && env.AI_VENDOR === 'scripted') {

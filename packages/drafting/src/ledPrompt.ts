@@ -48,8 +48,10 @@ export interface LedCorrection {
   about: string
   /** The user's words, if they wrote any. */
   words?: string
-  /** The outline id of the element the user pointed at, if they pointed. */
+  /** The id in THIS turn's outline of the element the user pointed at. Ids of earlier outlines name other elements now. */
   pointed?: string
+  /** The words of an element the user pointed at, for the turns after. */
+  pointedName?: string
 }
 
 export interface LedTurnInput {
@@ -63,12 +65,16 @@ export interface LedTurnInput {
   corrections: readonly LedCorrection[]
   /** 0 when no repeat is open; the deepest open level otherwise. */
   repeatLevel: number
+  /** A repeat over opened items is open and nothing decides which of them are done. */
+  everyItem?: boolean
   /** Names of values read and not yet saved. */
   unsaved: readonly string[]
   /** Result pages are possible: a repeat just ended and the outline marks a pager. */
   pagesPossible?: boolean
   /** The result of the last step, in the extension's own words (never a read value). */
   lastResult?: string
+  /** The user's answers to the questions of the last answer. */
+  answered?: ReadonlyArray<{ question: string; answer: string }>
   /** True for the first turn of a session. */
   first?: boolean
   outline: LedOutline
@@ -102,7 +108,11 @@ const HOW_LINES = [
   'The first answer carries "name": a short name for the workflow.',
   'Before you answer, compare the confirmed steps with the job. A confirmed step is done: never propose it again. When every part of the job is covered (values saved if the user wanted them saved), answer "finished".',
   'A step marked "done for every item" has already covered the whole list: do not start that list again. What remains is what the job asks AFTER the list, such as saving the values that were read, or "finished".',
+  'A read with "each": true reads in the rows of the list and opens nothing. When what the job needs is only on the items\' own pages, start with the click that opens one item, with "each": true, and read there.',
   'While a repeat is OPEN you work on ONE item. When nothing more is to be done on this item (also when it does not meet a condition the user asked for), answer "itemDone" — the other items follow by themselves.',
+  'Values read inside a repeat must be saved ("save") BEFORE you answer "itemDone": afterwards they cannot be saved any more.',
+  'The address of the open page (its URL) is never read from the page: the browser\'s address bar is not in the outline, and it need not be. To save it, put "page_url" in the "values" of "save".',
+  'When the job wants only SOME items of a list because of a text on their pages (a kind, a status, a type), do this in order: open one item with "each": true, read that field, answer "lookAround" to learn what it says on the other items and in other languages, then "onlyWhen". Only after that read and save the rest. The user does not know the words a site uses: find them out yourself.',
   'A confirmed condition is in force: do not state it again, propose what it guards.',
   'Never type sign-in details or passwords and never guess what a vague wish means (which limit is "cheap"): answer "stuck" and say what the user has to do or tell you.',
 ]
@@ -115,6 +125,11 @@ export function buildLedTurn(input: LedTurnInput): DraftingTurn {
   }
   lines.push('=== THE JOB (the user\'s own words) ===', input.sentence, `Site: ${input.site}`, '')
   if (input.lastResult !== undefined && input.lastResult.trim() !== '') lines.push(`Result of the last step: ${input.lastResult.trim()}`, '')
+  if (input.answered !== undefined && input.answered.length > 0) {
+    lines.push('=== THE USER ANSWERED YOUR QUESTIONS ===')
+    for (const entry of input.answered) lines.push(`- "${entry.question}" — answer: "${entry.answer}"`)
+    lines.push('')
+  }
   lines.push('=== STEPS CONFIRMED SO FAR ===')
   if (input.confirmed.length === 0) lines.push('(none yet)')
   input.confirmed.forEach((step, index) => {
@@ -128,6 +143,7 @@ export function buildLedTurn(input: LedTurnInput): DraftingTurn {
       ? `A repeat is OPEN (level ${input.repeatLevel}): the steps since "each" are done for every item.`
       : 'No repeat is open.',
   )
+  if (input.everyItem === true) lines.push('Nothing filters the items: EVERY item of the list is done. If the job wants only some of them, answer "lookAround" and "onlyWhen" before you save.')
   lines.push(input.unsaved.length > 0 ? `Values read and not saved: ${input.unsaved.join(', ')}.` : 'No read value is waiting to be saved.')
   if (input.pagesPossible === true) lines.push('Result pages are possible: the outline marks a pager.')
   if (input.refused.length > 0) {
@@ -140,7 +156,7 @@ export function buildLedTurn(input: LedTurnInput): DraftingTurn {
       const parts = [
         `About "${correction.about}":`,
         ...(correction.words !== undefined && correction.words.trim() !== '' ? [`"${correction.words.trim()}"`] : []),
-        ...(correction.pointed !== undefined ? [`— the user pointed at element ${correction.pointed}; your target MUST be that element`] : []),
+        ...(correction.pointed !== undefined ? [`— the user pointed at element ${correction.pointed}; your target MUST be that element`] : correction.pointedName !== undefined && correction.pointedName !== '' ? [`— the user pointed at “${correction.pointedName}”`] : []),
       ]
       lines.push(`- ${parts.join(' ')}`)
     }

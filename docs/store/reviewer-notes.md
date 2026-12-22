@@ -218,8 +218,8 @@ differ slightly — the flow (file pick → validation → approval screen → r
 
 1. **Load the build.** Load the submitted package (unpacked: `chrome://extensions` →
    Developer mode → Load unpacked → the build's `.output/chrome-mv3` directory). No
-   permission warnings appear beyond the six silent required permissions (`storage`,
-   `alarms`, `sidePanel`, `scripting`, `power`, `offscreen`); no host permission and no
+   permission warnings appear beyond the seven silent required permissions (`storage`,
+   `alarms`, `sidePanel`, `scripting`, `power`, `offscreen`, `activeTab`); no host permission and no
    `downloads` are requested at install.
    - `TODO(submission):` **Screenshot A1** — the chrome://extensions page right after
      loading, showing the extension with no permission warnings. Capture: 1280×800 window,
@@ -345,3 +345,19 @@ it is not a legal clearance, the list is not exhaustive, and the user can
 proceed (our terms make the customer responsible for complying with each
 site's rules). Sites NOT on the list may still prohibit automation — the
 absence of a warning means nothing about a site's terms.
+
+## AI-led building (add-ai-led-building)
+
+This ships switched off: a development setting turns it on, and no store build claims it
+until it becomes the way of building.
+
+**The AI proposes, the user decides.** The user writes one sentence. The model answers with
+one step from the same fixed vocabulary (open, click, read, choose, repeat, save), never
+with code. The extension checks the step against the page and the schema, and the user
+answers “Yes” or “No” before a step that acts on the page is run. Reading steps are run
+first, so the question shows what was read. Payment buttons are still refused by the fixed
+list in the package, and a step that may send data still needs its own approval.
+
+**What is sent** is listed in the privacy policy, "When the AI leads the building". Nothing
+is sent before the user presses start, and no AI runs during a workflow.
+

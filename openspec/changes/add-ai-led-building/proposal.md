@@ -11,6 +11,7 @@ The people this product is for are not technical and uninstall it when it asks t
 - When the AI is stuck it says so and asks for the same help: point, write, or both. Pointing stays available at any time.
 - The AI recognises by itself when a job repeats over a list, when one item is done, and when there are more result pages. Each is a proposal the user confirms.
 - When the user wants something saved, the AI proposes what to save and the panel asks where. The user always chooses the place.
+- The AI finds out by itself how a site words something: it looks at other items of the list, in every language found there, and shows the user the texts to tick. Looking adds no steps.
 - The AI says when the job is finished. The user agrees or says what is missing.
 - Our AI is used without a choice. Own keys, costs and request texts move to "Advanced" in Settings or behind one "Details" line.
 - The account is connected before building starts, with one button on the web page instead of a typed code.

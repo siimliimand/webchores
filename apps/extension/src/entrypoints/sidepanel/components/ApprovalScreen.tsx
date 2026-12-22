@@ -14,6 +14,7 @@
  * itself.
  */
 
+import { HowOften } from './HowOften'
 import { browser } from '#imports'
 import { useEffect, useRef, useState } from 'react'
 import type { WorkflowDocument } from '@bwa/workflow-schema'
@@ -41,7 +42,7 @@ import { buildApprovalDiff } from '../view-model'
 import { EMPTY_MEMORY, type MemorySnapshot } from '../memory-logic'
 import { loadMemorySnapshot } from '../memory-store-access'
 import { untestedPathsFor, type ApprovalGate } from '../readiness-logic'
-import { loadWorkflowRecord } from '../../../lib/stores'
+import { loadSettings, loadWorkflowRecord } from '../../../lib/stores'
 import { destinationsOf } from '../../../google/panel'
 import { APPROVAL_GOOGLE_LINE, WHEN_ROWS_ARE_ADDED, choiceLine } from '../google-logic'
 import { planPrompt, UPGRADE_LINK_LABEL, type PlanPanelState } from '../plan-logic'
@@ -243,9 +244,16 @@ export function ApprovalScreen({ workflowId, version, doc, effectByStep, baselin
 
   // Happy end: approved + scheduled → back to the list (it now shows the
   // approved/scheduled chips from the next status poll).
+  // A new workflow without a time of its own: asked once, after the approval (add-ai-led-building 7.1).
+  const [howOften, setHowOften] = useState(false)
   useEffect(() => {
-    if (flow.phase === 'scheduled') onDone()
-  }, [flow.phase, onDone])
+    if (flow.phase !== 'scheduled') return
+    if (doc.trigger !== undefined) {
+      onDone()
+      return
+    }
+    void loadSettings().then((settings) => (settings.ledBuilding === true ? setHowOften(true) : onDone()))
+  }, [flow.phase, onDone, doc])
 
   // add-guided-builder (task 4.3): the approve click's sends follow the
   // pure plan from settings-logic (`approvalSchedulePlan`) — the seam the
@@ -550,6 +558,8 @@ export function ApprovalScreen({ workflowId, version, doc, effectByStep, baselin
           this screen allows approval; it applies to fresh approvals AND
           restore-driven ones (task 4.2's approval-screen half). */}
       <VersionGateSection workflowId={workflowId} version={version} onCanApprove={setGateCanApprove} />
+
+      {howOften && <HowOften workflowId={workflowId} name={doc.name} onDone={onDone} />}
 
       <div className="actions">
         {/* Task 4.2: the approve click IS the schedule request — withheld

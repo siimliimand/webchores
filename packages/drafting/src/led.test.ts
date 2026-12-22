@@ -24,8 +24,16 @@ describe('parseLedAnswer: answers', () => {
       type: 'save',
       save: { values: ['title', 'salary'], kind: 'sheet' },
     })
+    expect(parseLedAnswer(fence({ say: 'Save', save: { values: ['title', 'page_url', 'run_date'] } }))).toMatchObject({
+      type: 'save',
+      save: { values: ['title', 'page_url', 'run_date'] },
+    })
     expect(parseLedAnswer(fence({ say: 'No such button', stuck: { looked: 'a link to the salary' } }))).toMatchObject({ type: 'stuck', looked: 'a link to the salary' })
     expect(parseLedAnswer(fence({ say: 'All done', finished: true }))).toMatchObject({ type: 'finished' })
+  })
+  it('reads back, and only as true', () => {
+    expect(parseLedAnswer(fence({ say: 'Back to the list', back: true }))).toMatchObject({ type: 'back' })
+    expect(parseLedAnswer(fence({ say: 'Back to the list', back: 1 }))).toMatchObject({ type: 'refused' })
   })
   it('reads the bare JSON too', () => {
     expect(parseLedAnswer(JSON.stringify({ say: 'ok', finished: true }))).toMatchObject({ type: 'finished' })
@@ -51,7 +59,7 @@ describe('parseLedAnswer: refusals carry the contract', () => {
     expect(refusal(fence({ say: 'x', actions: [click] }))).toContain('ONE step')
   })
   it('refuses the retired answers by name', () => {
-    for (const key of ['row', 'back', 'done', 'questions', 'outline', 'screenshot']) {
+    for (const key of ['row', 'done', 'screenshot']) {
       expect(refusal(fence({ say: 'x', [key]: true }))).toContain(`"${key}" is not part of this format`)
     }
   })
@@ -104,14 +112,43 @@ describe('buildLedTurn', () => {
     expect(text).toContain('"group": "1/12"')
     expect(text).toContain('"pager": true')
     expect(text).toContain(LED_ANSWER_CONTRACT)
+    expect(text).toContain('put "page_url" in the "values" of "save"')
+    expect(LED_ANSWER_CONTRACT).toContain('never read them from the page')
     expect(text).toContain('PAGE OUTLINE')
   })
   it('says the first answer carries a name only on the first turn', () => {
     expect(buildLedTurn({ ...base, first: true }).content).toContain('The first answer carries "name"')
     expect(buildLedTurn(base).content).not.toContain('The first answer carries "name"')
   })
+  it('carries the answers to its questions', () => {
+    expect(buildLedTurn({ ...base, answered: [{ question: 'Which words?', answer: 'Täistööaeg' }] }).content).toContain('- "Which words?" — answer: "Täistööaeg"')
+  })
   it('never carries a read value: only the name of a read', () => {
     const text = buildLedTurn({ ...base, lastResult: 'Read "title"' }).content
     expect(text).not.toContain('Senior')
+  })
+})
+
+describe('looking before asking (add-ai-led-building 9.1)', () => {
+  const answer = (value: unknown) => parseLedAnswer(JSON.stringify({ say: 'ok', ...(value as object) }))
+
+  it('lookAround, onlyWhen and drop are read', () => {
+    expect(answer({ lookAround: { value: 'job_type', names: ['Job type', 'Job  type'], more: true, target: 'e5' } })).toMatchObject({ type: 'look', look: { value: 'job_type', names: ['Job type'], more: true, target: 'e5' } })
+    expect(answer({ lookAround: { value: 'job_type' } })).toMatchObject({ type: 'look', look: { value: 'job_type', names: [] } })
+    expect(answer({ onlyWhen: { value: 'job_type', names: ['Job type'], texts: ['Full-time'] } })).toMatchObject({ type: 'only-when', onlyWhen: { texts: ['Full-time'] } })
+    expect(answer({ drop: { step: 3 } })).toMatchObject({ type: 'drop', step: 3 })
+  })
+
+  it.each([
+    { lookAround: { value: 'job type' } },
+    { lookAround: { value: 'job_type', target: 'css=a' } },
+    { lookAround: { value: 'job_type', names: 'Job type' } },
+    { onlyWhen: { value: 'job_type', texts: [] } },
+    { onlyWhen: { value: 'job_type', texts: Array.from({ length: 11 }, (_, n) => `t${n}`) } },
+    { drop: { step: 0 } },
+    { drop: 3 },
+    { drop: { step: 1 }, itemDone: true },
+  ])('%j is refused', (value) => {
+    expect(answer(value).type).toBe('refused')
   })
 })

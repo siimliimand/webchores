@@ -30,6 +30,7 @@ vi.mock('../api', () => ({
   repairHandoverStart: vi.fn(),
   repairHandoverCancel: vi.fn(),
   repairStop: vi.fn(),
+  readDraftingKeys: vi.fn(async () => ({})),
   draftingGetState: vi.fn(async () => ({
     type: 'drafting-state',
     workflowId: 'wf-portal',
@@ -50,8 +51,10 @@ vi.mock('../api', () => ({
   },
 }))
 
+const settings = vi.hoisted(() => ({ value: {} as { ledBuilding?: boolean } }))
 vi.mock('../../../lib/stores', () => ({
   loadWorkflowRecord: vi.fn(),
+  loadSettings: vi.fn(async () => settings.value),
 }))
 
 const WORKFLOW_ID = 'wf-portal'
@@ -494,5 +497,72 @@ describe('RepairView', () => {
     await flush()
     expect(api.repairStop).toHaveBeenCalledWith(RUN_ID)
     expect(onDone).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('"Fix it" (add-ai-led-building 7.3)', () => {
+  const settle = async (): Promise<void> => {
+    for (let turn = 0; turn < 4; turn += 1) await act(async () => new Promise((resolve) => setTimeout(resolve, 0)))
+  }
+  const proposing = (selfApply: { ok: true } | { ok: false; reason: string }) =>
+    stateReply({
+      session: session({ status: 'proposing', provider: 'hosted', lastProposal: { version: 3, baselineVersion: 1, doc: REPAIRED_DOC, scopeWidened: false, selfApply } as never }),
+    }) as never
+
+  beforeEach(() => {
+    settings.value = { ledBuilding: true }
+    vi.mocked(loadWorkflowRecord).mockResolvedValue(record())
+    vi.mocked(api.readDraftingKeys).mockResolvedValue({})
+    vi.mocked(api.draftingGetState).mockResolvedValue({ keys: { anthropic: null, google: null }, disclosureSeen: true, hostedDisclosureSeen: true } as never)
+    ;(api.asWorkflowDocument as unknown) = (value: unknown) => value
+  })
+  afterEach(() => {
+    settings.value = {}
+  })
+
+  test('it starts with the stored AI and no notes, and asks nothing first', async () => {
+    render()
+    await settle()
+    expect(api.repairStart).toHaveBeenCalledExactlyOnceWith({ runId: RUN_ID, provider: 'hosted' })
+    expect(radios()).toHaveLength(0)
+    expect(container.querySelector('textarea')).not.toBeNull()
+    expect(textOf()).toContain('Show it myself')
+  })
+
+  test('the fix is one question; "Yes" applies what may apply itself', async () => {
+    vi.mocked(api.repairGetState).mockResolvedValue(proposing({ ok: true }))
+    render()
+    await settle()
+    expect(textOf()).toContain('The button is now called “Search invoices”. Shall I use it?')
+    click(container.querySelector<HTMLButtonElement>('[data-repair-yes]')!)
+    await settle()
+    expect(api.repairApply).toHaveBeenCalledWith(RUN_ID)
+    expect(api.repairStart).not.toHaveBeenCalled()
+  })
+
+  test('"Yes" leads to the approval when the rules ask for one', async () => {
+    vi.mocked(api.repairGetState).mockResolvedValue(proposing({ ok: false, reason: 'scope' }))
+    const { onDraftValid } = render()
+    await settle()
+    click(container.querySelector<HTMLButtonElement>('[data-repair-yes]')!)
+    await settle()
+    expect(onDraftValid).toHaveBeenCalledWith(WORKFLOW_ID, 3)
+    expect(api.repairApply).not.toHaveBeenCalled()
+  })
+
+  test('"No" lets the user write or show it', async () => {
+    vi.mocked(api.repairGetState).mockResolvedValue(proposing({ ok: true }))
+    render()
+    await settle()
+    click(container.querySelector<HTMLButtonElement>('[data-repair-no]')!)
+    expect(textOf()).toContain('What should be different?')
+    const box = container.querySelector<HTMLTextAreaElement>('[data-repair-words]')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(box, 'the other button')
+      box.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    click(container.querySelector<HTMLButtonElement>('[data-repair-send]')!)
+    await settle()
+    expect(api.repairStart).toHaveBeenCalledWith({ runId: RUN_ID, provider: 'hosted', notes: 'the other button' })
   })
 })

@@ -445,12 +445,12 @@ const branchStepSchema = z.strictObject({
  * How a repeat over a page list reaches its next result page. `link`: `target`
  * is the next link or button. `number`: `target` is the pager's container; the
  * run clicks the control whose whole text is the current page number plus one.
- * `max` (2..100, required by LOOP_PAGES_INVALID) is the most pages opened.
+ * `max` (2..10000, required by LOOP_PAGES_INVALID) is the most pages opened.
  */
 export const loopPagesSchema = z.strictObject({
   by: z.enum(['link', 'number']),
   target: z.array(z.string().min(1)).min(1),
-  max: z.number().int().min(2).max(100).optional(),
+  max: z.number().int().min(2).max(10_000).optional(),
 })
 export type LoopPages = z.infer<typeof loopPagesSchema>
 

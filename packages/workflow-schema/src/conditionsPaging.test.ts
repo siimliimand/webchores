@@ -78,9 +78,10 @@ describe('loop.pages', () => {
     const issue = errors(doc(loopBody({ by: 'link', target: ['role=link[name=Next]'] }))).find((e) => e.code === 'LOOP_PAGES_INVALID')
     expect(issue?.stepId).toBe('each')
   })
-  test('a limit outside 2..100 is refused', () => {
-    expect(errors(doc(loopBody({ ...pagesOk, max: 101 }))).length).toBeGreaterThan(0)
+  test('a limit outside 2..10000 is refused', () => {
+    expect(errors(doc(loopBody({ ...pagesOk, max: 10_001 }))).length).toBeGreaterThan(0)
     expect(errors(doc(loopBody({ ...pagesOk, max: 1 }))).length).toBeGreaterThan(0)
+    expect(codes(doc(loopBody({ ...pagesOk, max: 10_000 })))).not.toContain('LOOP_PAGES_INVALID')
   })
   test('pages on a loop over a variable are refused', () => {
     const steps = [

@@ -312,6 +312,26 @@ describe('pick mode', () => {
     expect(name()).not.toContain('120 EUR')
   })
 
+  test('a card that is only a link means the link, however it is pointed at; a card with more in it stays a card', async () => {
+    stage('<main><article id="a"><a href="/ad/1"><h2 id="t">Cook</h2><p>Tallinn</p></a></article><article id="b"><a href="/ad/2">Driver</a><p>Tartu</p></article></main>')
+    const controller = frame()
+    await buildOutlineInFrame(controller)
+    await controller.handleCommand({ type: 'builder-pick-start', sessionId: 's1' })
+    const pointAt = async (id: string): Promise<{ role: string; name: string } | null> => {
+      ;(document.getElementById(id) as Element).dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      return (reports.at(-1) as { entry: { role: string; name: string } | null }).entry
+    }
+    expect((await pointAt('a'))?.role).toBe('link')
+    expect((await pointAt('b'))?.role).not.toBe('link')
+    // From the title: the link, and then past the card, which is nothing but that link.
+    await pointAt('t')
+    await controller.handleCommand({ type: 'builder-pick-resize', sessionId: 's1', direction: 'larger' })
+    expect((reports.at(-1) as { entry: { role: string } }).entry.role).toBe('link')
+    await controller.handleCommand({ type: 'builder-pick-resize', sessionId: 's1', direction: 'larger' })
+    expect((reports.at(-1) as { entry: { name: string } }).entry.name).toContain('Driver')
+  })
+
   test('Esc ends pointing and tells the session; the page status says whether pointing is on', async () => {
     stage('<button id="go">Go</button>')
     const controller = frame()

@@ -156,6 +156,31 @@ never synced, never included in backups, exports or uninstall data, and you can 
 it in one click. The optional site permission for the provider's API address is
 requested when you add the key and released when you remove it.
 
+## When the AI leads the building
+
+<!--
+  add-ai-led-building. Off by default: a development setting switches it on. This
+  section goes live only when it becomes the way of building, and replaces the
+  sentences about building on the live page above.
+-->
+
+This way of building is being tested and is off unless you switch it on in Settings.
+You say what you want in one sentence, and the AI proposes one step at a time. Each request
+to the AI holds your sentence, the address of the site, the steps you have confirmed, the
+steps you refused and what you wrote about them, and an outline of the page (the names of
+its visible elements and short texts near them). If you point at something, the request
+says which element it was. A value that a step read is named but not sent as its result,
+with one exception: when you want only some items of a list, the AI may look at up to 20
+items and gets the short texts (at most 60 characters) that the one field you care about
+has there, such as “Full-time”, with how often each was found, and the names of the fields
+on items where it is missing. Nothing on those pages is pressed. The AI's answer is only a
+suggestion: you tick which texts count. What else those pages say stays on your device, and the file you save to and its column names stay on your device. Text the page itself
+shows, which can include such a value, can be part of the outline. Values in form fields
+are replaced with placeholders and password fields are left out. The start screen says that
+page text is sent before anything is sent; with your own API key you can also open the
+first request and read it. Choosing “Fix it” after a page changed sends the same things as
+a repair, without asking you for notes.
+
 ## Hosted AI (paid plans)
 
 <!--
@@ -251,6 +276,7 @@ approve it there. Nothing your chat sends can approve, schedule or run anything.
 | `scripting`                                                                     | Required             | Runs a workflow's steps on the pages it was approved to visit.                                                                                                              |
 | `power`                                                                         | Required             | Keeps the computer awake only while a run is active. It cannot wake a sleeping computer.                                                                                    |
 | `offscreen`                                                                     | Required             | Background page work some steps need, such as saving a file the page builds in memory.                                                                                      |
+| `activeTab`                                                                     | Required             | When you click our icon, lets the extension see the page you are on, so a workflow can start there. It ends when that tab goes to another site or closes.                   |
 | Access to a specific site                                                       | Optional             | Requested only when you approve a workflow that visits that site, inside the approval click. One site at a time — the extension never asks for all-sites access at install. |
 | `downloads`                                                                     | Optional             | Requested only when you approve a workflow that saves a file, inside the approval click. Saved files go to your Downloads folder.                                           |
 | `identity` (builds with Google files only)                                      | Optional             | Requested when you first connect Google. Lets the extension ask Google for access to the files you choose. Not present in the store build without Google files.           |

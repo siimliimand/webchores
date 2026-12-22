@@ -124,7 +124,7 @@ describe('conditions, rows and result pages', () => {
     pages.capture.pages = { by: 'number', count: 12 }
     const { steps } = await draft([open, caption, title, row, goBack, pages])
     expect(steps.some((candidate) => candidate.id === 's6')).toBe(false)
-    expect(byId(steps, 'repeat_s1')).toMatchObject({ pages: { by: 'number', target: ['css=ul.pager'], max: 100 } })
+    expect(byId(steps, 'repeat_s1')).toMatchObject({ pages: { by: 'number', target: ['css=ul.pager'], max: 10_000 } })
     expect(byId(steps, 's5')).toMatchObject({ type: 'navigate', url: '{{repeat_s1_page_url}}' })
   })
 

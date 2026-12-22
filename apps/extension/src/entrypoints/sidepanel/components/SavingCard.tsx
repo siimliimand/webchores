@@ -55,6 +55,13 @@ export const realSavingAccess: SavingAccess = { enabled: googleEnabled, deps: re
 
 const SLOT = { stepId: DRAFT_CHOICE_STEP };
 
+/** The AI-led card asks for the place by naming what is to be kept (add-ai-led-building design decision 7). */
+export function savingQuestion(values: ReadonlyArray<{ column: string; ticked: boolean }>): string {
+  const names = values.filter((value) => value.ticked).map((value) => value.column.replace(/_+/g, " "));
+  const list = names.length < 2 ? (names[0] ?? "the values") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+  return `Where should I save ${list}?`;
+}
+
 export function SavingCard({
   session,
   busy,
@@ -270,7 +277,7 @@ export function SavingCard({
     : ["csv"];
   return (
     <section className="card saving" aria-label="Save data" data-saving-card>
-      <h2 className="section-title">{saving.changing ? "Change what is saved" : "Save data"}</h2>
+      <h2 className="section-title">{session.led !== undefined ? savingQuestion(saving.values) : saving.changing ? "Change what is saved" : "Save data"}</h2>
       <p className="muted" data-per-line>
         {perLine(saving.perItem)}
       </p>
@@ -410,7 +417,7 @@ export function SavingCard({
                     : value.column}
               </span>
             </label>
-            {wantsSheet && value.ticked && (
+            {wantsSheet && value.ticked && (session.led === undefined || usable !== undefined) && (
               <label className="saving__overwrite">
                 <input
                   type="checkbox"
@@ -472,7 +479,7 @@ export function SavingCard({
         </>
       )}
 
-      {hasValues && (
+      {hasValues && (session.led === undefined || fileReady) && (
         <div className="saving__example" data-example-row>
           <p className="muted">Example row{fileName !== "" ? ` for “${fileName}”` : ""}:</p>
           <table className="saving__table">

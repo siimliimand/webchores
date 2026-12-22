@@ -81,6 +81,8 @@ export interface LaunchOptions {
  * extension's chrome.storage state survives across the two launches.
    */
   userDataDir?: string
+  /** Further Chrome arguments. */
+  args?: string[]
   /** Keep Chrome's popup blocker ON (Playwright turns it off by default). */
   popupBlocker?: boolean
 }
@@ -105,6 +107,7 @@ export async function launchWithExtension(
       `--disable-extensions-except=${extensionPath}`,
       `--load-extension=${extensionPath}`,
       `--host-resolver-rules=MAP ${E2E_PORTAL_HOSTNAME} 127.0.0.1,MAP ${E2E_OTHER_SITE_HOSTNAME} 127.0.0.1`,
+      ...(options.args ?? []),
     ],
   })
   // E2E_SW_LOGS=1: forward the extension background service worker's console

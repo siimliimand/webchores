@@ -4,11 +4,14 @@ import {
   describeAction,
   describeCondition,
   describeNextPages,
+  describeOutlineRequest,
+  describeQuestions,
   isRecord,
   readSay,
   type GuidedAction,
   type GuidedCondition,
   type GuidedNextPages,
+  type GuidedOutlineRequest,
 } from './guided'
 import type { DraftingTurn } from './turn'
 
@@ -34,7 +37,26 @@ export interface LedSave {
   kind?: LedFileKind
 }
 
+/** What a field says on other items (design decision 12). `target` is one more item to look at, from the list. */
+export interface LedLook {
+  value: string
+  /** Captions that name the same field, in the page's own words. */
+  names: string[]
+  more?: true
+  target?: string
+}
+
+/** Go on only with items whose field says one of these texts. */
+export interface LedOnlyWhen {
+  value: string
+  names: string[]
+  texts: string[]
+}
+
 const MAX_SAVE_VALUES = 20
+const MAX_FIELD_NAMES = 6
+/** The first comparison and nine further ones. */
+const MAX_FIELD_TEXTS = 10
 const MAX_WORDS_LENGTH = 300
 const MAX_NAME_LENGTH = 60
 
@@ -42,10 +64,16 @@ export type LedAnswer = (
   | { type: 'proposal'; action: GuidedAction }
   | { type: 'condition'; condition: GuidedCondition }
   | { type: 'item-done' }
+  | { type: 'back' }
   | { type: 'next-pages'; nextPages: GuidedNextPages }
   | { type: 'save'; save: LedSave }
   | { type: 'stuck'; looked: string }
   | { type: 'finished' }
+  | { type: 'look'; look: LedLook }
+  | { type: 'only-when'; onlyWhen: LedOnlyWhen }
+  | { type: 'drop'; step: number }
+  | { type: 'questions'; questions: string[]; options?: Array<string[] | null> }
+  | { type: 'outline-request'; request: GuidedOutlineRequest }
 ) & {
   say: string
   /** The workflow's name, only ever with the first answer. */
@@ -64,11 +92,17 @@ export const LED_ANSWER_CONTRACT = [
   '- "money" is REQUIRED on every click and download: { "moves": true or false, "why": "..." }. "moves" is true when this click itself could pay, order, transfer money, donate or subscribe, in any language. A step that moves money is never run.',
   '- "each": true inside "action" when the outline shows that the job repeats over a list (entries with the same group number): the finished workflow repeats the steps for every item. Use it on the click or download that acts on one item, or on an extract step to read the value in every row.',
   '- { "say": "...", "itemDone": true }: nothing more to do on this item of the open repeat.',
+  '- { "say": "...", "back": true }: go back to the page before this one, like the browser\'s back button. The extension does it: never look for a back button on the page, and never ask the user to go back. When the last confirmed step opened this page, that step is taken out, so you can open another item instead. To finish an item of a repeat use "itemDone".',
   '- { "say": "...", "nextPages": { "target": "<id of the next link or a number of the pager>" } }: go through the result pages. Only right after a repeat ended, and only when the outline marks a pager.',
-  '- { "say": "...", "save": { "values": [ "<names of read values>" ], "kind": "csv" | "sheet" | "doc" } }: the user wants values saved. "values" are NAMES of values read in this job. "kind" only when the user named a kind of file (csv, a Google Sheet, a Google Doc). NEVER a file name, a folder or a column header: the user chooses the place.',
+  '- { "say": "...", "save": { "values": [ "<names of read values>" ], "kind": "csv" | "sheet" | "doc" } }: the user wants values saved. "values" are NAMES of values read in this job, and also "page_url" (the address of the page open when the row is saved: on an opened item, that item\'s own address) and "run_date" (the day the run started). The extension knows these two: never read them from the page, and never answer "stuck" because the page does not show its address. "kind" only when the user named a kind of file (csv, a Google Sheet, a Google Doc). NEVER a file name, a folder or a column header: the user chooses the place.',
   '- { "say": "...", "stuck": { "looked": "<what you looked for, in plain words>" } }: when no element in the outline does what is needed. Do not guess an element.',
   '- { "say": "...", "finished": true }: the whole job the user asked for is covered. List nothing; the extension shows what was done.',
-  '- { "say": "...", "condition": { "target": "e12", "is": "contains", "text": "<a value the USER wrote>" } }: only when a value on the page decides what happens. Never invent the value or choose a limit yourself.',
+  '- { "say": "...", "lookAround": { "value": "<name of a value you read on an opened item>" } }: the extension opens other items of the list, tells you what this field says there, and shows this item again. It adds no step. Use it whenever the job wants only some items because of a TEXT: never ask the user which words a site uses. Items in another language may have the field under another caption: answer "lookAround" again with "names": [ "<that caption>" ] and you get their texts too. "more": true looks at further items; "target": "<id>" looks at one item of the list the page shows.',
+  '- { "say": "...", "onlyWhen": { "value": "<the same name>", "names": [ "<every caption of this field>" ], "texts": [ "<each text that fits the job, in every language>" ] } }: only items whose field says one of these texts are done. "texts" must be texts "lookAround" found. The user ticks the final choice.',
+  '- { "say": "...", "drop": { "step": <number of a confirmed step> } }: take a confirmed step out, because it is wrong or works on one item only.',
+  '- { "say": "...", "condition": { "target": "e12", "is": "contains", "text": "<a value the USER wrote>" } }: only when a number, or a text the user wrote exactly as the page has it, decides what happens. Never invent the value or choose a limit yourself.',
+  '- { "say": "...", "questions": [ "<question in plain words>" ] }: at most three, only about what the user wants, never about how the site works or words something.',
+  '- { "say": "...", "outline": "more", "near": "<id>" } or { "say": "...", "outline": "region", "landmark": "<landmark>" }: to see more of a page whose outline was cut.',
   '- "name": a short name (at most 60 characters) for the workflow, only in your FIRST answer.',
   '- The user may have corrected you: their words are in the turn, and if they pointed at an element your target MUST be that element.',
   '- A step the user refused is listed; never propose it again.',
@@ -85,7 +119,7 @@ function refusedLed(reason: string, say?: string): ParsedLedAnswer {
   return { type: 'refused', ...(say !== undefined ? { say } : {}), reason, feedbackTurn: { role: 'user', content } }
 }
 
-const CLAIMS = ['action', 'condition', 'itemDone', 'nextPages', 'save', 'stuck', 'finished'] as const
+const CLAIMS = ['action', 'condition', 'itemDone', 'back', 'nextPages', 'save', 'stuck', 'finished', 'lookAround', 'onlyWhen', 'drop', 'questions', 'outline'] as const
 
 function describeSave(raw: unknown): { save: LedSave } | { error: string } {
   if (!isRecord(raw)) return { error: '"save" must be { "values": [ "<name of a read value>" ], "kind": "csv" }' }
@@ -95,7 +129,7 @@ function describeSave(raw: unknown): { save: LedSave } | { error: string } {
   }
   const values = raw.values
   if (!Array.isArray(values) || values.length === 0 || values.length > MAX_SAVE_VALUES) {
-    return { error: `"save.values" must list 1 to ${MAX_SAVE_VALUES} names of values read in this job` }
+    return { error: `"save.values" must list 1 to ${MAX_SAVE_VALUES} names of values read in this job, "page_url" or "run_date"` }
   }
   const names: string[] = []
   for (const value of values) {
@@ -110,6 +144,44 @@ function describeSave(raw: unknown): { save: LedSave } | { error: string } {
   return { save: { values: names, ...(raw.kind !== undefined ? { kind: raw.kind as LedFileKind } : {}) } }
 }
 
+/** A list of short texts without doubles, or what is wrong with it. */
+function shortTexts(raw: unknown, most: number): string[] | null {
+  if (!Array.isArray(raw) || raw.length > most) return null
+  const out: string[] = []
+  for (const item of raw) {
+    if (typeof item !== 'string' || item.trim() === '' || item.length > MAX_WORDS_LENGTH) return null
+    const text = item.replace(/\s+/g, ' ').trim()
+    if (!out.includes(text)) out.push(text)
+  }
+  return out
+}
+
+function describeField(raw: unknown, key: 'lookAround' | 'onlyWhen'): { value: string; names: string[]; raw: Record<string, unknown> } | { error: string } {
+  if (!isRecord(raw) || typeof raw.value !== 'string' || !identifierPattern.test(raw.value)) {
+    return { error: `"${key}" must be an object with "value": the NAME of a value you read` }
+  }
+  const names = raw.names === undefined ? [] : shortTexts(raw.names, MAX_FIELD_NAMES)
+  if (names === null) return { error: `"${key}.names" must list at most ${MAX_FIELD_NAMES} captions as the page writes them` }
+  return { value: raw.value, names, raw }
+}
+
+function describeLook(raw: unknown): { look: LedLook } | { error: string } {
+  const field = describeField(raw, 'lookAround')
+  if ('error' in field) return field
+  const { more, target } = field.raw
+  if (more !== undefined && typeof more !== 'boolean') return { error: '"lookAround.more" must be true, or left out' }
+  if (target !== undefined && !isOutlineId(target)) return { error: '"lookAround.target" must be an id of the latest outline, or left out' }
+  return { look: { value: field.value, names: field.names, ...(more === true ? { more: true as const } : {}), ...(target !== undefined ? { target } : {}) } }
+}
+
+function describeOnlyWhen(raw: unknown): { onlyWhen: LedOnlyWhen } | { error: string } {
+  const field = describeField(raw, 'onlyWhen')
+  if ('error' in field) return field
+  const texts = shortTexts(field.raw.texts, MAX_FIELD_TEXTS)
+  if (texts === null || texts.length === 0) return { error: `"onlyWhen.texts" must list 1 to ${MAX_FIELD_TEXTS} texts that "lookAround" found` }
+  return { onlyWhen: { value: field.value, names: field.names, texts } }
+}
+
 function describeLed(value: Record<string, unknown>): ParsedLedAnswer {
   const say = readSay(value)
   if ('error' in say) return refusedLed(say.error)
@@ -117,13 +189,13 @@ function describeLed(value: Record<string, unknown>): ParsedLedAnswer {
     return refusedLed('ONE step per turn — "actions"/"steps" arrays are not part of the format', say.say)
   }
   // The retired answers get a pointed refusal, not a generic one.
-  for (const retired of ['row', 'back', 'done', 'questions', 'outline', 'screenshot'] as const) {
+  for (const retired of ['row', 'done', 'screenshot'] as const) {
     if (retired in value) {
-      return refusedLed(`"${retired}" is not part of this format — use an "action", "itemDone", "nextPages", "save", "stuck" or "finished"`, say.say)
+      return refusedLed(`"${retired}" is not part of this format — use an "action", "itemDone", "back", "nextPages", "save", "stuck" or "finished"`, say.say)
     }
   }
   const present = CLAIMS.filter((key) => key in value)
-  if (present.length === 0) return refusedLed('the reply carried none of "action", "condition", "itemDone", "nextPages", "save", "stuck", "finished"', say.say)
+  if (present.length === 0) return refusedLed('the reply carried none of "action", "condition", "itemDone", "back", "nextPages", "save", "stuck", "finished"', say.say)
   if (present.length > 1) return refusedLed(`exactly ONE answer per turn — the reply carried several: ${present.join(', ')}`, say.say)
 
   let name: string | undefined
@@ -146,8 +218,20 @@ function describeLed(value: Record<string, unknown>): ParsedLedAnswer {
       if ('error' in described) return refusedLed(described.error, say.say)
       return { ...base, type: 'condition', condition: described.condition }
     }
+    case 'questions': {
+      const described = describeQuestions(value.questions)
+      if ('error' in described) return refusedLed(described.error, say.say)
+      return { ...base, type: 'questions', questions: described.questions, ...(described.options !== undefined ? { options: described.options } : {}) }
+    }
+    case 'outline': {
+      const described = describeOutlineRequest(value.outline, value.near, value.landmark)
+      if ('error' in described) return refusedLed(described.error, say.say)
+      return { ...base, type: 'outline-request', request: described.request }
+    }
     case 'itemDone':
       return value.itemDone === true ? { ...base, type: 'item-done' } : refusedLed('"itemDone" must be exactly true', say.say)
+    case 'back':
+      return value.back === true ? { ...base, type: 'back' } : refusedLed('"back" must be exactly true', say.say)
     case 'nextPages': {
       const described = describeNextPages(value.nextPages)
       if ('error' in described) return refusedLed(described.error, say.say)
@@ -157,6 +241,21 @@ function describeLed(value: Record<string, unknown>): ParsedLedAnswer {
       const described = describeSave(value.save)
       if ('error' in described) return refusedLed(described.error, say.say)
       return { ...base, type: 'save', save: described.save }
+    }
+    case 'lookAround': {
+      const described = describeLook(value.lookAround)
+      if ('error' in described) return refusedLed(described.error, say.say)
+      return { ...base, type: 'look', look: described.look }
+    }
+    case 'onlyWhen': {
+      const described = describeOnlyWhen(value.onlyWhen)
+      if ('error' in described) return refusedLed(described.error, say.say)
+      return { ...base, type: 'only-when', onlyWhen: described.onlyWhen }
+    }
+    case 'drop': {
+      const step = isRecord(value.drop) ? value.drop.step : undefined
+      if (typeof step !== 'number' || !Number.isInteger(step) || step < 1) return refusedLed('"drop" must be { "step": <number of a confirmed step> }', say.say)
+      return { ...base, type: 'drop', step }
     }
     case 'stuck': {
       const stuck = value.stuck

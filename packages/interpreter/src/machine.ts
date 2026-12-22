@@ -835,6 +835,30 @@ function nothingFoundOutcome(ctx: StepContext, detail: string): StepOutcome {
  * `warned` (baseline "ranked order with warnings"). Every report is
  * log-safe: locator strings and counts, never page content.
  */
+/** True when every locator is a caption: the field is called differently on different pages (add-ai-led-building decision 12). */
+function isOneOfSeveralCaptions(locators: readonly string[]): boolean {
+  return locators.length > 1 && locators.every((locator) => locator.startsWith('beside='))
+}
+
+const CAPTION_WAIT_SLICE_MS = 500
+
+/**
+ * A field with several captions may be missing, so the step that opened its page cannot wait for one of them. The read
+ * waits itself, for any of them, as long as its own `expect.timeoutMs` says; without it nothing is waited for.
+ */
+async function waitForAnyCaption(ctx: StepContext, session: PageSession): Promise<void> {
+  const step = ctx.step
+  if (step.type !== 'extract' || step.optional !== true || step.expect?.timeoutMs === undefined) return
+  const { locators } = step.target
+  if (!isOneOfSeveralCaptions(locators)) return
+  const slices = Math.ceil(step.expect.timeoutMs / CAPTION_WAIT_SLICE_MS)
+  for (let slice = 0; slice < slices && ctx.now().getTime() < ctx.deadline.getTime(); slice += 1) {
+    const until = new Date(Math.min(ctx.deadline.getTime(), ctx.now().getTime() + CAPTION_WAIT_SLICE_MS))
+    const outcome = await session.waitFor({ elementPresent: locators[slice % locators.length] as string }, until)
+    if (outcome.met) return
+  }
+}
+
 async function resolveTarget(ctx: StepContext, session: PageSession): Promise<TargetResolution> {
   const step = ctx.step
   if (!('target' in step) || step.target === undefined) {
@@ -1052,7 +1076,8 @@ async function resolveTarget(ctx: StepContext, session: PageSession): Promise<Ta
       ...(read.matchedName !== undefined ? { name: read.matchedName } : {}),
     })
   }
-  if ((read.locatorIndex ?? 0) > 0 && read.matchedLocator !== null) {
+  // Captions of one field in several languages are equal answers, not a page that has changed.
+  if ((read.locatorIndex ?? 0) > 0 && read.matchedLocator !== null && !isOneOfSeveralCaptions(step.target.locators)) {
     ctx.logger.warn(
       `fallback locator "${read.matchedLocator}" matched (position ${read.locatorIndex} of ${step.target.locators.length}); the primary locators no longer match.`,
     )
@@ -1203,6 +1228,7 @@ async function extractExecutor(ctx: StepContext): Promise<StepOutcome> {
   const offSite = await assertOnSite(ctx, session)
   if (offSite !== null) return offSite
 
+  await waitForAnyCaption(ctx, session)
   const resolution = await resolveTarget(ctx, session)
   if (!resolution.ok && step.optional === true) {
     // An optional read: nothing on the page is an empty value, not a failure.
@@ -2329,7 +2355,7 @@ async function nextResultPage(
   const spec: NextPageSpec = { by: pages.by, target: pages.target }
   const page = frame?.page ?? 1
   const itemsDone = (frame?.itemsBefore ?? 0) + itemsOnPage
-  const mostPages = Math.min(pages.max ?? 2, ctx.eachLimit !== undefined ? 2 : 100)
+  const mostPages = Math.min(pages.max ?? 2, ctx.eachLimit !== undefined ? 2 : 10_000)
   const finish = (warning?: string): StepOutcome => {
     ctx.logger.note(`did ${itemsDone} item${itemsDone === 1 ? '' : 's'} on ${page} result page${page === 1 ? '' : 's'}`)
     if (warning !== undefined) ctx.logger.warn(warning)

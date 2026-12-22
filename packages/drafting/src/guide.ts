@@ -192,7 +192,7 @@ export const CODE_MEANINGS: Record<string, string> = {
   LOOP_EACH_INVALID:
     'a loop over the items of a page list names them in "each" (locators that match every item), without "over" or "while", and a step it repeats targets the current item with "nth={{<loop id>_item}}|<list locator>"',
   LOOP_PAGES_INVALID:
-    'result pages ("pages") belong to a loop over a page list ("each"), declare the most pages ("max", 2 to 100), name the pager, and the last body step must open {{<loop id>_page_url}}, not a fixed address',
+    'result pages ("pages") belong to a loop over a page list ("each"), declare the most pages ("max", 2 to 10000), name the pager, and the last body step must open {{<loop id>_page_url}}, not a fixed address',
   LOOP_PAUSE_INVALID:
     'a repeat over a page list may declare "pause": {"items": {unit, min, max?}, "pages": {...}} with unit seconds, minutes, hours, days, weeks or months (a month is 30 days), the lowest amount not above the highest, at most 365 days; "pages" only with result pages; a missing pause means the default (2 to 6 seconds between items, 5 to 15 between pages)',
   LOOP_NESTED_INVALID:

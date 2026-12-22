@@ -94,6 +94,14 @@ async function gotoFirstSiteCard(): Promise<void> {
 }
 
 describe('OnboardingView', () => {
+  test('Help says that the AI leads and what is sent, only while that is switched on (add-ai-led-building 8.3)', () => {
+    render(<OnboardingView onDone={vi.fn()} />)
+    expect(container.textContent).not.toContain(copy.ledFlow.sent)
+    render(<OnboardingView onDone={vi.fn()} ledBuilding />)
+    expect(container.textContent).toContain(copy.ledFlow.leads)
+    expect(container.textContent).toContain(copy.ledFlow.sent)
+  })
+
   test('a fresh guide renders card 1 (intro) with the card-count line and writes nothing', () => {
     render(<OnboardingView onDone={vi.fn()} />)
     expect(container.textContent).toContain(copy.guide.intro.title)

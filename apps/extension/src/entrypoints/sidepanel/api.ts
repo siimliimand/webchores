@@ -10,6 +10,7 @@
  */
 
 import { startConnect } from '../../account/connect'
+import { isIconClicked, staysOpenAfterClick } from '../../lib/iconClick'
 import { autoGrantOrRequest } from '../../lib/e2eGrant'
 import { browser } from '#imports'
 import type { StandingAnswers } from '@bwa/drafting'
@@ -870,8 +871,8 @@ export async function builderCancel(): Promise<BuilderResultReply | null> {
 }
 
 /** Approve the pending proposal — the step may run now. */
-export async function builderApproveStep(site?: string): Promise<BuilderResultReply | null> {
-  return replyOf<BuilderResultReply>(await send({ type: 'builder-approve-step', ...(site !== undefined ? { site } : {}) }), 'builder-result')
+export async function builderApproveStep(site?: string, each?: boolean, texts?: string[]): Promise<BuilderResultReply | null> {
+  return replyOf<BuilderResultReply>(await send({ type: 'builder-approve-step', ...(site !== undefined ? { site } : {}), ...(each !== undefined ? { each } : {}), ...(texts !== undefined ? { texts } : {}) }), 'builder-result')
 }
 
 /** Reject the pending proposal (pre-run) or the confirmed step (post-run); `words` is optional. */
@@ -909,6 +910,10 @@ export async function builderEditStep(
 /** "Cancel this step": also while the AI works. */
 export async function builderCancelStep(): Promise<BuilderResultReply | null> {
   return replyOf<BuilderResultReply>(await send({ type: 'builder-cancel-step' }), 'builder-result')
+}
+
+export async function builderLed(action: 'show-me' | 'undo' | 'send' | 'go-on', words?: string): Promise<BuilderResultReply | null> {
+  return replyOf<BuilderResultReply>(await send({ type: 'builder-led', action, ...(words !== undefined ? { words } : {}) }), 'builder-result')
 }
 
 /** "That's everything": the goal checks run on the device, no AI request. */
@@ -1189,29 +1194,77 @@ export async function openConnectPage(webOrigin: string): Promise<void> {
   await browser.tabs.create({ url })
 }
 
-/** The front tab, as the start screen needs it: its id and site, or null on a page a workflow cannot use. */
-export function watchStartPage(onPage: (page: { tabId: number; host: string } | null) => void): () => void {
+/** `host` is null while Chrome hides the tab's address: the site is not allowed and the icon was not clicked on this tab. */
+export interface StartPage {
+  tabId: number
+  host: string | null
+}
+
+function startPageOf(tab: { id?: number; url?: string } | undefined): StartPage | null {
+  if (tab?.id === undefined) return null
+  if (tab.url === undefined || tab.url === '') return { tabId: tab.id, host: null }
+  return /^https?:/i.test(tab.url) ? { tabId: tab.id, host: new URL(tab.url).hostname.toLowerCase() } : null
+}
+
+/** Closes the panel on a further click on the toolbar icon, unless the click gave access to the page in front (decision 058). */
+export function watchIconClicks(): () => void {
+  let known: { tabId: number; readable: boolean } | null = null
+  const stateOf = (tab: { id?: number; url?: string } | undefined) => (tab?.id === undefined ? null : { tabId: tab.id, readable: (tab.url ?? '') !== '' })
+  const front = async () => stateOf((await browser.tabs.query({ active: true, currentWindow: true }))[0])
+  const read = (): void => {
+    void front().then((state) => {
+      known = state
+    }, () => undefined)
+  }
+  const onMessage = (raw: unknown): undefined => {
+    if (!isIconClicked(raw) || performance.timeOrigin > raw.at) return undefined
+    void (async () => {
+      if ((await browser.windows.getCurrent()).id !== raw.windowId) return
+      const now = stateOf(await browser.tabs.get(raw.tabId))
+      if (now === null || !staysOpenAfterClick(known, now)) window.close()
+      else known = now
+    })().catch(() => undefined)
+    return undefined
+  }
+  browser.runtime.onMessage.addListener(onMessage)
+  browser.tabs.onActivated.addListener(read)
+  browser.tabs.onUpdated.addListener(read)
+  read()
+  return () => {
+    browser.runtime.onMessage.removeListener(onMessage)
+    browser.tabs.onActivated.removeListener(read)
+    browser.tabs.onUpdated.removeListener(read)
+  }
+}
+
+/** The front tab, as the start screen needs it, or null on a page a workflow cannot use. */
+export function watchStartPage(onPage: (page: StartPage | null) => void): () => void {
   let stopped = false
   let latest = 0
   const read = (): void => {
     const asked = ++latest
     void browser.tabs
       .query({ active: true, currentWindow: true })
-      .then(([tab]) => {
-        if (tab?.id === undefined || tab.url === undefined || !/^https?:/i.test(tab.url)) return null
-        return { tabId: tab.id, host: new URL(tab.url).hostname.toLowerCase() }
-      })
+      .then(([tab]) => startPageOf(tab))
       .catch(() => null)
       .then((page) => {
         if (!stopped && asked === latest) onPage(page)
       })
   }
+  const onMessage = (raw: unknown): undefined => {
+    if (isIconClicked(raw)) read()
+    return undefined
+  }
   browser.tabs.onActivated.addListener(read)
   browser.tabs.onUpdated.addListener(read)
+  browser.permissions.onAdded.addListener(read)
+  browser.runtime.onMessage.addListener(onMessage)
   read()
   return () => {
     stopped = true
     browser.tabs.onActivated.removeListener(read)
     browser.tabs.onUpdated.removeListener(read)
+    browser.permissions.onAdded.removeListener(read)
+    browser.runtime.onMessage.removeListener(onMessage)
   }
 }
