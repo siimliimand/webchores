@@ -233,6 +233,8 @@ export interface FakePageScript {
   fieldValue?: string
   /** The named call never resolves until `releaseStalls()`; true stalls everything. */
   stall?: StallPoint | true
+  /** The first this many `waitFor` calls on the page throw, as when the page is being replaced and nothing answers. */
+  waitForUnanswered?: number
   /**
    * Canned `capturePage` outcome for save_page steps (task 7.7). Absent → the
    * adapter-wide arming (`armCaptureOutcome`) applies, else the happy
@@ -583,6 +585,11 @@ class FakePageSession implements PageSession {
 
   async waitFor(check: WaitCheck, deadline: Date): Promise<WaitOutcome> {
     await this.adapter.gate('waitFor', this.state.script)
+    const script = this.state.script
+    if ((script.waitForUnanswered ?? 0) > 0) {
+      script.waitForUnanswered = (script.waitForUnanswered ?? 0) - 1
+      throw new Error('waitFor got no reply')
+    }
     const canned = this.state.script.waitFor
     if (canned !== undefined) return { met: canned.met, observed: canned.observed }
 

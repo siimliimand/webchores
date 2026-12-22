@@ -6,7 +6,7 @@
  * data out, masked names only and never a locator.
  */
 
-import type { RecordingStep } from '@bwa/workflow-schema'
+import type { CaptureComparison, RecordingStep } from '@bwa/workflow-schema'
 import type { BuilderPathBlock, BuilderStepBlock, BuilderStepView } from '../lib/protocol'
 import { editableOf, isChangeable } from './change'
 import { comparisonSentence, conditionSentence, toCondition } from './condition'
@@ -83,12 +83,13 @@ function viewOf(step: RecordingStep, number: number, opensItem: boolean): Builde
   }
 }
 
-/** The sentence of one comparison, by the log step that holds its value. */
-function sentenceOf(log: ReadonlyArray<RecordingStep>, conditionStep: RecordingStep, readId: string): string | null {
+/**
+ * The sentence of one comparison, named by the log step that holds its value. Several comparisons may share one read
+ * (one field, several texts), so the comparison itself is passed, never looked up by its read.
+ */
+function sentenceOf(log: ReadonlyArray<RecordingStep>, conditionStep: RecordingStep, comparison: CaptureComparison): string | null {
   if (conditionStep.capture.condition === undefined) return null
-  const comparison = toCondition(conditionStep.id, conditionStep.capture.condition).comparisons.find((entry) => entry.read === readId)
-  if (comparison === undefined) return null
-  const read = log.find((entry) => entry.id === readId)
+  const read = log.find((entry) => entry.id === comparison.read)
   const caption = read !== undefined && 'target' in read ? read.target?.locators.find((locator) => locator.startsWith('beside='))?.slice('beside='.length) : undefined
   const several = toCondition(conditionStep.id, conditionStep.capture.condition).comparisons.length > 1
   return `${caption ?? (several ? 'the value' : 'it')} ${comparisonSentence(comparison)}`
@@ -121,14 +122,15 @@ function titled(log: ReadonlyArray<RecordingStep>, step: RecordingStep, plain: B
   }
   if (step.capture.condition !== undefined) {
     const condition = toCondition(step.id, step.capture.condition)
-    const parts = condition.comparisons.map((comparison) => sentenceOf(log, step, comparison.read) ?? '')
+    const parts = condition.comparisons.map((comparison) => sentenceOf(log, step, comparison) ?? '')
     const text = parts.join(condition.join === 'all' ? ' and ' : ' or ')
     const detail = condition.comparisons.length > 1 ? parts.map((part, at) => (at === 0 ? part : `${condition.join === 'all' ? 'and' : 'or'} ${part}`)).join(' · ') : view.detail
     return { ...view, title: `${condition.otherwise === 'path' ? 'If' : 'Only if'} ${text}`, ...(detail !== undefined ? { detail } : {}) }
   }
   if (step.capture.conditionOf !== undefined) {
     const owner = log.find((entry) => entry.id === step.capture.conditionOf)
-    const sentence = owner === undefined ? null : sentenceOf(log, owner, step.id)
+    const own = owner?.capture.condition === undefined ? undefined : toCondition(owner.id, owner.capture.condition).comparisons.find((entry) => entry.read === step.id)
+    const sentence = owner === undefined || own === undefined ? null : sentenceOf(log, owner, own)
     if (sentence !== null) return { ...view, title: sentence }
   }
   return view

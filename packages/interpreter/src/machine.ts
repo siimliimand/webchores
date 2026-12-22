@@ -854,7 +854,9 @@ async function waitForAnyCaption(ctx: StepContext, session: PageSession): Promis
   const slices = Math.ceil(step.expect.timeoutMs / CAPTION_WAIT_SLICE_MS)
   for (let slice = 0; slice < slices && ctx.now().getTime() < ctx.deadline.getTime(); slice += 1) {
     const until = new Date(Math.min(ctx.deadline.getTime(), ctx.now().getTime() + CAPTION_WAIT_SLICE_MS))
-    const outcome = await session.waitFor({ elementPresent: locators[slice % locators.length] as string }, until)
+    // A page that is being replaced (the click that opened the item) may answer nothing:
+    // that is "not there yet", and the next slice asks the new page.
+    const outcome = await session.waitFor({ elementPresent: locators[slice % locators.length] as string }, until).catch(() => ({ met: false }))
     if (outcome.met) return
   }
 }

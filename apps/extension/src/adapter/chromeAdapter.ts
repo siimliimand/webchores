@@ -290,6 +290,9 @@ function betweenPages(error: unknown): boolean {
   return error instanceof Error && /Receiving end does not exist|message (port|channel) closed|back\/forward cache/i.test(error.message)
 }
 
+/** How long a wait whose page answered nothing goes on asking the page that replaces it, however short its deadline (ms). */
+const PAGE_CHANGE_GRACE_MS = 1_500
+
 /** How long a page that only moves to another "#" address gets to announce a reload instead (ms). */
 const IN_PAGE_MOVE_MS = 1_500
 
@@ -702,8 +705,12 @@ export function createChromePageAdapter(deps: ChromePageAdapterDeps): ChromePage
         backstopMs,
       )
       // A click's page change tears the waiting frame down mid-wait: keep
-      // waiting on the page that replaces it, inside the same deadline.
-      for (let retry = 0; replies.length === 0 && retry < Math.ceil(inPageMs / 250) && deps.now().getTime() < deadline.getTime(); retry += 1) {
+      // waiting on the page that replaces it, inside the same deadline. A
+      // short wait still gets PAGE_CHANGE_GRACE_MS after the first silence:
+      // the new page then answers at once (its deadline is past), so a page
+      // change reads as "not there yet" rather than as no page at all.
+      const askUntil = Math.max(deadline.getTime(), deps.now().getTime() + PAGE_CHANGE_GRACE_MS)
+      while (replies.length === 0 && deps.now().getTime() < askUntil) {
         await delay(250)
         const left = Math.max(deadline.getTime() - deps.now().getTime(), MIN_COMMAND_TIMEOUT_MS) + 2_000
         replies = await fanOut(this.tabId, { type: 'wait-for', runId: corr.runId, stepId: corr.stepId, check, deadlineIso }, left)

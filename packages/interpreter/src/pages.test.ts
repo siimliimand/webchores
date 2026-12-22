@@ -124,6 +124,25 @@ describe('conditions and optional reads', () => {
     expect(JSON.stringify(done.log)).not.toContain('fallback locator')
   })
 
+  test('a field under several captions waits through a page that answers nothing yet', async () => {
+    const { adapter } = makeAdapter([
+      ...listPage(1, [null], { pager: 'none' }).slice(0, 1),
+      { urlPrefix: adUrl(1, 1), waitForUnanswered: 2, elements: [{ locators: ['css=h1'], text: 'Ad' }, { locators: ['beside=Job type'], text: 'Full-time' }] },
+    ])
+    const both = steps(undefined).map((step) =>
+      step.id === 'kind'
+        ? { ...step, target: { locators: ['beside=Töö tüüp', 'beside=Job type'] }, expect: { timeoutMs: 5000 } }
+        : step.id === 'cond'
+          ? { ...step, op: '==', right: 'Full-time' }
+          : step.id === 'open'
+            ? { ...step, expect: {} } // the click cannot wait for one of several captions: the read waits
+            : step,
+    ) as WorkflowStep[]
+    const done = await drive(makeState(), doc(both), adapter)
+    expect(done.status).toBe('succeeded')
+    expect(rowsOf(done)).toEqual([adUrl(1, 1)])
+  })
+
   test('one missing of three is only logged', async () => {
     const { adapter } = makeAdapter(listPage(1, ['osaline', null, 'osaline'], { pager: 'none' }))
     const done = await drive(makeState(), doc(steps(undefined)), adapter)

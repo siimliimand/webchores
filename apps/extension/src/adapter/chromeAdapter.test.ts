@@ -581,6 +581,26 @@ describe('command outcomes', () => {
     expect(asked).toBe(2)
   })
 
+  test('a short wait during a page change asks the new page, and reads as not there yet', async () => {
+    const h = makeHarness()
+    const pending = h.adapter.openPage('https://portal.example/x')
+    h.runtime.notify(100, 0, 'https://portal.example/x')
+    const session = await pending
+    let asked = 0
+    h.bus.addFrame(
+      100,
+      new FakeFrame(0, 'https://portal.example/x', (message) => {
+        if (message.type !== 'wait-for') return undefined
+        asked += 1
+        if (asked <= 2) throw new Error('The message port closed before a response was received.')
+        return { type: 'wait-for-result', result: { met: false } }
+      }),
+    )
+    // A slice of 0 ms: its deadline has passed before the page answers at all.
+    await expect(session.waitFor({ elementPresent: 'beside=Job type' }, new Date(Date.now()))).resolves.toEqual({ met: false })
+    expect(asked).toBe(3)
+  })
+
   test('a frame that never replies → typed timeout at the command backstop', async () => {
     vi.useFakeTimers()
     try {

@@ -3,6 +3,7 @@ import type { RecordingStep } from '@bwa/workflow-schema'
 import type { BuilderStepBlock, BuilderStepView } from '../lib/protocol'
 import { stepFromRanStep, type ConfirmedStepInput } from './log'
 import { stepListOf, titlesFrom } from './stepList'
+import { withChosenTexts } from './fieldLook'
 
 const LIST = 'https://jobs.example/ads'
 const AD = 'https://jobs.example/ads/17'
@@ -41,6 +42,13 @@ describe('the step list of the panel', () => {
     const [view] = stepListOf([step({ step: 1, kind: 'click', entry: entry('link', long) })])
     expect(view).toMatchObject({ title: 'Open a link', detail: long })
     expect(JSON.stringify(stepListOf([jobs, open, only, read, back]))).not.toContain('css=')
+  })
+
+  test('a field with several chosen texts names each text once', () => {
+    const kind = withChosenTexts(step({ step: 3, kind: 'extract', entry: entry('generic', 'Job type: full-time'), extractName: 'kind' }), ['Job type', 'Töö tüüp'], ['full-time', 'täistööaeg', 'Full-time / part-time'])
+    const [, block] = stepListOf([jobs, open, kind, read, back])
+    const view = block !== undefined && 'steps' in block ? block.steps[1] : undefined
+    expect(view?.title).toBe('Only if Job type equals “full-time” or Job type equals “täistööaeg” or Job type equals “Full-time / part-time”')
   })
 
   test('the steps a removal would take are named in the same words', () => {
