@@ -12,9 +12,9 @@
  * frees the slot.
  */
 
-import { describe, expect, test } from 'vitest'
+import { describe, expect, test, vi } from 'vitest'
 import { isRunResultOutboxEntry, loadActiveRun, loadResultOutbox, loadRunHistory, importWorkflow, setActiveVersion } from '../lib/stores'
-import { MemoryDriver, setStorageDriver } from '../lib/storage'
+import { MemoryDriver, getStorageDriver, setStorageDriver } from '../lib/storage'
 import { FakeAlarms, FakeBadge, FakePermissions, FakeWindowsTabs, makeFetchDoc, makeDoc, portalOrigins, assertStep } from '../host/fakes'
 import { createHost } from '../host'
 import { createChromePageAdapter, createObservedAlarms, type RuntimeEventSlice, type TabsMessagingDep } from './chromeAdapter'
@@ -139,6 +139,11 @@ async function makeWiredHost(): Promise<{
       forgetRun: (runId) => host.automation.forgetRun(runId),
       ensureAutomationWindow: () => host.automation.ensureAutomationWindow(),
       raiseWindow: () => host.raiseWindow(),
+      // As the background does, so the run's tab counts as its own when a pause ends.
+      registerTab: async (runId, tabId) => {
+        const registry = (await getStorageDriver().get<Array<{ runId: string; tabId: number }>>('automationTabs')) ?? []
+        if (!registry.some((entry) => entry.tabId === tabId)) await getStorageDriver().set('automationTabs', [...registry, { runId, tabId }])
+      },
     },
     onStepCompleted: () => host.advanceActive({ type: 'step-completed' }),
     readActiveRun: readActiveRunSnapshot,
@@ -295,5 +300,71 @@ describe('the real adapter drives a full run through the host (no manual deliver
     // The broken-page report is recorded to the outbox like every terminal.
     const outbox = await loadResultOutbox()
     expect(outbox.some((entry) => isRunResultOutboxEntry(entry) && entry.runId === runId && entry.summary.status === 'failed-and-notified')).toBe(true)
+  })
+})
+
+describe('a planned pause between items holds with the real step pump', () => {
+  test('the next item does not open until the pause is over', async () => {
+    const { host, tabs, runtime } = await makeWiredHost()
+    const doc = makeFetchDoc('wf_pump_pause', [
+      { id: 's2', type: 'loop', each: ['css=li'], maxIterations: 5, pause: { items: { unit: 'seconds', min: 1 } }, steps: ['s3'] },
+      { id: 's3', type: 'wait_for', target: { locators: ['nth={{s2_item}}|css=li'] }, expect: { elementPresent: 'nth={{s2_item}}|css=li' } },
+    ])
+    await importWorkflow(doc)
+    await setActiveVersion(doc.id, doc.version)
+
+    const base = portalFrame(0, PORTAL_PAGE)
+    tabs.addFrame(
+      tabs.firstTabId(),
+      new FakeFrame(0, PORTAL_PAGE, async (message) => {
+        const reply = await base.responder(message)
+        if (reply.type === 'read-page-result') return { ...reply, result: { ...reply.result, matchCount: 2 } }
+        return reply
+      }),
+    )
+    runtime.notify(tabs.firstTabId(), 0, PORTAL_PAGE)
+
+    const started = Date.now()
+    const result = await host.runOnDemand(doc.id)
+    const runId = result.ok ? result.runId : ''
+
+    let record: Awaited<ReturnType<typeof loadRunHistory>>[number] | undefined
+    for (let attempt = 0; attempt < 600; attempt++) {
+      record = (await loadRunHistory()).find((entry) => entry.runId === runId)
+      if (record !== undefined) break
+      await new Promise((resolve) => setTimeout(resolve, 5))
+    }
+    expect(record?.state.status).toBe('succeeded')
+    expect(Date.now() - started).toBeGreaterThanOrEqual(1000)
+  })
+})
+
+describe('"Go on now" with the real step pump', () => {
+  test('a long pause holds the run, and ending it early lets the next item open', async () => {
+    const { host, tabs, runtime } = await makeWiredHost()
+    const doc = makeFetchDoc('wf_pump_go_on', [
+      { id: 's2', type: 'loop', each: ['css=li'], maxIterations: 5, pause: { items: { unit: 'hours', min: 1 } }, steps: ['s3'] },
+      { id: 's3', type: 'wait_for', target: { locators: ['nth={{s2_item}}|css=li'] }, expect: { elementPresent: 'nth={{s2_item}}|css=li' } },
+    ])
+    await importWorkflow(doc)
+    await setActiveVersion(doc.id, doc.version)
+    const base = portalFrame(0, PORTAL_PAGE)
+    tabs.addFrame(
+      tabs.firstTabId(),
+      new FakeFrame(0, PORTAL_PAGE, async (message) => {
+        const reply = await base.responder(message)
+        return reply.type === 'read-page-result' ? { ...reply, result: { ...reply.result, matchCount: 2 } } : reply
+      }),
+    )
+    runtime.notify(tabs.firstTabId(), 0, PORTAL_PAGE)
+
+    const result = await host.runOnDemand(doc.id)
+    const runId = result.ok ? result.runId : ''
+    await vi.waitFor(async () => expect((await loadActiveRun())?.pause).toBeDefined())
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect((await loadActiveRun())?.status).toBe('running') // still held
+
+    expect(await host.goOnNow()).toBe(true)
+    await vi.waitFor(async () => expect((await loadRunHistory()).find((entry) => entry.runId === runId)?.state.status).toBe('succeeded'))
   })
 })

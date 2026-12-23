@@ -110,6 +110,8 @@ export interface ActiveRunSnapshot {
   /** Grows by ≥1 per executed step; the pump's settle marker. */
   logLength: number
   stepIndex: number
+  /** When a planned pause of the run ends (ms); absent when none runs. */
+  waitsUntil?: number
 }
 
 export interface ChromePageAdapterDeps {
@@ -428,6 +430,8 @@ export function createChromePageAdapter(deps: ChromePageAdapterDeps): ChromePage
           deliveredLogLength = null // a fresh run starts un-delivered
           return
         }
+        // A pause runs: the host arms the next step when it is over, and that arm wakes the pump again.
+        if (stored.waitsUntil !== undefined && stored.waitsUntil > deps.now().getTime()) return
         if (deliveredLogLength === stored.logLength) return // the in-flight step has not settled yet
         deliveredLogLength = stored.logLength
         await deps.onStepCompleted()

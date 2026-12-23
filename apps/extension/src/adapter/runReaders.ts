@@ -13,12 +13,14 @@
  */
 
 import type { ActiveRunSnapshot } from './chromeAdapter'
+import { plannedWaitEnd } from '../host/plannedWait'
 import { loadActiveRun, loadWorkflowRecord } from '../lib/stores'
 
 export async function readActiveRunSnapshot(): Promise<ActiveRunSnapshot | null> {
   const state = await loadActiveRun()
   if (state === null) return null
-  return { runId: state.runId, status: state.status, logLength: state.log.length, stepIndex: state.stepIndex }
+  const waitsUntil = plannedWaitEnd(state, new Date())
+  return { runId: state.runId, status: state.status, logLength: state.log.length, stepIndex: state.stepIndex, ...(waitsUntil !== null ? { waitsUntil } : {}) }
 }
 
 export async function readRunCorrelation(): Promise<{ runId: string; stepId: string } | null> {

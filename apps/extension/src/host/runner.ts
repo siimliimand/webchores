@@ -94,6 +94,7 @@ import { isSiteAtCap, primarySiteOf, SITE_CAP_WINDOW_MS, SITE_RUNS_PER_HOUR } fr
 import { armSignInExpiry, clearSignInExpiry, createSignInManager, scheduleGroupedEmailSoon, siteKeyFor } from './signIn'
 import { buildStatusSnapshot } from './status'
 import type { Host, HostDeps, MaybeStartReason, OnDemandResult, RepairRestartResult } from './types'
+import { endPlannedWait, plannedWaitEnd } from './plannedWait'
 import { clearStepDeadline, armStepDeadline, parseStepAlarmName, pauseAlarmName, parsePauseAlarmName } from './watchdog'
 import { recordCaseReplayOutcome } from './versionGate'
 import { createWindowManager, type AutomationWindowManager } from './windowManager'
@@ -281,17 +282,6 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
   /** Pauses up to this long wait in memory; longer ones survive a restart through an alarm. */
   const SHORT_PAUSE_MS = 30_000
 
-  /** The moment the run's planned pause (or its wait before trying an item again) ends; null when none is running. */
-  function pauseEndsAt(state: RunState): number | null {
-    const stamps = [state.pause?.until, state.progress?.retryAt, ...(state.innerProgress ?? []).map((level) => level.retryAt)]
-      .filter((stamp): stamp is string => stamp !== undefined)
-      .map((stamp) => Date.parse(stamp))
-      .filter((stamp) => Number.isFinite(stamp))
-    if (stamps.length === 0) return null
-    const latest = Math.max(...stamps)
-    return latest > deps.now().getTime() ? latest : null
-  }
-
   function clearPauseTimers(runId: string): void {
     if (pauseTimer !== undefined) clearTimeout(pauseTimer)
     pauseTimer = undefined
@@ -303,7 +293,7 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
    * The pause end is what arms the step, and the arm is what wakes the adapter's pump.
    */
   function holdOrArm(state: RunState, doc: WorkflowDocument | undefined): void {
-    const until = pauseEndsAt(state)
+    const until = plannedWaitEnd(state, deps.now())
     if (until === null) {
       armWatchdog(state, doc)
       return
@@ -328,7 +318,10 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
       await advanceActive({ type: 'interrupted', reason: 'chrome-restart' })
       return
     }
-    armWatchdog(active, await loadRunDoc(active))
+    // Stored before the arm: the arm wakes the step pump, which delivers nothing while a wait still runs.
+    const ready = endPlannedWait(active, deps.now())
+    await setActiveRun(ready)
+    armWatchdog(ready, await loadRunDoc(ready))
   }
 
   /* ---------------------------------------------------------------- */
@@ -1703,7 +1696,7 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
       // "open the tab" never finds an old one (design decision 8).
       const before = await loadActiveRun()
       // A pause goes on across a restart: nothing is lost while it runs, and a lost tab is dealt with when it ends.
-      if (before !== null && before.status === 'running' && pauseEndsAt(before) !== null) {
+      if (before !== null && before.status === 'running' && plannedWaitEnd(before, deps.now()) !== null) {
         holdOrArm(before, await loadRunDoc(before))
         return 1
       }
@@ -1729,7 +1722,7 @@ export function createHost(deps: HostDeps): Host & { automation: AutomationWindo
 
     async goOnNow(): Promise<boolean> {
       const active = await loadActiveRun()
-      if (active === null || active.status !== 'running' || pauseEndsAt(active) === null) return false
+      if (active === null || active.status !== 'running' || plannedWaitEnd(active, deps.now()) === null) return false
       await endPause(active.runId)
       return true
     },
