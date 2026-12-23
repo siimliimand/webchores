@@ -12,6 +12,8 @@ export interface LookedPage {
   /** The item's number in the list; 0 for one the user showed. */
   n: number
   fields: ReadonlyArray<{ caption: string; value: string }>
+  /** Fields too long to be told: which of the user's words each one holds. */
+  long?: ReadonlyArray<{ caption: string; words: readonly string[] }>
 }
 
 /** How many items one look opens, and how many pages a field is looked up on at most. */
@@ -75,14 +77,35 @@ export function textsFound(pages: readonly LookedPage[], names: readonly string[
   return { texts: [...texts.values()].sort((a, b) => b.count - a.count).slice(0, MAX_CHOICES), without }
 }
 
+/** The long field of one of these captions on a page. */
+function longOn(page: LookedPage, names: readonly string[]): { words: readonly string[] } | undefined {
+  return page.long?.find((field) => names.some((name) => key(name) === key(field.caption)))
+}
+
+/** For a long field only how often each of the user's words is in it. */
+function longLines(value: string, names: readonly string[], pages: readonly LookedPage[]): string[] {
+  const long = pages.flatMap((page) => longOn(page, names) ?? [])
+  if (long.length === 0) return []
+  const counts = new Map<string, number>()
+  for (const field of long) for (const word of field.words) counts.set(word, (counts.get(word) ?? 0) + 1)
+  const none = long.filter((field) => field.words.length === 0).length
+  const found = [...counts].sort((a, b) => b[1] - a[1]).map(([word, count]) => `${JSON.stringify(word)} on ${count}`)
+  return [
+    `"${value}" is a long text on ${long.length} of them. Of the user's words it holds: ${found.length > 0 ? found.join(', ') : 'none'}${none > 0 ? `; ${none} hold none of them` : ''}. To keep only items by such words, answer "condition" with "texts".`,
+  ]
+}
+
 /** What the AI is told: this field's texts, and only the captions of pages that do not have it. `mask` hides what the outline hides. */
 export function lookReport(value: string, names: readonly string[], pages: readonly LookedPage[], mask: (text: string) => string): string {
-  const { texts, without } = textsFound(pages, names)
+  const found = textsFound(pages, names)
+  const { texts } = found
+  const without = found.without.filter((page) => longOn(page, names) === undefined)
   const lines = [
     `The extension looked at ${pages.length} item${pages.length === 1 ? '' : 's'} of the list and shows the item of this repeat again. No step was added.`,
     texts.length > 0
       ? `"${value}" (caption ${names.map((name) => JSON.stringify(mask(name))).join(' or ')}) says there: ${texts.map((entry) => `${JSON.stringify(mask(entry.text))} on ${entry.count}`).join(', ')}.`
       : `No short text was found for "${value}" on these items.`,
+    ...longLines(value, names, pages),
   ]
   if (without.length > 0) {
     const captions = [...new Set(without.flatMap((page) => page.fields.map((field) => mask(field.caption))))].slice(0, MAX_CAPTIONS_TOLD)

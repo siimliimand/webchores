@@ -213,6 +213,13 @@ export const envSchema = z.object({
   AI_BUILD_MODEL: z.string().min(1).optional(),
   AI_BUILD_INPUT_USD_PER_MTOK: z.coerce.number().positive().optional(),
   AI_BUILD_OUTPUT_USD_PER_MTOK: z.coerce.number().positive().optional(),
+  /**
+   * A stronger model for the build turn after something failed (decision-log
+   * 064). UNSET: the build model answers it too. The three go together.
+   */
+  AI_BUILD_STRONG_MODEL: z.string().min(1).optional(),
+  AI_BUILD_STRONG_INPUT_USD_PER_MTOK: z.coerce.number().positive().optional(),
+  AI_BUILD_STRONG_OUTPUT_USD_PER_MTOK: z.coerce.number().positive().optional(),
   /** Monthly hosted-AI cost cap per account, USD (decision-log 016: 5). Required when AI_VENDOR is set. */
   AI_MONTHLY_CAP_USD: z.coerce.number().positive().optional(),
   /** Hosted attempts per workflow per rolling day (decision-log 016: 10, the device's own day limit). Required when AI_VENDOR is set. */
@@ -341,11 +348,14 @@ export const envSchema = z.object({
         }
       }
       // A build model without its prices would be billed at another model's.
-      const build = ['AI_BUILD_MODEL', 'AI_BUILD_INPUT_USD_PER_MTOK', 'AI_BUILD_OUTPUT_USD_PER_MTOK'] as const
-      if (build.some((key) => env[key] !== undefined)) {
-        for (const key of build) {
+      for (const group of [
+        ['AI_BUILD_MODEL', 'AI_BUILD_INPUT_USD_PER_MTOK', 'AI_BUILD_OUTPUT_USD_PER_MTOK'],
+        ['AI_BUILD_STRONG_MODEL', 'AI_BUILD_STRONG_INPUT_USD_PER_MTOK', 'AI_BUILD_STRONG_OUTPUT_USD_PER_MTOK'],
+      ] as const) {
+        if (!group.some((key) => env[key] !== undefined)) continue
+        for (const key of group) {
           if (env[key] === undefined) {
-            ctx.addIssue({ code: 'custom', path: [key], message: `${key} is required when another AI_BUILD_* setting is set` })
+            ctx.addIssue({ code: 'custom', path: [key], message: `${key} is required when another setting of its group is set` })
           }
         }
       }

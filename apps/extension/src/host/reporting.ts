@@ -299,6 +299,11 @@ export async function recordRunOutcome(state: RunState, opts: RecordOutcomeOptio
   const watchCommit = state.status === 'succeeded' && state.watchCommit !== undefined && !isDiagnostic(state)
     ? { workflowId: state.workflowId, commit: state.watchCommit, at: recordedAt }
     : undefined
+  // The items a loop with `skipKnown` finished are remembered the same way:
+  // only with a succeeded record, never by a diagnostic or a test run.
+  const doneCommit = state.status === 'succeeded' && (state.donePending?.length ?? 0) > 0 && !isDiagnostic(state) && state.eachLimit === undefined
+    ? { workflowId: state.workflowId, ids: state.donePending as string[] }
+    : undefined
   // Task 3.2: the outbox entry's watch fields (count, baseline marker,
   // changed lines under includeChanges). RunState does not carry the version
   // it executed (the same honest gap `captureTestCasesFromRun` documents) —
@@ -322,6 +327,7 @@ export async function recordRunOutcome(state: RunState, opts: RecordOutcomeOptio
     },
     watchCommit,
     opts.memory !== undefined && state.status === 'succeeded' && !isDiagnostic(state) ? opts.memory : undefined,
+    doneCommit,
   )
   if (isDiagnostic(state)) {
     // Replays and trials never count, never demote, never capture
@@ -376,16 +382,20 @@ export async function recordRunOutcome(state: RunState, opts: RecordOutcomeOptio
  * in memory only): the pending rows themselves, and the variable a collect
  * step reads its rows from, whose value is the text of those same rows. A
  * variable used only for a `collect` source is not kept in history or the
- * outbox; every other variable is untouched.
+ * outbox; every other variable is untouched. `donePending` and
+ * `openingAddress` are left out too.
  */
 function withoutCollectedRows(state: RunState, record: { versions: Record<number, { doc: WorkflowDocument }> } | undefined): RunState {
   // Every stored version is read: the run's own version is not on the state.
   const sources = Object.values(record?.versions ?? {}).flatMap((entry) =>
     entry.doc.steps.flatMap((step) => (step.type === 'collect' && step.source !== undefined ? [step.source] : [])),
   )
-  if (state.collectPending === undefined && sources.length === 0) return state
+  if (state.collectPending === undefined && state.donePending === undefined && state.openingAddress === undefined && sources.length === 0) return state
   const rest: RunState = { ...state }
   delete rest.collectPending
+  // The items to remember and an address being opened are device bookkeeping, not history.
+  delete rest.donePending
+  delete rest.openingAddress
   if (sources.length > 0) {
     rest.vars = Object.fromEntries(Object.entries(state.vars).filter(([name]) => !sources.includes(name)))
   }

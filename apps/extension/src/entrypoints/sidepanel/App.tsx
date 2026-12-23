@@ -97,6 +97,8 @@ import { VersionHistory } from './components/VersionHistory'
 import { WorkflowDetails } from './components/WorkflowDetails'
 import { WorkflowList } from './components/WorkflowList'
 import type { RunControls } from './components/WorkflowRunArea'
+import { effectByStepFromRecording } from '../../recorder/review'
+import { loadRecording } from '../../recorder/store'
 
 /**
  * Store-thin build flag (add-store-thin-build task 1.5; see wxt.config.ts).
@@ -535,8 +537,10 @@ export function App() {
       // add-readiness-check (task 4.2): an AI-drafted workflow has origin
       // 'ai' — the gate applies to it exactly like a recording draft.
       const gate = approvalGateFor(record, version)
+      // A built workflow has a recording: the screen marks the steps that sent data while it was made.
+      const recording = await loadRecording(workflowId).catch(() => undefined)
       setNotice(null)
-      setScreen({ kind: 'approval', workflowId, version, doc, ...(baseline !== undefined ? { baseline } : {}), ...(gate !== undefined ? { gate } : {}) })
+      setScreen({ kind: 'approval', workflowId, version, doc, ...(recording !== undefined ? { effectByStep: effectByStepFromRecording(recording) } : {}), ...(baseline !== undefined ? { baseline } : {}), ...(gate !== undefined ? { gate } : {}) })
     } catch {
       setNotice({ kind: 'error', text: 'Could not read the workflow from storage.' })
     }

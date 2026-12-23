@@ -67,7 +67,7 @@ export type LedAnswer = (
   | { type: 'back' }
   | { type: 'next-pages'; nextPages: GuidedNextPages }
   | { type: 'save'; save: LedSave }
-  | { type: 'stuck'; looked: string }
+  | { type: 'stuck'; looked: string; tried?: string }
   | { type: 'finished' }
   | { type: 'look'; look: LedLook }
   | { type: 'only-when'; onlyWhen: LedOnlyWhen }
@@ -88,20 +88,25 @@ export const LED_ANSWER_CONTRACT = [
   '```json',
   '{ "say": "<plain words for the user>", "action": { "kind": <step type>, "target": "<outline id>", "value": "<optional input name or placeholder>", "expect": { "text": "<expected result in plain words>" }, "money": { "moves": false, "why": "<short reason>" } } }',
   '```',
-  '- "action": ONE step on ANY element of the LATEST outline (its id, like "e12" — never a selector or locator). The user sees your step and answers Yes or No before it runs. "kind" is one of: navigate, click, type, select, check, extract, wait_for, download, save_page. Values to type are input names or {{placeholders}} — never literal values. An extract step needs "value": the NAME of the value it reads (letters, digits, underscore; not used before).',
+  '- "action": ONE step on ANY element of the LATEST outline (its id, like "e12" — never a selector or locator). It runs AT ONCE, without asking the user. "kind" is one of: navigate, click, type, select, check, extract, wait_for, download, save_page. An extract step needs "value": the NAME of the value it reads (letters, digits, underscore; not used before).',
+  '- To type or choose something, give "value" (an input name or a {{placeholder}}) or "text": words the user wrote, exactly as written. Never anything else, and never sign-in details.',
+  '- "try": true inside "action": run it only to find out what it does. It is not added to the workflow. Use it when you do not know which element, tab or link shows what you need.',
+  '- "optional": true on an extract step: not every item has this value (a salary "if shown"), so a missing one is left empty.',
+  '- "changes": true inside "action" when the step sends, saves, deletes or changes something on the site. It runs, but it cannot be part of the workflow: the saved workflow only reads. Change something only when the job cannot be done without it.',
+  '- "newOnly": true beside "each" on the click that opens one item: the user wants only items not seen before, so later runs skip the ones done already.',
   '- An entry with "role": "caption" is the label of one field of the page ("Job type", "Location"). An extract step on it reads the value beside that label, and "lookAround" and "onlyWhen" work only on such a read. To read one field, target its caption entry: never the heading of the section around it, which reads only the heading.',
-  '- "money" is REQUIRED on every click and download: { "moves": true or false, "why": "..." }. "moves" is true when this click itself could pay, order, transfer money, donate or subscribe, in any language. A step that moves money is never run.',
+  '- "money" is REQUIRED on every click, download and navigate: { "moves": true or false, "why": "..." }. "moves" is true when this click itself could pay, order, transfer money, donate or subscribe, in any language. A step that moves money waits until the user says yes, and never becomes part of the workflow.',
   '- "each": true inside "action" when the outline shows that the job repeats over a list (entries with the same group number): the finished workflow repeats the steps for every item. Use it on the click or download that acts on one item, or on an extract step to read the value in every row.',
   '- { "say": "...", "itemDone": true }: nothing more to do on this item of the open repeat.',
   '- { "say": "...", "back": true }: go back to the page before this one, like the browser\'s back button. The extension does it: never look for a back button on the page, and never ask the user to go back. When the last confirmed step opened this page, that step is taken out, so you can open another item instead. To finish an item of a repeat use "itemDone".',
   '- { "say": "...", "nextPages": { "target": "<id of the next link or a number of the pager>" } }: go through the result pages. Only right after a repeat ended, and only when the outline marks a pager.',
   '- { "say": "...", "save": { "values": [ "<names of read values>" ], "kind": "csv" | "sheet" | "doc" } }: the user wants values saved. "values" are NAMES of values read in this job, and also "page_url" (the address of the page open when the row is saved: on an opened item, that item\'s own address) and "run_date" (the day the run started). The extension knows these two: never read them from the page, and never answer "stuck" because the page does not show its address. "kind" only when the user named a kind of file: "sheet" for Google Drive, Google Sheets, Excel or a spreadsheet; "doc" for a Google Doc; "csv" for CSV. To change the kind of file of values that are saved already, answer "save" again with the same values and the new "kind": never "drop" the saving step for that. NEVER a file name, a folder or a column header: the user chooses the place.',
-  '- { "say": "...", "stuck": { "looked": "<what you looked for, in plain words>" } }: when no element in the outline does what is needed. Do not guess an element.',
+  '- { "say": "...", "stuck": { "looked": "<what you looked for, in plain words>", "tried": "<what you tried>" } }: only after you tried to find it yourself (another element, the link\'s own page, more of the outline, an action with "try"), or when only the user knows.',
   '- { "say": "...", "finished": true }: the whole job the user asked for is covered. List nothing; the extension shows what was done.',
   '- { "say": "...", "lookAround": { "value": "<name of a value you read on an opened item>" } }: the extension opens other items of the list, tells you what this field says there, and shows this item again. It adds no step. Use it whenever the job wants only some items because of a TEXT: never ask the user which words a site uses. Items in another language may have the field under another caption: answer "lookAround" again with "names": [ "<that caption>" ] and you get their texts too. "more": true looks at further items; "target": "<id>" looks at one item of the list the page shows.',
-  '- { "say": "...", "onlyWhen": { "value": "<the same name>", "names": [ "<every caption of this field>" ], "texts": [ "<each text that fits the job, in every language>" ] } }: only items whose field says one of these texts are done. "texts" must be texts "lookAround" found. The user ticks the final choice.',
+  '- { "say": "...", "onlyWhen": { "value": "<the same name>", "names": [ "<every caption of this field>" ], "texts": [ "<each text that fits the job, in every language>" ] } }: only items whose field says one of these texts are done. "texts" must be texts "lookAround" found. Your choice is used at once.',
   '- { "say": "...", "drop": { "step": <number of a confirmed step> } }: take a confirmed step out, because it is wrong or works on one item only.',
-  '- { "say": "...", "condition": { "target": "e12", "is": "contains", "text": "<a value the USER wrote>" } }: only when a number, or a text the user wrote exactly as the page has it, decides what happens. Never invent the value or choose a limit yourself.',
+  '- { "say": "...", "condition": { "target": "e12", "is": "contains", "texts": [ "<word the USER wrote>", "<another>" ] } }: only items whose field contains ANY of these words are done. Use it at once when the user named the words ("TypeScript, React or Node", "Europe"): no "lookAround" is needed, and it works on long texts and lists. Two different rules are two conditions, one after the other. To compare a number, use "text" with "is": "less" or "greater" and "as": "number". Never invent the value or choose a limit yourself.',
   '- { "say": "...", "questions": [ "<question in plain words>" ] }: at most three, only about what the user wants, never about how the site works or words something.',
   '- { "say": "...", "outline": "more", "near": "<id>" } or { "say": "...", "outline": "region", "landmark": "<landmark>" }: to see more of a page whose outline was cut.',
   '- "name": a short name (at most 60 characters) for the workflow, only in your FIRST answer.',
@@ -212,6 +217,8 @@ function describeLed(value: Record<string, unknown>): ParsedLedAnswer {
     case 'action': {
       const described = describeAction(value.action)
       if ('error' in described) return refusedLed(described.error, say.say)
+      // A link can order or pay by being opened, so it is judged like a click.
+      if (described.action.kind === 'navigate' && described.action.money === undefined) return refusedLed('a navigate needs "money": { "moves": true or false, "why": "<short reason>" } — say whether opening this link could pay, order or subscribe', say.say)
       return { ...base, type: 'proposal', action: described.action }
     }
     case 'condition': {
@@ -264,7 +271,8 @@ function describeLed(value: Record<string, unknown>): ParsedLedAnswer {
       if (typeof looked !== 'string' || looked.trim() === '') {
         return refusedLed('"stuck" must be { "looked": "<what you looked for, in plain words>" }', say.say)
       }
-      return { ...base, type: 'stuck', looked: looked.replace(/\s+/g, ' ').trim().slice(0, MAX_WORDS_LENGTH) }
+      const tried = isRecord(stuck) && typeof stuck.tried === 'string' ? stuck.tried.replace(/\s+/g, ' ').trim().slice(0, MAX_WORDS_LENGTH) : ''
+      return { ...base, type: 'stuck', looked: looked.replace(/\s+/g, ' ').trim().slice(0, MAX_WORDS_LENGTH), ...(tried !== '' ? { tried } : {}) }
     }
     default:
       return value.finished === true ? { ...base, type: 'finished' } : refusedLed('"finished" must be exactly true', say.say)

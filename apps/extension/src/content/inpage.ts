@@ -22,6 +22,8 @@ import {
   hasSignInSignalInDocument,
   isCaptchaPresentInDocument,
   isDownloadCommand,
+  isLinkAddressCommand,
+  readLinkAddressInDocument,
   isSavePageCommand,
   isSignInProbeCommand,
   findNextPageControl,
@@ -117,6 +119,10 @@ export function startInpage(runtime: InpageRuntime, doc: Document = document): (
     }
     if (isDownloadCommand(raw)) {
       return handleDownloadCommand(raw, sendResponse)
+    }
+    if (isLinkAddressCommand(raw)) {
+      sendResponse({ type: 'link-address-result', address: readLinkAddressInDocument(doc, raw.locator, raw.within), frameUrl: doc.URL })
+      return false
     }
     if (isSavePageCommand(raw)) {
       // The save_page serializer (task 7.7): the reply channel stays open

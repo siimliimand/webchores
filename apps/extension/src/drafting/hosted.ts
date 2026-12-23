@@ -69,6 +69,8 @@ export interface HostedProviderDeps {
    * pre-outline send carries nothing to report).
    */
   outline?: BuilderUsageOutline | null
+  /** The turn follows a failure. Sent only then, so that a backend without the field answers the others. */
+  afterFailure?: boolean
   /** Injectable fetch (tests). Default: the ambient fetch. */
   fetch?: HostedFetch
 }
@@ -124,6 +126,7 @@ export function createHostedProvider(deps: HostedProviderDeps): DraftingProvider
             ...(deps.outline !== undefined && deps.outline !== null
               ? { outlineEntries: deps.outline.entries, outlineChars: deps.outline.chars }
               : {}),
+            ...(deps.afterFailure === true ? { afterFailure: true } : {}),
             turns: turns.map((turn) => ({ role: turn.role, content: turn.content })),
           }),
         })
@@ -215,6 +218,7 @@ export async function defaultHostedProvider(context: {
   purpose: HostedPurpose
   /** Task 6.1: the current outline's size for the relay body (see HostedProviderDeps). */
   outline?: BuilderUsageOutline | null
+  afterFailure?: boolean
 }): Promise<DraftingProvider> {
   const settings = await loadSettings()
   return createHostedProvider({
@@ -224,6 +228,7 @@ export async function defaultHostedProvider(context: {
     sessionId: context.sessionId,
     purpose: context.purpose,
     ...(context.outline !== undefined ? { outline: context.outline } : {}),
+    ...(context.afterFailure === true ? { afterFailure: true } : {}),
   })
 }
 

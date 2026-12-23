@@ -11,6 +11,7 @@
  * fixture page from `fixtures/pages`).
  */
 
+import { pressLabel } from './paymentButton'
 import { afterEach, describe, expect, test } from 'vitest'
 import { saveTextFramePage, saveTextPage } from 'fixtures/pages'
 import {
@@ -1093,5 +1094,20 @@ describe('resolveInDocument inside the current item of a list (add-point-first-b
     const reply = resolveInDocument(cards(), ['css=.price'], { items: ['css=li.product'], position: 4 })
     expect(reply.ok).toBe(false)
     expect(!reply.ok && reply.scope).toEqual({ kind: 'not-found', count: 0 })
+  })
+})
+
+describe('the "Yes" is for the words the button had', () => {
+  test('a button that reads otherwise by the time it is pressed is not pressed', () => {
+    document.body.innerHTML = '<button>Pay €5</button>'
+    const button = document.querySelector('button') as HTMLButtonElement
+    let clicks = 0
+    button.addEventListener('click', () => (clicks += 1))
+    const agreed = pressLabel(button)
+    button.textContent = 'Pay €500'
+    expect(applyEvent(button, { kind: 'click' }, { payment: agreed })).toMatchObject({ ok: false, paymentButton: 'Pay €500' })
+    expect(clicks).toBe(0)
+    expect(applyEvent(button, { kind: 'click' }, { payment: pressLabel(button) })).toEqual({ ok: true })
+    expect(clicks).toBe(1)
   })
 })

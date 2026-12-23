@@ -719,3 +719,100 @@ describe('captions of the picked element (add-point-first-building 5)', () => {
     expect(JSON.stringify(named.entry)).not.toContain('täistööaeg')
   })
 })
+
+describe('builder-mark-seen', () => {
+  const page = '<ul><li><a href="/1">One</a></li><li><a href="/2">Two</a></li></ul><div role="dialog" id="panel" hidden><button>Apply</button></div>'
+  const outline = async (controller: BuilderFrameController, marks: boolean) => {
+    const reply = await controller.handleCommand({ type: 'builder-outline', sessionId: 's1', ...(marks ? { marks: true } : {}) })
+    if (reply === null || reply.type !== 'builder-outline-result') throw new Error('no outline reply')
+    return reply
+  }
+
+  test('the next marked outline lists what appeared first; an unmarked one is as before', async () => {
+    stage(page)
+    const controller = frame()
+    expect((await outline(controller, true)).appeared).toBeUndefined()
+    expect(await controller.handleCommand({ type: 'builder-mark-seen', sessionId: 's1' })).toEqual({ type: 'builder-mark-seen-result', ok: true })
+    document.getElementById('panel')?.removeAttribute('hidden')
+    const marked = await outline(controller, true)
+    expect(marked.appeared).toEqual({ entries: 2, dialog: true })
+    expect(marked.outline.entries[1]?.name).toBe('Apply')
+    const plain = await outline(controller, false)
+    expect(plain.appeared).toBeUndefined()
+    expect(plain.outline.entries[0]?.name).toBe('One')
+  })
+
+  test('closing the panel again does not make the other ids stale', async () => {
+    stage(page)
+    const controller = frame()
+    await controller.handleCommand({ type: 'builder-mark-seen', sessionId: 's1' })
+    document.getElementById('panel')?.removeAttribute('hidden')
+    const marked = await outline(controller, true)
+    const one = marked.outline.entries.find((entry) => entry.name === 'One')
+    document.getElementById('panel')?.remove()
+    const more = await controller.handleCommand({ type: 'builder-outline-more', sessionId: 's1', near: one?.id ?? '' })
+    if (more === null || more.type !== 'builder-outline-more-result') throw new Error('wrong reply')
+    expect(more.masking).toBeUndefined()
+    expect(more.outline.entries.find((entry) => entry.id === one?.id)?.name).toBe('One')
+  })
+})
+
+describe('builder-item-link', () => {
+  const link = async (locator: string) => frame().handleCommand({ type: 'builder-item-link', sessionId: 's1', locator })
+  const found = (href: string) => ({ type: 'builder-item-link-result', ok: true, href })
+  const none = { type: 'builder-item-link-result', ok: false }
+
+  test('answers the link around the element, else the only link inside it, also for one item of a list', async () => {
+    stage('<ul><li class="job"><a href="https://jobs.example/1"><span class="t">One</span></a></li><li class="job"><div><a href="https://jobs.example/2">Two</a></div></li></ul>')
+    expect(await link('css=span.t')).toEqual(found('https://jobs.example/1'))
+    expect(await link('nth=2|css=li.job')).toEqual(found('https://jobs.example/2'))
+  })
+
+  test('answers nothing for two links inside, no web address, or nothing found', async () => {
+    stage('<div id="two"><a href="https://x.example/a">A</a><a href="https://x.example/b">B</a></div><a id="script" href="javascript:void(0)">Run</a><p>Text</p>')
+    expect(await link('css=#two')).toEqual(none)
+    expect(await link('css=#script')).toEqual(none)
+    expect(await link('css=p')).toEqual(none)
+    expect(await link('css=#gone')).toEqual(none)
+  })
+})
+
+describe('the proposal of an item in a list: its address', () => {
+  const rows = (hrefs: string[]) => `<ul>${hrefs.map((href, i) => `<li class="job"><h3>Job ${i + 1}</h3><a href="${href}">Open</a></li>`).join('')}</ul>`
+  const propose = async (html: string) => {
+    stage(html)
+    const controller = frame()
+    await buildOutlineInFrame(controller)
+    const open = controller.currentOutline()?.entries.find((entry) => entry.role === 'link')
+    if (open === undefined) throw new Error('no link entry')
+    const reply = await controller.handleCommand({ type: 'builder-highlight-proposal', sessionId: 's1', id: open.id, step: 1, kind: 'click' })
+    if (reply === null || reply.type !== 'builder-highlight-proposal-result') throw new Error('wrong reply')
+    return reply
+  }
+
+  test('says linked when every item has an address of its own', async () => {
+    const reply = await propose(rows(['https://jobs.example/1', 'https://jobs.example/2#top', 'https://jobs.example/3']))
+    expect(reply.href).toBe('https://jobs.example/1')
+    expect(reply.similar).toMatchObject({ count: 3, linked: true })
+  })
+
+  test('not when two addresses differ only after #, or one is the open page', async () => {
+    const same = await propose(rows(['https://jobs.example/1#a', 'https://jobs.example/1#b', 'https://jobs.example/3']))
+    expect(same.similar?.count).toBe(3)
+    expect(same.similar?.linked).toBeUndefined()
+    for (const controller of live.splice(0)) controller.destroy()
+    const here = await propose(rows(['https://jobs.example/1', `${window.location.href.split('#')[0]}#job`, 'https://jobs.example/3']))
+    expect(here.similar?.linked).toBeUndefined()
+  })
+})
+
+describe('builder-fields', () => {
+  test('answers the short fields, and which words the long ones hold', async () => {
+    stage(`<dl><dt>Job type</dt><dd>Full-time</dd><dt>Skills</dt><dd>${'AWSAzureReact'.repeat(6)}</dd></dl>`)
+    expect(await frame().handleCommand({ type: 'builder-fields', sessionId: 's1', words: ['azure', 'Java'] })).toEqual({
+      type: 'builder-fields-result',
+      fields: [{ caption: 'Job type', value: 'Full-time' }],
+      long: [{ caption: 'Skills', words: ['azure'] }],
+    })
+  })
+})

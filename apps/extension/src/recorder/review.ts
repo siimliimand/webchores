@@ -212,6 +212,8 @@ export interface StepEffectInfo {
   moneyLocked?: boolean
   /** The data-sent heuristic fired while this step was captured (task 2.5). */
   dataSent?: boolean
+  /** The AI that built the workflow answered for the user. */
+  byAi?: boolean
 }
 
 /** Recording step id → the step's effect info (task 3.2). */
@@ -225,6 +227,7 @@ export function effectByStepFromRecording(recording: Pick<RecordingDocument, 'st
     if (step.capture.effectAnswer !== undefined) info.answer = step.capture.effectAnswer
     if (step.capture.moneyLocked === true) info.moneyLocked = true
     if (step.capture.dataSent === true) info.dataSent = true
+    if (step.capture.answeredBy === 'ai') info.byAi = true
     map[step.id] = info
   }
   return map
@@ -271,6 +274,8 @@ export function effectAnnotationFor(stepId: string, map: EffectByStep | undefine
   const info = map?.[stepId]
   if (info === undefined) return null
   if (info.moneyLocked === true) return MONEY_LOCK_NOTICE
+  // Nobody was asked: the AI that built the workflow did not call it a change.
+  if (info.byAi === true && info.dataSent === true) return 'This step sent data to the site while the AI built the workflow. Check that it changes nothing.'
   if (info.dataSent !== true) {
     if (info.answer === undefined) return null
     return info.answer === 'changes' ? 'You answered: this action changes something.' : 'You answered: this action only shows results.'

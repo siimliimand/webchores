@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, test } from 'vitest'
-import { captionOfValue, captionsAround, isMainHeading, namedOtherCaption, shortFields } from './captions'
+import { captionOfValue, captionsAround, isMainHeading, namedOtherCaption, pageFields } from './captions'
 
 const OTHERS = [
   { caption: 'Töö tüüp', value: 'täistööaeg' },
@@ -88,9 +88,33 @@ describe('the caption closest to the element', () => {
   })
 })
 
-describe('shortFields (add-ai-led-building 9.2)', () => {
+describe('pageFields (add-ai-led-building 9.2)', () => {
   test('gives each caption with its short text, and leaves out form fields, long texts and captions with two texts', () => {
     document.body.innerHTML = `<dl><dt>Job type</dt><dd>Full-time</dd><dt>About</dt><dd>${'long '.repeat(20)}</dd><dt>Password</dt><dd><input type="password" value="secret"></dd><dt>Town</dt><dd>Tartu</dd></dl><dl><dt>Town</dt><dd>Narva</dd></dl>`
-    expect(shortFields(document)).toEqual([{ caption: 'Job type', value: 'Full-time' }])
+    expect(pageFields(document).fields).toEqual([{ caption: 'Job type', value: 'Full-time' }])
+  })
+})
+
+describe('pageFields: the longer texts', () => {
+  const tags = ['AWS', 'Azure', 'Node.js', 'Python', 'React', 'TypeScript', 'PostgreSQL', 'Kubernetes', 'Terraform', 'GraphQL']
+  const page = `<div><h3>Skills</h3><div>${tags.map((tag) => `<span>${tag}</span>`).join('')}</div></div><div><h3>Region</h3><p>${'Estonia, Latvia, '.repeat(10)}United   Kingdom</p></div><div><h3>Job type</h3><p>Full-time</p></div>`
+
+  test('says which of the words are in a long field, also glued between others, and never the text', () => {
+    document.body.innerHTML = page
+    const { fields, long } = pageFields(document, ['python', 'node.js', 'Java', 'united kingdom', ' '])
+    expect(fields).toEqual([{ caption: 'Job type', value: 'Full-time' }])
+    expect(long).toEqual([
+      { caption: 'Skills', words: ['python', 'node.js'] },
+      { caption: 'Region', words: ['united kingdom'] },
+    ])
+    expect(JSON.stringify(long)).not.toContain('Kubernetes')
+  })
+
+  test('without words the long fields are named with none; form fields and captions with two long texts are left out', () => {
+    document.body.innerHTML = `${page}<dl><dt>Note</dt><dd>${'x'.repeat(70)}<input value="secret"></dd><dt>About</dt><dd>${'one '.repeat(20)}</dd></dl><dl><dt>About</dt><dd>${'two '.repeat(20)}</dd></dl>`
+    expect(pageFields(document).long).toEqual([
+      { caption: 'Skills', words: [] },
+      { caption: 'Region', words: [] },
+    ])
   })
 })

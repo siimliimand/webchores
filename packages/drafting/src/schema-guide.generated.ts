@@ -27,7 +27,7 @@ Optional fields (omit unless needed):
 
 STEP TYPES — each step is an object with id (string, unique) and type set to exactly one of the types below:
 - navigate: required url (string, at least 1 character); optional expect (object), onFail ("request_sign_in" | "ask_human" | "stop")
-- click: required target (object); optional effect ("read" | "write"), expect (object), onFail ("request_sign_in" | "ask_human" | "stop")
+- click: required target (object); optional effect ("read" | "write"), open ("address"), expect (object), onFail ("request_sign_in" | "ask_human" | "stop")
 - type: required target (object); optional effect ("read" | "write"), value (string), expect (object), onFail ("request_sign_in" | "ask_human" | "stop")
 - select: required target (object); optional effect ("read" | "write"), value (string), expect (object), onFail ("request_sign_in" | "ask_human" | "stop")
 - check: required target (object); optional effect ("read" | "write"), value (string), expect (object), onFail ("request_sign_in" | "ask_human" | "stop")
@@ -36,7 +36,7 @@ STEP TYPES — each step is an object with id (string, unique) and type set to e
 - transform: required set (string, matching a fixed pattern), fn ("format_date" | "parse_number" | "regex" | "table_lookup"), args (object mapping names to string or number or boolean); optional onFail ("request_sign_in" | "ask_human" | "stop")
 - assert: optional target (object), expect (object), onFail ("request_sign_in" | "ask_human" | "stop")
 - branch: required left (string), op ("==" | "!=" | ">" | "<" | ">=" | "<=" | "contains" | "not_contains"), right (string), thenStep (string, at least 1 character); optional ignoreCase (boolean), as (exactly "number"), decimal ("." | ","), all (array of object, at least 1 item, at most 9 items), any (array of object, at least 1 item, at most 9 items), elseStep (string, at least 1 character), paths (object), onFail ("request_sign_in" | "ask_human" | "stop")
-- loop: required steps (array of string, at least 1 character, at least 1 item); optional over (string), while (object), each (array of string, at least 1 character, at least 1 item), pages (object), pause (object), maxIterations (integer (at least 1, at most 1000)), onFail ("request_sign_in" | "ask_human" | "stop")
+- loop: required steps (array of string, at least 1 character, at least 1 item); optional over (string), while (object), each (array of string, at least 1 character, at least 1 item), pages (object), skipKnown (boolean), pause (object), maxIterations (integer (at least 1, at most 1000)), onFail ("request_sign_in" | "ask_human" | "stop")
 - download: required target (object); optional effect ("read" | "write"), saveAs (string), expect (object), onFail ("request_sign_in" | "ask_human" | "stop")
 - save_page: optional kind ("html" | "text"), target (object), saveAs (string), expect (object), onFail ("request_sign_in" | "ask_human" | "stop")
 - compare: required source (string, at least 1 character); optional key (array of string, at least 1 character, at least 1 item), report ("new" | "new_and_removed"), allowEmpty (boolean), onFail ("request_sign_in" | "ask_human" | "stop")
@@ -57,6 +57,7 @@ ENUMS — exact allowed values:
 - buildMode: "guided" | "recorded" | "imported"
 - steps[].onFail: "request_sign_in" | "ask_human" | "stop"
 - steps[].effect: "read" | "write"
+- steps[].open: "address"
 - steps[].fn: "format_date" | "parse_number" | "regex" | "table_lookup"
 - steps[].op: "==" | "!=" | ">" | "<" | ">=" | "<=" | "contains" | "not_contains"
 - steps[].decimal: "." | ","

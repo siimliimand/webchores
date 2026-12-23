@@ -22,7 +22,7 @@
  */
 
 import { describe, expect, test } from 'vitest'
-import { buildOutline, buildOutlineMore, buildOutlineRegion, type OutlineEntry, type PageOutline } from './outline'
+import { buildOutline, buildOutlineMore, buildOutlineRegion, visibleElements, type OutlineEntry, type PageOutline } from './outline'
 import { locatorCandidatesFor } from './outlineIndex'
 
 /** A standalone document per test (the readRows.test.ts staging — keeps tests off the shared body). */
@@ -376,5 +376,84 @@ describe('captions with a value (add-builder-conditions-and-paging 4.2)', () => 
   test('a heading or a link is not turned into a caption', () => {
     const { outline } = buildOutline(docWith('<div><h2>Title</h2><div>text</div></div><div><a href="/x">Link</a><div>more</div></div>'))
     expect(outline.entries.some((entry) => entry.role === 'caption')).toBe(false)
+  })
+})
+
+describe('buildOutline: what appeared since the page was marked', () => {
+  const list = `<ul>${Array.from({ length: 12 }, (_, i) => `<li><a href="/job/${i + 1}">Job ${i + 1}</a></li>`).join('')}</ul>`
+  const panel = '<div role="dialog" id="panel" hidden><h2>Preview</h2><a href="/apply">Apply now</a><dl><dt>Region</dt><dd>Anywhere</dd></dl></div>'
+  const opened = (): { doc: Document; seen: WeakSet<Element> } => {
+    const doc = docWith(`${list}${panel}<button>Below</button>`)
+    const seen = visibleElements(doc)
+    doc.getElementById('panel')?.removeAttribute('hidden')
+    return { doc, seen }
+  }
+  const names = (outline: PageOutline): string[] => outline.entries.map((entry) => entry.name)
+
+  test('comes first, its captions too, and says it is in a dialog', () => {
+    const { doc, seen } = opened()
+    const { outline, appeared, index } = buildOutline(doc, { seen })
+    expect(outline.entries[0]?.role).toBe('dialog')
+    expect(names(outline).slice(1, 4)).toEqual(['Preview', 'Apply now', 'Region'])
+    expect(names(outline)[4]).toBe('Job 1')
+    expect(names(outline).at(-1)).toBe('Below')
+    expect(appeared).toEqual({ entries: 4, dialog: true })
+    expect(outline.entries.map((entry) => entry.id)).toEqual(outline.entries.map((_, i) => `e${i + 1}`))
+    expect(index.resolve('e3')?.textContent).toBe('Apply now')
+  })
+
+  test('nothing new, and new things outside a dialog, are said as such; without a mark nothing is said', () => {
+    const doc = docWith(list)
+    const seen = visibleElements(doc)
+    expect(buildOutline(doc, { seen }).appeared).toEqual({ entries: 0, dialog: false })
+    doc.body.insertAdjacentHTML('beforeend', '<button>More</button>')
+    const built = buildOutline(doc, { seen })
+    expect(built.appeared).toEqual({ entries: 1, dialog: false })
+    expect(names(built.outline)[0]).toBe('More')
+    expect(buildOutline(doc).appeared).toBeUndefined()
+    expect(names(buildOutline(doc).outline).at(-1)).toBe('More')
+  })
+
+  test('a caption that stands elsewhere already is the new one', () => {
+    const doc = docWith('<dl><dt>Region</dt><dd>Old</dd></dl><div id="panel"></div>')
+    const seen = visibleElements(doc)
+    ;(doc.getElementById('panel') as HTMLElement).innerHTML = '<dl><dt id="new">Region</dt><dd>New</dd></dl>'
+    const { outline, index, appeared } = buildOutline(doc, { seen })
+    expect(outline.entries[0]).toMatchObject({ role: 'caption', name: 'Region', state: 'has value, 2 places' })
+    expect(index.resolve('e1')?.id).toBe('new')
+    expect(appeared?.entries).toBe(1)
+  })
+})
+
+describe('buildOutline: a list that would not fit is shortened', () => {
+  const html = `<ul>${Array.from({ length: 50 }, (_, i) => `<li><a href="/job/${i + 1}">Job ${i + 1}</a></li>`).join('')}</ul><button>Preview action</button>`
+
+  test('to its first 3, so that the rest of the page fits; the dropped ids still resolve', () => {
+    const { outline, index } = buildOutline(docWith(html), { marks: true, maxEntries: 10 })
+    expect(outline.entries.map((entry) => entry.name)).toEqual(['Job 1', 'Job 2', 'Job 3', 'Preview action'])
+    expect(outline.entries.map((entry) => entry.id)).toEqual(['e1', 'e2', 'e3', 'e51'])
+    expect(outline.entries[2]?.group).toEqual({ n: 3, of: 50 })
+    expect(outline.truncated).toBe(true)
+    expect(outline.note).toContain('shortened to their first 3')
+    expect(outline.note).toContain('4 of 51 entries')
+    expect(index.resolve('e40')?.textContent).toBe('Job 40')
+    expect(index.resolve('e51')?.textContent).toBe('Preview action')
+    expect(buildOutlineMore(index, 'e3').entries.map((entry) => entry.id)).toContain('e40')
+  })
+
+  test('says both when it is still too long', () => {
+    const { outline } = buildOutline(docWith(html), { marks: true, maxEntries: 2 })
+    expect(outline.entries).toHaveLength(2)
+    expect(outline.note).toContain('shortened')
+    expect(outline.note).toContain('still truncated')
+  })
+
+  test('not when everything fits, and not without marks', () => {
+    const fits = buildOutline(docWith(html), { marks: true }).outline
+    expect(fits.entries).toHaveLength(51)
+    expect(fits.truncated).toBe(false)
+    const plain = buildOutline(docWith(html), { maxEntries: 10 }).outline
+    expect(plain.entries.map((entry) => entry.name).at(-1)).toBe('Job 10')
+    expect(plain.note).toContain('Outline truncated to 10 of 51')
   })
 })

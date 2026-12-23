@@ -26,6 +26,7 @@ export function createNullAdapter(): PageAdapter {
     // a watch workflow fails with SEEN_ITEMS_UNAVAILABLE (the same named
     // refusal shape as DOWNLOADS_UNAVAILABLE) instead of comparing nothing.
     seenItems: null,
+    doneItems: null,
     async openPage() {
       refuse('openPage')
     },

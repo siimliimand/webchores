@@ -1215,3 +1215,27 @@ describe('openTab / switchTab', () => {
     expect(await h.adapter.switchTab('Nope')).toBeNull()
   })
 })
+
+describe('readLinkAddress (a click step with open: "address")', () => {
+  test('asks the frame that matched, inside the scope of the last read, and clicks nothing', async () => {
+    const url = 'https://portal.example/statements'
+    const h = makeHarness()
+    const received: Array<{ type: string; within?: unknown; locator?: string }> = []
+    const pending = h.adapter.openPage(url)
+    h.runtime.notify(100, 0, url)
+    const session = await pending
+    h.bus.addFrame(
+      100,
+      new FakeFrame(0, url, (message) => {
+        received.push(message as { type: string })
+        if ((message as { type: string }).type === 'link-address') return { type: 'link-address-result', address: 'https://portal.example/job/1' } as never
+        return matchingFrame(0, url, 'OCTOBER').responder(message)
+      }),
+    )
+    await session.read({ locators: ['css=a'], within: { role: 'row', containsText: 'October' } })
+
+    expect(await session.readLinkAddress('css=a')).toBe('https://portal.example/job/1')
+    expect(received.find((command) => command.type === 'link-address')).toMatchObject({ locator: 'css=a', within: { role: 'row', containsText: 'October' } })
+    expect(received.some((command) => command.type === 'dispatch-event')).toBe(false)
+  })
+})

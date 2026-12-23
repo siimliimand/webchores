@@ -314,6 +314,14 @@ describe('ai route config (env → route on/off)', () => {
     expect(config!.vendor.id).toBe('scripted')
   })
 
+  it('AI_BUILD_STRONG_MODEL adds a third vendor with its own prices, and needs both prices', () => {
+    const strong = { AI_BUILD_STRONG_MODEL: 'x/strong', AI_BUILD_STRONG_INPUT_USD_PER_MTOK: '1', AI_BUILD_STRONG_OUTPUT_USD_PER_MTOK: '5' }
+    expect(buildAiRouteConfig(envFor('openrouter', FULL_AI_ENV))?.buildStrong).toBeUndefined()
+    const config = buildAiRouteConfig(envFor('openrouter', { ...FULL_AI_ENV, ...strong }))
+    expect(config?.buildStrong?.prices).toEqual({ inputUsdPerMtok: 1, outputUsdPerMtok: 5 })
+    expect(() => envFor('openrouter', { ...FULL_AI_ENV, AI_BUILD_STRONG_MODEL: 'x' })).toThrow(/AI_BUILD_STRONG_INPUT_USD_PER_MTOK is required/)
+  })
+
   it('AI_BUILD_MODEL adds a second vendor with its own prices, and needs both prices', () => {
     expect(buildAiRouteConfig(envFor('openrouter', FULL_AI_ENV))!.build).toBeUndefined()
     const config = buildAiRouteConfig(

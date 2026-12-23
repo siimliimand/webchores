@@ -1,5 +1,8 @@
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
 
 import { builderDriver, screenshots } from '../support/builder.js'
 import { expect, seedOnboardingSeen, test } from '../support/fixtures.js'
@@ -8,11 +11,11 @@ import { openSidePanel } from '../support/runner.js'
 
 /**
  * The AI leads (add-ai-led-building), in a real Chromium with scripted answers:
- * the user writes one sentence, answers "Yes" or "No", and corrects by words
- * and by pointing. Nothing on the page is pressed before "Yes".
+ * the user writes one sentence, the AI does the steps by itself, and the user
+ * stops it, takes steps back and corrects by words and by pointing.
  */
 
-test('the AI proposes each step, the user answers and corrects', async ({ runnerExtension }) => {
+test('the AI does each step, the user takes one back and corrects', async ({ runnerExtension }) => {
   test.setTimeout(180_000)
   const { context, background } = runnerExtension
   await seedOnboardingSeen(runnerExtension)
@@ -35,45 +38,41 @@ test('the AI proposes each step, the user answers and corrects', async ({ runner
   const panel = await openSidePanel(context, runnerExtension.extensionId)
   await page.bringToFront()
   const { state, script, point } = builderDriver(panel, background)
-  const asks = (question: string): Promise<void> => expect(panel.locator('[data-led-question]')).toContainText(question, { timeout: 60_000 })
   const open = (name: string): object => ({ say: '', action: { kind: 'click', target: `@id(link|${name})` } })
 
-  await script(open('Reports'), open('Billing'), { say: '', stuck: { looked: 'the total due' } })
+  await script(open('Reports'), { say: '', stuck: { looked: 'the total due' } })
   await panel.getByRole('button', { name: 'New workflow' }).click()
   await panel.getByLabel('What do you want done?').fill('Tell me the total due')
   await panel.getByRole('button', { name: 'Start', exact: true }).click()
 
-  // The first question: asked, and nothing pressed.
-  await asks('I will open “Reports”. Is this right?')
-  expect(page.url()).toBe(`${origin}/home`)
-  await screenshots(panel, 'led-question')
-
-  // "No", then words: the next proposal is shown.
-  await panel.locator('[data-led-no]').click()
-  await expect(panel.locator('[data-led-help]')).toContainText('What should be different?')
+  // Done at once, with nothing asked.
+  await page.waitForURL(`${origin}/reports`)
+  await expect(panel.locator('[data-led-help]')).toBeVisible({ timeout: 60_000 })
+  await expect(panel.locator('[data-led-done]')).toContainText('Reports')
   await screenshots(panel, 'led-help')
+
+  // Taken back: the step is gone and the earlier page is shown.
+  await panel.locator('[data-led-undo]').click()
+  await page.waitForURL(`${origin}/home`)
+  await expect(panel.locator('[data-led-help]')).toContainText('What was wrong with that step?', { timeout: 60_000 })
+  expect((await state()).stepCount).toBe(0)
+  await script(open('Billing'), { say: '', stuck: { looked: 'the total due' } })
   await panel.locator('[data-led-words]').fill('the bills, not the reports')
   await panel.locator('[data-led-send]').click()
-  await asks('I will open “Billing”. Is this right?')
-  expect(page.url()).toBe(`${origin}/home`)
-
-  await panel.locator('[data-led-yes]').click()
   await page.waitForURL(`${origin}/billing`)
 
   // The AI does not find the value: the user shows it.
-  await expect(panel.locator('[data-led-help]')).toBeVisible({ timeout: 60_000 })
-  await script({ say: '', action: { kind: 'extract', target: '@picked', value: 'total_due' } })
+  await expect(panel.locator('[data-led-help]')).toContainText("I can't find the total due", { timeout: 60_000 })
+  await script({ say: '', action: { kind: 'extract', target: '@picked', value: 'total_due' } }, { say: '', finished: true }, { say: '', finished: true })
   await point(page.locator('#total'))
   await expect(panel.locator('[data-led-picked]')).toContainText('42 euros')
   await panel.locator('[data-led-send]').click()
-  await asks('I read “42 euros” as the total due. Is this right?')
-  await screenshots(panel, 'led-read')
-  await panel.locator('[data-led-yes]').click()
-  await expect.poll(async () => (await state()).stepCount).toBe(2)
+  await expect(panel.locator('[data-led-finished]')).toBeVisible({ timeout: 60_000 })
+  expect((await state()).stepCount).toBe(2)
   server.close()
 })
 
-test('the user closes a cookie banner by hand and lets the AI go on', async ({ runnerExtension }) => {
+test('the user stops the AI, closes a cookie banner by hand and lets it go on', async ({ runnerExtension }) => {
   test.setTimeout(180_000)
   const { context, background } = runnerExtension
   await seedOnboardingSeen(runnerExtension)
@@ -93,25 +92,27 @@ test('the user closes a cookie banner by hand and lets the AI go on', async ({ r
   await page.goto(`${origin}/home`)
   const panel = await openSidePanel(context, runnerExtension.extensionId)
   await page.bringToFront()
-  const { state, script } = builderDriver(panel, background)
+  const { state, script, scriptSlow } = builderDriver(panel, background)
   const open = { say: '', action: { kind: 'click', target: '@id(link|Reports)' } }
 
-  await script(open, open)
+  await scriptSlow(8_000, open)
   await panel.getByRole('button', { name: 'New workflow' }).click()
   await panel.getByLabel('What do you want done?').fill('Open the reports')
   await panel.getByRole('button', { name: 'Start', exact: true }).click()
-  await expect(panel.locator('[data-led-question]')).toBeVisible({ timeout: 60_000 })
+  await panel.locator('[data-led-stop]').click()
+  await expect(panel.locator('[data-led-help]')).toContainText('Stopped. What should happen next?', { timeout: 30_000 })
+  // The answer that arrives later does nothing.
+  await panel.waitForTimeout(10_000)
+  expect(page.url()).toBe(`${origin}/home`)
+  expect((await state()).stepCount).toBe(0)
 
-  await panel.locator('[data-led-show-me]').click()
-  await panel.locator('[data-led-use-page]').click()
   // The click reaches the page: the banner goes, and no step is added.
   await page.getByRole('button', { name: 'Accept' }).click()
   await expect(page.locator('#banner')).toHaveCount(0)
   expect((await state()).stepCount).toBe(0)
 
+  await script(open, { say: '', stuck: { looked: 'what else to do' } })
   await panel.locator('[data-led-go-on]').click()
-  await expect(panel.locator('[data-led-question]')).toContainText('I will open “Reports”. Is this right?', { timeout: 60_000 })
-  await panel.locator('[data-led-yes]').click()
   await page.waitForURL(`${origin}/reports`)
   server.close()
 })
@@ -140,11 +141,6 @@ test('title and salary of every ad on all pages go into a file, from one sentenc
   const panel = await openSidePanel(context, runnerExtension.extensionId)
   await page.bringToFront()
   const { state, script } = builderDriver(panel, background)
-  const yes = async (question: string): Promise<void> => {
-    await expect(panel.locator('[data-led-question]')).toContainText(question, { timeout: 60_000 })
-    await panel.locator('[data-led-yes]').click()
-  }
-
   await script(
     { say: '', action: { kind: 'click', target: '@id(link|Ad number 0)', each: true }, name: 'Ad salaries' },
     { say: '', action: { kind: 'extract', target: '@id(heading|Ad number 0)', value: 'title' } },
@@ -160,17 +156,11 @@ test('title and salary of every ad on all pages go into a file, from one sentenc
   await panel.getByLabel('What do you want done?').fill('Save the title and salary of every ad')
   await panel.getByRole('button', { name: 'Start', exact: true }).click()
 
-  await yes('I will open each of these 3 items')
-  await yes('“Ad number 0” as the title')
-  await yes('“1000 euros” as the salary')
   await expect(panel.locator('[data-saving-card]')).toContainText('Where should I save title, salary and URL?', { timeout: 60_000 })
   await screenshots(panel, 'led-saving')
   await panel.locator('[data-saving-confirm]').click()
-  await expect(panel.locator('[data-led-question]')).toContainText('I am done with this one', { timeout: 60_000 })
-  await screenshots(panel, 'led-item-done')
-  await panel.locator('[data-led-yes]').click()
-  await yes('There are more pages')
   await expect(panel.locator('[data-led-finished]')).toContainText('Is something missing?', { timeout: 60_000 })
+  await expect(panel.locator('[data-led-done]')).toContainText('salary')
   await screenshots(panel, 'led-finished')
   await panel.locator('[data-led-finish]').click()
   await expect.poll(async () => (await state()).status, { timeout: 120_000 }).toMatch(/draft-ready|replay-failed|error/)
@@ -180,7 +170,7 @@ test('title and salary of every ad on all pages go into a file, from one sentenc
   server.close()
 })
 
-test('only full-time ads, on pages in two languages: the AI looks, the user ticks, one step reads both', async ({ runnerExtension }) => {
+test('only full-time ads, on pages in two languages: the AI looks and chooses, one step reads both', async ({ runnerExtension }) => {
   test.setTimeout(300_000)
   const { context, background } = runnerExtension
   await seedOnboardingSeen(runnerExtension)
@@ -213,12 +203,6 @@ test('only full-time ads, on pages in two languages: the AI looks, the user tick
   const panel = await openSidePanel(context, runnerExtension.extensionId)
   await page.bringToFront()
   const { state, script, point } = builderDriver(panel, background)
-  const asks = (question: string): Promise<void> => expect(panel.locator('[data-led-question]')).toContainText(question, { timeout: 60_000 })
-  const yes = async (question: string): Promise<void> => {
-    await asks(question)
-    await panel.locator('[data-led-yes]').click()
-  }
-
   await script(
     { say: '', action: { kind: 'click', target: '@id(link|Müügijuht)', each: true }, name: 'Full-time ads' },
     { say: '', action: { kind: 'extract', target: '@id(caption|Töö tüüp)', value: 'job_type' } },
@@ -229,9 +213,6 @@ test('only full-time ads, on pages in two languages: the AI looks, the user tick
   await panel.getByRole('button', { name: 'New workflow' }).click()
   await panel.getByLabel('What do you want done?').fill('Save the title and address of every full-time job. Some pages are in English.')
   await panel.getByRole('button', { name: 'Start', exact: true }).click()
-  await yes('I will open each of these 5 items')
-  await yes('“täistööaeg” as the job type')
-
   await expect(panel.locator('[data-led-help]')).toContainText("I can't find the English words for full-time", { timeout: 60_000 })
   await script(
     { say: '', action: { kind: 'click', target: '@picked' } },
@@ -249,32 +230,40 @@ test('only full-time ads, on pages in two languages: the AI looks, the user tick
   await panel.locator('[data-led-words]').fill('this one is in English')
   await panel.locator('[data-led-send]').click()
 
-  await asks('Which job type do you want?')
-  await expect(panel.locator('[data-led-choice] input[type="checkbox"]')).toHaveCount(4)
-  await expect(panel.locator('[data-led-choice] input:checked')).toHaveCount(2)
-  await expect(panel.locator('[data-led-choice]')).toContainText('I looked at 5 items.')
-  await screenshots(panel, 'led-choice')
-  // Neither the look nor the user's example is a step.
-  expect((await state()).stepCount).toBe(2)
-  expect(page.url()).toBe(`${origin}/ad/0`)
-  await panel.locator('[data-led-yes]').click()
-
-  await yes('“Müügijuht” as the title')
-  await expect(panel.locator('[data-saving-card]')).toBeVisible({ timeout: 60_000 })
+  await expect(panel.locator('[data-saving-card]')).toBeVisible({ timeout: 90_000 })
   await panel.locator('[data-saving-confirm]').click()
-  await asks('I am done with this one')
-  await expect(panel.locator('[data-led-question]')).not.toContainText('without leaving any out')
-  // Tried on other items before the end: each was decided rightly, in both languages.
-  const trial = (await state()).trial?.items ?? []
-  expect(trial.length).toBeGreaterThan(0)
-  for (const item of trial) expect(item.matched).toBe(['täistööaeg', 'Full-time'].includes(ads[item.item - 1]?.type ?? ''))
-  await panel.locator('[data-led-yes]').click()
-  await expect(panel.locator('[data-led-finished]')).toBeVisible({ timeout: 60_000 })
+  await expect(panel.locator('[data-led-finished]')).toBeVisible({ timeout: 90_000 })
+  // The chosen texts are named, and can be taken back.
+  await expect(panel.locator('[data-led-done]')).toContainText('“täistööaeg” or “Full-time”')
+  await screenshots(panel, 'led-choice')
   await panel.locator('[data-led-finish]').click()
   await expect.poll(async () => (await state()).status, { timeout: 120_000 }).toMatch(/draft-ready|replay-failed|error/)
   const done = await state()
   expect(done.draft?.replayError).toBeUndefined()
   expect(done.status).toBe('draft-ready')
+
+  // Approved and run: each ad is decided rightly, in both languages.
+  const review = await openSidePanel(context, runnerExtension.extensionId)
+  await review.locator('.workflow-open').click({ timeout: 10_000 })
+  const job = review.locator('.workflow-details')
+  await job.locator('.menu-row', { hasText: 'Checks' }).click()
+  await review.getByRole('button', { name: 'Approve this version' }).click({ timeout: 10_000 })
+  await review.getByRole('button', { name: /^Approve/ }).click()
+  await review.getByRole('button', { name: 'Done', exact: true }).click({ timeout: 10_000 })
+  const folder = mkdtempSync(path.join(tmpdir(), 'bwa-led-'))
+  const cdp = await context.browser()?.newBrowserCDPSession()
+  await cdp?.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: folder })
+  await job.getByRole('button', { name: 'Run now' }).click()
+  await job.locator('[data-run-now="running"]').waitFor({ timeout: 5_000 }).catch(() => undefined)
+  await expect(job.locator('[data-run-now]')).toHaveCount(0, { timeout: 120_000 })
+  await expect(job.locator('.last-run')).toContainText('Succeeded')
+  const table = readdirSync(folder, { recursive: true, encoding: 'utf8' }).find((name) => name.endsWith('.csv'))
+  expect(table).toBeDefined()
+  const rows = readFileSync(path.join(folder, table as string), 'utf8')
+  for (const entry of ads) {
+    expect(rows.includes(entry.title), `${entry.title}: ${rows}`).toBe(['täistööaeg', 'Full-time'].includes(entry.type))
+  }
+  rmSync(folder, { recursive: true, force: true })
   server.close()
 })
 
@@ -301,10 +290,6 @@ test('a confirmed step is changed, and the approved workflow is edited, with the
   const panel = await openSidePanel(context, runnerExtension.extensionId)
   await page.bringToFront()
   const { state, send, script } = builderDriver(panel, background)
-  const yes = async (question: string): Promise<void> => {
-    await expect(panel.locator('[data-led-question]')).toContainText(question, { timeout: 60_000 })
-    await panel.locator('[data-led-yes]').click()
-  }
   const open = (name: string): object => ({ say: '', action: { kind: 'click', target: `@id(link|${name})` } })
   const read = (heading: string, value: string): object => ({ say: '', action: { kind: 'extract', target: `@id(heading|${heading})`, value } })
   const finishBuilt = async (): Promise<void> => {
@@ -318,22 +303,22 @@ test('a confirmed step is changed, and the approved workflow is edited, with the
   await panel.getByRole('button', { name: 'New workflow' }).click()
   await panel.getByLabel('What do you want done?').fill('Tell me what I owe')
   await panel.getByRole('button', { name: 'Start', exact: true }).click()
-  await yes('I will open “Reports”')
   await expect.poll(async () => (await state()).stepCount, { timeout: 60_000 }).toBe(1)
   await expect(panel.locator('[data-led-help]')).toBeVisible({ timeout: 60_000 })
 
   await send({ type: 'builder-change-step', stepId: 's1' })
   await expect(panel.locator('[data-led-help]')).toContainText('What should this step be?', { timeout: 60_000 })
-  await script(open('Billing'))
+  await script(open('Billing'), { say: '', stuck: { looked: 'the amount' } })
   await panel.locator('[data-led-words]').fill('the billing page')
   await panel.locator('[data-led-send]').click()
-  await yes('I will open “Billing”')
+  // The change opens the start page again in a tab of its own, and the replacing step is done there.
+  await expect.poll(() => context.pages().some((open) => open.url() === `${origin}/billing`), { timeout: 60_000 }).toBe(true)
   await expect.poll(async () => (await state()).change ?? null, { timeout: 60_000 }).toBeNull()
 
   // "finished" is said twice: the first time the AI is reminded that the value is not saved.
   await script(read('42 euros', 'owed'), { say: '', finished: true }, { say: '', finished: true })
   await panel.locator('[data-led-go-on]').click()
-  await yes('“42 euros” as the owed')
+  await expect(panel.locator('[data-led-finished]')).toBeVisible({ timeout: 60_000 })
   await finishBuilt()
 
   // The approved workflow is edited: the AI says where the change begins, then leads again.
@@ -374,19 +359,18 @@ test('one file is downloaded, after a correction by words and pointing together'
   const { state, script, point } = builderDriver(panel, background)
   const download = (name: string): object => ({ say: '', action: { kind: 'download', target: `@id(link|${name})` } })
 
-  await script(download('April invoice'))
+  await script(download('April invoice'), { say: '', stuck: { looked: 'whether this is the newest' } })
   await panel.getByRole('button', { name: 'New workflow' }).click()
   await panel.getByLabel('What do you want done?').fill('Download the newest invoice')
   await panel.getByRole('button', { name: 'Start', exact: true }).click()
-  await expect(panel.locator('[data-led-question]')).toContainText('I will save the file behind “April invoice”', { timeout: 60_000 })
+  await expect(panel.locator('[data-led-help]')).toContainText("I can't find whether this is the newest", { timeout: 60_000 })
 
-  await panel.locator('[data-led-no]').click()
+  await panel.locator('[data-led-undo]').click()
+  await expect(panel.locator('[data-led-help]')).toContainText('What was wrong with that step?', { timeout: 60_000 })
   await script({ say: '', action: { kind: 'download', target: '@picked' } }, { say: '', finished: true })
   await point(page.getByRole('link', { name: 'May invoice' }))
   await panel.locator('[data-led-words]').fill('this one is the newest')
   await panel.locator('[data-led-send]').click()
-  await expect(panel.locator('[data-led-question]')).toContainText('I will save the file behind “May invoice”', { timeout: 60_000 })
-  await panel.locator('[data-led-yes]').click()
 
   await expect(panel.locator('[data-led-finished]')).toContainText('Is something missing?', { timeout: 60_000 })
   await panel.locator('[data-led-finish]').click()

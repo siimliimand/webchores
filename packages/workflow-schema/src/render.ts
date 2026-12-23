@@ -277,6 +277,9 @@ function renderMemory(doc: WorkflowDocument): string[] {
       )
     }
   }
+  if (doc.steps.some((step) => step.type === 'loop' && step.skipKnown === true)) {
+    sentences.push('Only does items that are new since the last successful run. Which items were done is remembered on this computer only.')
+  }
   for (const step of doc.steps) {
     if (step.type !== 'collect') continue
     if (step.to !== undefined) {
@@ -312,19 +315,31 @@ function bodyConditions(loop: LoopStep, doc: WorkflowDocument): string[] {
   const out: string[] = []
   for (const step of body) {
     if (step === undefined || step.type !== 'branch' || step.paths !== undefined) continue
-    const variable = /^\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}$/.exec(step.left.trim())?.[1]
-    const read = variable === undefined ? undefined : body.find((candidate) => candidate?.type === 'extract' && candidate.set === variable)
-    let what = quote(step.left, doc)
-    if (read?.type === 'extract') {
-      const caption = read.target.locators.map((locator) => /^beside=(.+)$/s.exec(locator)?.[1]).find((value) => value !== undefined)
-      what = caption !== undefined ? quote(caption, doc) : describeTarget(read.target, doc)
-    }
-    const verb = step.op === 'contains' ? 'contains' : step.op === '==' ? 'is' : step.op === '!=' ? 'is not' : step.op
     // `thenStep` leading away from the rest of the body means "does not match".
     const last = loop.steps[loop.steps.length - 1]
     const negated = step.thenStep === last && step.elseStep !== undefined && step.elseStep !== last
-    const sign = negated ? (verb === 'contains' ? 'does not contain' : verb === 'is' ? 'is not' : verb === 'is not' ? 'is' : `not ${verb}`) : verb
-    out.push(`${what} ${sign} ${quote(step.right, doc)}${step.ignoreCase === true ? ' (ignoring upper and lower case)' : ''}`)
+    const comparisons = [step, ...(step.all ?? []), ...(step.any ?? [])].map((comparison) => {
+      const variable = /^\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}$/.exec(comparison.left.trim())?.[1]
+      const read = variable === undefined ? undefined : body.find((candidate) => candidate?.type === 'extract' && candidate.set === variable)
+      let what = quote(comparison.left, doc)
+      if (read?.type === 'extract') {
+        const caption = read.target.locators.map((locator) => /^beside=(.+)$/s.exec(locator)?.[1]).find((value) => value !== undefined)
+        what = caption !== undefined ? quote(caption, doc) : describeTarget(read.target, doc)
+      }
+      const verb = comparison.op === 'contains' ? 'contains' : comparison.op === '==' ? 'is' : comparison.op === '!=' ? 'is not' : comparison.op
+      const sign = negated ? (verb === 'contains' ? 'does not contain' : verb === 'is' ? 'is not' : verb === 'is not' ? 'is' : `not ${verb}`) : verb
+      return { start: `${what} ${sign}`, value: quote(comparison.right, doc), note: comparison.ignoreCase === true ? ' (ignoring upper and lower case)' : '' }
+    })
+    // "Not (a or b)" is "not a, and not b".
+    const either = step.any !== undefined ? !negated : step.all !== undefined && negated
+    const word = either ? 'or' : 'and'
+    const list = (items: string[]): string => (items.length < 2 ? (items[0] ?? '') : `${items.slice(0, -1).join(', ')} ${word} ${items.at(-1) ?? ''}`)
+    const [first] = comparisons
+    if (first === undefined) continue
+    const phrase = comparisons.every((comparison) => comparison.start === first.start && comparison.note === first.note)
+      ? `${first.start} ${list(comparisons.map((comparison) => comparison.value))}${first.note}`
+      : comparisons.map((comparison) => `${comparison.start} ${comparison.value}${comparison.note}`).join(` ${word} `)
+    out.push(either && comparisons.length > 1 && comparisons.some((comparison) => comparison.start !== first.start) ? `(${phrase})` : phrase)
   }
   return out
 }
@@ -335,6 +350,9 @@ function renderEachLoop(step: LoopStep, doc: WorkflowDocument): string {
   const perPage = step.maxIterations ?? 'an unspecified number of'
   const conditions = bodyConditions(step, doc)
   const parts = [`For each item of the list (${describeLocator(step.each?.[0] ?? '')}), do the steps ${ids}.`]
+  if (step.skipKnown === true) {
+    parts.push('Only items that are new since the last successful run are done; the others are skipped. This computer remembers the items done, and only after a run succeeds. A test run does every item and remembers nothing.')
+  }
   if (conditions.length > 0) {
     parts.push(`Only items where ${conditions.join(' and ')} are used; the other items are skipped.`)
   }
@@ -411,6 +429,9 @@ function renderStep(step: WorkflowStep, doc: WorkflowDocument): string {
     case 'navigate':
       return `Open ${renderValue(step.url, doc)}${expectText === '' ? '' : ` and wait until ${expectText}`}.`
     case 'click':
+      if (step.open === 'address') {
+        return `Open each item's own page: the address of the link in ${describeTarget(target, doc)} (no click, only on the sites listed).`
+      }
       return `Click ${describeTarget(target, doc)}.`
     case 'type':
       return `Type ${step.value === undefined ? 'text' : quote(step.value, doc)} into ${describeTarget(target, doc)}.`
@@ -691,6 +712,10 @@ function describeStepField(
       if (before === undefined) return `it now recognises rows by ${names(after)}`
       return `rows are now recognised by ${names(after)} instead of ${names(before)}`
     }
+    case 'open':
+      return after === 'address' ? "it now opens each item's own page by its address instead of clicking" : 'it now clicks instead of opening the item by its address'
+    case 'skipKnown':
+      return after === true ? 'it now does only items that are new since the last successful run' : 'it now does every item again, also those done in earlier runs'
     case 'mode':
       return after === 'per_run'
         ? 'each run now saves its rows as a new file'

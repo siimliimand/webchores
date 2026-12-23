@@ -14,6 +14,7 @@ const api = {
   builderPickStart: vi.fn(async () => null),
   requestBuilderSiteAccess: vi.fn(async () => true),
   requestDownloadsAccess: vi.fn(async () => true),
+  builderStop: vi.fn(async (): Promise<null> => null),
 }
 vi.mock('../api', () => api)
 
@@ -30,10 +31,10 @@ const run: RunBuilderAction = async (action) => {
   await action()
 }
 
-async function show(state: BuilderSessionStatus) {
+async function show(state: BuilderSessionStatus, busy = false) {
   const host = document.createElement('div')
   const root = createRoot(host)
-  await act(async () => root.render(<LedCard session={state} busy={false} run={run} />))
+  await act(async () => root.render(<LedCard session={state} busy={busy} run={run} />))
   const click = (selector: string) => act(async () => host.querySelector<HTMLButtonElement>(selector)!.click())
   return { host, click }
 }
@@ -183,5 +184,102 @@ describe('the saving card asks for the place (add-ai-led-building 6.5)', () => {
     expect(savingQuestion([value('title'), value('salary'), value('URL', false)])).toBe('Where should I save title and salary?')
     expect(savingQuestion([value('total_due')])).toBe('Where should I save total due?')
     expect(savingQuestion([])).toBe('Where should I save the values?')
+  })
+})
+
+describe('the AI acts on its own (change ai-acts-and-investigates-on-its-own)', () => {
+  const stopButton = (host: HTMLElement): HTMLButtonElement | null => host.querySelector('[data-led-stop]')
+
+  test.each(['proposing', 'running', 'confirm'] as const)('"Stop" is offered while the AI works (%s), even while the panel is busy', async (status) => {
+    api.builderStop.mockClear()
+    const { host, click } = await show(session({ status, stepResult: null }), true)
+    expect(stopButton(host)?.textContent).toBe('Stop')
+    expect(stopButton(host)?.disabled).toBe(false)
+    await click('[data-led-stop]')
+    expect(api.builderStop).toHaveBeenCalledTimes(1)
+  })
+
+  test('once pressed, "Stop" says that it is stopping', async () => {
+    api.builderStop.mockImplementationOnce(() => new Promise<null>(() => {}))
+    const { host, click } = await show(session({ status: 'running' }))
+    await click('[data-led-stop]')
+    expect(stopButton(host)?.textContent).toBe('Stopping…')
+    expect(stopButton(host)?.disabled).toBe(true)
+  })
+
+  test('there is nothing to stop on the help card', async () => {
+    const { host } = await show(session({ status: 'next-step' }))
+    expect(stopButton(host)).toBeNull()
+  })
+
+  test('a payment: "Yes, press it" or "No"', async () => {
+    api.builderApproveStep.mockClear()
+    api.builderRejectStep.mockClear()
+    const { host, click } = await show(session({ status: 'approval', led: led({ ask: 'pay', question: 'I want to press “Pay now”. This may spend money. Should I?' }) }))
+    expect(host.querySelector('[data-led-pay]')?.textContent).toContain('This may spend money.')
+    expect([...host.querySelectorAll('.actions button')].map((button) => button.textContent)).toEqual(['Yes, press it', 'No'])
+    await click('[data-led-yes]')
+    await click('[data-led-no]')
+    expect(api.builderApproveStep.mock.calls).toEqual([[]])
+    expect(api.builderRejectStep.mock.calls).toEqual([[]])
+  })
+
+  test('a download without Chrome’s permission: "Yes" asks Chrome for it first', async () => {
+    api.requestDownloadsAccess.mockClear()
+    const { click } = await show(session({ status: 'approval', needsDownloads: true, proposal: { step: 1, kind: 'download' } as never, led: led({ question: 'I will download the file. Is this right?' }) }))
+    await click('[data-led-yes]')
+    expect(api.requestDownloadsAccess).toHaveBeenCalledTimes(1)
+  })
+
+  test('what the AI did is listed, changes and tries marked', async () => {
+    const done = [
+      { line: 'I opened “Reports”.' },
+      { line: 'Tried: I pressed “Search”.', tried: true as const },
+      { line: 'I pressed “Save”. It changed something on the site.', changed: true as const },
+    ]
+    const { host } = await show(session({ status: 'proposing', led: led({ done }) }))
+    const lines = [...host.querySelectorAll('[data-led-done] li')]
+    expect(lines.map((line) => line.textContent)).toEqual(done.map((entry) => entry.line))
+    expect(lines.map((line) => line.className)).toEqual(['', 'muted', 'notice notice--warn'])
+    expect(host.querySelector('[data-led-done] details')).toBeNull()
+  })
+
+  test('older lines are behind "Earlier"', async () => {
+    const done = Array.from({ length: 9 }, (_, index) => ({ line: `Line ${index + 1}.` }))
+    const { host } = await show(session({ status: 'proposing', led: led({ done }) }))
+    expect(host.querySelector('[data-led-done] summary')?.textContent).toBe('Earlier (3)')
+    expect([...host.querySelectorAll('[data-led-done] details li')].map((line) => line.textContent)).toEqual(['Line 1.', 'Line 2.', 'Line 3.'])
+    expect(host.querySelectorAll('[data-led-done] li')).toHaveLength(9)
+  })
+
+  test('"Only this one" is beside the line that reports the repeat', async () => {
+    api.builderLed.mockClear()
+    const state = session({ status: 'proposing', led: led({ last: { stepId: 's1', line: 'Open “Ad 1” (for each item)' }, onlyThisOne: true }) })
+    const { click } = await show(state)
+    await click('[data-led-only-this-one]')
+    expect(api.builderLed.mock.calls).toEqual([['only-this-one']])
+    const single = await show(session({ status: 'proposing', led: led({ last: { stepId: 's1', line: 'Open “Reports”' } }) }))
+    expect(single.host.querySelector('[data-led-only-this-one]')).toBeNull()
+  })
+
+  test.each(['proposing', 'next-step'] as const)('taking the last step back is offered (%s), and says when something was sent', async (status) => {
+    const { host } = await show(session({ status, led: led({ last: { stepId: 's1', line: 'Press “Search”', sent: true } }) }))
+    expect(host.querySelector('[data-led-undo]')).not.toBeNull()
+    expect(host.textContent).toContain('That step sent something to the site. Taking it back does not undo that.')
+  })
+
+  test('after "Stop" the card names what was done last, and does not say it was undone', async () => {
+    const { host } = await show(session({ status: 'next-step', led: led({ help: { reason: 'stopped', looked: 'I was opening “Reports”. It may have happened already.' } }) }))
+    expect(host.querySelector('h2')?.textContent).toBe('Stopped. What should happen next?')
+    expect(host.querySelector('[data-led-stopped]')?.textContent).toBe('I was opening “Reports”. It may have happened already.')
+    expect(host.textContent).not.toMatch(/undone/i)
+    expect(host.querySelector('[data-led-words]')).not.toBeNull()
+    expect(host.querySelector('[data-led-point]')).not.toBeNull()
+    expect(host.querySelector('[data-led-go-on]')).not.toBeNull()
+  })
+
+  test('the help card says what was tried', async () => {
+    const { host } = await show(session({ status: 'next-step', led: led({ help: { reason: 'stuck', looked: 'the salary', tried: 'the link and the menu' } }) }))
+    expect(host.querySelector('[data-led-tried]')?.textContent).toBe('I tried: the link and the menu')
   })
 })

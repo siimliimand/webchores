@@ -12,7 +12,8 @@ export type LedQuestionInput =
   | { kind: 'click' | 'navigate'; name: string; role?: string; each?: number }
   | { kind: 'download' | 'save_page'; name: string; each?: number }
   | { kind: 'extract'; value: string; read: string; each?: number }
-  | { kind: 'type' | 'select'; name: string; input: string; each?: number }
+  /** `text`: the words themselves, when the AI types the user's words. */
+  | { kind: 'type' | 'select'; name: string; input: string; text?: string; each?: number }
   | { kind: 'check'; name: string; each?: number }
   | { kind: 'wait_for'; name: string }
   | { kind: 'condition'; value: string; comparisons: readonly CaptureComparison[]; join?: 'all' | 'any'; holds: boolean }
@@ -63,9 +64,9 @@ function sentenceOf(input: LedQuestionInput): string {
         : `I read ${read} as the ${words(input.value)}.`
     }
     case 'type':
-      return `I will type your ${words(input.input)} into ${named(input.name, 'the marked field')}.`
+      return `I will type ${input.text === undefined ? `your ${words(input.input)}` : quoted(input.text)} into ${named(input.name, 'the marked field')}.`
     case 'select':
-      return `I will choose your ${words(input.input)} in ${named(input.name, 'the marked list')}.`
+      return `I will choose ${input.text === undefined ? `your ${words(input.input)}` : quoted(input.text)} in ${named(input.name, 'the marked list')}.`
     case 'check':
       return `I will tick ${named(input.name, 'the marked box')}.`
     case 'wait_for':
@@ -96,4 +97,54 @@ function sentenceOf(input: LedQuestionInput): string {
 export function ledQuestion(input: LedQuestionInput): string {
   if (input.kind === 'onlyWhen') return sentenceOf(input)
   return `${sentenceOf(input)}${input.kind === 'finished' ? ' Is something missing?' : QUESTION}`
+}
+
+/** The same step once it is done, for the list of what the AI did. */
+export function ledDid(input: LedQuestionInput): string {
+  if (input.kind === 'onlyWhen') return `I chose which ${words(input.value)} count.`
+  if (input.kind === 'finished') return 'I think that is everything.'
+  if (input.kind === 'extract' && input.each === undefined) return sentenceOf(input)
+  return sentenceOf(input)
+    .replace(/^I will read (.*) from each of these (\d+) items\. Here it says (.*)\.$/, 'I set it to read $1 from each of these $2 items. Here it says $3.')
+    .replace('I will do the same on all of them', 'I set it to do the same on all of them')
+    .replace(/^I will go on only if /, 'Only items go on where ')
+    .replace(/^I will open each of these/, 'I opened the first of these')
+    .replace(', one after the other.', '; each of them will be done.')
+    .replace(/^I will open /, 'I opened ')
+    .replace(/^I will press /, 'I pressed ')
+    .replace(/^I will save all (\d+) of these files\./, 'I saved the first of these $1 files; each of them will be saved.')
+    .replace(/^I will save /, 'I saved ')
+    .replace(/^I will type /, 'I typed ')
+    .replace(/^I will choose /, 'I chose ')
+    .replace(/^I will tick /, 'I ticked ')
+    .replace(/^I will wait until (.*) is there\./, 'I waited for $1.')
+    .replace(/^I will go back/, 'I went back')
+    .replace(/^I will do the same/, 'I set it to do the same')
+}
+
+/** The step while it is being done, for the card after "Stop" ("I was …"). */
+export function ledDoingText(input: LedQuestionInput): string {
+  switch (input.kind) {
+    case 'click':
+    case 'navigate':
+      return `opening ${named(input.name, 'the marked place')}`
+    case 'download':
+    case 'save_page':
+      return 'saving a file'
+    case 'extract':
+      return `reading the ${words(input.value)}`
+    case 'type':
+    case 'select':
+      return `filling in ${named(input.name, 'the marked field')}`
+    case 'check':
+      return `ticking ${named(input.name, 'the marked box')}`
+    case 'back':
+      return 'going back'
+    case 'itemDone':
+      return 'going on to the next one'
+    case 'nextPages':
+      return 'opening the next page of results'
+    default:
+      return 'working on the page'
+  }
 }

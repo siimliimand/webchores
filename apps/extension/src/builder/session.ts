@@ -117,7 +117,7 @@ import { LED_NO_GOOGLE, parseLedAnswer, type LedLook, type LedOnlyWhen, type Led
 import { filtersNothing, ledTurnOf } from './ledTurn'
 import { MAX_LOOKED, captionsOfRead, isChosen, itemsToLookAt, knownCaptions, lookReport, textOn, textsFound, withChosenTexts, type LookedPage } from './fieldLook'
 import { maskPageText } from '../repair/snapshots'
-import { ledQuestionOf } from './ledCard'
+import { ledDoingOf, ledDoneOf, ledQuestionOf } from './ledCard'
 import { ledQuestion } from './ledSentence'
 import { matchingRequest, parseMatching } from '../google/aiMatching'
 import { selfTestFailureReportFrom, type DraftingSelfTestRun } from '../drafting/service'
@@ -144,10 +144,14 @@ import type { SimilarItems } from '../content/similarItems'
 import { MAX_COMPARISONS, comparisonSentence, conditionSentence as describeCondition, evaluateCondition, isConditionIs, isNumberComparison, needsValue, toCondition, type Condition, type ConditionIs, type StoredCondition } from './condition'
 import { MAX_REPEAT_LEVELS, MAX_RESULT_PAGES, canBeTried, closedRepeatAtEnd, locatorsForEveryItem, logStepIdOf, onlyOpensItems, openRepeat, openRepeatLevels, renameSteps, repeatsOf, savesRepeatedRows, withItemStep, withRepeats, type Repeat } from './repeat'
 import {
+  builderStopRequested,
   clearBuilderSession,
+  clearBuilderStop,
+  requestBuilderStop,
   loadBuilderSession,
   mutateBuilderSession,
   saveBuilderSession,
+  checkpointBuilderSession,
   type BuilderGoalExpect,
   type BuilderPendingProposal,
   type BuilderTrial,
@@ -207,11 +211,19 @@ export interface BuilderTabs {
 }
 
 /** One executed step's observation (the run seam's reply, plain data). */
+/** Tries without keeping between two kept steps, and lines kept of what the AI did. */
+const MAX_TRIES = 10
+const MAX_DONE_LINES = 60
+
 export interface BuilderRunOutcome {
   ok: boolean
   error?: string
   /** Not clicked: a clear payment button of this name. */
   paymentButton?: string
+  /** With `paymentButton`: the words it reads now. */
+  paymentLabel?: string
+  /** Nothing was done on the page: certain, not only that the step failed. */
+  notPressed?: true
   matchedLocator?: string | null
   matchCount?: number
   url?: string
@@ -235,6 +247,8 @@ export interface BuilderRunRequest {
   value?: string
   extractName?: string
   expect?: { textVisible?: string; urlIncludes?: string; timeoutMs?: number }
+  /** The user said yes to this one payment: the button may be pressed while it still reads like this. */
+  payment?: string
   /** kind 'next-page': opens the page after `currentPage` through the pager the user pointed at. */
   nextPage?: { by: 'link' | 'number'; target: string[]; currentPage: number }
 }
@@ -296,7 +310,7 @@ export interface BuilderSessionDeps {
    * `model`/`lastUsage` (providerUsage.ts) for the device usage row — both
    * extras optional, so a plain send-only provider still satisfies the seam.
    */
-  createProvider(provider: BuilderRoute, context: { workflowId: string; sessionId: string; outline: BuilderUsageOutline | null; purpose: BuilderUsagePurpose }): Promise<DraftingProviderWithUsage>
+  createProvider(provider: BuilderRoute, context: { workflowId: string; sessionId: string; outline: BuilderUsageOutline | null; purpose: BuilderUsagePurpose; afterFailure?: boolean }): Promise<DraftingProviderWithUsage>
   /**
    * The EDIT session's baseline (design decision 8): the workflow's latest
    * APPROVED version document plus the next free version number, or null
@@ -701,7 +715,7 @@ export interface BuilderSession {
   /** "Cancel this step": drops the open step in any state, keeps every confirmed step, and sends nothing. */
   cancelStep(): Promise<BuilderOutcome>
   /** AI-led sessions: show the next step instead, undo the last one, send a correction, or let the AI go on. */
-  ledAction(action: 'show-me' | 'undo' | 'send' | 'go-on', words?: string): Promise<BuilderOutcome>
+  ledAction(action: 'show-me' | 'undo' | 'send' | 'go-on' | 'only-this-one', words?: string): Promise<BuilderOutcome>
   /** Waiting: "That's everything" — the goal checks run here, no AI request. */
   finish(anyway?: boolean): Promise<BuilderOutcome>
   /** Waiting with an open repeat: back to the list, no AI request. */
@@ -765,6 +779,8 @@ export interface BuilderSession {
   fixReplay(): Promise<BuilderOutcome>
   /** Without answers: a new workflow gets the defaults (ask, ask) and an edit keeps what it had. */
   setStandingAnswers(nothingFound?: StandingAnswers['nothingFound'], several?: StandingAnswers['several']): Promise<BuilderOutcome>
+  /** AI-led: halts what the AI is doing. Confirmed steps stay; nothing done on a site is undone. */
+  stop(): Promise<BuilderOutcome>
 }
 
 export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
@@ -776,6 +792,49 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
   let driveAgain = false
   /** True while a step is being carried out on the page: it cannot be taken back, so "Cancel" waits. */
   let acting = false
+
+  /** "Stop" was pressed and what runs is winding down: nothing new starts. */
+  let halted = false
+  const haltListeners = new Set<() => void>()
+
+  /** What `work` gives, or `instead` as soon as "Stop" is pressed; then `work` is not even started. */
+  function unlessStopped<T>(work: () => Promise<T>, instead: T): Promise<T> {
+    if (halted) return Promise.resolve(instead)
+    return new Promise<T>((resolve, reject) => {
+      const stopped = (): void => resolve(instead)
+      haltListeners.add(stopped)
+      work()
+        .then(resolve, reject)
+        .finally(() => haltListeners.delete(stopped))
+    })
+  }
+
+  /** From now on nothing starts; what waits ends. */
+  function halt(): void {
+    halted = true
+    for (const stopped of [...haltListeners]) stopped()
+    haltListeners.clear()
+  }
+
+  const pause = (ms: number): Promise<void> => unlessStopped(() => new Promise<void>((resolve) => setTimeout(resolve, ms)), undefined)
+
+  /* Everything that acts on a page goes through these, so "Stop" holds for all of it. */
+  const runStep = async (tab: BuilderSessionState, request: BuilderRunRequest): Promise<BuilderRunOutcome> => {
+    // Pointing swallows every click on the page, the extension's own too. Nobody says "Yes" before the AI's click
+    // any more, so it is switched off here, right before anything acts.
+    // Opening an address is checked by whoever chose it; everything else acts on the page the tab shows now.
+    if (tab.led === true && request.kind !== 'navigate' && request.kind !== 'wait_for') {
+      const away = await strayedTo(tab)
+      if (away !== null) return { ok: false, notPressed: true, error: `the page is on ${hostOf(away) ?? 'another site'}, a site the user did not allow, so nothing was done` }
+    }
+    if (tab.led === true && request.kind !== 'extract' && request.kind !== 'wait_for') await tabCommand(tab, { type: 'builder-pick-stop', sessionId: tab.sessionId })
+    return unlessStopped(() => deps.runStep(tab, request), { ok: false, error: 'stopped' })
+  }
+  const openedTabSince = (session: BuilderSessionState, since: string, waitMs: number): Promise<{ tabId: number; url: string } | null> =>
+    unlessStopped(async () => (await deps.openedTabSince?.(session, since, waitMs)) ?? null, null)
+  const downloadStartedSince = (session: BuilderSessionState, since: string, waitMs: number): ReturnType<NonNullable<BuilderSessionDeps['downloadStartedSince']>> =>
+    unlessStopped(async () => (await deps.downloadStartedSince?.(session, since, waitMs)) ?? ('none' as const), 'none' as const)
+  const createTab = async (url: string): Promise<{ id?: number } | null> => (halted ? null : ((await deps.tabs.create?.({ url, active: true }).catch(() => null)) ?? null))
 
   /** Marks the time in which something is done on the page, and tells the panel. */
   async function whileActing<T>(session: BuilderSessionState, work: () => Promise<T>): Promise<T> {
@@ -816,7 +875,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
   async function ledViewOf(session: BuilderSessionState): Promise<NonNullable<BuilderSessionStatus['led']>> {
     const proposal = session.status === 'approval' ? session.pendingProposal : null
     const pending = session.status === 'approval' ? session.ledPending : undefined
-    const ask = pending ?? (proposal?.pages !== undefined ? ('nextPages' as const) : undefined)
+    const ask = pending ?? (proposal?.payment !== undefined ? ('pay' as const) : proposal?.pages !== undefined ? ('nextPages' as const) : undefined)
     return {
       question:
         pending !== undefined
@@ -828,7 +887,9 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
       ...(pending === 'onlyWhen' && session.ledChoice !== undefined ? { choice: { texts: session.ledChoice.texts, looked: session.ledChoice.looked, without: session.ledChoice.without } } : {}),
       ...(session.ledLooking === true ? { looking: true as const } : {}),
       say: session.say,
-      last: session.ledLast ?? null,
+      last: session.ledLast === undefined ? null : { ...session.ledLast, ...(session.log.find((step) => step.id === session.ledLast?.stepId)?.capture.dataSent === true ? { sent: true as const } : {}) },
+      ...(session.ledDone !== undefined ? { done: session.ledDone } : {}),
+      ...(openRepeat(session.log)?.inItem === false ? { onlyThisOne: true as const } : {}),
       help: session.ledHelp ?? null,
       noes: session.ledNoes ?? 0,
     }
@@ -917,7 +978,8 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
       needsDownloads:
         log.some((step) => step.type === 'download' || step.type === 'save_page') ||
         savesRepeatedRows(log) ||
-        session.pendingProposal?.action.kind === 'download',
+        session.pendingProposal?.action.kind === 'download' ||
+        session.pendingProposal?.action.kind === 'save_page',
       ...(session.tabMove !== undefined ? { tabMove: { site: hostOf(session.tabMove.url) ?? '' } } : {}),
       stepResult:
         session.ranStep === null
@@ -1125,7 +1187,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     await deps.injectFrame(session.tabId).catch(() => {})
   }
 
-  type OutlineReply = { type: string; outline: ContentPageOutline; masking?: Array<{ placeholderName: string; type: InputType; value: string }>; url?: string }
+  type OutlineReply = { type: string; outline: ContentPageOutline; masking?: Array<{ placeholderName: string; type: InputType; value: string }>; url?: string; appeared?: { entries: number; dialog: boolean } }
 
   function isOutlineReply(
     value: unknown,
@@ -1133,6 +1195,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     type: string
     outline: ContentPageOutline
     masking?: Array<{ placeholderName: string; type: InputType; value: string }>
+    appeared?: { entries: number; dialog: boolean }
     url?: string
   } {
     if (typeof value !== 'object' || value === null) return false
@@ -1283,7 +1346,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
 
   function asHighlight(
     value: unknown,
-  ): { ok: boolean; entry?: WireOutlineEntry; locators?: Array<{ locator: string; matches: number; within?: string }>; href?: string; webLink: boolean; paymentName?: string | null; similar?: SimilarItems } | null {
+  ): { ok: boolean; entry?: WireOutlineEntry; locators?: Array<{ locator: string; matches: number; within?: string }>; href?: string; webLink: boolean; paymentName?: string | null; pressLabel?: string; password?: true; similar?: SimilarItems } | null {
     if (typeof value !== 'object' || value === null) return null
     const record = value as Record<string, unknown>
     if (record.type !== 'builder-highlight-proposal-result') return null
@@ -1293,6 +1356,8 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
       ...(Array.isArray(record.locators) ? { locators: record.locators as Array<{ locator: string; matches: number; within?: string }> } : {}),
       ...(typeof record.href === 'string' ? { href: record.href } : {}),
       webLink: record.webLink === true,
+      ...(record.password === true ? { password: true as const } : {}),
+      ...(typeof record.pressLabel === 'string' ? { pressLabel: record.pressLabel } : {}),
       ...(typeof record.paymentName === 'string' || record.paymentName === null ? { paymentName: record.paymentName } : {}),
       ...(typeof record.similar === 'object' && record.similar !== null ? { similar: record.similar as SimilarItems } : {}),
     }
@@ -1373,6 +1438,8 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
         const prepared = await mutateBuilderSession<PhaseA>(async (current): Promise<{ next: BuilderSessionState | null; result: PhaseA }> => {
           if (current === null || current.workflowId !== workflowId) return { next: null, result: { stop: true as const, turns: [] as DraftingTurn[] } }
           const session: BuilderSessionState = current
+          // "Stop" was pressed: nothing more is asked.
+          if (halted || session.ledHelp?.reason === 'stopped') return { next: session, result: { stop: true as const, turns: [] } }
 
           // Every turn counts toward the session's turn cap.
           if ((session.turnsUsed ?? 0) >= BUILDER_SESSION_MAX_TURNS) {
@@ -1410,12 +1477,16 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
         let answer: string
         try {
           const attribution = await sessionAttribution(workflowId)
+          if (halted) return
           const provider = await deps.createProvider(attribution.provider, {
             workflowId,
             sessionId: attribution.sessionId,
             outline: attribution.outline,
             purpose: attribution.purpose,
+            ...(attribution.afterFailure ? { afterFailure: true } : {}),
           })
+          // "Stop" may have been pressed while this was prepared: then nothing is sent.
+          if ((await loadBuilderSession())?.requestId !== prepared.requestId) return
           answer = await provider.send(turnsToSend(prepared.turns))
           // Task 6.1: ONE usage row per builder AI send, recorded AFTER the
           // send settles and OUTSIDE the session store's lock. Own-key rows
@@ -1533,7 +1604,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
    */
   async function sessionAttribution(
     workflowId: string,
-  ): Promise<{ provider: BuilderRoute; sessionId: string; outline: BuilderUsageOutline | null; stepIndex: number; purpose: BuilderUsagePurpose }> {
+  ): Promise<{ provider: BuilderRoute; sessionId: string; outline: BuilderUsageOutline | null; stepIndex: number; purpose: BuilderUsagePurpose; afterFailure: boolean }> {
     const session = await loadBuilderSession()
     if (session === null || session.workflowId !== workflowId) throw new Error('The session disappeared mid-send.')
     return {
@@ -1544,6 +1615,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
       // Design decision 9: a build session sends purpose 'build-step'; a
       // guided EDIT session sends 'edit' (the relay's ledger vocabulary).
       purpose: session.mode === 'edit' ? 'edit' : 'build-step',
+      afterFailure: session.led === true && session.ledFailed !== undefined,
     }
   }
 
@@ -1678,6 +1750,21 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     })
   }
 
+  /** The first "stuck" or question after a failure goes back once: the AI looks for a way itself. */
+  function tryFirst(session: BuilderSessionState): string | null {
+    const failed = session.ledFailed
+    if (failed === undefined || !remindOnce(session, `try:${session.log.length}:${failed}`)) return null
+    return `before the user is asked, try another way yourself (${failed}): another element or link, the item's own address, more of the outline, or an action with "try": true. Ask or answer "stuck" again only if that does not work, or if only the user can know the answer`
+  }
+
+  /** What a step the AI decided on did to the loop; a refusal of the extension's own is shown on the help card. */
+  async function ledStops(session: BuilderSessionState, done: StepMutation): Promise<boolean> {
+    if (done.ok) return done.stop !== false
+    await ledAsk(session, 'stuck')
+    session.notice = done.error
+    return true
+  }
+
   /** Acts on one answer of an AI-led session; true = stop the loop. */
   async function handleLed(session: BuilderSessionState, parsed: ParsedLedAnswer): Promise<boolean> {
     if (parsed.type === 'refused') {
@@ -1694,9 +1781,16 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
       }
       case 'condition':
         return handleCondition(session, parsed.say, parsed.condition)
-      case 'stuck':
-        return ledAsk(session, 'stuck', parsed.looked)
+      case 'stuck': {
+        const again = tryFirst(session)
+        if (again !== null) return remind(session, again)
+        await ledAsk(session, 'stuck', parsed.looked)
+        if (parsed.tried !== undefined) session.ledHelp = { reason: 'stuck', looked: parsed.looked, tried: parsed.tried }
+        return true
+      }
       case 'questions': {
+        const again = tryFirst(session)
+        if (again !== null) return remind(session, again)
         const unknown = wordingToLookUp(session)
         if (unknown !== null && remindOnce(session, `ask:${unknown.id}`)) {
           return remind(session, `the user does not know how the site words "${unknown.set}" on other items. If your question is about that, answer "lookAround" with this value and find out yourself. Ask again only about what the user wants`)
@@ -1719,9 +1813,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
           return sendBack(session, refusedTurn(session, `step ${parsed.step} saves inside a repeat that is finished, so it could not be made again. To change the file it saves to, answer "save" with the same values and the "kind" the user wants`))
         session.say = parsed.say
         session.ledDrop = step.id
-        session.ledPending = 'drop'
-        session.status = 'approval'
-        return true
+        return ledStops(session, await ledDropStep(session))
       }
       case 'item-done': {
         const repeat = openRepeat(session.log)
@@ -1744,17 +1836,13 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
         const fails = await whileActing(session, () => tryBeforeEnd(session, repeat))
         if (fails !== null) return remind(session, fails)
         session.say = parsed.say
-        session.ledPending = 'itemDone'
-        session.status = 'approval'
-        return true
+        return ledStops(session, await ledEndRepeat(session))
       }
       case 'back': {
         const way = ledWayBack(session)
         if ('refused' in way) return sendBack(session, refusedTurn(session, way.refused))
         session.say = parsed.say
-        session.ledPending = 'back'
-        session.status = 'approval'
-        return true
+        return ledStops(session, await ledGoBack(session))
       }
       case 'next-pages': {
         const last = session.log.at(-1)
@@ -1762,11 +1850,9 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
           return sendBack(session, refusedTurn(session, 'result pages are only possible right after a repeat ended, and not when the user wants this page only'))
         }
         session.say = parsed.say
+        session.ledDoing = 'opening the next page of results'
         const refused = await whileActing(session, () => proposeNextPages(session, parsed.nextPages.target))
-        if (refused === null) {
-          session.status = 'approval'
-          return true
-        }
+        if (refused === null) return ledStops(session, await keepStep(session, {}))
         // The repeat for this page stays; the user reads why there are no more pages.
         session.ledNoPages = true
         const stop = await ledNext(session, { lastResult: 'The next result pages cannot be used. Do not propose them again.' })
@@ -1839,11 +1925,13 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
       if (!removed.ok) return removed
       await disarm(session)
       delete session.ledAbout
+      addDone(session, 'I went back to the page before, and took out the step that opened the other one.')
       return { ok: true, stop: await ledNext(session, { lastResult: 'The page before is shown again, and the step that opened the other page was taken out of the workflow.' }) }
     }
     delete session.ledPending
+    session.ledDoing = 'going back'
     const stepNumber = session.log.length + 1
-    const outcome = await whileActing(session, () => deps.runStep(session, { step: stepNumber, kind: 'navigate', locators: [], url: way.url }))
+    const outcome = await whileActing(session, () => runStep(session, { step: stepNumber, kind: 'navigate', locators: [], url: way.url }))
     const step = outcome.ok ? stepFromRanStep({ step: stepNumber, kind: 'navigate', locators: [], entry: null, url: from, dataSent: false, navigateUrl: way.url }) : null
     if (step === null) {
       await ledAsk(session, 'stuck')
@@ -1852,6 +1940,8 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     }
     session.log = [...session.log, step]
     session.ledLast = { stepId: step.id, line: stepLineOf(step) }
+    delete session.ledDoing
+    addDone(session, 'I went back to the page before.')
     return { ok: true, stop: await ledNext(session, { lastResult: 'The page before is shown again. Going back is a step of the workflow.' }) }
   }
 
@@ -1899,15 +1989,33 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     return last !== undefined && last.id === session.log.at(-1)?.id && session.ledLook?.stepId !== last.id ? last : null
   }
 
-  /** The short fields of the page shown, once it has stopped adding to them. */
-  async function fieldsShown(session: BuilderSessionState): Promise<LookedPage['fields'] | null> {
-    let latest: LookedPage['fields'] | null = null
-    for (let attempt = 0; attempt < 4; attempt += 1) {
-      const reply = (await tabCommand(session, { type: 'builder-fields', sessionId: session.sessionId })) as { fields?: LookedPage['fields'] } | null
-      if (!Array.isArray(reply?.fields)) return latest
-      if (latest !== null && latest.length === reply.fields.length) return reply.fields
-      latest = reply.fields
-      await new Promise((resolve) => setTimeout(resolve, deps.settleMs ?? 400))
+  type FieldsReply = { fields: LookedPage['fields']; long?: LookedPage['long'] }
+
+  /** The words the user wrote that a long text is searched for; the text itself stays on the page. */
+  function usersSearchWords(session: BuilderSessionState): string[] {
+    const found = [session.goal, ...(session.userWords ?? [])].flatMap((text) => text.match(/[\p{L}\p{N}][\p{L}\p{N}+#-]*(?:\.[\p{L}\p{N}]+)*/gu) ?? [])
+    return [...new Set(found.filter((word) => word.length > 2))].slice(0, 60)
+  }
+
+  async function fieldsNow(session: BuilderSessionState): Promise<FieldsReply | null> {
+    const words = usersSearchWords(session)
+    const reply = (await tabCommand(session, { type: 'builder-fields', sessionId: session.sessionId, ...(words.length > 0 ? { words } : {}) })) as Partial<FieldsReply> | null
+    return Array.isArray(reply?.fields) ? { fields: reply.fields, ...(Array.isArray(reply.long) ? { long: reply.long } : {}) } : null
+  }
+
+  /**
+   * The fields of the page shown, once it has stopped adding to them. `before` is what was there before the item
+   * was opened: a preview that is slow to change is waited for.
+   */
+  async function fieldsShown(session: BuilderSessionState, before?: string): Promise<FieldsReply | null> {
+    let latest: FieldsReply | null = null
+    for (let attempt = 0; attempt < (before === undefined ? 4 : 10) && !halted; attempt += 1) {
+      const reply = await fieldsNow(session)
+      if (reply === null) return latest
+      const same = latest !== null && JSON.stringify(latest) === JSON.stringify(reply)
+      latest = reply
+      if (same && (before === undefined || JSON.stringify(reply) !== before)) return reply
+      await pause(deps.settleMs ?? 400)
     }
     return latest
   }
@@ -1968,7 +2076,16 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
       delete session.ledLooking
       if (!shown) return itemLost(session)
     }
-    if (state.pages.length === 0) return refuse('no other item could be read. Go on without looking, or answer "stuck"')
+    if (state.pages.length === 0) {
+      const why = state.failures
+      const told = why === undefined ? '' : [
+        why['not-opened'] > 0 ? `${why['not-opened']} did not open` : '',
+        why['step-failed'] > 0 ? `${why['step-failed']} opened but a step on them failed` : '',
+        why['no-fields'] > 0 ? `${why['no-fields']} showed no field with a caption` : '',
+      ].filter((part) => part !== '').join(', ')
+      session.ledFailed = 'no other item could be read'
+      return refuse(`no other item could be read${told === '' ? '' : ` (${told})`}. For a filter on words the user wrote, answer "condition" with "texts": it needs no looking`)
+    }
     const { known, unknown } = knownCaptions(state.pages, look.names)
     state.names = [...new Set([...state.names, ...known])]
     const entries = await deps.loadMappingEntries(session.workflowId)
@@ -1993,15 +2110,19 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
 
   /** Opens the items, notes their fields and shows the first item again. False when that item could not be shown. */
   async function visitItems(session: BuilderSessionState, state: NonNullable<BuilderSessionState['ledLook']>, look: LedLook): Promise<boolean> {
-    const note = async (n: number): Promise<void> => {
-      const fields = await fieldsShown(session)
-      if (fields === null || fields.length === 0) return
-      // The user's example is an item of the list too: it counts once.
+    const note = async (n: number, before?: string): Promise<boolean> => {
+      const found = await fieldsShown(session, before)
+      if (found === null || (found.fields.length === 0 && (found.long?.length ?? 0) === 0)) return false
+      // Items are told apart by their number: many show at the list's own address. An item the user showed
+      // has its own address and counts once.
       const url = (await pageUrl(session)) ?? ''
-      const seen = state.pages.find((page) => url !== '' && page.url === url)
-      if (seen === undefined) state.pages.push({ n, url, fields: [...fields] })
+      const own = url !== '' && url !== openRepeat(session.log)?.listUrl
+      const seen = state.pages.find((page) => (n !== 0 && page.n === n) || (own && page.url === url))
+      if (seen === undefined) state.pages.push({ n, url, fields: [...found.fields], ...(found.long !== undefined ? { long: [...found.long] } : {}) })
       else if (seen.n === 0) seen.n = n
+      return true
     }
+    const failures = { 'not-opened': 0, 'step-failed': 0, 'no-fields': 0 }
     const repeat = openRepeat(session.log)
     if (repeat === null) return false
     const here = await pageUrl(session)
@@ -2010,21 +2131,27 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
       const highlight = (await tabCommand(session, { type: 'builder-highlight-proposal', sessionId: session.sessionId, id: look.target, step: session.log.length + 1, kind: 'click' })) as { href?: string } | null
       const url = highlight?.href
       if (url !== undefined && sessionCovers(session, url)) {
-        const opened = await deps.runStep(session, { step: session.log.length + 1, kind: 'navigate', locators: [], url })
+        const opened = await runStep(session, { step: session.log.length + 1, kind: 'navigate', locators: [], url })
         if (opened.ok && (await waitForFrame(session))) await note(0)
       }
     } else if (here !== undefined && here !== repeat.listUrl && here === session.restUrl && !state.pages.some((page) => page.n === 1)) {
       await note(1)
     }
     if (look.target === undefined) {
-      state.surveyed = true
       let failed = 0
       for (const n of itemsToLookAt(repeat.each.count, new Set(state.pages.map((page) => page.n)))) {
-        if (failed >= 3 || !(await openList(session, openRepeat(session.log) ?? repeat)).ok) break
-        if ((await openItemAt(session, openRepeat(session.log) ?? repeat, n)) && (await waitForFrame(session))) await note(n)
-        else failed += 1
+        if (halted || failed >= 3 || !(await openList(session, openRepeat(session.log) ?? repeat)).ok) break
+        const before = JSON.stringify(await fieldsNow(session))
+        // Only the steps before the read that is looked up: what comes after could hide the field again.
+        const why = (await openItemFailure(session, openRepeat(session.log) ?? repeat, n, state.stepId)) ?? ((await waitForFrame(session)) ? null : 'not-opened')
+        if (why !== null) {
+          failures[why] += 1
+          failed += 1
+        } else if (!(await note(n, before))) failures['no-fields'] += 1
       }
+      if (!halted) state.surveyed = true
     }
+    state.failures = failures
     return showItemAgain(session)
   }
 
@@ -2045,10 +2172,9 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     const masked = texts.map((entry) => maskPageText(entry.text, entries))
     const missing = only.texts.filter((text) => !isChosen(text, masked))
     if (missing.length > 0) return refuse(`these texts were not found: ${missing.map((text) => JSON.stringify(text)).join(', ')}. Found were: ${masked.map((text) => JSON.stringify(text)).join(', ')}`)
+    if (only.texts.length > MAX_COMPARISONS) return refuse(`choose at most ${MAX_COMPARISONS} texts`)
     session.ledChoice = { stepId: step.id, names, texts: texts.map((entry, index) => ({ ...entry, ticked: isChosen(masked[index], only.texts) })), looked: look.pages.length, without: without.length }
-    session.ledPending = 'onlyWhen'
-    session.status = 'approval'
-    return true
+    return ledStops(session, await ledKeepChoice(session, undefined))
   }
 
   /** "Yes" to the ticked texts: the read step holds every caption of the field and decides which items are done. */
@@ -2082,12 +2208,34 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     session.shownMatched = matched
     session.conditionValues = { ...(session.conditionValues ?? {}), [step.id]: { [step.id]: value ?? '' } }
     session.ledLast = { stepId: step.id, line: stepLineOf(checked) }
+    addDone(session, `Only items where the ${(step.set ?? 'text').replace(/_/g, ' ')} says ${chosen.map((text) => `“${text}”`).join(' or ')} are done.`)
     return {
       ok: true,
       stop: await ledNext(session, {
-        lastResult: `The check is in force: the user chose which texts of "${step.set}" count, and only items with one of them are done. Do not check this again. The item shown ${matched ? 'is one of them' : 'is NOT one of them, but steps can still be made on it'}. Go on with what is done on each of these items.`,
+        lastResult: `The check is in force: these texts of "${step.set}" count, and only items with one of them are done. Do not check this again. The item shown ${matched ? 'is one of them' : 'is NOT one of them, but steps can still be made on it'}. Go on with what is done on each of these items.`,
       }),
     }
+  }
+
+  /** The repeat is the AI's choice: the user can cut it down to the item it was made on. */
+  async function ledOnlyThisOne(session: BuilderSessionState): Promise<StepMutation> {
+    const repeat = openRepeat(session.log)
+    if (repeat === null || repeat.inItem) return { ok: false, error: 'No repeat for every item is open.' }
+    delete session.requestId
+    session.awaitingReply = false
+    if (session.turns.at(-1)?.role === 'user') session.turns = session.turns.slice(0, -1)
+    session.log = session.log.map((step) => {
+      if (step.id !== repeat.firstId) return step
+      const { each: _each, ...capture } = step.capture
+      void _each
+      return { ...step, capture } as RecordingStep
+    })
+    session.goalExpect = goalExpectOf(session.log, session.goalExpect)
+    session.trial = null
+    delete session.ledLook
+    session.corrections = [...(session.corrections ?? []), { about: 'the repeat over the list', words: 'only this one item, do not repeat' }]
+    addDone(session, 'You chose only this one: it is not done for the other items.')
+    return { ok: true, stop: await ledNext(session, { lastResult: 'The repeat was removed: the steps are done on this one item only. Do not repeat them.' }) }
   }
 
   /** "Yes" to taking a step out. */
@@ -2095,9 +2243,11 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     const stepId = session.ledDrop
     if (stepId === undefined) return { ok: false, error: 'There is no step to take out.' }
     const before = session.log.length
+    const dropped = session.log.find((step) => step.id === stepId)
     await finishInstruction(session, { keepRestUrl: true })
     const removed = await removeLogStep(session, stepId, 'yes')
     if (!removed.ok) return removed
+    if (dropped !== undefined && session.log.length < before) addDone(session, `I took a step out of the workflow: ${stepLineOf(dropped)}`)
     await disarm(session)
     delete session.ledAbout
     if (session.log.length === before) return { ok: true, stop: await ledNext(session, { lastResult: `Nothing was taken out: ${session.notice ?? 'another step needs this one'}` }) }
@@ -2113,15 +2263,21 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
    */
   async function tryBeforeEnd(session: BuilderSessionState, repeat: Repeat): Promise<string | null> {
     if (repeat.inItem || !canBeTried(repeat) || tabOfStep(session, repeat.firstId) !== currentTabName(session.log)) return null
-    if (!remindOnce(session, `tried:${repeat.steps.map((step) => `${step.id}${stepLineOf(step)}`).join('|')}`)) return null
+    const triedGuard = `tried:${repeat.steps.map((step) => `${step.id}${stepLineOf(step)}`).join('|')}`
+    if (!remindOnce(session, triedGuard)) return null
     const current = (): Repeat => openRepeat(session.log) ?? repeat
     const items: BuilderTrialItem[] = []
     if ((await openList(session, repeat)).ok) {
       for (const n of itemsToLookAt(repeat.each.count, new Set(), TRIAL_LIMIT)) {
         const result = await tryItem(session, current(), n, session.eachNames?.[n - 1] ?? '')
         items.push(result.item)
-        if (result.stop) break
+        if (result.stop || halted) break
       }
+    }
+    // "Stop": items never opened did not fail, and the next end of the repeat tries them.
+    if (halted) {
+      session.ledGuards = (session.ledGuards ?? []).filter((guard) => guard !== triedGuard)
+      return null
     }
     if (!(await showItemAgain(session))) session.notice = 'The item could not be opened again after its steps were tried on others.'
     if (items.length === 0) return null
@@ -2135,6 +2291,13 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     const step = session.log[index]
     if (step === undefined || step.capture.condition !== undefined || !wanted.every((item) => item.failed?.stepId === failing)) return null
     return `the steps were tried on ${wanted.length} other item${wanted.length === 1 ? '' : 's'}, and step ${index + 1} (${stepLineOf(step)}) worked on none of them: it fits only the item it was made on. Answer "drop" with step ${index + 1}, then do it in a way that holds for every item. If it is right as it is, answer "itemDone" again`
+  }
+
+  /** False when the opened items all show at the list's own address: it cannot tell their rows apart. */
+  function ownAddresses(session: BuilderSessionState, here: string): boolean {
+    const repeat = openRepeat(session.log)
+    if (repeat === null || repeat.inItem || repeat.steps[0]?.type !== 'click') return true
+    return repeat.steps[0].capture.openAddress === true || here !== repeat.listUrl
   }
 
   /** Opens the saving card with the values the AI named ticked. The user chooses the place. */
@@ -2156,7 +2319,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     clearInstruction(session)
     session.say = say
     // Each opened item has an address of its own; rows read in the list share one.
-    const address = old === null && scope.repeatId !== null && openRepeat(session.log)?.inItem === false ? values.filter((value) => value.kind === 'address').map((value) => value.id) : []
+    const address = old === null && scope.repeatId !== null && openRepeat(session.log)?.inItem === false && ownAddresses(session, (await pageUrl(session)) ?? '') ? values.filter((value) => value.kind === 'address').map((value) => value.id) : []
     session.saving = { destination, name: session.name, ticked: [...new Set([...(old === null ? [] : ticksOfStep(old)), ...ticked, ...address])], changing: old !== null }
     if (!googleOn() && (save.kind === 'sheet' || save.kind === 'doc')) session.notice = GOOGLE_MISSING_NOTICE
     session.status = 'next-step'
@@ -2197,7 +2360,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     }
     let latest = await read()
     for (let attempt = 0; latest !== null && attempt < 4; attempt += 1) {
-      await new Promise((resolve) => setTimeout(resolve, deps.settleMs ?? 400))
+      await pause(deps.settleMs ?? 400)
       const next = await read()
       if (next === null) break
       const settled = next.outline.entries.length === latest.outline.entries.length
@@ -2208,6 +2371,11 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
   }
 
   interface LedNextOptions {
+    /** The page the last step ran on, and when it started: what the page did is told. */
+    from?: string
+    since?: string
+    /** The step was a click: it is expected to change something. */
+    clicked?: true
     first?: boolean
     lastResult?: string
     keep?: WireOutlineEntry
@@ -2242,6 +2410,23 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
    * Asks the AI for the next step, on the page as it is now. False: the
    * request is ready and the loop goes on. True: the page could not be read.
    */
+  /** What changed on the page after a step, in facts the device knows. */
+  function factsOf(session: BuilderSessionState, from: string | undefined, here: string | undefined, appeared: OutlineReply['appeared'], since: string, clicked: boolean): string {
+    const moved = from !== undefined && here !== undefined && from !== here
+    const facts: string[] = []
+    if (from !== undefined && here !== undefined) facts.push(moved ? 'The address changed.' : 'The address stayed the same.')
+    if (appeared?.dialog === true) facts.push('A panel or dialog appeared; its content is listed first in the outline.')
+    else if (appeared !== undefined && appeared.entries > 0) facts.push('New content appeared; it is listed first in the outline.')
+    // A read, a download or a filled field changes nothing to see; only a click that does is a failure.
+    else if (clicked && !moved && appeared !== undefined) {
+      facts.push('Nothing new appeared on the page.')
+      session.ledFailed ??= 'nothing changed on the page'
+    }
+    const seconds = Math.round((now().getTime() - Date.parse(since)) / 1000)
+    if (seconds >= 5) facts.push(`The page took ${seconds} seconds.`)
+    return facts.join(' ')
+  }
+
   async function ledNext(session: BuilderSessionState, options: LedNextOptions = {}): Promise<boolean> {
     clearInstruction(session)
     delete session.ledHelp
@@ -2249,14 +2434,28 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     session.notice = null
     await tabCommand(session, { type: 'builder-clear-highlight', sessionId: session.sessionId })
     await waitForFrame(session)
-    const here = await pageUrl(session)
-    const told = [options.lastResult ?? session.change?.told, movedNote(session, here, options.userHadPage === true)].filter((text) => text !== undefined).join(' ')
-    if (here !== undefined) session.restUrl = here
+    const away = await strayedTo(session)
+    if (away !== null) {
+      session.status = 'next-step'
+      session.ledHelp = { reason: 'stopped', looked: `The page is now on ${hostOf(away) ?? 'another site'}, a site you did not allow for this workflow, so I do not read or press anything there. Go back to your site, then let me go on.` }
+      await disarm(session)
+      return true
+    }
+    let here = await pageUrl(session)
     // A pointed element is described anew in the latest outline, so its id is read from that one reply.
-    const reply =
+    let reply =
       options.keep === undefined
         ? await settledOutline(session)
         : await tabCommand(session, { type: 'builder-outline', sessionId: session.sessionId, marks: true, keep: options.keep.id }).then((value) => (isOutlineReply(value) ? value : null))
+    // A click that seems to have done nothing may lead to a page that is still loading: look once more.
+    if (options.clicked === true && reply !== null && reply.appeared?.entries === 0 && options.from === here) {
+      await pause(3 * (deps.settleMs ?? 400))
+      await waitForFrame(session)
+      here = await pageUrl(session)
+      reply = (await settledOutline(session)) ?? reply
+    }
+    const told = [options.lastResult ?? session.change?.told, movedNote(session, here, options.userHadPage === true)].filter((text) => text !== undefined).join(' ')
+    if (here !== undefined) session.restUrl = here
     if (reply === null) {
       session.status = 'error'
       session.error = 'The page could not be read. Reload it and try again.'
@@ -2271,6 +2470,10 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
       const pointed = session.corrections?.at(-1)
       if (pointed !== undefined) pointed.pointed = entry.id
     }
+    // What the page did in answer to the step (decision 064).
+    const facts = options.since === undefined ? '' : factsOf(session, options.from, here, reply.appeared, options.since, options.clicked === true)
+    const paid = session.ledPaid === undefined ? '' : `The payment button “${session.ledPaid.label}” was already pressed, or may have been. Never press it again unless the user asks for a second payment.`
+    const result = [told, facts, paid].filter((text) => text !== '').join(' ')
     const turn = ledTurnOf({
       goal: session.goal,
       origin: session.origin,
@@ -2280,7 +2483,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
       refused: (session.refused ?? []).map((step) => ({ sentence: step.sentence })),
       ...(options.first === true ? { first: true } : {}),
       // While a confirmed step is changed, the AI is told which one the next step replaces.
-      ...(told !== '' ? { lastResult: told } : {}),
+      ...(result !== '' ? { lastResult: result } : {}),
       ...(options.answered !== undefined ? { answered: options.answered } : {}),
       ...(googleOn() ? {} : { noGoogle: true }),
     })
@@ -2288,6 +2491,55 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     session.turns = [...(session.turns.at(-1)?.role === 'user' ? session.turns.slice(0, -1) : session.turns), turn]
     session.status = 'proposing'
     return false
+  }
+
+  /** What "Stop" leaves: the confirmed steps, and a card that says what was done last. Nothing is undone. */
+  async function settleStop(session: BuilderSessionState): Promise<void> {
+    delete session.requestId
+    session.awaitingReply = false
+    // What has ended, or waits for the user to send it, is not the AI at work.
+    const over: ReadonlyArray<BuilderSessionState['status']> = ['first-request', 'standing-questions', 'replay', 'replay-failed', 'draft-ready', 'limit-reached']
+    if (over.includes(session.status)) return
+    if (session.turns.at(-1)?.role === 'user') session.turns = session.turns.slice(0, -1)
+    // A step that was under way may or may not have happened: the card says so, and never that it was undone.
+    const last = session.ledDoing !== undefined ? `I was ${session.ledDoing}. It may have happened already.` : session.ledDone !== undefined ? `The last thing I did: ${session.ledDone.at(-1)?.line ?? ''}` : undefined
+    delete session.pendingNewTab
+    delete session.ledDoing
+    if (session.ledPaying !== undefined) {
+      session.ledPaid = session.ledPaying
+      delete session.ledPaying
+      addDone(session, `I may have pressed “${session.ledPaid.name}”. It is not known whether it went through.`, { changed: true })
+    }
+    clearInstruction(session)
+    session.notice = null
+    session.say = ''
+    session.status = 'next-step'
+    session.ledHelp = { reason: 'stopped', ...(last !== undefined ? { looked: last } : {}) }
+    await disarm(session)
+    await tabCommand(session, { type: 'builder-clear-highlight', sessionId: session.sessionId })
+    session.restUrl = (await pageUrl(session)) ?? session.restUrl ?? null
+  }
+
+  /** Takes the session's lock once what ran has wound down, and lets things start again. */
+  async function afterStop(): Promise<void> {
+    await mutateBuilderSession(async (current) => {
+      try {
+        if (current === null) return { next: null, result: null }
+        const session = withoutOldInstruction(current)
+        await settleStop(session)
+        return { next: session, result: null }
+      } finally {
+        halted = false
+        await clearBuilderStop()
+      }
+    })
+  }
+
+  /** A "Stop" the service worker died over is carried out now. */
+  async function carryOutPendingStop(): Promise<void> {
+    if (halted) return
+    const existing = await loadBuilderSession()
+    if (existing !== null && (await builderStopRequested(existing.sessionId))) await afterStop()
   }
 
   /* ---------------- the edit session (design decision 8) ---------------- */
@@ -2416,7 +2668,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
           error: `Step ${index + 1} ("${step.id}", ${step.type}) is not a step the session can run one at a time — the continuation stopped before anything ran.`,
         }
       }
-      const outcome = await deps.runStep(session, request)
+      const outcome = await runStep(session, request)
       if (!outcome.ok) {
         return {
           ok: false,
@@ -2702,13 +2954,20 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     // stands in for them when the page did not say.
     const buttonName = highlight.paymentName === undefined ? entry.name : (highlight.paymentName ?? '')
     const verdict = classifyEffect(action, { ...entry, name: buttonName }, highlight.webLink)
-    if (verdict === 'blocked-money') {
+    // While the AI leads, paying waits for one "Yes" of the user (decision 064): its judgement or the fixed
+    // check, either one is enough. Such a step never becomes part of the workflow.
+    const pays = session.led === true && (verdict === 'blocked-money' || action.money?.moves === true)
+    if (pays) {
+      if (action.each === true) return sendBack(session, refusedTurn(session, `“${buttonName}” spends money: one question covers one payment, so it is never done for every item. Leave out "each"`))
+      if ((session.change ?? null) !== null) return sendBack(session, refusedTurn(session, 'a payment can never be a step of the workflow'))
+    }
+    if (!pays && verdict === 'blocked-money') {
       await refusePaymentButton(session, buttonName)
       return true
     }
     // The AI's own judgement (add-ai-judged-steps decision 1) ends the instruction: asking again could
     // only talk it out of what it saw.
-    if (action.money?.moves === true) {
+    if (!pays && action.money?.moves === true) {
       await finishInstruction(session, {
         held: joinHeld(session.heldTurn, 'You judged that the step moves money, so it was NOT run and is not part of the workflow.') ?? '',
         notice: `This step was not made, because the AI judged that it moves money: “${action.money.why}” Nothing ran. WebChores only looks and reads.`,
@@ -2717,12 +2976,35 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
       return true
     }
 
+    if (session.led === true && action.value !== undefined && action.text === undefined && VALUE_KINDS.has(action.kind)) {
+      // A {{vN}} stands for something read off a page: it is never typed back into one. Only what the user gave is.
+      const named = placeholderName(action.value) ?? bareInputName(action.value)
+      if (named !== null && !(session.ledUserValues ?? []).includes(named) && (placeholderName(action.value) !== null || (await deps.loadMappingEntries(session.workflowId))[named] !== undefined)) {
+        return sendBack(session, refusedTurn(session, `"${action.value}" is not something the user gave: use "text" with words the user wrote, or a new input name so the user is asked`))
+      }
+    }
+
+    if (session.led === true && (action.kind === 'type' || action.kind === 'select')) {
+      if (highlight.password === true) return sendBack(session, refusedTurn(session, 'that is a password field: nothing is ever typed into it. If the user has to sign in, answer "stuck" and say so'))
+      if (action.text !== undefined) {
+        if (!isUsersWord(session, action.text)) return sendBack(session, refusedTurn(session, `the user did not write "${action.text}": type only the user's own words, or an input name`))
+        // Kept like a value the user typed: an input of the workflow with these words.
+        const entries = await deps.loadMappingEntries(session.workflowId)
+        let index = 1
+        while (entries[`text_${index}`] !== undefined && entries[`text_${index}`]?.value !== action.text) index += 1
+        await deps.saveMappingEntry(session.workflowId, `text_${index}`, { value: action.text, type: 'text' })
+        session.ledUserValues = [...new Set([...(session.ledUserValues ?? []), `text_${index}`])]
+        action = { ...action, value: `text_${index}` }
+      }
+    }
+
     const proposal: BuilderPendingProposal = {
       step: stepNumber,
       action,
       entry,
       locators: highlight.locators,
-      effect: verdict,
+      effect: verdict === 'blocked-money' ? 'needs-approval' : verdict,
+      ...(pays ? { payment: buttonName || entry.name, paymentLabel: highlight.pressLabel ?? '', ...(session.ledPaid !== undefined ? { paidBefore: session.ledPaid.name } : {}) } : {}),
       ...(extras.condition !== undefined ? { condition: extras.condition } : {}),
       ...(extras.further !== undefined ? { further: extras.further } : {}),
     }
@@ -2736,6 +3018,29 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     // The chosen group is the user's: a value is read in every row, also when the AI leaves that out a second time.
     const readsGroup = action.kind === 'extract' && !isCondition && forPickedElement && pointedGroup.chosen && groupBlock(session) === null
     if (readsGroup && action.each !== true && pointedGroup.refusedOnce !== true) return tellOfGroup(session, pointedGroup)
+    // Inside a repeat "each" is often added by habit. Only another list of its own makes a repeat inside it;
+    // otherwise the step is done for this item, like every other step of the repeat.
+    if (session.led === true && action.each === true && repeatNow !== null && !repeatNow.inItem) {
+      const nested = (action.kind === 'click' || action.kind === 'download') && highlight.similar !== undefined && highlight.similar.locator !== repeatNow.each.locator && openRepeatLevels(session.log) < MAX_REPEAT_LEVELS && paymentButtonsIn(highlight.similar).length === 0
+      if (!nested) {
+        const { each: _each, newOnly: _newOnly, ...rest } = action
+        void _each
+        void _newOnly
+        action = rest
+        proposal.action = action
+      }
+    }
+    // 2.3: on the list's own page, what is inside a row is the current item's, never the first item's.
+    if (session.led === true && repeatNow !== null && !repeatNow.inItem && (action.kind === 'click' || action.kind === 'extract') && action.each !== true && (await pageUrl(session)) === repeatNow.listUrl) {
+      const found = asRowReply(await tabCommand(session, { type: 'builder-row', sessionId: session.sessionId, id: entry.id, rows: repeatNow.each.locator }))
+      if (found !== null && found.ok) {
+        proposal.inRow = { rows: found.rows, position: found.position, presentIn: found.presentIn }
+        proposal.locators = found.fields.map((locator) => ({ locator, matches: 1 }))
+        proposal.currentItem = true
+      } else if (found !== null && !found.ok && (found.reason === 'no-field' || found.reason === 'several-in-row')) {
+        return sendBack(session, refusedTurn(session, `this element is in the list's row but cannot be found inside each row, so every item would get the first one's. Use another element, or read it on the opened item. (${rowRefusal(found.reason)})`))
+      }
+    }
     const ledRows = session.led === true && action.each === true && !isCondition
     if (action.kind === 'extract' && (extras.inRows === true || ledRows || readsGroup || repeatNow?.inItem === true)) {
       // The page decides this, not the AI: asking it again would change nothing, so the user hears why.
@@ -2791,10 +3096,21 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
           session.ledHelp = { reason: 'stuck', items: true }
           return true
         }
+        const pays = highlight.similar === undefined ? [] : paymentButtonsIn(highlight.similar)
+        if (pays.length > 0) {
+          const named = pays.map((name) => `“${name}”`).join(', ')
+          addDone(session, `I did not repeat this for every item: ${named} may spend money.`, { changed: true })
+          return sendBack(session, refusedTurn(session, `one of the items is a payment button (${named}), and one question covers one payment: propose the step without "each", on an item that does not pay`))
+        }
         return sendBack(session, refusedTurn(session, 'no similar items can be repeated from this element: propose the step without "each"'))
       }
       proposal.each = highlight.similar
       proposal.similar = highlight.similar
+      // Every item is a link to its own page: that page is opened, with no preview, close button or list in between.
+      if (action.kind === 'click' && highlight.similar.linked === true && highlight.href !== undefined && sessionCovers(session, highlight.href)) {
+        proposal.openAddress = true
+        proposal.navigateUrl = highlight.href
+      }
       await tabCommand(session, { type: 'builder-highlight-locator', sessionId: session.sessionId, locator: highlight.similar.locator })
     }
 
@@ -2865,13 +3181,19 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     }
 
     session.pendingProposal = proposal
-    // Every step is one question, asked before. A read runs first: it changes nothing, and its value is what the user judges.
+    // The AI acts by itself (decision 064). The user is still asked before another site is opened and before a payment.
     if (session.led === true) {
-      if (offSite) proposal.effect = 'needs-approval'
-      if ((action.kind !== 'extract' && action.kind !== 'wait_for') || offSite) {
+      // Chrome gives the downloads access only inside a click, so without it the "Yes" stays.
+      const needsAccess = (action.kind === 'download' || action.kind === 'save_page') && deps.downloadsGranted !== undefined && !(await deps.downloadsGranted().catch(() => false))
+      if (offSite || needsAccess || proposal.payment !== undefined) {
+        proposal.effect = 'needs-approval'
         session.status = 'approval'
         return true
       }
+      if (action.try === true && (session.ledTries ?? 0) >= MAX_TRIES) {
+        return sendBack(session, refusedTurn(session, `you tried ${MAX_TRIES} times since the last step: propose a step without "try", or answer "stuck"`))
+      }
+      session.ledApproved = true
       const ran = await runPendingProposal(session)
       return ran.ok ? ran.stop !== false : true
     }
@@ -3049,6 +3371,13 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     const is: ConditionIs = isConditionIs(condition.is) ? condition.is : 'contains'
     const own = `s${session.log.length + 1}`
     const asNumber = condition.as === 'number' || isNumberComparison(is)
+    if (condition.texts !== undefined) {
+      const texts = condition.texts
+      const foreign = texts.filter((text) => !isUsersWord(session, text))
+      if (foreign.length > 0) return refuse(`${foreign.map((text) => JSON.stringify(text)).join(', ')} is not in anything the user wrote: name only words the user wrote`)
+      if (condition.further === true) return refuse('words of which any counts are a condition of their own: leave out "further"')
+      return handleProposal(session, say, { kind: 'extract', target: condition.target, value: conditionName(session) }, { condition: { join: texts.length > 1 ? 'any' : 'all', otherwise: 'skip', comparisons: texts.map((text) => ({ read: own, is: 'contains' as const, value: text })) } })
+    }
     if (needsValue(is)) {
       const text = condition.text ?? ''
       if (!isUsersValue(session, text, asNumber, condition.decimal)) {
@@ -3144,7 +3473,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
 
   /** Goes back to the first result page and waits for it; null when it worked. */
   async function returnToFirstPage(session: BuilderSessionState, url: string): Promise<string | null> {
-    const outcome = await deps.runStep(session, { step: session.log.length + 1, kind: 'navigate', locators: [], url })
+    const outcome = await runStep(session, { step: session.log.length + 1, kind: 'navigate', locators: [], url })
     if (!outcome.ok) return `Going back to the first result page failed: ${outcome.error ?? 'the page did not open'}`
     await waitForFrame(session)
     return null
@@ -3177,7 +3506,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     }
     const itemsOnFirstPage = await countItems()
     const step = session.log.length + 1
-    const opened = await deps.runStep(session, { step, kind: 'next-page', locators: [], nextPage: { ...spec, currentPage: 1 } })
+    const opened = await runStep(session, { step, kind: 'next-page', locators: [], nextPage: { ...spec, currentPage: 1 } })
     if (!opened.ok) return `Opening the next result page failed: ${opened.error ?? 'the page did not change'}. Nothing was added.`
     await waitForFrame(session)
     const secondUrl = opened.url ?? (await pageUrl(session))
@@ -3241,7 +3570,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     // The user closed the tab: the list gets a new one.
     if (!(await tabOpen(session.tabId)) && !(await openFreshTab(session, url))) return { ok: false, reason: 'The tab with the list was closed and could not be opened again.' }
     const step = session.log.length + 1
-    const outcome = await deps.runStep(session, { step, kind: 'navigate', locators: [], url })
+    const outcome = await runStep(session, { step, kind: 'navigate', locators: [], url })
     if (!outcome.ok) return { ok: false, reason: `Going back to the list failed: ${outcome.error ?? 'the page did not open'}.` }
     await waitForFrame(session)
     const reply = await tabCommand(session, { type: 'builder-check-expect', sessionId: session.sessionId, step, expect: { elementPresent: repeat.each.locator } })
@@ -3290,7 +3619,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
 
   /** Goes on in a new tab at `url`, in place of one that was closed. */
   async function openFreshTab(session: BuilderSessionState, url: string): Promise<boolean> {
-    const id = (await deps.tabs.create?.({ url, active: true }).catch(() => null))?.id
+    const id = (await createTab(url))?.id
     if (id === undefined) return false
     session.madeTabs = [...(session.madeTabs ?? []), id]
     const previous = session.tabId
@@ -3349,6 +3678,31 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     await waitForFrame(session)
   }
 
+  /** Opens one item of a repeat's list: by its own address when the repeat opens addresses, else by the click. */
+  async function openOne(session: BuilderSessionState, opener: RecordingStep, locators: string[], step: number): Promise<BuilderRunOutcome> {
+    if (opener.capture.openAddress === true) {
+      const reply = (await tabCommand(session, { type: 'builder-item-link', sessionId: session.sessionId, locator: locators[0] ?? '' })) as { ok?: boolean; href?: string } | null
+      if (reply?.ok !== true || typeof reply.href !== 'string' || !sessionCovers(session, reply.href)) return { ok: false, error: 'this item has no address of its own on the site' }
+      return runStep(session, { step, kind: 'navigate', locators: [], url: reply.href })
+    }
+    return runStep(session, { step, kind: 'click', locators })
+  }
+
+  /**
+   * Does again what the repeat's steps did to the item `n` just opened, only the steps before `upTo` when given
+   * (a later "Close" would hide what is looked for). False when one did not work.
+   */
+  async function redoInItem(session: BuilderSessionState, repeat: Repeat, n: number, upTo?: string): Promise<boolean> {
+    for (const step of repeat.steps.slice(1)) {
+      if (step.id === upTo) break
+      // What was done in another tab did nothing to the item's page.
+      if (tabOfStep(session, step.id) !== tabOfStep(session, repeat.firstId)) continue
+      const inRow = step.capture.currentItem === true ? { items: [repeat.each.locator], position: n } : undefined
+      if (['click', 'type', 'select', 'check'].includes(step.type) && !(await rerunStep(session, step, session.log.length + 1, inRow))) return false
+    }
+    return true
+  }
+
   /**
    * From the list, opens the item the repeat was built on again and repeats
    * what its steps did to that page, so the next step can be made there
@@ -3357,15 +3711,10 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
   async function reopenItem(session: BuilderSessionState, repeat: Repeat): Promise<boolean> {
     const opener = repeat.steps[0]
     if (opener === undefined || !('target' in opener) || opener.target === undefined) return false
-    const opened = await deps.runStep(session, { step: session.log.length + 1, kind: 'click', locators: opener.target.locators })
+    const opened = await openOne(session, opener, opener.target.locators, session.log.length + 1)
     if (!opened.ok) return false
     await enterOpenedTab(session, opened.openedTab, opener.capture.url)
-    for (const step of repeat.steps.slice(1)) {
-      // What was done in another tab did nothing to the item's page.
-      if (tabOfStep(session, step.id) !== tabOfStep(session, repeat.firstId)) continue
-      if (['click', 'type', 'select', 'check'].includes(step.type) && !(await rerunStep(session, step, session.log.length + 1))) return false
-    }
-    return true
+    return redoInItem(session, repeat, 1)
   }
 
   /** From the list, looks for the first item after the one shown that does (or does not) meet the repeat's condition. */
@@ -3380,17 +3729,21 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     return { item: null, seen }
   }
 
+  /** Why an item could not be shown, or null when it is shown. */
+  type ItemFailure = 'not-opened' | 'step-failed' | null
+
   /** Opens item `n` of the repeat's list and repeats what the repeat's steps did to the first item, so the next step can be made there. */
+  async function openItemFailure(session: BuilderSessionState, repeat: Repeat, n: number, upTo?: string): Promise<ItemFailure> {
+    const opener = repeat.steps[0]
+    if (opener === undefined) return 'not-opened'
+    const opened = await openOne(session, opener, [`nth=${n}|${repeat.each.locator}`], session.log.length + 1)
+    if (!opened.ok) return 'not-opened'
+    await enterOpenedTab(session, opened.openedTab, opener.capture.url ?? repeat.listUrl)
+    return (await redoInItem(session, repeat, n, upTo)) ? null : 'step-failed'
+  }
+
   async function openItemAt(session: BuilderSessionState, repeat: Repeat, n: number): Promise<boolean> {
-    const opened = await deps.runStep(session, { step: session.log.length + 1, kind: 'click', locators: [`nth=${n}|${repeat.each.locator}`] })
-    if (!opened.ok) return false
-    await enterOpenedTab(session, opened.openedTab, repeat.steps[0]?.capture.url ?? repeat.listUrl)
-    for (const step of repeat.steps.slice(1)) {
-      // What was done in another tab did nothing to the item's page.
-      if (tabOfStep(session, step.id) !== tabOfStep(session, repeat.firstId)) continue
-      if (['click', 'type', 'select', 'check'].includes(step.type) && !(await rerunStep(session, step, session.log.length + 1))) return false
-    }
-    return true
+    return (await openItemFailure(session, repeat, n)) === null
   }
 
   /**
@@ -3573,7 +3926,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
       session.restUrl = moved.to
       session.heldTurn = joinHeld(session.heldTurn, 'The user moved the page by hand after the last step and chose to continue from where it is now.')
     } else {
-      const outcome = await deps.runStep(session, { step: session.log.length + 1, kind: 'navigate', locators: [], url: moved.from })
+      const outcome = await runStep(session, { step: session.log.length + 1, kind: 'navigate', locators: [], url: moved.from })
       if (!outcome.ok) return { ok: false, error: `Going back failed: ${outcome.error ?? 'the page did not open'}` }
       await waitForFrame(session)
       const here = await pageUrl(session)
@@ -3629,7 +3982,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
   /** True as soon as the tab shows another address than `from`; a slow page gets a few seconds. */
   async function leftPage(session: BuilderSessionState, from: string): Promise<boolean> {
     for (let attempt = 0; attempt < 10; attempt += 1) {
-      if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, retryMs))
+      if (attempt > 0) await pause(retryMs)
       const here = await pageUrl(session)
       if (here !== undefined && here !== from) return true
     }
@@ -3644,6 +3997,18 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     // the mutate returns; no nested persistence here.
     session.status = 'running'
 
+    if (session.led === true) {
+      session.ledDoing = ledDoingOf(proposal, await deps.loadMappingEntries(session.workflowId))
+      // What appears after the step is told apart from what was there.
+      await tabCommand(session, { type: 'builder-mark-seen', sessionId: session.sessionId })
+      // Written before the press: whatever happens to the worker now, the same payment is not asked as if new.
+      if (proposal.payment !== undefined) {
+        session.ledPaying = { name: proposal.payment, label: proposal.entry?.name ?? proposal.payment }
+        session.pendingProposal = null
+        await checkpointBuilderSession(session)
+        session.pendingProposal = proposal
+      }
+    }
     const fromUrl = await pageUrl(session)
     const startedAtIso = now().toISOString()
     const resolved =
@@ -3653,12 +4018,13 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     const locators = proposal.inRow !== undefined ? proposal.locators.map((candidate) => candidate.locator) : actingLocators(proposal.locators)
     // A container scope only helps while no candidate means one element.
     const scoped = proposal.locators.some((candidate) => candidate.matches === 1) ? undefined : proposal.locators.find((candidate) => candidate.within !== undefined)?.within
-    const outcome = await whileActing(session, () => deps.runStep(session, {
+    const outcome = await whileActing(session, () => runStep(session, {
       step: proposal.step,
-      kind: proposal.action.kind,
-      locators,
+      kind: proposal.openAddress === true ? 'navigate' : proposal.action.kind,
+      locators: proposal.openAddress === true ? [] : locators,
       ...(proposal.navigateUrl !== undefined ? { url: proposal.navigateUrl } : {}),
       ...(scoped !== undefined && proposal.inRow === undefined ? { within: parseWithinScope(scoped) } : {}),
+      ...(proposal.payment !== undefined ? { payment: proposal.paymentLabel ?? '' } : {}),
       ...(proposal.inRow !== undefined ? { inRow: { items: [proposal.inRow.rows.locator], position: proposal.inRow.position } } : {}),
       ...(resolved ? { value: resolved } : {}),
       ...(proposal.action.kind === 'extract' && proposal.action.value !== undefined
@@ -3674,9 +4040,22 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
         : {}),
     }))
 
+    // "Stop" was pressed: what the step did is not looked at, and nothing follows.
+    if (halted) return { ok: true, stop: true }
+
+    if (proposal.payment !== undefined) {
+      // Only an answer that says so means the button was not pressed. No answer, a slow page or a missed result do not.
+      if (outcome.notPressed !== true && outcome.paymentButton === undefined) return ledPressed(session, proposal, outcome, startedAtIso)
+      delete session.ledPaying
+      if (outcome.paymentButton !== undefined) {
+        session.ledApproved = false
+        return { ok: true, stop: await sendBack(session, unrunnableTurn(session, 'the words on that button changed after the user said yes, so it was NOT pressed')) }
+      }
+    }
+
     // A download step must be SEEN to download: a click that starts nothing is not a download step.
     if (proposal.action.kind === 'download' && outcome.ok && deps.downloadStartedSince !== undefined) {
-      const seen = await deps.downloadStartedSince(session, startedAtIso, DOWNLOAD_EVIDENCE_WAIT_MS).catch(() => 'none' as const)
+      const seen = await downloadStartedSince(session, startedAtIso, DOWNLOAD_EVIDENCE_WAIT_MS).catch(() => 'none' as const)
       if (seen !== 'started') {
         if (seen === 'no-permission') {
           await finishInstruction(session, {
@@ -3704,11 +4083,22 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     if (!outcome.ok && !acted) {
       if (outcome.paymentButton !== undefined) {
         // The button took that name after the step was proposed.
+        if (session.led === true && proposal.payment === undefined) {
+          proposal.payment = outcome.paymentButton
+          proposal.paymentLabel = outcome.paymentLabel ?? ''
+          proposal.effect = 'needs-approval'
+          delete session.ledApproved
+          session.status = 'approval'
+          return { ok: true, stop: true }
+        }
         await refusePaymentButton(session, outcome.paymentButton)
         return { ok: true, stop: true }
       }
+      // The page moved to a site the user did not allow: the user is told, and the AI is not asked about it.
+      if (session.led === true && (await strayedTo(session)) !== null) return { ok: true, stop: await ledNext(session) }
       // The step failed to act: nothing entered the log (decision 6).
       const reason = outcome.error ?? 'the step could not act on the page'
+      if (session.led === true) session.ledFailed = reason
       return { ok: true, stop: await sendBack(session, unrunnableTurn(session, reason)) }
     }
 
@@ -3728,6 +4118,9 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     session.ranStep = ran
     if (proposal.condition !== undefined || proposal.further !== undefined) refreshVerdict(session, ran)
 
+    // A try, a step that changed something and a payment are done and told, and are no part of the workflow.
+    if (session.led === true && notKept(proposal)) return ledNotKept(session, ran, outcome)
+
     // The step made the page open a NEW TAB: the session follows it — at
     // once when the site is already covered, else after the user allows it
     // (the approval card names the site; rejecting drops the step).
@@ -3737,26 +4130,106 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     let openedTab = outcome.openedTab
     if (openedTab === undefined && proposal.action.kind === 'click' && deps.openedTabSince !== undefined) {
       const missed = (outcome.checks ?? []).some((check) => !check.passed)
-      openedTab = (await deps.openedTabSince(session, startedAtIso, missed ? LATE_TAB_WAIT_MS : 0).catch(() => null)) ?? undefined
+      openedTab = (await openedTabSince(session, startedAtIso, missed ? LATE_TAB_WAIT_MS : 0).catch(() => null)) ?? undefined
     }
     if (openedTab !== undefined) {
       const followed = followOpenedTab(session, openedTab)
       if (followed !== null) return followed
-    } else if (proposal.action.kind === 'click' && proposal.each !== undefined && fromUrl !== undefined && !(await leftPage(session, fromUrl))) {
-      ran.checkResults = [...ran.checkResults, { check: ITEM_OPENED_CHECK, passed: false }]
+    } else {
+      // A button, a form or a redirect can move this tab to a site the user did not allow: asked like a new tab.
+      const away = session.led === true && proposal.action.kind === 'click' ? await strayedTo(session) : null
+      const followed = away === null ? null : followOpenedTab(session, { tabId: session.tabId, url: away })
+      if (followed !== null) return followed
+      if (proposal.action.kind === 'click' && proposal.each !== undefined && fromUrl !== undefined && !(await leftPage(session, fromUrl))) {
+        ran.checkResults = [...ran.checkResults, { check: ITEM_OPENED_CHECK, passed: false }]
+      }
     }
 
     // The data-sent hold (decision 2): an unexpected send asks the existing
     // effect question BEFORE anything else — the checks' third leg depends
     // on the answer.
     const dataSent = await deps.dataSentSince(session, startedAtIso).catch(() => false)
-    if (dataSent) {
+    if (dataSent && session.led === true) {
+      // The AI did not say the step changes anything, so it is kept; the approval screen marks it.
+      ran.dataSent = true
+      ran.effectAnswer = 'show-only'
+      ran.answeredBy = 'ai'
+    } else if (dataSent) {
       ran.dataSent = true
       session.status = 'effect-question'
       session.effectQuestionStep = `${proposal.action.kind} on “${proposal.entry?.name ?? proposal.action.target}”`
       return { ok: true, stop: true }
     }
     return finishRanStep(session)
+  }
+
+  const notKept = (proposal: BuilderPendingProposal): boolean => proposal.payment !== undefined || proposal.action.try === true || proposal.action.changes === true
+
+  function addDone(session: BuilderSessionState, line: string, mark: { tried?: true; changed?: true } = {}): void {
+    session.ledDone = [...(session.ledDone ?? []), { line, ...mark }].slice(-MAX_DONE_LINES)
+  }
+
+  async function ledNotKept(session: BuilderSessionState, ran: BuilderRanStep, outcome: BuilderRunOutcome): Promise<StepMutation> {
+    const { proposal } = ran
+    const line = ledDoneOf(proposal, ran, await deps.loadMappingEntries(session.workflowId))
+    // A tab the click opened a little late is closed too.
+    const opened = outcome.openedTab ?? (proposal.action.kind === 'click' ? await openedTabSince(session, ran.startedAtIso, 0).catch(() => null) : null)
+    const lost = opened !== undefined && opened !== null ? await closeOpenedTab(session, opened) : ''
+    let told: string
+    if (proposal.action.changes === true) {
+      addDone(session, `${line} It changed something on the site, so it is not part of the workflow.`, { changed: true })
+      told = 'The step was done. It changed something, so it is NOT part of the workflow.'
+    } else {
+      addDone(session, `Tried: ${line}`, { tried: true })
+      session.ledTries = (session.ledTries ?? 0) + 1
+      const read = proposal.action.kind === 'extract' ? ` The read found ${ran.extracted.map((item) => item.value).join(' ').length} characters.` : ''
+      told = `That was a try: it was done and NOT added to the workflow.${read} To keep a step, answer it again without "try".`
+    }
+    delete session.ledDoing
+    return { ok: true, stop: await ledNext(session, { lastResult: `${told}${lost}`, ...(ran.fromUrl !== undefined ? { from: ran.fromUrl } : {}), since: ran.startedAtIso, ...(proposal.action.kind === 'click' ? { clicked: true as const } : {}) }) }
+  }
+
+  /**
+   * The payment button was pressed, or may have been: it is told, never pressed again by itself and no part of
+   * the workflow. A tab it opened stays open (the bank may want something there), and the AI then waits.
+   */
+  async function ledPressed(session: BuilderSessionState, proposal: BuilderPendingProposal, outcome: BuilderRunOutcome, since: string): Promise<StepMutation> {
+    const paid = session.ledPaying ?? { name: proposal.payment ?? '', label: proposal.entry?.name ?? proposal.payment ?? '' }
+    delete session.ledPaying
+    delete session.ledDoing
+    delete session.ledApproved
+    delete session.ledFailed
+    session.ledPaid = paid
+    const line = ledDoneOf(proposal, null, await deps.loadMappingEntries(session.workflowId))
+    const answered = outcome.ok || (outcome.checks ?? []).length > 0
+    addDone(session, answered ? `${line} It is not part of the workflow.` : `I pressed “${paid.name}”, but the page did not answer, so it is not known whether it went through.`, { changed: true })
+    const opened = outcome.openedTab ?? (await openedTabSince(session, since, LATE_TAB_WAIT_MS).catch(() => null))
+    if (answered && (opened === null || opened === undefined)) return { ok: true, stop: await ledNext(session, { lastResult: 'The payment button was pressed once, after the user said yes. It is NOT part of the workflow.', since, clicked: true }) }
+    if (opened !== null && opened !== undefined) await deps.tabs.update(opened.tabId, { active: true }).catch(() => {})
+    clearInstruction(session)
+    session.say = ''
+    session.notice = null
+    session.status = 'next-step'
+    session.ledHelp = {
+      reason: 'stopped',
+      looked: opened !== null && opened !== undefined ? `I pressed “${paid.name}” once and it opened a new tab. Finish there if it asks for anything, then come back and let me go on.` : `I pressed “${paid.name}” once, but the page did not answer. Check whether the payment went through before anything is paid again.`,
+    }
+    await disarm(session)
+    return { ok: true, stop: true }
+  }
+
+  /** The tab's address when it is on a site the user did not allow; null when it is allowed or not known. */
+  async function strayedTo(session: BuilderSessionState): Promise<string | null> {
+    const addresses = [(await deps.tabs.get(session.tabId).catch(() => null))?.url, await pageUrl(session)]
+    return addresses.find((url) => url !== undefined && /^https?:/i.test(url) && !sessionCovers(session, url)) ?? null
+  }
+
+  /** A tab a step opened that no step of the workflow goes to is closed again. */
+  async function closeOpenedTab(session: BuilderSessionState, opened: { tabId: number; url: string }): Promise<string> {
+    if (opened.tabId === session.tabId) return ''
+    await deps.tabs.remove?.(opened.tabId).catch(() => {})
+    // The host only: a path may carry an order number or a token, and the user did not allow that site.
+    return ` It opened a new tab (${hostOf(opened.url) ?? 'another site'}), which was closed again.`
   }
 
   /** True when the step moves the page (opens one, goes back, starts a repeat): the steps after it were made on another page. */
@@ -3816,7 +4289,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     const stepNumber = session.log.length + 1
     const read = async (step: RecordingStep, locators: string[], scope?: { items: string[]; position: number }): Promise<void> => {
       if (step.type !== 'extract') return
-      const outcome = await deps.runStep(session, {
+      const outcome = await runStep(session, {
         step: stepNumber,
         kind: 'extract',
         locators,
@@ -3857,7 +4330,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     const opener = repeat.steps[0]
     if (opener === undefined) return { item: item(), stop: true }
     const itemName = opener.capture.a11y?.name ?? ''
-    const opened = await deps.runStep(session, { step: stepNumber, kind: 'click', locators: [`nth=${n}|${repeat.each.locator}`] })
+    const opened = await openOne(session, opener, [`nth=${n}|${repeat.each.locator}`], stepNumber)
     if (!opened.ok) {
       fail(opener, opened.error ?? 'it could not be opened')
       return { item: item(), stop: false }
@@ -3874,7 +4347,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
         places.set(inTab, session.tabId)
         let id = places.get(step.name)
         if (step.url !== undefined) {
-          id = (await deps.tabs.create?.({ url: step.url, active: true }).catch(() => null))?.id
+          id = (await createTab(step.url))?.id
           if (id !== undefined) forTrial.push(id)
         }
         if (id === undefined || !(await tabOpen(id))) {
@@ -3890,9 +4363,11 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
           break
         }
       } else if (step.type === 'extract' && 'target' in step && step.target !== undefined) {
-        await read(step, locatorsForEveryItem(step, itemName))
+        const row = step.capture.currentItem === true ? { items: [repeat.each.locator], position: n } : undefined
+        await read(step, row === undefined ? locatorsForEveryItem(step, itemName) : step.target.locators, row)
       } else if (step.type === 'click' && 'target' in step && step.target !== undefined && step.capture.endsEach !== true) {
-        const outcome = await deps.runStep(session, { step: stepNumber, kind: 'click', locators: locatorsForEveryItem(step, itemName) })
+        const row = step.capture.currentItem === true ? { items: [repeat.each.locator], position: n } : undefined
+        const outcome = await runStep(session, { step: stepNumber, kind: 'click', ...(row === undefined ? { locators: locatorsForEveryItem(step, itemName) } : { locators: step.target.locators, inRow: row }) })
         if (!outcome.ok) fail(step, outcome.error ?? 'it could not be done')
         else await waitForFrame(session)
       }
@@ -4075,11 +4550,11 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
 
   /** Waits (≤20s) until the session tab's builder frame answers with a ready page, injecting it when silent. */
   async function waitForFrame(session: BuilderSessionState): Promise<boolean> {
-    for (let attempt = 0; attempt < 40; attempt += 1) {
+    for (let attempt = 0; attempt < 40 && !halted; attempt += 1) {
       const probe = await tabCommand(session, { type: 'builder-page-status', sessionId: session.sessionId })
       if (typeof probe === 'object' && probe !== null && (probe as { ready?: unknown }).ready === true) return true
       if (attempt % 4 === 0 && deps.injectFrame !== undefined) await deps.injectFrame(session.tabId).catch(() => {})
-      await new Promise((resolve) => setTimeout(resolve, 500))
+      await pause(500)
     }
     return false
   }
@@ -4090,7 +4565,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
    */
   async function openStartTab(session: BuilderSessionState): Promise<boolean> {
     if (deps.tabs.create === undefined) return false
-    const id = (await deps.tabs.create({ url: session.startUrl, active: true }).catch(() => null))?.id
+    const id = (await createTab(session.startUrl))?.id
     if (id === undefined) return false
     session.tabId = id
     session.madeTabs = [...(session.madeTabs ?? []), id]
@@ -4161,7 +4636,8 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
         }
         if (step.capture.endsEach === true) await returnToLeftTab(session, step.capture.url)
         const from = session.tabId
-        const ran = await rerunStep(session, step, index + 1)
+        const rows = step.capture.currentItem === true ? repeatsOf(log).find((repeat) => repeat.steps.some((other) => other.id === step.id))?.each.locator : undefined
+        const ran = await rerunStep(session, step, index + 1, rows === undefined ? undefined : { items: [rows], position: 1 })
         if (session.tabId !== from) session.leftTabs = [...(session.leftTabs ?? []), { tabId: from, url: step.capture.url }]
         return ran
       }
@@ -4177,7 +4653,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
       const condition = toCondition(owner.id, owner.capture.condition)
       if (condition.otherwise !== 'path') return
       const request = await runRequestFromDocStep(session, { ...withUniqueTarget(step), set: step.set ?? 'value' } as unknown as WorkflowStep, 1)
-      const outcome = request === null ? null : await deps.runStep(session, request)
+      const outcome = request === null ? null : await runStep(session, request)
       read[step.id] = (outcome?.extracted ?? []).map((entry) => entry.value).join(' ')
       verdicts[owner.id] = evaluateCondition(condition, read).met
     }
@@ -4190,7 +4666,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     // A field of a list's rows is found inside its row.
     const rows = step.capture.inItem === true ? repeatsOf(log).find((repeat) => repeat.steps.some((other) => other.id === step.id))?.each.locator : undefined
     for (let attempt = 0; attempt < (options.wait === true ? 10 : 1); attempt += 1) {
-      if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, retryMs))
+      if (attempt > 0) await pause(retryMs)
       const reply = await tabCommand(session, { type: 'builder-find-element', sessionId: session.sessionId, locators, ...(rows !== undefined ? { rows } : {}), ...(options.mark === true ? { mark: true as const } : {}) })
       if (typeof reply === 'object' && reply !== null && (reply as { found?: unknown }).found === true) return true
     }
@@ -4205,7 +4681,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     const registry = (session.namedTabs ?? [{ name: MAIN_TAB, tabId: session.tabId }]).map((tab) => (tab.name === current ? { ...tab, tabId: session.tabId } : tab))
     const previous = session.tabId
     if (step.url !== undefined) {
-      const id = (await deps.tabs.create?.({ url: step.url, active: true }).catch(() => null))?.id
+      const id = (await createTab(step.url))?.id
       if (id === undefined) return false
       session.madeTabs = [...(session.madeTabs ?? []), id]
       session.tabId = id
@@ -4368,15 +4844,17 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
   }
 
   /** Runs one confirmed step again in the session's tab (the page may still be loading), following a tab it opens. */
-  async function rerunStep(session: BuilderSessionState, step: RecordingStep, stepNumber: number): Promise<boolean> {
-    const request = await runRequestFromDocStep(session, withUniqueTarget(step) as unknown as WorkflowStep, stepNumber)
-    if (request === null) return false
+  async function rerunStep(session: BuilderSessionState, step: RecordingStep, stepNumber: number, inRow?: { items: string[]; position: number }): Promise<boolean> {
+    if (step.capture.openAddress === true && 'target' in step && step.target !== undefined) return (await openOne(session, step, step.target.locators, stepNumber)).ok && waitForFrame(session)
+    const made = await runRequestFromDocStep(session, withUniqueTarget(step) as unknown as WorkflowStep, stepNumber)
+    if (made === null) return false
+    const request = inRow === undefined ? made : { ...made, inRow }
     for (let attempt = 0; attempt < 10; attempt += 1) {
-      if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, retryMs))
+      if (attempt > 0) await pause(retryMs)
       const since = now().toISOString()
-      const outcome = await deps.runStep(session, request)
+      const outcome = await runStep(session, request)
       if (outcome.ok) {
-        const opened = outcome.openedTab ?? (step.type === 'click' ? await deps.openedTabSince?.(session, since, 0).catch(() => null) : null)
+        const opened = outcome.openedTab ?? (step.type === 'click' ? await openedTabSince(session, since, 0).catch(() => null) : null)
         if (opened !== null && opened !== undefined) session.tabId = opened.tabId
         return waitForFrame(session)
       }
@@ -4451,11 +4929,11 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
       await tabCommand(session, { type: 'builder-clear-highlight', sessionId: session.sessionId })
     }
 
-    if (session.led === true && allChecksPass(ran.checks) && ran.needsDecimal !== true) {
-      // "Yes" was said before the step ran: it is kept without a second question.
-      if (session.ledApproved === true) return keepStep(session, {})
-      session.status = 'approval'
-      return { ok: true, stop: true }
+    if (session.led === true && ran.needsDecimal !== true) {
+      // A step that acted is kept without a question; a missed expectation is told to the AI, which may drop it.
+      if (ran.checks.locatorUnique && ran.checks.noOpenEffectQuestion) return keepStep(session, { keepAnyway: true })
+      session.ledFailed = 'the element cannot be told from others like it'
+      return { ok: true, stop: await sendBack(session, refusedTurn(session, 'the step was done on the page but NOT added: the element cannot be told from others like it. Use another element')) }
     }
     session.status = 'confirm'
     return { ok: true, stop: true }
@@ -4475,7 +4953,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     // fetched the address first): follow it now instead of confirming a
     // step whose result lives in a tab the session cannot see.
     if (ran.proposal.action.kind === 'click' && ran.followedTab !== true && deps.openedTabSince !== undefined) {
-      const late = await deps.openedTabSince(session, ran.startedAtIso, 0).catch(() => null)
+      const late = await openedTabSince(session, ran.startedAtIso, 0).catch(() => null)
       // Only with a known address: by now a nameless tab may as well be
       // one the user opened for something else.
       if (late !== null && late.url !== '') {
@@ -4508,7 +4986,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     const rowSpec = ran.proposal.row
     const step =
       rowSpec !== undefined
-        ? rowLogStep({ step: ran.proposal.step, url: ran.fromUrl ?? ran.url, columns: rowSpec.columns, file: rowSpec.file, inRepeat: openRepeat(session.log) !== null, ...(rowSpec.to !== undefined ? { to: rowSpec.to } : {}) })
+        ? rowLogStep({ step: ran.proposal.step, url: ran.fromUrl ?? ran.url, columns: rowSpec.columns, file: rowSpec.file, inRepeat: openRepeat(session.log) !== null && ownAddresses(session, ran.fromUrl ?? ran.url), ...(rowSpec.to !== undefined ? { to: rowSpec.to } : {}) })
         : stepFromRanStep({
       step: ran.proposal.step,
       kind: ran.proposal.action.kind,
@@ -4523,7 +5001,12 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
         : {}),
       ...(ran.proposal.action.kind === 'navigate' && ran.url !== undefined ? { navigateUrl: ran.url } : {}),
       ...(ran.proposal.each !== undefined ? { each: { locator: ran.proposal.each.locator, count: ran.proposal.each.count } } : {}),
-      ...(ran.proposal.inRow !== undefined ? { inItem: true as const } : {}),
+      ...(ran.proposal.inRow !== undefined && ran.proposal.currentItem !== true ? { inItem: true as const } : {}),
+      ...(ran.proposal.currentItem === true ? { currentItem: true as const } : {}),
+      ...(ran.proposal.openAddress === true ? { openAddress: true as const } : {}),
+      ...(ran.proposal.action.newOnly === true && ran.proposal.each !== undefined ? { newOnly: true as const } : {}),
+      ...(ran.proposal.action.optional === true ? { optional: true as const } : {}),
+      ...(ran.answeredBy !== undefined ? { answeredBy: ran.answeredBy } : {}),
       ...(ran.proposal.condition !== undefined ? { condition: toCondition(`s${ran.proposal.step}`, ran.proposal.condition) } : {}),
       ...(ran.proposal.further !== undefined ? { conditionOf: ran.proposal.further.of } : {}),
       ...(session.openPath !== undefined && session.openPath !== null && ran.proposal.further === undefined && ran.proposal.condition === undefined ? { path: session.openPath } : {}),
@@ -4601,11 +5084,19 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
       session.ledLast = { stepId: step.id, line: stepLineOf(step) }
       delete session.ledNoes
       delete session.ledAbout
+      delete session.ledTries
+      delete session.ledDoing
+      addDone(session, ledDoneOf(ran.proposal, ran, await deps.loadMappingEntries(session.workflowId)))
+      const missed = !ran.checks.expectedMet
+      if (missed) session.ledFailed = 'the expected result did not show'
+      else delete session.ledFailed
       const lastResult =
         ran.proposal.pages !== undefined
-          ? 'The user confirmed the next result pages: the repeat now goes through ALL result pages, and every item on every page is done. Never open another result page. What remains is what the job asks after the repeat, or "finished".'
-          : 'The last step was done and its checks passed.'
-      return { ok: true, stop: await ledNext(session, { lastResult }) }
+          ? 'The next result pages were added: the repeat now goes through ALL result pages, and every item on every page is done. Never open another result page. What remains is what the job asks after the repeat, or "finished".'
+          : missed
+            ? `The last step was done and added as step ${session.log.length}, but what you expected did not show. If it did not do what you wanted, answer "drop" for step ${session.log.length} and do it another way.`
+            : 'The last step was done and its checks passed.'
+      return { ok: true, stop: await ledNext(session, { lastResult, ...(ran.fromUrl !== undefined ? { from: ran.fromUrl } : {}), since: ran.startedAtIso, ...(ran.proposal.action.kind === 'click' && ran.proposal.openAddress !== true ? { clicked: true as const } : {}) }) }
     }
     await finishInstruction(session, { held: joinHeld(session.heldTurn, told) ?? told })
     return { ok: true, stop: true }
@@ -4786,7 +5277,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
       // The page before the undone step, then the card that asks what was wrong.
       const back = session.restUrl ?? null
       if (endedRepeat === undefined && back !== null && (await pageUrl(session)) !== back) {
-        await deps.runStep(session, { step: session.log.length + 1, kind: 'navigate', locators: [], url: back })
+        await runStep(session, { step: session.log.length + 1, kind: 'navigate', locators: [], url: back })
         await waitForFrame(session)
         session.restUrl = (await pageUrl(session)) ?? back
       }
@@ -4828,6 +5319,9 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
       return { ok: true, stop: true }
     }
     delete session.ledNoes
+    const end = session.log.at(-1)
+    if (end !== undefined) session.ledLast = { stepId: end.id, line: stepLineOf(end) }
+    addDone(session, 'I finished this one: the same will be done for every item of the list.')
     return { ok: true, stop: await ledNext(session, { lastResult: 'The repeat was ended: it will run for every item of the list.' }) }
   }
 
@@ -5223,10 +5717,27 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
       })
     },
 
+    async stop() {
+      const existing = await loadBuilderSession()
+      if (existing === null || existing.led !== true) return { ok: false, error: 'There is nothing to stop.', session: await emitFresh() }
+      halt()
+      // Without the lock: the action that is being stopped holds it.
+      await requestBuilderStop(existing.sessionId)
+      await afterStop()
+      return { ok: true, session: (await emitFresh()) as BuilderSessionStatus }
+    },
+
     async cancel() {
       const existing = await loadBuilderSession()
       if (existing === null) return { ok: false, error: 'No guided session is running.' }
       await unregisterBuilderScripts(deps.scripting)
+      // What runs is stopped first, so that it cannot write the session back afterwards.
+      halt()
+      await mutateBuilderSession(async () => {
+        halted = false
+        await clearBuilderStop()
+        return { next: null, result: null }
+      })
       await clearBuilderSession()
       // A choice that waited in the session's slot goes with it; a file already made stays in the user's Drive.
       await clearDraftChoice(existing.workflowId)
@@ -5234,27 +5745,38 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     },
 
     async state() {
+      await carryOutPendingStop()
       await adoptAsLed()
       const existing = await openSession()
       return existing === null ? null : statusOf(withoutOldInstruction(existing))
     },
 
     async reattach() {
+      await carryOutPendingStop()
       await adoptAsLed()
       const stored = await openSession()
       if (stored === null) return
       const existing = withoutOldInstruction(stored)
-      if (existing !== stored) await saveAndEmit(existing)
       await registerBuilderScripts(deps.scripting, sessionPatterns(existing)).catch(() => {})
       await ensureFrame(existing)
       // A worker death mid-turn left `awaitingReply` set with the pending
       // user turn persisted — the honest resume is a fresh send (an attempt,
-      // budget-checked inside the loop).
-      if (existing.awaitingReply) {
-        existing.awaitingReply = false
-        await saveBuilderSession(existing)
-        void drive(existing.workflowId)
-      }
+      // budget-checked inside the loop). A "Stop" may have arrived meanwhile,
+      // so this looks at the session as it is now, under its lock.
+      const resume = await mutateBuilderSession(async (current) => {
+        if (current === null || halted || (await builderStopRequested(current.sessionId))) return { next: current, result: null }
+        const session = withoutOldInstruction(current)
+        // The worker died while a payment button was being pressed: the AI does not go on by itself.
+        if (session.ledPaying !== undefined) {
+          await settleStop(session)
+          return { next: session, result: null }
+        }
+        if (!session.awaitingReply) return { next: session, result: null }
+        session.awaitingReply = false
+        return { next: session, result: session.workflowId }
+      })
+      if (resume !== null) void drive(resume)
+      else await emitFresh()
     },
 
     async handleFrameReady(tabId) {
@@ -5889,11 +6411,14 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
         // input name: the run uses the literal, the draft declares the input
         // with this default, and nothing leaves the device.
         await deps.saveMappingEntry(session.workflowId, name, { value: value.trim(), type: 'text' })
+        session.ledUserValues = [...new Set([...(session.ledUserValues ?? []), name])]
         session.pendingValueName = null
-        if (proposal.effect === 'needs-approval') {
+        const asks = session.led === true ? proposal.leavesTo !== undefined || proposal.payment !== undefined : proposal.effect === 'needs-approval'
+        if (asks) {
           session.status = 'approval'
           return { ok: true, stop: true }
         }
+        if (session.led === true) session.ledApproved = true
         return runPendingProposal(session)
       })
     },
@@ -6039,7 +6564,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
         const previous = session.tabId
         let created: number | null = null
         if (fromTab === null) {
-          created = (await deps.tabs.create?.({ url: address, active: true }).catch(() => null))?.id ?? null
+          created = (await createTab(address))?.id ?? null
           if (created === null) return { ok: false, error: 'The tab could not be opened.' }
         }
         session.tabId = fromTab ?? (created as number)
@@ -6122,7 +6647,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
         if (left && repeatNow === null && condition !== undefined && here !== undefined && !sameAddress(here, condition.capture.url)) {
           await disarm(session)
           const stepNumber = session.log.length + 1
-          const outcome = await deps.runStep(session, { step: stepNumber, kind: 'navigate', locators: [], url: condition.capture.url })
+          const outcome = await runStep(session, { step: stepNumber, kind: 'navigate', locators: [], url: condition.capture.url })
           if (!outcome.ok) {
             session.notice = `Going back to the page of the condition failed: ${outcome.error ?? 'the page did not open'}. The path “${pathName(open.side)}” stays open.`
             await waitForElement(session)
@@ -6147,6 +6672,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
         if (session.led !== true) return { ok: false, error: 'This is not a session the AI leads.' }
         if (session.status === 'running' || session.status === 'effect-question') return { ok: false, error: 'Wait until the step has ended.' }
         if (action === 'send') return ledSend(session, words?.trim() ?? '')
+        if (action === 'only-this-one') return ledOnlyThisOne(session)
         if (action === 'go-on') {
           if (session.status === 'pick') await tabCommand(session, { type: 'builder-pick-stop', sessionId: session.sessionId })
           session.refusals = 0
@@ -6163,7 +6689,12 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
         const last = session.ledLast
         if (last === undefined) return { ok: false, error: 'There is no step to undo.' }
         await finishInstruction(session, { keepRestUrl: true })
-        return removeLogStep(session, last.stepId, 'yes')
+        const removed = await removeLogStep(session, last.stepId, 'yes')
+        if (removed.ok) {
+          addDone(session, `I took a step out of the workflow, as you asked: ${last.line}`)
+          delete session.ledLast
+        }
+        return removed
       })
     },
 
@@ -6286,7 +6817,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
           url: here,
           columns: ticked.map((value) => ({ name: value.column, from: value.id })),
           file,
-          inRepeat: scope.repeatId !== null,
+          inRepeat: scope.repeatId !== null && ownAddresses(session, here),
           ...(to !== undefined ? { to } : {}),
           ...(to === 'google_sheet' ? { overwrite: ticked.filter((value) => (card.overwrite ?? []).includes(value.id)).map((value) => value.column) } : {}),
         })
@@ -6448,7 +6979,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
             session.restUrl = here ?? null
           }
         } else if (before !== undefined && (await pageUrl(session)) !== before) {
-          const returned = await deps.runStep(session, { step: session.log.length + 1, kind: 'navigate', locators: [], url: before })
+          const returned = await runStep(session, { step: session.log.length + 1, kind: 'navigate', locators: [], url: before })
           if (returned.ok) await waitForFrame(session)
           else session.notice = `Trying is done. The page from before could not be opened again: ${returned.error ?? 'it did not answer'}.`
         }

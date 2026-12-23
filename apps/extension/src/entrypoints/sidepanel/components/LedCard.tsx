@@ -20,11 +20,62 @@ export const LED_UNDO = 'Undo'
 export const LED_HINT = 'Click the right place on the page, or write what you want, or both.'
 export const LED_USE_PAGE = 'Let me use the page'
 export const LED_GO_ON = 'Let the AI go on'
+export const LED_STOP = 'Stop'
+export const LED_STOPPING = 'Stopping…'
+export const LED_ONLY_THIS = 'Only this one'
+export const LED_SENT_NOTE = 'That step sent something to the site. Taking it back does not undo that.'
+/** Lines of what the AI did that are shown without opening the list. */
+const DONE_SHOWN = 6
+
+/**
+ * Halts the AI. It is never disabled by another call in progress: the call it
+ * stops is exactly the one that keeps the panel busy.
+ */
+function StopButton({ run }: { run: RunBuilderAction }) {
+  const [stopping, setStopping] = useState(false)
+  return (
+    <button
+      type="button"
+      className="btn btn--primary"
+      data-led-stop
+      disabled={stopping}
+      onClick={() => {
+        setStopping(true)
+        void run(api.builderStop).finally(() => setStopping(false))
+      }}
+    >
+      {stopping ? LED_STOPPING : LED_STOP}
+    </button>
+  )
+}
+
+/** What the AI did, oldest first. */
+function DoneList({ done }: { done: NonNullable<Led['done']> }) {
+  const line = (entry: (typeof done)[number], index: number) => (
+    <li key={index} className={entry.changed === true ? 'notice notice--warn' : entry.tried === true ? 'muted' : undefined}>
+      {entry.line}
+    </li>
+  )
+  const earlier = done.slice(0, -DONE_SHOWN)
+  return (
+    <div data-led-done>
+      {earlier.length > 0 && (
+        <details>
+          <summary>Earlier ({earlier.length})</summary>
+          <ul>{earlier.map(line)}</ul>
+        </details>
+      )}
+      <ul>{done.slice(-DONE_SHOWN).map(line)}</ul>
+    </div>
+  )
+}
 
 export function ledHelpHeading(help: Led['help'], noes: number): string {
   if (help?.items === true) return 'Please click two of the items on the page'
   if (noes >= 2) return 'Please click the right place on the page'
   switch (help?.reason) {
+    case 'stopped':
+      return 'Stopped. What should happen next?'
     case 'no':
       return 'What should be different?'
     case 'stuck':
@@ -82,13 +133,25 @@ export function LedCard({ session, busy, run }: { session: BuilderSessionStatus;
   const [words, setWords] = useState('')
   const led = session.led as Led
   const proposal = session.proposal
-  const last = led.last === null ? null : (
-    <p className="muted" data-led-last>
-      Done: {led.last.line}{' '}
-      <button type="button" className="btn btn--link" data-led-undo disabled={busy} onClick={() => void run(() => api.builderLed('undo'))}>
-        {LED_UNDO}
-      </button>
-    </p>
+  // While the AI works, a click on these waits until what runs has ended; "Stop" is the way to halt it.
+  const last = (
+    <>
+      {led.done !== undefined && led.done.length > 0 && <DoneList done={led.done} />}
+      {led.last !== null && (
+        <p className="muted" data-led-last>
+          Done: {led.last.line}{' '}
+          <button type="button" className="btn btn--link" data-led-undo disabled={busy || session.status === 'running'} onClick={() => void run(() => api.builderLed('undo'))}>
+            {LED_UNDO}
+          </button>
+          {led.onlyThisOne === true && (
+            <button type="button" className="btn btn--link" data-led-only-this-one disabled={busy || session.status === 'running'} onClick={() => void run(() => api.builderLed('only-this-one'))}>
+              {LED_ONLY_THIS}
+            </button>
+          )}
+        </p>
+      )}
+      {led.last?.sent === true && <p className="notice notice--warn">{LED_SENT_NOTE}</p>}
+    </>
   )
   const showMe = (
     <button type="button" className="btn btn--link" data-led-show-me disabled={busy || session.status === 'running'} onClick={() => void run(() => api.builderLed('show-me'))}>
@@ -114,6 +177,23 @@ export function LedCard({ session, busy, run }: { session: BuilderSessionStatus;
       )
     }
     if (led.ask === 'onlyWhen' && led.choice !== undefined) return <LedChoice key={led.choice.texts.map((entry) => entry.text).join('|')} led={led} busy={busy} run={run} last={last} />
+    if (led.ask === 'pay') {
+      return (
+        <div className="card builder-proposal" data-led-question data-led-pay>
+          {last}
+          <h2 className="section-title">{led.question}</h2>
+          {led.say !== '' && <p className="muted">{led.say}</p>}
+          <div className="actions">
+            <button type="button" className="btn btn--primary" data-led-yes disabled={busy} onClick={() => void run(() => api.builderApproveStep())}>
+              Yes, press it
+            </button>
+            <button type="button" className="btn" data-led-no disabled={busy} onClick={() => void run(() => api.builderRejectStep())}>
+              No
+            </button>
+          </div>
+        </div>
+      )
+    }
     // Every item or only this one: the other choice than the AI's (spec "Repeating for every item is the user's choice").
     const repeatable = proposal !== null && (proposal.kind === 'click' || proposal.kind === 'download')
     const onlyThis = repeatable && proposal.each !== undefined
@@ -123,7 +203,7 @@ export function LedCard({ session, busy, run }: { session: BuilderSessionStatus;
       const access =
         proposal?.leavesTo !== undefined
           ? api.requestBuilderSiteAccess(proposal.leavesTo)
-          : proposal?.kind === 'download' && session.needsDownloads === true
+          : (proposal?.kind === 'download' || proposal?.kind === 'save_page') && session.needsDownloads === true
             ? api.requestDownloadsAccess()
             : Promise.resolve(true)
       void run(async () => {
@@ -190,7 +270,10 @@ export function LedCard({ session, busy, run }: { session: BuilderSessionStatus;
       <div className="card" data-led-working role="status">
         {last}
         <p>{led.looking === true ? LED_LOOKING : LED_WORKING}</p>
-        <div className="actions">{showMe}</div>
+        <div className="actions">
+          <StopButton run={run} />
+          {showMe}
+        </div>
       </div>
     )
   }
@@ -207,6 +290,12 @@ export function LedCard({ session, busy, run }: { session: BuilderSessionStatus;
     <div className="card builder-pick" data-led-help data-pointing={pointing ? 'on' : 'paused'}>
       {last}
       <h2 className="section-title">{ledHelpHeading(led.help, led.noes)}</h2>
+      {led.help?.reason === 'stopped' && led.help.looked !== undefined && <p data-led-stopped>{led.help.looked}</p>}
+      {led.help?.tried !== undefined && (
+        <p className="muted" data-led-tried>
+          I tried: {led.help.tried}
+        </p>
+      )}
       <p className="muted">{pointing ? LED_HINT : 'Use the page as you need. Then let the AI go on, or show it the next step.'}</p>
       {picked !== null && (
         <p className="notice" data-led-picked>

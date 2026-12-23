@@ -51,6 +51,7 @@ import type {
   RowColumn,
   RowsReadResult,
   SeenItemsPort,
+  DoneItemsPort,
   SignInSignal,
   WaitCheck,
   WaitOutcome,
@@ -63,6 +64,8 @@ import { storageSeenItems } from '../host/watchStore'
 import type { BackgroundToContent, ContentToBackground } from '../lib/protocol'
 import type { SignInProbeCommand, SignInProbeReply } from '../content/inpageCore'
 import type { DownloadCommand, DownloadReply } from '../content/inpageCore'
+import type { LinkAddressCommand, LinkAddressReply } from '../content/inpageCore'
+import { storageDoneItems } from '../host/doneItemsStore'
 import type { SavePageCommand, SavePageReply } from '../content/inpageCore'
 import { DOWNLOAD_SUBFOLDER } from './downloadsHooks'
 import type { SavedFile } from './downloadsSaver'
@@ -165,6 +168,8 @@ export interface ChromePageAdapterDeps {
    * adapter offers); tests may inject an in-memory port.
    */
   seenItems?: SeenItemsPort | null
+  /** The device's memory of items done (loops with `skipKnown`); defaults to the storage-backed one. */
+  doneItems?: DoneItemsPort | null
 }
 
 /* ------------------------------------------------------------------ */
@@ -353,8 +358,8 @@ export function createChromePageAdapter(deps: ChromePageAdapterDeps): ChromePage
   /* ---------------- command plumbing ---------------- */
 
   /** The frozen adapter command set plus the additive probes (sign-in, download, save_page — tasks 6.1/7/7.7). */
-  type AdapterCommand = BackgroundToContent | SignInProbeCommand | DownloadCommand | SavePageCommand
-  type AdapterReply = ContentToBackground | SignInProbeReply | DownloadReply | SavePageReply
+  type AdapterCommand = BackgroundToContent | SignInProbeCommand | DownloadCommand | SavePageCommand | LinkAddressCommand
+  type AdapterReply = ContentToBackground | SignInProbeReply | DownloadReply | SavePageReply | LinkAddressReply
 
   async function sendCommand(
     tabId: number,
@@ -552,6 +557,25 @@ export function createChromePageAdapter(deps: ChromePageAdapterDeps): ChromePage
       if (reply?.type === 'dispatch-event-result' && reply.paymentButton !== undefined) throw new PaymentButtonError(reply.paymentButton)
       const message = reply?.type === 'dispatch-event-result' ? reply.error : 'no dispatch reply'
       throw new Error(`dispatch failed for locator "${locator}": ${message ?? 'unknown error'}`)
+    }
+
+    async readLinkAddress(locator: string): Promise<string | null> {
+      // The same routing as `dispatch`: the frame that matches, inside the last resolved scope.
+      const corr = await correlation()
+      const scoped = this.lastWithin !== undefined ? { within: this.lastWithin } : {}
+      const resolveReplies = await fanOut(
+        this.tabId,
+        { type: 'resolve-locator', runId: corr.runId, stepId: corr.stepId, locators: [locator], ...scoped },
+        commandTimeout(),
+      )
+      const matched = pickReply(resolveReplies, (reply) => reply.type === 'resolve-locator-result' && reply.matched)
+      if (matched?.type !== 'resolve-locator-result') return null
+      const reply = await sendCommand(
+        this.tabId,
+        { type: 'link-address', runId: corr.runId, stepId: corr.stepId, locator, ...scoped },
+        { frameId: frameIdForUrl(this.tabId, matched.frameUrl), timeoutMs: commandTimeout() },
+      )
+      return reply?.type === 'link-address-result' ? reply.address : null
     }
 
     async read(target: { locators: string[]; within?: ScopeWire }): Promise<ReadResult> {
@@ -1004,7 +1028,10 @@ export function createChromePageAdapter(deps: ChromePageAdapterDeps): ChromePage
     return undefined
   }
 
+  const doneItems: DoneItemsPort | null = deps.doneItems !== undefined ? deps.doneItems : storageDoneItems()
+
   const adapter: PageAdapter = {
+    doneItems,
     capabilities,
     // Filled in by the background's attachDownloads (task group 7) — the
     // adapter itself stays chrome-agnostic about the hooks' deps.

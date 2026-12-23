@@ -164,7 +164,7 @@ export const onboardingCopy = {
    */
   ledFlow: {
     title: 'How you create a workflow',
-    leads: 'You say what you want in one sentence. The AI proposes one step at a time, and you answer “Yes” or “No”. After “No” you can write what you want, point at it, or both.',
+    leads: 'You say what you want in one sentence, and the AI does the steps on the page by itself. It can send, change or delete things there, and it asks you before anything it recognises as a payment. “Stop” stops it at any time, and “Undo” takes the last step out of the workflow.',
     sent: 'While you build or fix a workflow, your words and the text of the pages you work on are sent to the AI. What is typed into fields is hidden.',
     tested: 'The finished workflow is tested, and nothing runs on its own until you approve it.',
   },

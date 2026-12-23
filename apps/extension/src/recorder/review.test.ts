@@ -5,6 +5,7 @@
  * detection, and the record-start form validation.
  */
 
+import { captureContextSentences } from './plainLanguage'
 import { describe, expect, test } from 'vitest'
 import type { CaptureMeta, RecordingStep, WorkflowStep } from '@bwa/workflow-schema'
 import {
@@ -256,6 +257,15 @@ describe('effectByStepFromRecording / effectAnnotationFor (task 3.2)', () => {
     expect(effectAnnotationFor('s_changed', effectByStepFromRecording(recording([changedStep])))).toBe(
       'The page sent data when this ran — you answered: this action changes something.',
     )
+  })
+
+  test('a step that sent data while the AI built the workflow is marked, never as the user’s answer', () => {
+    const step: RecordingStep = { ...answered, id: 's_ai', capture: { ...answered.capture, answeredBy: 'ai' } }
+    const map = effectByStepFromRecording(recording([step]))
+    expect(effectAnnotationFor('s_ai', map)).toBe('This step sent data to the site while the AI built the workflow. Check that it changes nothing.')
+    const lines = captureContextSentences(step.capture).join(' ')
+    expect(lines).toContain('while the AI built the workflow')
+    expect(lines).not.toContain('You answered')
   })
 
   test('an unanswered dataSent step says the question is unanswered', () => {

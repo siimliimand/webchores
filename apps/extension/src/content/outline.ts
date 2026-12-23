@@ -24,6 +24,9 @@
  *   `note` and the model may ask for `{"outline":"more","near":"<id>"}` or
  *   `{"outline":"region","landmark":"<role>"}` (`buildOutlineMore` /
  *   `buildOutlineRegion`).
+ * - With `seen` (what was on the page before an action, `visibleElements`),
+ *   what appeared since comes first. With `marks`, an outline that would be
+ *   truncated first shortens each list of alike entries to its first few.
  * - Same-origin iframes and open shadow roots are walked with
  *   `deepQueryAll`; entries built inside a same-origin frame carry the
  *   frame's label in `frame`. A cross-origin iframe is listed as ONE entry
@@ -92,6 +95,16 @@ export interface OutlineDeps {
   maxCharacters?: number
   /** Mark lists and pagers (the AI-led building only: older prompts do not read them). */
   marks?: boolean
+  /** The elements that were on the page before (`visibleElements`): the entries of all others come first. */
+  seen?: WeakSet<Element>
+}
+
+/** What appeared on the page since it was marked (`seen`). */
+export interface OutlineAppeared {
+  /** Entries for elements that were not there, or not visible: all of them, also those the outline left out. */
+  entries: number
+  /** Some of them are in a dialog. */
+  dialog: boolean
 }
 
 /**
@@ -114,6 +127,8 @@ export interface OutlineBuild {
   index: OutlineIndex
   /** Device-side placeholder mappings (never sent with the outline). */
   masking: OutlineMasking[]
+  /** Only with `deps.seen`. */
+  appeared?: OutlineAppeared
 }
 
 /** Hard caps (design decision 4): entries first, characters for token cost. */
@@ -121,6 +136,8 @@ const MAX_ENTRIES = 400
 const MAX_CHARACTERS = 24_000
 /** The window `buildOutlineMore` returns around a requested id. */
 const MORE_WINDOW = 80
+/** How many entries of a list stay when an outline with marks does not fit. */
+const SHORT_LIST = 3
 
 /** Per-field text caps — recordings use the same order of magnitude (a11y.ts snippets, log names). */
 const NAME_MAX_LENGTH = 120
@@ -341,7 +358,7 @@ const MAX_CAPTIONS = 100
  * the VALUE's element, so a pick or a read lands on what the caption names.
  * Fields (inputs, selects) are skipped: their values are masked elsewhere.
  */
-function captionPairs(root: Document | DocumentFragment, inViewportOf: (el: Element) => boolean): BuiltPair[] {
+function captionPairs(root: Document | DocumentFragment, inViewportOf: (el: Element) => boolean, isNew: (el: Element) => boolean): BuiltPair[] {
   const byText = new Map<string, { first: BuiltPair; places: number }>()
   for (const pair of findCaptionPairs(root)) {
     if (isSensitiveField(pair.value) || pair.value.querySelector('input, select, textarea') !== null) continue
@@ -357,6 +374,11 @@ function captionPairs(root: Document | DocumentFragment, inViewportOf: (el: Elem
     const seen = byText.get(key)
     if (seen !== undefined) {
       seen.places += 1
+      // A caption that just appeared stands for its text, before one that was there already.
+      if (isNew(pair.caption) && !isNew(seen.first.element)) {
+        seen.first.element = pair.caption
+        seen.first.inViewport = inViewportOf(pair.caption)
+      }
       continue
     }
     byText.set(key, {
@@ -373,7 +395,7 @@ function captionPairs(root: Document | DocumentFragment, inViewportOf: (el: Elem
     if (places > 1) first.entry.state = `has value, ${places} places`
     out.push(first)
   }
-  out.sort((a, b) => (a.inViewport === b.inViewport ? 0 : a.inViewport ? -1 : 1))
+  out.sort((a, b) => Number(isNew(b.element)) - Number(isNew(a.element)) || Number(b.inViewport) - Number(a.inViewport))
   return out.slice(0, MAX_CAPTIONS)
 }
 
@@ -459,6 +481,26 @@ function applyCaps(entries: OutlineEntry[], maxEntries: number, maxCharacters: n
 }
 
 /**
+ * Every visible element of the page, open shadow roots and same-origin frames included: what was there before an
+ * action. The same visibility rule as the outline's, so a hidden panel that opens later counts as new.
+ */
+export function visibleElements(root: Document | DocumentFragment, deps: Pick<OutlineDeps, 'frameDocument'> = {}): WeakSet<Element> {
+  const seen = new WeakSet<Element>()
+  const walk = (scopeRoot: Document | DocumentFragment): void => {
+    for (const el of deepQueryAll(scopeRoot, '*')) {
+      if (isElementVisible(el)) seen.add(el)
+      if (el.tagName.toLowerCase() !== 'iframe') continue
+      const frameDoc = deps.frameDocument !== undefined ? deps.frameDocument(el) : defaultFrameDocument(el)
+      if (frameDoc !== null) walk(frameDoc)
+    }
+  }
+  walk(root)
+  return seen
+}
+
+const DIALOG = 'dialog, [role="dialog"], [aria-modal="true"]'
+
+/**
  * Builds the outline for `root` (a document, a same-origin frame document,
  * or a shadow root) and the id → element index alongside it. Masks field
  * values, skips password fields entirely, orders viewport-first and caps
@@ -516,11 +558,15 @@ export function buildOutline(root: Document | DocumentFragment, deps: OutlineDep
 
   applyMasking(pairs, placeholderByValue)
 
+  const isNew = (el: Element): boolean => deps.seen !== undefined && !deps.seen.has(el)
   // Stable sort: viewport entries keep their walk order ahead of the rest
   // (ES2019+ sorts are stable, so within-group document order survives).
-  const sorted = pairs.slice().sort((a, b) => (a.inViewport === b.inViewport ? 0 : a.inViewport ? -1 : 1))
+  const listed = pairs.slice().sort((a, b) => (a.inViewport === b.inViewport ? 0 : a.inViewport ? -1 : 1))
   // Captions come last, so the size cap never pushes out a button or a link.
-  sorted.push(...captionPairs(root, inViewportOf))
+  listed.push(...captionPairs(root, inViewportOf, isNew))
+  // What appeared comes first, in the same order among itself: an opened panel is what the next step is about.
+  const appeared = listed.filter((pair) => isNew(pair.element))
+  const sorted = [...appeared, ...listed.filter((pair) => !isNew(pair.element))]
   sorted.forEach((pair, index) => {
     pair.entry.id = `e${index + 1}`
   })
@@ -528,19 +574,30 @@ export function buildOutline(root: Document | DocumentFragment, deps: OutlineDep
   if (deps.marks === true) markEntries(sorted)
 
   const allEntries = sorted.map((pair) => pair.entry)
-  const capped = applyCaps(allEntries, maxEntries, maxCharacters)
-  const outline: PageOutline = capped.truncated
-    ? {
-        entries: capped.entries,
-        truncated: true,
-        note: `Outline truncated to ${capped.entries.length} of ${allEntries.length} entries (size cap). Ask for {"outline":"more","near":"<id>"} or {"outline":"region","landmark":"<role>"} for specific parts.`,
-      }
-    : { entries: capped.entries, truncated: false }
+  let capped = applyCaps(allEntries, maxEntries, maxCharacters)
+  // One long list must not be all there is room for: its count stays in "group". The index keeps every entry.
+  let shortened = false
+  if (deps.marks === true && capped.truncated) {
+    const short = allEntries.filter((entry) => entry.group === undefined || entry.group.n <= SHORT_LIST)
+    if (short.length < allEntries.length) {
+      shortened = true
+      capped = applyCaps(short, maxEntries, maxCharacters)
+    }
+  }
+  const followUp = 'Ask for {"outline":"more","near":"<id>"} or {"outline":"region","landmark":"<role>"} for specific parts.'
+  const counted = `${capped.entries.length} of ${allEntries.length} entries`
+  const note = shortened
+    ? `Lists of alike entries are shortened to their first ${SHORT_LIST} ("group" says how many each has)${capped.truncated ? ', and the outline is still truncated (size cap)' : ''}: ${counted} are shown. ${followUp}`
+    : `Outline truncated to ${counted} (size cap). ${followUp}`
+  const outline: PageOutline = capped.truncated || shortened ? { entries: capped.entries, truncated: true, note } : { entries: capped.entries, truncated: false }
 
   return {
     outline,
     index: createOutlineIndex(sorted.map((pair) => ({ entry: pair.entry, element: pair.element }))),
     masking,
+    ...(deps.seen !== undefined
+      ? { appeared: { entries: appeared.length, dialog: appeared.some(({ element }) => [element, ...composedAncestors(element)].some((node) => node.matches(DIALOG))) } }
+      : {}),
   }
 }
 

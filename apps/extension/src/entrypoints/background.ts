@@ -1171,6 +1171,7 @@ async function runBuilderStepInTab(tab: BuilderTabTarget, request: BuilderRunReq
     ...(request.value !== undefined ? { value: request.value } : {}),
     ...(request.extractName !== undefined ? { extractName: request.extractName } : {}),
     ...(request.expect !== undefined ? { expect: request.expect } : {}),
+    ...(request.payment !== undefined ? { payment: request.payment } : {}),
   })
   if (
     typeof reply !== 'object' ||
@@ -1197,13 +1198,15 @@ async function runBuilderStepInTab(tab: BuilderTabTarget, request: BuilderRunReq
     ok?: boolean
     error?: string
     paymentButton?: string
+    paymentLabel?: string
+    notPressed?: true
     matchedLocator?: string | null
     matchCount?: number
     url?: string
     checks?: Array<{ check: string; passed: boolean; expected?: string }>
     extracted?: Array<{ name: string; value: string }>
   }
-  if (result.paymentButton !== undefined) return { ok: false, error: result.error ?? 'refused', paymentButton: result.paymentButton }
+  if (result.paymentButton !== undefined) return { ok: false, notPressed: true, error: result.error ?? 'refused', paymentButton: result.paymentButton, paymentLabel: result.paymentLabel ?? '' }
   // A new tab opened by the step: the session follows it (and checks the
   // expected result there), so this tab's checks do not decide.
   const opened = await openedTabSince(tab, clickedAtIso, request.kind === 'click' ? 2_000 : 0)
@@ -1231,6 +1234,7 @@ async function runBuilderStepInTab(tab: BuilderTabTarget, request: BuilderRunReq
   }
   return {
     ok: result.ok === true,
+    ...(result.notPressed === true ? { notPressed: true as const } : {}),
     ...(result.error !== undefined ? { error: result.error } : {}),
     ...(result.matchedLocator !== undefined ? { matchedLocator: result.matchedLocator } : {}),
     ...(result.matchCount !== undefined ? { matchCount: result.matchCount } : {}),
@@ -2266,6 +2270,7 @@ async function routePanelMessage(
     case 'builder-confirm-step':
     case 'builder-cancel-step':
     case 'builder-led':
+    case 'builder-stop':
     case 'builder-change-step':
     case 'builder-change-answer':
     case 'builder-edit-step':
@@ -2362,6 +2367,8 @@ function dispatchBuilderDecision(
       return builder.cancelStep()
     case 'builder-led':
       return builder.ledAction(raw.action, raw.words)
+    case 'builder-stop':
+      return builder.stop()
     case 'builder-change-step':
       return builder.changeStep(raw.stepId)
     case 'builder-change-answer':
@@ -2952,7 +2959,7 @@ export default defineBackground(() => {
           // outline SIZE (counts only, task 6.1) rides the hosted body's
           // ledger attribution; own-key providers ignore it.
           if (provider === 'hosted') {
-            return defaultHostedProvider({ workflowId: context.workflowId, sessionId: context.sessionId, purpose: 'build-step', outline: context.outline })
+            return defaultHostedProvider({ workflowId: context.workflowId, sessionId: context.sessionId, purpose: 'build-step', outline: context.outline, ...(context.afterFailure === true ? { afterFailure: true } : {}) })
           }
           const key = await getDraftingKey(provider)
           if (key === undefined) throw new DraftingApiError('bad_key', `No ${provider} API key is configured.`)

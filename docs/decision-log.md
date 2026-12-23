@@ -887,3 +887,20 @@ The server counted 0.026/0.26, so the spending caps counted several times too li
 4. **The kind of file of saved values is changed, never dropped.** "save" with the same values and another kind opens the card to change the step. Dropping a saving step of a finished repeat is sent back with that hint.
 
 **Revisit trigger:** a release build that must ship without Google but not as the store-thin build.
+
+## 064 — 2026-12-23 — decided by the owner — While building, the AI acts on its own, and the user has a Stop button (reverses 051 points 1 to 3, amends 046 and the Final Plan's payments row)
+
+**Context:** The owner tried to build "new postings only, TypeScript, React or Node, European time zone, save to a Sheet" on a job list. It failed after 31 AI turns with 6 steps: each step needed a "Yes", the AI could not look at the preview it had opened, could not filter on long fields, and asked the user for help it could not use. The owner asked for full privileges for the AI and a Stop button, and chose "everything, also paying" for everyone, always on. OpenSpec change `ai-acts-and-investigates-on-its-own`.
+
+**Decision:**
+
+1. **Every step, repeat, result page and filter runs without a "Yes"**, for every user of AI-led building. The panel lists what was done; the user can take a step back or keep "only this one".
+2. **Paying keeps one question from the person whose money it is.** This differs from what the owner chose ("also paying"): an AI reading a hostile or confusing page must not be able to spend another person's money in silence. One "Yes" allows one payment, a payment is never part of a workflow, and a run never presses a payment button (046 points 1 and 3 stay for runs). A per-user setting that drops the question can be added later, if the owner still wants it.
+3. **Stop halts at once.** Every AI request, step, item and wait checks it first. It does not claim to undo anything.
+4. **The AI looks before it asks:** it is told what each action did, may try a step without keeping it, and its first "stuck" or question after a failure is sent back once.
+5. **What stays:** saved workflows are read-only; no AI at run time; no new sites without the user; the user chooses where data is saved; sign-ins and passwords are never typed; the whole job is approved before it runs.
+6. **Added after the review of the build:** nothing is read or pressed on a site the user did not allow, also when a button or redirect moved the tab there; only words the user gave are typed, never a value read off a page; after a payment press with no answer, a new tab, or a restart during it, the AI waits for the user and a later payment question says one was already pressed; a "Yes" is for the words the button had when asked.
+
+**Accepted risks:** page text can steer the AI into clicking something that changes data on the site (not money), and this happens before the user can object; a payment button the AI judges harmless and whose name is not on the list is pressed; more AI requests and page actions happen between two looks at the panel. The warning beside the start button and the privacy policy say that the AI acts on its own.
+
+**Revisit trigger:** a report of an unwanted change on a site; users who want the question before every step back.

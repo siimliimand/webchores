@@ -171,6 +171,11 @@ export function paymentButtonName(element: Element): string | null {
   return name === undefined ? null : name.slice(0, NAME_MAX)
 }
 
+/** Everything the control a click here activates is called, to tell whether it still reads as it did. */
+export function pressLabel(element: Element): string {
+  return ownNames(controlOf(element)).join('\n').slice(0, 4 * NAME_MAX)
+}
+
 function hostOf(element: Element): Element | null {
   const root = element.getRootNode()
   return 'host' in root ? (root as ShadowRoot).host : null

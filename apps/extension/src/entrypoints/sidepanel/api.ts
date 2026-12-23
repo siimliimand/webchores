@@ -912,7 +912,11 @@ export async function builderCancelStep(): Promise<BuilderResultReply | null> {
   return replyOf<BuilderResultReply>(await send({ type: 'builder-cancel-step' }), 'builder-result')
 }
 
-export async function builderLed(action: 'show-me' | 'undo' | 'send' | 'go-on', words?: string): Promise<BuilderResultReply | null> {
+export async function builderStop(): Promise<BuilderResultReply | null> {
+  return replyOf<BuilderResultReply>(await send({ type: 'builder-stop' }), 'builder-result')
+}
+
+export async function builderLed(action: 'show-me' | 'undo' | 'send' | 'go-on' | 'only-this-one', words?: string): Promise<BuilderResultReply | null> {
   return replyOf<BuilderResultReply>(await send({ type: 'builder-led', action, ...(words !== undefined ? { words } : {}) }), 'builder-result')
 }
 

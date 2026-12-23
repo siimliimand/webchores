@@ -33,16 +33,16 @@
 
 import { resolveLocatorCandidates, resolveWithin, type WaitCheck } from '@bwa/interpreter'
 import type { BuilderContentReply, BuilderGroupInfo, BuilderGroupReport, BuilderPickCancelledReport, BuilderPickedReport, BuilderToContent } from '../lib/protocol'
-import { buildOutline, entryForPick, buildOutlineMore, buildOutlineRegion, type OutlineBuild, type PageOutline } from './outline'
+import { buildOutline, entryForPick, buildOutlineMore, buildOutlineRegion, visibleElements, type OutlineBuild, type PageOutline } from './outline'
 import { createOverlay, type Overlay } from './overlay'
 import { startPickMode, type PickModeHandle } from './pickMode'
 import { applyEvent, findNextPageControl, pagerOfControl, waitForInDocument } from './inpageCore'
 import { isDataSendWithin, openedUrlsSince, parseDataSentMessage, parseOpenedUrlMessage, type DataSentFeedEvent, type OpenedUrlEvent } from '../recorder/dataSent'
 import { computeLocatorCandidates } from '../recorder/locators'
-import { findGroup, findListAgain, type Group } from './similarItems'
-import { captionOfValue, captionsAround, isMainHeading, shortFields } from './captions'
+import { allLinked, findGroup, findListAgain, itemAddress, type Group } from './similarItems'
+import { captionOfValue, captionsAround, isMainHeading, pageFields } from './captions'
 import { rowAround } from './rows'
-import { isWebLink, paymentButtonName } from './paymentButton'
+import { isWebLink, paymentButtonName, pressLabel } from './paymentButton'
 
 /** The step-execution request the `builder-run-step` command carries. */
 interface RunStepPayload {
@@ -54,6 +54,8 @@ interface RunStepPayload {
   value?: string
   extractName?: string
   expect?: { textVisible?: string; fieldEquals?: string; elementPresent?: string; timeoutMs?: number }
+  /** The user said yes to this one payment: the button's words as they were then. */
+  payment?: string
 }
 
 export interface BuilderFrameDeps {
@@ -104,7 +106,9 @@ export function createBuilderFrame(deps: BuilderFrameDeps = {}): BuilderFrameCon
   const dataSentFeed: DataSentFeedEvent[] = []
   /** Whether outlines carry list and pager marks, as the last outline command asked. */
   let marks = false
-  const freshOutline = (): OutlineBuild => buildOutline(doc, { marks })
+  /** What was on the page at the last `builder-mark-seen`; a new document has a new controller and no mark. */
+  let seen: WeakSet<Element> | null = null
+  const freshOutline = (since: WeakSet<Element> | null = null): OutlineBuild => buildOutline(doc, { marks, ...(since !== null ? { seen: since } : {}) })
 
   /** The addresses the page opened in new tabs (the observer's open feed), oldest first. */
   const openedFeed: OpenedUrlEvent[] = []
@@ -118,7 +122,9 @@ export function createBuilderFrame(deps: BuilderFrameDeps = {}): BuilderFrameCon
    */
   function ensureFreshIndex(): { build: OutlineBuild; rebuilt: boolean } | null {
     if (outlineBuild === null) return null
-    const first = outlineBuild.index.pairs()[0]
+    // Not an entry that had just appeared: an opened panel closing again does not make the rest of the ids stale.
+    const pairs = outlineBuild.index.pairs()
+    const first = pairs[outlineBuild.appeared?.entries ?? 0] ?? pairs[0]
     if (first !== undefined && outlineBuild.index.resolve(first.entry.id) === null) {
       outlineBuild = freshOutline()
       return { build: outlineBuild, rebuilt: true }
@@ -385,13 +391,17 @@ export function createBuilderFrame(deps: BuilderFrameDeps = {}): BuilderFrameCon
     let root: ParentNode = doc
     if (payload.inRow !== undefined) {
       const scope = resolveWithin(payload.inRow, doc)
-      if (!scope.ok) return { type: 'builder-run-step-result', ok: false, error: 'not-found' }
+      if (!scope.ok) return { type: 'builder-run-step-result', ok: false, notPressed: true, error: 'not-found' }
       root = scope.container
     }
     const resolved = resolveFor(payload.locators, root)
     const acted = resolved.element
     if (acted === undefined) {
-      return { type: 'builder-run-step-result', ok: false, error: 'not-found' }
+      return { type: 'builder-run-step-result', ok: false, notPressed: true, error: 'not-found' }
+    }
+    // Checked again here: the field may have become a password field since the step was chosen.
+    if ((payload.kind === 'type' || payload.kind === 'select' || payload.kind === 'check') && acted instanceof HTMLInputElement && acted.type.toLowerCase() === 'password') {
+      return { type: 'builder-run-step-result', ok: false, notPressed: true, error: 'that is a password field: nothing is ever typed into it' }
     }
 
     switch (payload.kind) {
@@ -428,9 +438,9 @@ export function createBuilderFrame(deps: BuilderFrameDeps = {}): BuilderFrameCon
               ? applyEvent(acted, { kind: 'change', value: payload.value ?? '' })
               : payload.kind === 'wait_for' || payload.kind === 'save_page'
                 ? { ok: true as const }
-                : applyEvent(acted, { kind: 'click' })
+                : applyEvent(acted, { kind: 'click' }, payload.payment !== undefined ? { payment: payload.payment } : {})
         if (!applied.ok) {
-          return { type: 'builder-run-step-result', ok: false, error: applied.error ?? 'the action could not be applied', ...(applied.paymentButton !== undefined ? { paymentButton: applied.paymentButton } : {}) }
+          return { type: 'builder-run-step-result', ok: false, notPressed: true, error: applied.error ?? 'the action could not be applied', ...(applied.paymentButton !== undefined ? { paymentButton: applied.paymentButton, paymentLabel: applied.paymentLabel ?? '' } : {}) }
         }
         const checks = await evaluateExpect(payload.expect)
         const failed = checks.find((result) => !result.passed)
@@ -455,7 +465,7 @@ export function createBuilderFrame(deps: BuilderFrameDeps = {}): BuilderFrameCon
         // The picked element keeps its place in the new outline, under a new id.
         const keep = command.keep !== undefined ? (outlineBuild?.index.resolve(command.keep) ?? null) : null
         marks = command.marks === true
-        const built = freshOutline()
+        const built = freshOutline(marks ? seen : null)
         outlineBuild = built
         overlayOf().clear()
         return {
@@ -464,7 +474,17 @@ export function createBuilderFrame(deps: BuilderFrameDeps = {}): BuilderFrameCon
           outline: built.outline,
           masking: built.masking,
           url: currentUrl(),
+          ...(built.appeared !== undefined ? { appeared: built.appeared } : {}),
         }
+      }
+      case 'builder-mark-seen': {
+        seen = visibleElements(doc)
+        return { type: 'builder-mark-seen-result', ok: true }
+      }
+      case 'builder-item-link': {
+        const element = resolveLocatorCandidates(command.locator, doc)[0]
+        const href = element !== undefined ? itemAddress(element) : null
+        return { type: 'builder-item-link-result', ok: href !== null, ...(href !== null ? { href } : {}) }
       }
       case 'builder-outline-more': {
         const indexed = ensureFreshIndex()
@@ -509,12 +529,11 @@ export function createBuilderFrame(deps: BuilderFrameDeps = {}): BuilderFrameCon
         } else if (captionLocator === null && command.kind === 'extract' && isMainHeading(scope, element)) {
           candidates = [{ locator: 'css=h1', matches: 1, within: undefined }, ...candidates.filter((candidate) => /^(css|pos)=/.test(candidate.locator) && candidate.locator !== 'css=h1')]
         }
-        // A navigate runs from the target link's address (the nearest
-        // anchor's absolute href; other targets carry none).
-        const anchor = element.closest('a[href]')
-        const href = anchor instanceof HTMLAnchorElement && anchor.href !== '' ? anchor.href : undefined
+        // A navigate runs from the target's address.
+        const href = itemAddress(element)
         const group = command.kind === 'click' || command.kind === 'download' ? findGroup(doc, { include: [element] }) : null
         const similar = infoOf(group)
+        if (group !== null && similar !== null && allLinked(group.elements, currentUrl())) similar.linked = true
         return {
           type: 'builder-highlight-proposal-result',
           ok: true,
@@ -524,9 +543,12 @@ export function createBuilderFrame(deps: BuilderFrameDeps = {}): BuilderFrameCon
             matches: candidate.matches,
             ...(candidate.within !== undefined ? { within: candidate.within } : {}),
           })),
-          ...(href !== undefined ? { href } : {}),
+          ...(href !== null ? { href } : {}),
+          // A password is never typed by the AI.
+          ...(element instanceof HTMLInputElement && element.type.toLowerCase() === 'password' ? { password: true as const } : {}),
           webLink: isWebLink(element),
           paymentName: paymentButtonName(element),
+          pressLabel: pressLabel(element),
           ...(similar !== null ? { similar } : {}),
         }
       }
@@ -618,7 +640,7 @@ export function createBuilderFrame(deps: BuilderFrameDeps = {}): BuilderFrameCon
         return { type: 'builder-captions-result', ok: true, ...captionsAround(doc, element) }
       }
       case 'builder-fields':
-        return { type: 'builder-fields-result', fields: shortFields(doc) }
+        return { type: 'builder-fields-result', ...pageFields(doc, command.words) }
       case 'builder-caption-entry': {
         if (outlineBuild === null) return { type: 'builder-caption-entry-result', ok: false }
         const wanted = command.caption.replace(/\s+/g, ' ').trim().toLowerCase()

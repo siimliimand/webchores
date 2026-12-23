@@ -424,7 +424,9 @@ export type PanelToBackground =
   /** Drops the open step, also while the AI works; confirmed steps stay and nothing is sent. */
   | { type: 'builder-cancel-step' }
   /** AI-led session: show the next step instead, undo the last one, send a correction (with what is pointed at), or let the AI go on. */
-  | { type: 'builder-led'; action: 'show-me' | 'undo' | 'send' | 'go-on'; words?: string }
+  | { type: 'builder-led'; action: 'show-me' | 'undo' | 'send' | 'go-on' | 'only-this-one'; words?: string }
+  /** AI-led session: halts what the AI is doing; confirmed steps stay. */
+  | { type: 'builder-stop' }
   /** Pause pointing: clicks reach the page again until the next `builder-pick-start`. */
   | { type: 'builder-pick-stop' }
   /** Mean the surroundings of the picked element, or go back to the smaller one. */
@@ -1354,7 +1356,7 @@ export interface BuilderSaveHint {
   saves: boolean
 }
 
-export type LedHelpReason = 'no' | 'stuck' | 'take-over' | 'undo' | 'missing' | 'change'
+export type LedHelpReason = 'no' | 'stuck' | 'take-over' | 'undo' | 'missing' | 'change' | 'stopped'
 
 export interface BuilderSessionStatus {
   /** Present on an AI-led session: what its card shows. */
@@ -1362,16 +1364,20 @@ export interface BuilderSessionStatus {
     /** The question about the step that waits for "Yes" or "No"; null while none waits. */
     question: string | null
     /** What the question is about when it is not one step. */
-    ask?: 'itemDone' | 'back' | 'nextPages' | 'finished' | 'onlyWhen' | 'drop'
+    ask?: 'itemDone' | 'back' | 'nextPages' | 'finished' | 'onlyWhen' | 'drop' | 'pay'
     /** The texts found for a field, to tick; `without` pages of the `looked` ones do not have the field. */
     choice?: { texts: Array<{ text: string; count: number; ticked: boolean }>; looked: number; without: number }
     /** Other items are being looked at. */
     looking?: true
     say: string
-    /** What the last kept step did, offered to undo. */
-    last: { stepId: string; line: string } | null
+    /** What the last kept step did, offered to undo; `sent`: it sent data, so the site may have changed. */
+    last: { stepId: string; line: string; sent?: true } | null
+    /** What the AI did, oldest first, in plain words. A try and a step that changed something are no part of the workflow. */
+    done?: Array<{ line: string; tried?: true; changed?: true }>
+    /** A repeat is open that can be cut down to the one item it was made on. */
+    onlyThisOne?: true
     /** Why the help card is open. */
-    help: { reason: LedHelpReason; looked?: string; items?: true } | null
+    help: { reason: LedHelpReason; looked?: string; tried?: string; items?: true } | null
     /** Times "No" was said since a step was last kept: after two the card asks for pointing. */
     noes: number
   }
@@ -1777,6 +1783,7 @@ export interface BackgroundToPanelMap {
   'builder-confirm-step': BuilderResultReply
   'builder-cancel-step': BuilderResultReply
   'builder-led': BuilderResultReply
+  'builder-stop': BuilderResultReply
   'builder-change-step': BuilderResultReply
   'builder-change-answer': BuilderResultReply
   'builder-edit-step': BuilderResultReply
@@ -2039,6 +2046,13 @@ export type BuilderToContent =
   /** `keep`: an id of the previous outline whose element is described again in the new one (`kept`). */
   /** `marks`: number list items and flag pagers (the AI-led building); the frame keeps doing so for this session. */
   | { type: 'builder-outline'; sessionId: string; keep?: string; marks?: boolean }
+  /**
+   * Remember which elements are on the page now (before an action). A later `builder-outline` with `marks`
+   * in the same document lists what appeared since then first, and says so in `appeared`.
+   */
+  | { type: 'builder-mark-seen'; sessionId: string }
+  /** The web address of an item: of the link the element is in, or of the only link inside it. */
+  | { type: 'builder-item-link'; sessionId: string; locator: string }
   /** The `{"outline":"more","near":id}` follow-up from the already-built index. */
   | { type: 'builder-outline-more'; sessionId: string; near: string }
   /** The `{"outline":"region","landmark":name}` follow-up. */
@@ -2079,8 +2093,11 @@ export type BuilderToContent =
    * the AI never gets them (add-point-first-building design decision 5).
    */
   | { type: 'builder-captions'; sessionId: string; id: string }
-  /** The page's captions with their short texts (add-ai-led-building design decision 12). Only the checked field's texts may go to the AI. */
-  | { type: 'builder-fields'; sessionId: string }
+  /**
+   * The page's captions with their short texts (add-ai-led-building design decision 12). Only the checked field's texts may go to the AI.
+   * With `words`, a field whose text is too long to be listed says which of these words are in it, never the text itself.
+   */
+  | { type: 'builder-fields'; sessionId: string; words?: string[] }
   /** The outline's own entry for a caption on the page (a pick that names the caption, never its value). */
   | { type: 'builder-caption-entry'; sessionId: string; caption: string }
   /**
@@ -2116,6 +2133,8 @@ export type BuilderToContent =
       value?: string
       extractName?: string
       expect?: { textVisible?: string; fieldEquals?: string; elementPresent?: string; timeoutMs?: number }
+      /** The user said yes to this one payment (AI-led building): the button's words as they were then. */
+      payment?: string
     }
   /** Evaluate `expect` against the CURRENT page (the background's navigate follow-up). */
   | { type: 'builder-check-expect'; sessionId: string; step: number; expect: { textVisible?: string; fieldEquals?: string; elementPresent?: string; timeoutMs?: number } }
@@ -2138,7 +2157,11 @@ export interface BuilderContentReplyMap {
     /** Device-side masking mappings — returned ONCE per outline build, never with the outline again. */
     masking: import('../content/outline').OutlineMasking[]
     url: string
+    /** Present with `marks` when `builder-mark-seen` was answered by this same document: what appeared since. */
+    appeared?: import('../content/outline').OutlineAppeared
   } | null
+  'builder-mark-seen': { type: 'builder-mark-seen-result'; ok: true }
+  'builder-item-link': { type: 'builder-item-link-result'; ok: boolean; href?: string }
   'builder-outline-more': {
     type: 'builder-outline-more-result'
     outline: import('../content/outline').PageOutline
@@ -2158,12 +2181,16 @@ export interface BuilderContentReplyMap {
     entry?: import('../content/outline').OutlineEntry
     /** The element's ranked locator candidates (the run + the log step use these). */
     locators?: Array<{ locator: string; matches: number; within?: string }>
-    /** A link target's resolved absolute href (navigate steps run from it). */
+    /** The absolute http(s) address of the link the target is in, or of the only link inside it (navigate steps run from it). */
     href?: string
     /** The target is a link that leads to a web address (not `#…` or a script). */
     webLink?: boolean
     /** The clear payment button a click on the target would press, or null when it is none. */
     paymentName?: string | null
+    /** What the control a click here activates is called, all of it. */
+    pressLabel?: string
+    /** The target is a password field: the AI never types into it. */
+    password?: true
     /** The list this element is one item of (for "for each item" steps). */
     similar?: import('../content/similarItems').SimilarItems
   }
@@ -2197,7 +2224,12 @@ export interface BuilderContentReplyMap {
     own?: { caption: string; value: string }
     others: Array<{ caption: string; value: string }>
   }
-  'builder-fields': { type: 'builder-fields-result'; fields: Array<{ caption: string; value: string }> }
+  'builder-fields': {
+    type: 'builder-fields-result'
+    fields: Array<{ caption: string; value: string }>
+    /** The fields with a text too long for `fields`: which of the asked words are in each (never the text). */
+    long: Array<{ caption: string; words: string[] }>
+  }
   'builder-run-step': {
     type: 'builder-run-step-result'
     ok: boolean
@@ -2205,6 +2237,9 @@ export interface BuilderContentReplyMap {
     error?: string
     /** Not clicked: a clear payment button of this name. */
     paymentButton?: string
+    paymentLabel?: string
+    /** Nothing was done on the page: it is certain, not only that the step failed. */
+    notPressed?: true
     matchedLocator?: string | null
     matchCount?: number
     /** The page URL after the action. */
@@ -2271,6 +2306,8 @@ export interface BuilderGroupInfo {
   names: string[]
   /** The names of the items that are clear payment buttons: a step that clicks is refused while they are in the group. */
   paymentButtons?: string[]
+  /** Every item has a web address of its own (`builder-highlight-proposal` only). */
+  linked?: true
 }
 
 /**
@@ -2384,6 +2421,7 @@ const PANEL_MESSAGE_TYPES = [
   'builder-confirm-step',
   'builder-cancel-step',
   'builder-led',
+  'builder-stop',
   'builder-change-step',
   'builder-change-answer',
   'builder-edit-step',
@@ -2423,6 +2461,8 @@ const PANEL_MESSAGE_TYPES = [
 
 const BUILDER_TO_CONTENT_TYPES = [
   'builder-outline',
+  'builder-mark-seen',
+  'builder-item-link',
   'builder-outline-more',
   'builder-outline-region',
   'builder-highlight-proposal',

@@ -156,3 +156,53 @@ describe('looking before asking (add-ai-led-building 9.1)', () => {
     expect(answer(value).type).toBe('refused')
   })
 })
+
+describe('acting on its own (ai-acts-and-investigates-on-its-own)', () => {
+  const answer = (value: unknown): string => '```json\n' + JSON.stringify(value) + '\n```'
+  const click = { kind: 'click', target: 'e1', money: { moves: false, why: 'opens a page' } }
+
+  it('reads try, changes and newOnly on a step, and optional on a read', () => {
+    expect(parseLedAnswer(answer({ say: 's', action: { ...click, try: true, changes: true } }))).toMatchObject({ type: 'proposal', action: { try: true, changes: true } })
+    expect(parseLedAnswer(answer({ say: 's', action: { ...click, each: true, newOnly: true } }))).toMatchObject({ type: 'proposal', action: { newOnly: true } })
+    expect(parseLedAnswer(answer({ say: 's', action: { kind: 'extract', target: 'e2', value: 'salary', optional: true } }))).toMatchObject({ type: 'proposal', action: { optional: true } })
+  })
+
+  it('refuses them where they do not belong', () => {
+    expect(parseLedAnswer(answer({ say: 's', action: { ...click, optional: true } })).type).toBe('refused')
+    expect(parseLedAnswer(answer({ say: 's', action: { ...click, newOnly: true } })).type).toBe('refused')
+    expect(parseLedAnswer(answer({ say: 's', action: { ...click, try: 'yes' } })).type).toBe('refused')
+    expect(parseLedAnswer(answer({ say: 's', action: { ...click, text: 'hello' } })).type).toBe('refused')
+    expect(parseLedAnswer(answer({ say: 's', action: { kind: 'type', target: 'e1', value: 'query', text: 'developer' } })).type).toBe('refused')
+  })
+
+  it('takes words to type in place of an input name', () => {
+    expect(parseLedAnswer(answer({ say: 's', action: { kind: 'type', target: 'e1', text: ' developer ' } }))).toMatchObject({ type: 'proposal', action: { text: 'developer' } })
+  })
+
+  it('reads a condition with several words, any of which is enough', () => {
+    expect(parseLedAnswer(answer({ say: 's', condition: { target: 'e1', is: 'contains', texts: ['TypeScript', 'React', 'React'] } }))).toMatchObject({
+      type: 'condition',
+      condition: { is: 'contains', text: 'TypeScript', texts: ['TypeScript', 'React'] },
+    })
+    expect(parseLedAnswer(answer({ say: 's', condition: { target: 'e1', is: 'equals', texts: ['a'] } })).type).toBe('refused')
+    expect(parseLedAnswer(answer({ say: 's', condition: { target: 'e1', is: 'contains', texts: [] } })).type).toBe('refused')
+  })
+
+  it('keeps what was tried before the AI gave up', () => {
+    expect(parseLedAnswer(answer({ say: 's', stuck: { looked: 'the salary', tried: 'the preview and the job page' } }))).toMatchObject({ type: 'stuck', tried: 'the preview and the job page' })
+  })
+})
+
+describe('opening a link is judged for money too', () => {
+  const answer = (action: Record<string, unknown>): string => `\`\`\`json\n${JSON.stringify({ say: 'Opening it.', action })}\n\`\`\``
+
+  it('a navigate without the judgement is refused', () => {
+    expect(parseLedAnswer(answer({ kind: 'navigate', target: 'e1' }))).toMatchObject({ type: 'refused' })
+  })
+
+  it('a navigate with it is a step that carries it', () => {
+    const money = { moves: true, why: 'the link places the order' }
+    expect(parseLedAnswer(answer({ kind: 'navigate', target: 'e1', money }))).toMatchObject({ type: 'proposal', action: { kind: 'navigate', money } })
+  })
+})
+

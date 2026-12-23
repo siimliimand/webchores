@@ -268,7 +268,13 @@ function loopCapIssues(doc: WorkflowDocument): ValidationIssue[] {
 function loopEachIssues(doc: WorkflowDocument): ValidationIssue[] {
   const issues: ValidationIssue[] = []
   doc.steps.forEach((step, index) => {
-    if (step.type !== 'loop' || step.each === undefined) return
+    if (step.type !== 'loop') return
+    if (step.each === undefined) {
+      if (step.skipKnown === true) {
+        issues.push({ code: 'LOOP_EACH_INVALID', path: `steps[${index}].skipKnown`, stepId: step.id, message: `Loop step "${step.id}" skips items done before but does not repeat for each item of a page list; "skipKnown" needs "each".` })
+      }
+      return
+    }
     const fail = (message: string): void => {
       issues.push({ code: 'LOOP_EACH_INVALID', path: `steps[${index}].each`, stepId: step.id, message })
     }

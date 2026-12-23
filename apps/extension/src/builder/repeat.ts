@@ -216,6 +216,8 @@ export function withRepeats(
       // A field an item lacks is an empty value, not a failed item.
       return { ...step, ...(step.type === 'extract' ? { optional: true as const } : {}), target: { ...step.target, item: `${LOOP_PREFIX}${span.first.id}` } } as WorkflowStep
     }
+    // Inside the current item's row of the list: the locators are the row's own.
+    if (source.capture.currentItem === true && step.id !== span.first.id) return { ...step, target: { ...step.target, item: `${LOOP_PREFIX}${span.first.id}` } } as WorkflowStep
     const locators = step.id === span.first.id ? [span.each.locator] : locatorsForEveryItem({ ...source, target: step.target } as RecordingStep, span.first.capture.a11y?.name ?? '')
     return { ...step, target: { ...step.target, locators } } as WorkflowStep
   })
@@ -285,6 +287,7 @@ export function withRepeats(
       each: [span.each.locator],
       ...(pages !== undefined ? { pages } : {}),
       maxIterations: MAX_REPEATED_ITEMS,
+      ...(span.first.capture.newOnly === true ? { skipKnown: true as const } : {}),
       ...(pauseOf(pauses[span.first.id], pages !== undefined) !== undefined ? { pause: pauseOf(pauses[span.first.id], pages !== undefined) } : {}),
       steps: span.ids,
     }
@@ -296,7 +299,8 @@ export function withRepeats(
         return { ...bare, expect: { elementPresent: span.each.locator, timeoutMs: 30_000 } } as WorkflowStep
       }
       if (!span.inItem && step.id === span.first.id && 'target' in step && step.target !== undefined) {
-        return { ...step, target: { locators: [`nth={{${loopId}_item}}|${span.each.locator}`] } } as WorkflowStep
+        const address = span.first.capture.openAddress === true && step.type === 'click' ? { open: 'address' as const } : {}
+        return { ...step, ...address, target: { locators: [`nth={{${loopId}_item}}|${span.each.locator}`] } } as WorkflowStep
       }
       // Back on the list: the list is there again.
       if (step.id === backId && step.type === 'navigate') {

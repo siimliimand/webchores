@@ -324,11 +324,21 @@ const navigateStepSchema = z.strictObject({
   onFail: onFailSchema,
 })
 
+/** How a click step acts instead of clicking: it loads the address of the element's link. */
+export const CLICK_OPEN_MODES = ['address'] as const
+export type ClickOpenMode = (typeof CLICK_OPEN_MODES)[number]
+
 const clickStepSchema = z.strictObject({
   id: stepIdSchema,
   type: z.literal('click'),
   effect: effectSchema,
   target: targetSchema,
+  /**
+   * `address`: no click. The run loads the address of the link the element is
+   * in (else of the only link inside it) in its own tab, inside the allowed
+   * sites, and checks `expect` there. Absent means an ordinary click.
+   */
+  open: z.enum(CLICK_OPEN_MODES).optional(),
   expect: expectSchema,
   onFail: onFailSchema,
 })
@@ -476,6 +486,12 @@ const loopStepSchema = z.strictObject({
   each: z.array(z.string().min(1)).min(1).optional(),
   /** Go on to the next result pages after the last item of a page; only with `each`. `maxIterations` then counts items per page. */
   pages: loopPagesSchema.optional(),
+  /**
+   * Items that an earlier successful run of this workflow did are skipped;
+   * they are remembered on the device only when a run succeeds. Only with
+   * `each` (LOOP_EACH_INVALID). Absent means every item is done.
+   */
+  skipKnown: z.boolean().optional(),
   /** Pauses between items and between result pages; a missing one means the default (2 to 6 s, 5 to 15 s). */
   pause: z.strictObject({ items: pauseSchema.optional(), pages: pauseSchema.optional() }).optional(),
   /** Required in practice; enforced semantically (LOOP_CAP_MISSING) so the JSON Schema stays a superset. */

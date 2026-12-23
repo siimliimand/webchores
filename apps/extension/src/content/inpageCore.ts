@@ -21,7 +21,7 @@
  *   the run log); it never solves anything (task 3.10).
  */
 
-import { paymentButtonName } from './paymentButton'
+import { paymentButtonName, pressLabel } from './paymentButton'
 import {
   MATCHED_NAME_MAX_LENGTH,
   MATCHED_NAME_ROLES,
@@ -414,6 +414,8 @@ export interface EventApplied {
   error?: string
   /** The element is a clear payment button of this name, so it was not clicked. */
   paymentButton?: string
+  /** With `paymentButton`: the words it reads now, to ask about. */
+  paymentLabel?: string
 }
 
 function dispatch(el: Element, event: Event): void {
@@ -431,14 +433,22 @@ function dispatch(el: Element, event: Event): void {
  * - `submit` → `form.requestSubmit()` when the element belongs to a form,
  *   else a bare `submit` event.
  */
-export function applyEvent(el: Element, event: PlainEvent): EventApplied {
+export function applyEvent(el: Element, event: PlainEvent, allowed: { payment?: string } = {}): EventApplied {
   try {
     switch (event.kind) {
       case 'click': {
         // Every click of a run and of the builder comes through here: the name is
         // read at the last moment, so a button that changed its name is seen.
-        const paymentButton = paymentButtonName(el)
-        if (paymentButton !== null) return { ok: false, error: `“${paymentButton}” is a payment button, so it was not pressed`, paymentButton }
+        // Only the builder passes `payment`, once, after the user said yes to this one payment (decision 064).
+        // The yes is for the words the button had then: one that reads otherwise now is not the one the user allowed.
+        if (allowed.payment !== undefined) {
+          const label = pressLabel(el)
+          if (label !== allowed.payment) {
+            return { ok: false, error: 'the words on the button changed, so it was not pressed', paymentButton: paymentButtonName(el) ?? label, paymentLabel: label }
+          }
+        }
+        const paymentButton = allowed.payment !== undefined ? null : paymentButtonName(el)
+        if (paymentButton !== null) return { ok: false, error: `“${paymentButton}” is a payment button, so it was not pressed`, paymentButton, paymentLabel: pressLabel(el) }
         // A link that opens a NEW tab/window (target="_blank" or a named
         // target) would leave the automation tab behind — and Chrome blocks
         // an untrusted click's popup anyway. Open it in THIS tab: the target
@@ -831,6 +841,47 @@ export interface BlobCapturedReport {
 export function isBlobCapturedReport(value: unknown): value is BlobCapturedReport {
   if (typeof value !== 'object' || value === null) return false
   return (value as { type?: unknown }).type === 'download-blob-captured'
+}
+
+/* ------------------------------------------------------------------ */
+/* An item's own address (a click step with `open: "address"`)         */
+/* Additive command, like the download commands above.                 */
+/* ------------------------------------------------------------------ */
+
+export type LinkAddressCommand = { type: 'link-address'; runId: string; stepId: string; locator: string; within?: WithinScopeWire }
+export type LinkAddressReply = { type: 'link-address-result'; address: string | null; frameUrl?: string }
+
+export function isLinkAddressCommand(value: unknown): value is LinkAddressCommand {
+  return typeof value === 'object' && value !== null && (value as { type?: unknown }).type === 'link-address'
+}
+
+/**
+ * The web address of the link the element is in (its closest `a[href]`), else
+ * of the only `a[href]` inside it. Null when there is none, when several links
+ * are inside, or when the link loads no web page (`#`, `javascript:`, …).
+ */
+export function linkAddressOfElement(element: Element): string | null {
+  let anchor: Element | null = element.closest('a[href]')
+  if (anchor === null) {
+    const inside = element.querySelectorAll('a[href]')
+    anchor = inside.length === 1 ? (inside[0] ?? null) : null
+  }
+  if (!(anchor instanceof HTMLAnchorElement)) return null
+  const written = (anchor.getAttribute('href') ?? '').trim()
+  if (written === '' || written === '#') return null
+  return anchor.protocol === 'https:' || anchor.protocol === 'http:' ? anchor.href : null
+}
+
+/** Finds the element exactly as `dispatch-event` does, and reads its link address. Nothing is clicked. */
+export function readLinkAddressInDocument(doc: Document, locator: string, within?: WithinScopeWire): string | null {
+  let root: ParentNode = doc
+  if (within !== undefined) {
+    const scope = resolveWithin(within, doc)
+    if (!scope.ok) return null
+    root = scope.container
+  }
+  const element = resolveLocator(locator, root)?.element
+  return element === undefined || element === null ? null : linkAddressOfElement(element)
 }
 
 /* ------------------------------------------------------------------ */

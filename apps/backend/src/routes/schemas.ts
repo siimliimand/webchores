@@ -454,6 +454,8 @@ export const draftingTurnBodySchema = z.strictObject({
   sessionId: z.uuid(),
   outlineEntries: z.number().int().min(0).max(10_000).optional(),
   outlineChars: z.number().int().min(0).max(2_000_000).optional(),
+  /** A build turn that follows a failure: a stronger model answers it when one is set. */
+  afterFailure: z.boolean().optional(),
   turns: z
     .array(
       z.strictObject({

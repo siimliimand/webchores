@@ -42,6 +42,13 @@ export interface ConfirmedStepInput {
   dataSent: boolean
   /** The effect question's answer, when the hold asked it. */
   effectAnswer?: 'changes' | 'show-only'
+  answeredBy?: 'ai'
+  /** AI-led: see the capture fields of the same names. */
+  currentItem?: true
+  openAddress?: true
+  newOnly?: true
+  /** A value not every item has. */
+  optional?: true
   /** The action's value: a `{{vN}}` placeholder or a bare input name. */
   value?: string
   /** An extract step's variable name (the model's `value` for extract). */
@@ -143,6 +150,10 @@ export function stepFromRanStep(input: ConfirmedStepInput): RecordingStep | null
     ...(input.each !== undefined ? { each: input.each } : {}),
     ...(input.endsEach === true ? { endsEach: true as const } : {}),
     ...(input.inItem === true ? { inItem: true as const } : {}),
+    ...(input.currentItem === true ? { currentItem: true as const } : {}),
+    ...(input.openAddress === true ? { openAddress: true as const } : {}),
+    ...(input.newOnly === true ? { newOnly: true as const } : {}),
+    ...(input.answeredBy !== undefined ? { answeredBy: input.answeredBy } : {}),
     ...(input.condition !== undefined ? { condition: input.condition } : {}),
     ...(input.conditionOf !== undefined ? { conditionOf: input.conditionOf } : {}),
     ...(input.path !== undefined ? { path: input.path } : {}),
@@ -187,7 +198,7 @@ export function stepFromRanStep(input: ConfirmedStepInput): RecordingStep | null
         id,
         type: 'extract',
         ...(input.extractName !== undefined ? { set: input.extractName } : {}),
-        ...(input.condition !== undefined || input.conditionOf !== undefined ? { optional: true as const } : {}),
+        ...(input.optional === true || input.condition !== undefined || input.conditionOf !== undefined ? { optional: true as const } : {}),
         target,
         capture,
       }

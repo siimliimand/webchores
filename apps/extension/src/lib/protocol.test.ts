@@ -12,7 +12,7 @@ import {
   isBackgroundToPanel,
   isContentToBackground,
   isOffscreenToBackground,
-  isBuilderContentMessage, isPanelToBackground,
+  isBuilderContentMessage, isBuilderToContent, isPanelToBackground,
 } from './protocol'
 
 /* A minimal valid recording-document-ish payload is not needed: the guards
@@ -381,6 +381,13 @@ describe('the guided-builder session/protocol guards accept the new messages', (
     expect(isBuilderContentMessage({ type: 'builder-pick-cancelled', sessionId: 's1' })).toBe(true)
     expect(isBuilderContentMessage({ type: 'builder-frame-ready' })).toBe(true)
     expect(isBuilderContentMessage({ type: 'builder-pick-start', sessionId: 's1' })).toBe(false)
+  })
+
+  test('the commands for acting on its own pass isBuilderToContent, their replies isBuilderContentMessage', () => {
+    for (const type of ['builder-mark-seen', 'builder-item-link']) {
+      expect(isBuilderToContent({ type, sessionId: 's1' })).toBe(true)
+      expect(isBuilderContentMessage({ type: `${type}-result`, ok: true })).toBe(true)
+    }
   })
 
   test('the drafting-test-key reply passes isBackgroundToPanel; unknown shapes still fail', () => {

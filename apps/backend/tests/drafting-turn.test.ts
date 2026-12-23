@@ -158,6 +158,21 @@ describe.skipIf(!hasTestDatabase)('hosted drafting relay', () => {
     await two.close()
   })
 
+  it('a build turn after a failure uses the stronger model; without one it uses the build model', async () => {
+    const build = { AI_BUILD_MODEL: 'build-model', AI_BUILD_INPUT_USD_PER_MTOK: '7', AI_BUILD_OUTPUT_USD_PER_MTOK: '11' }
+    const strong = { AI_BUILD_STRONG_MODEL: 'strong-model', AI_BUILD_STRONG_INPUT_USD_PER_MTOK: '13', AI_BUILD_STRONG_OUTPUT_USD_PER_MTOK: '17' }
+    for (const [index, [env, model]] of ([[{ ...build, ...strong }, 'strong-model'], [build, 'build-model']] as const).entries()) {
+      const app = await createTestApp(db, scriptedEnv(env))
+      const owner = await createVerifiedAccount(app, db, `strong${index}@example.com`)
+      const paired = await pairDevice(app, owner)
+      const response = await app.app.inject({ method: 'POST', url: TURN, headers: withBearer(paired.token), payload: turnBody({ purpose: 'build-step', afterFailure: true }) })
+      expect(response.statusCode).toBe(200)
+      const [row] = await db.db.select().from(aiUsage).where(eq(aiUsage.accountId, owner.userId))
+      expect(row?.model).toBe(model)
+      await app.close()
+    }
+  })
+
   it('refuses the call past the monthly cap (429 ai-cap, month scope, next-month reset)', async () => {
     // A fresh app whose monthly cap is BELOW one request's worst case.
     const tiny = await createTestApp(db, scriptedEnv({ AI_MONTHLY_CAP_USD: '0.000001' }))

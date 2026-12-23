@@ -71,6 +71,7 @@ import type {
   RowsReadResult,
   SeenItemCopy,
   SeenItemsPort,
+  DoneItemsPort,
   SeenItemsSnapshot,
   SignInSignal,
   WaitCheck,
@@ -317,6 +318,16 @@ class FakePageSession implements PageSession {
     if (event.kind === 'input') this.state.fieldValue = event.text
     if (event.kind === 'change') this.state.fieldValue = event.value
     this.react(element)
+  }
+
+  /** The element `dispatch` would act on, inside the last resolved scope. */
+  async readLinkAddress(locator: string): Promise<string | null> {
+    await this.adapter.gate('read', this.state.script)
+    const scoped = this.state.scopedContainerId
+    const element = this.presentElements().find(
+      (el) => el.locators?.includes(locator) === true && (scoped === undefined || el.inside === scoped || el.id === scoped),
+    )
+    return element?.href ?? element?.onEvent?.goto ?? null
   }
 
   private react(element: FakeElement): void {
@@ -711,6 +722,26 @@ export interface FakePageAdapterOptions {
    * `null` to stage the SEEN_ITEMS_UNAVAILABLE refusal.
    */
   seenItems?: SeenItemsPort | null
+  /** The memory of items done; absent → a fresh, empty `FakeDoneItems`, `null` stages the refusal. */
+  doneItems?: DoneItemsPort | null
+}
+
+/** In-memory `DoneItemsPort`: `add` is what the host does with `donePending` after a succeeded run. */
+export class FakeDoneItems implements DoneItemsPort {
+  private readonly stores = new Map<string, Set<string>>()
+  /** Every `load` call, in order. */
+  readonly loadCalls: string[] = []
+
+  add(workflowId: string, ids: readonly string[]): void {
+    const store = this.stores.get(workflowId) ?? new Set<string>()
+    for (const id of ids) store.add(id)
+    this.stores.set(workflowId, store)
+  }
+
+  async load(workflowId: string): Promise<ReadonlySet<string>> {
+    this.loadCalls.push(workflowId)
+    return new Set(this.stores.get(workflowId) ?? [])
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -783,6 +814,7 @@ export class FakePageAdapter implements PageAdapter {
   downloads: DownloadHooks | null
   /** Mutable for tests (like `downloads`); the PORT type keeps it readonly. */
   seenItems: SeenItemsPort | null
+  doneItems: DoneItemsPort | null
 
   readonly openedUrls: string[] = []
   automationWindowOpened = false
@@ -815,6 +847,7 @@ export class FakePageAdapter implements PageAdapter {
     // The device store exists on every real install (watchStore.ts): the
     // fake defaults to an empty in-memory one. `null` stages the refusal.
     this.seenItems = opts.seenItems !== undefined ? opts.seenItems : new FakeSeenItems()
+    this.doneItems = opts.doneItems !== undefined ? opts.doneItems : new FakeDoneItems()
     this.capabilities = {
       trustedEventsOnly: false,
       downloadHooks: this.downloads !== null,

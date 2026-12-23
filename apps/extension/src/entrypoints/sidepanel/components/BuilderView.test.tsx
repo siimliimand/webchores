@@ -17,6 +17,8 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import type { BuilderResultReply, BuilderSessionStatus, BuilderStepBlock, BuilderStepView } from '../../../lib/protocol'
 import { MemoryDriver, setStorageDriver } from '../../../lib/storage'
+import { updateSettings } from '../../../lib/stores'
+import { ACTS_ALONE_LINE } from '../builder-logic'
 import { BuilderView } from './BuilderView'
 import * as api from '../api'
 
@@ -188,8 +190,9 @@ const block = (steps: BuilderStepView[], overrides: Partial<BuilderStepBlock> = 
 
 describe('BuilderView start screen', () => {
   const PAGE = { tabId: 7, host: 'portal.supplier.example' }
-  async function open(page: api.StartPage | null = PAGE): Promise<void> {
+  async function open(page: api.StartPage | null = PAGE, settings: { ledBuilding?: boolean } = {}): Promise<void> {
     setStorageDriver(new MemoryDriver())
+    await updateSettings(settings)
     vi.mocked(api.builderGetState).mockResolvedValue(replyWith(null))
     vi.mocked(api.watchStartPage).mockImplementation((onPage) => {
       onPage(page)
@@ -198,6 +201,31 @@ describe('BuilderView start screen', () => {
     render(<BuilderView onDone={vi.fn()} onDraftReady={vi.fn()} />)
     await act(async () => new Promise((resolve) => setTimeout(resolve, 0)))
   }
+  test('where the AI builds by itself, the start screen says what it can do', async () => {
+    await open(PAGE, { ledBuilding: true })
+    expect(container.querySelector('[data-acts-alone]')?.textContent).toBe(ACTS_ALONE_LINE)
+    expect(ACTS_ALONE_LINE).toContain('by itself')
+    expect(ACTS_ALONE_LINE).toContain('anything it recognises as a payment')
+    expect(ACTS_ALONE_LINE).toContain('stop it at any time')
+  })
+
+  test('without it there is no such warning', async () => {
+    await open(PAGE, { ledBuilding: false })
+    expect(container.querySelector('[data-acts-alone]')).toBeNull()
+  })
+
+  test.each([
+    ['an AI-led session', { led: { question: null, say: '', last: null, help: null, noes: 0 } }, 'Cancel building'],
+    ['another session', {}, 'Stop the session'],
+  ])('%s is left with its own button, apart from "Stop"', async (_what, over, label) => {
+    setStorageDriver(new MemoryDriver())
+    vi.mocked(api.builderGetState).mockResolvedValue(replyWith(session(over)))
+    render(<BuilderView onDone={vi.fn()} onDraftReady={vi.fn()} />)
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 0)))
+    expect(buttonsWith(label)).toHaveLength(1)
+    if (label === 'Cancel building') expect(buttonsWith('Stop the session')).toHaveLength(0)
+  })
+
   const press = async (): Promise<void> => {
     await clickButton('Start')
     await act(async () => new Promise((resolve) => setTimeout(resolve, 0)))

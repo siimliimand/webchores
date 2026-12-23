@@ -120,6 +120,7 @@ function liveSessionStub(opts: { read?: Partial<ReadResult>; waitMet?: boolean }
     probeNextPage: async () => ({ pagerSeen: false, nextFound: false }),
     openNextPage: async () => {},
     dispatch: async () => {},
+    readLinkAddress: async () => null,
     read: async () => ({
       matched: true,
       locatorIndex: 0,

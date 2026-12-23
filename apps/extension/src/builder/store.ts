@@ -106,6 +106,16 @@ export interface BuilderPendingProposal {
   pages?: { by: 'link' | 'number'; target: string[]; itemsOnNextPage: number; itemsOnFirstPage: number }
   /** The step saves one row per item (nothing runs on the page). */
   row?: { columns: Array<{ name: string; from: string }>; file: string; to?: 'google_sheet' | 'google_doc' }
+  /** AI-led: the step presses this payment button, so it waits for one "Yes" and never becomes part of the workflow. */
+  payment?: string
+  /** AI-led: all the words of that button when it was asked about; the "Yes" is for these. */
+  paymentLabel?: string
+  /** AI-led: a payment button already pressed (or perhaps) in this session, named in the next question. */
+  paidBefore?: string
+  /** AI-led: the items are opened by their own address. */
+  openAddress?: true
+  /** AI-led: the step stays inside the current item's row of the list. */
+  currentItem?: true
   /** The user made this step by pointing: no AI request was sent, so the AI is told with the next instruction. */
   userMade?: boolean
   /**
@@ -129,6 +139,8 @@ export interface BuilderRanStep {
   fromUrl?: string
   /** The effect question's answer, when it was asked. */
   effectAnswer?: 'show-only'
+  /** AI-led: the effect question was answered for the user. */
+  answeredBy?: 'ai'
   startedAtIso: string
   /** True when the data-sent observer fired within the window after this step. */
   dataSent: boolean
@@ -240,6 +252,20 @@ export interface BuilderSessionState {
   ledLast?: { stepId: string; line: string }
   /** The question last asked, which a correction is about. */
   ledAbout?: string
+  /** What the AI is doing on the page now, for the card after "Stop". */
+  ledDoing?: string
+  /** A payment button is being pressed; written before the press. `label` is the masked name, for the AI. */
+  ledPaying?: { name: string; label: string }
+  /** A payment button that was pressed, or may have been. */
+  ledPaid?: { name: string; label: string }
+  /** The input names whose values the user gave; no other stored value is ever typed. */
+  ledUserValues?: string[]
+  /** What the AI did, in plain words, oldest first; the panel shows it. */
+  ledDone?: Array<{ line: string; tried?: true; changed?: true }>
+  /** How often the AI tried without keeping since a step was last kept. */
+  ledTries?: number
+  /** A failure since the last kept step: the first "stuck" or question after it is sent back. */
+  ledFailed?: string
   /** How often the user said "No" since a step was last kept. */
   ledNoes?: number
   /** The user's corrections, oldest first; every turn carries them. */
@@ -247,7 +273,7 @@ export interface BuilderSessionState {
   /** Steps answered with "No": they are not shown again for the same page and element. */
   refused?: Array<{ page: string; kind: string; locator: string; sentence: string }>
   /** Why the help card is open; the session rests in 'pick' meanwhile. */
-  ledHelp?: { reason: 'no' | 'stuck' | 'take-over' | 'undo' | 'missing' | 'change'; looked?: string; items?: true }
+  ledHelp?: { reason: 'no' | 'stuck' | 'take-over' | 'undo' | 'missing' | 'change' | 'stopped'; looked?: string; tried?: string; items?: true }
   /** A question about the whole job that waits for the user, next to the questions about steps. */
   ledPending?: 'itemDone' | 'back' | 'finished' | 'onlyWhen' | 'drop'
   /**
@@ -255,7 +281,14 @@ export interface BuilderSessionState {
    * device only, and dropped when the choice is made. `names` are the captions of the field; `n` is the item's number,
    * 0 for one the user showed.
    */
-  ledLook?: { stepId: string; names: string[]; surveyed: boolean; pages: Array<{ n: number; url: string; fields: Array<{ caption: string; value: string }> }> }
+  ledLook?: {
+    stepId: string
+    names: string[]
+    surveyed: boolean
+    pages: Array<{ n: number; url: string; fields: Array<{ caption: string; value: string }>; long?: Array<{ caption: string; words: readonly string[] }> }>
+    /** Items the last look could not read, by why. */
+    failures?: Record<'not-opened' | 'step-failed' | 'no-fields', number>
+  }
   /** The texts the user ticks from, for the read step `stepId`. */
   ledChoice?: { stepId: string; names: string[]; texts: Array<{ text: string; count: number; ticked: boolean }>; looked: number; without: number }
   /** The step the AI wants taken out. */
@@ -435,6 +468,24 @@ export async function loadBuilderSession(): Promise<BuilderSessionState | null> 
 
 export async function saveBuilderSession(session: BuilderSessionState): Promise<void> {
   await withStoreLock(STORAGE_KEYS.builderSession, () => getStorageDriver().set(STORAGE_KEYS.builderSession, session))
+}
+
+/** Written from inside `mutateBuilderSession`, which holds the lock, before something that cannot be taken back. */
+export async function checkpointBuilderSession(session: BuilderSessionState): Promise<void> {
+  await getStorageDriver().set(STORAGE_KEYS.builderSession, session)
+}
+
+/** "Stop" for the session: written without its lock, which the action being stopped holds. */
+export async function requestBuilderStop(sessionId: string): Promise<void> {
+  await getStorageDriver().set(STORAGE_KEYS.builderStop, sessionId)
+}
+
+export async function builderStopRequested(sessionId: string): Promise<boolean> {
+  return (await getStorageDriver().get(STORAGE_KEYS.builderStop)) === sessionId
+}
+
+export async function clearBuilderStop(): Promise<void> {
+  await getStorageDriver().remove(STORAGE_KEYS.builderStop)
 }
 
 export async function clearBuilderSession(): Promise<void> {

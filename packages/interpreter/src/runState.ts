@@ -169,6 +169,8 @@ export interface LoopFrame {
   abort?: 'redo' | 'aside'
   /** Rows each collect step held when this item began: an unfinished item gives its rows back. */
   rowMarks?: Record<string, number>
+  /** Length of `donePending` when this item began (absent = 0): an unfinished item gives its inner items back. */
+  doneMark?: number
   /** This item is a set-aside one being tried once more at the end. */
   retryOf?: string
 }
@@ -505,6 +507,18 @@ export interface RunState {
    * commits them only together with the `succeeded` record.
    */
   collectPending?: CollectedRows[]
+  /**
+   * Hashed identities of the items that loops with `skipKnown` finished. The
+   * host adds them to the device's memory ONLY with the `succeeded` record, as
+   * `watchCommit`. Never filled on a test run, trial or replay.
+   */
+  donePending?: string[]
+  /**
+   * The address a click step with `open: "address"` was loading when it paused
+   * or failed: a resume or a retry of that step loads it again, since the list
+   * it was read from is no longer on the page. Device-only.
+   */
+  openingAddress?: { stepId: string; url: string }
   /** The day this run started (`YYYY-MM-DD`, the computer's time zone); `{{run_date}}` in a row. */
   runDate?: string
   /** What a long repeat has done so far (items done, set aside, left out). */

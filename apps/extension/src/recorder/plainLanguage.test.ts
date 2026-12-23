@@ -49,6 +49,11 @@ describe('stepSentence', () => {
     expect(stepSentence(click)).toBe('Click button "Pay now".')
   })
 
+  test('a click that opens the item by its address says so', () => {
+    const click = step('click', { open: 'address' } as Partial<RecordingStep>, { a11y: { role: 'link', name: 'Senior developer' } })
+    expect(stepSentence(click)).toBe('Open each item\'s own page: the address of the link in link "Senior developer".')
+  })
+
   test('a click without a11y context describes the first captured locator', () => {
     const click = step('click', {}, { locators: [{ locator: 'css=#search-button', matches: 1 }], a11y: undefined })
     expect(stepSentence(click)).toBe('Click the element matching "#search-button".')

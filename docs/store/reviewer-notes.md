@@ -351,12 +351,15 @@ absence of a warning means nothing about a site's terms.
 This ships switched off: a development setting turns it on, and no store build claims it
 until it becomes the way of building.
 
-**The AI proposes, the user decides.** The user writes one sentence. The model answers with
-one step from the same fixed vocabulary (open, click, read, choose, repeat, save), never
-with code. The extension checks the step against the page and the schema, and the user
-answers “Yes” or “No” before a step that acts on the page is run. Reading steps are run
-first, so the question shows what was read. Payment buttons are still refused by the fixed
-list in the package, and a step that may send data still needs its own approval.
+**The AI acts on the page, the user can stop it.** The user writes one sentence on a start
+screen that says the AI then clicks and types on the page by itself, signed in as the user,
+and can send, change or delete things there. The model answers with one step from the same
+fixed vocabulary (open, click, read, type, choose, repeat, save), never with code. The
+extension checks the step against the page and the schema and runs it. It asks first before
+a step it recognises as a payment (one “Yes” per press, never kept in the workflow) and before going to
+another site. It types only words the user wrote and never into a password field. “Stop”
+ends the current action and every later one. A finished workflow still runs nothing on its
+own until the user approves it, and runs still never press a payment button.
 
 **What is sent** is listed in the privacy policy, "When the AI leads the building". Nothing
 is sent before the user presses start, and no AI runs during a workflow.

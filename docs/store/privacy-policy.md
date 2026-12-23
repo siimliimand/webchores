@@ -165,7 +165,12 @@ requested when you add the key and released when you remove it.
 -->
 
 This way of building is being tested and is off unless you switch it on in Settings.
-You say what you want in one sentence, and the AI proposes one step at a time. Each request
+You say what you want in one sentence, and the AI builds the workflow on the live page: **it
+clicks and types there by itself, signed in as you, without asking before each step. It can
+send, change or delete things on that site.** It asks you before it presses anything it
+recognises as a payment (from the button’s own words or the AI’s judgement, which can miss
+one), and it types only words you wrote. A “Stop” button stops it at any time; what it
+already did on the site is not undone. Each request
 to the AI holds your sentence, the address of the site, the steps you have confirmed, the
 steps you refused and what you wrote about them, and an outline of the page (the names of
 its visible elements and short texts near them). If you point at something, the request
@@ -173,8 +178,10 @@ says which element it was. A value that a step read is named but not sent as its
 with one exception: when you want only some items of a list, the AI may look at up to 20
 items and gets the short texts (at most 60 characters) that the one field you care about
 has there, such as “Full-time”, with how often each was found, and the names of the fields
-on items where it is missing. Nothing on those pages is pressed. The AI's answer is only a
-suggestion: you tick which texts count. What else those pages say stays on your device, and the file you save to and its column names stay on your device. Text the page itself
+on items where it is missing. For a longer text it gets only which of the words you wrote are
+in it, and on how many items. To get there it opens the items and repeats the steps that
+show them; it adds no step. From these the AI
+chooses which items count; the panel says which texts it chose, and you can take that back. What else those pages say stays on your device, and the file you save to and its column names stay on your device. Text the page itself
 shows, which can include such a value, can be part of the outline. Values in form fields
 are replaced with placeholders and password fields are left out. The start screen says that
 page text is sent before anything is sent; with your own API key you can also open the

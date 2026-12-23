@@ -41,6 +41,8 @@ export interface GuidedExpect {
   urlIncludes?: string
 }
 
+const TEXT_MAX_LENGTH = 200
+
 /** One proposed step. `value` is an input name or a {{placeholder}} — never a literal value. */
 /**
  * The AI's judgement of a step that clicks (add-ai-judged-steps design
@@ -66,6 +68,16 @@ export interface GuidedAction {
   money?: GuidedMoney
   /** This step finishes the user's current instruction: confirming it sends no AI request. */
   last?: true
+  /** AI-led: run it to see what it does; it never becomes part of the workflow. */
+  try?: true
+  /** AI-led, extract: not every item has the value, so a missing one is left empty. */
+  optional?: true
+  /** AI-led: the step sends, saves, deletes or changes something on the site, so it cannot be kept. */
+  changes?: true
+  /** AI-led, with `each` on a click: only items that no earlier successful run did. */
+  newOnly?: true
+  /** AI-led, type: words the user wrote, in place of an input name. */
+  text?: string
 }
 
 /**
@@ -82,6 +94,8 @@ export interface GuidedCondition {
   is: GuidedConditionIs
   /** The value to compare with; absent only for `empty` and `not_empty`. */
   text?: string
+  /** AI-led: with `contains`, any one of these words is enough (`text` is then the first of them). */
+  texts?: string[]
   /** Compare as numbers; with the page's decimal sign when the user said it. */
   as?: 'number'
   decimal?: '.' | ','
@@ -308,9 +322,20 @@ export function describeAction(raw: unknown): { action: GuidedAction } | { error
   if (raw.each === true && kind !== 'click' && kind !== 'download' && kind !== 'extract') {
     return { error: '"each": true belongs to the click that opens one item of a list, to the download in one of its rows, or to a value read in every row — not to other steps' }
   }
-  const money = kind === 'click' || kind === 'download' ? describeMoney(raw.money) : undefined
+  // A navigate is judged too while the AI leads (led.ts requires it); elsewhere it may leave it out.
+  const money = kind === 'click' || kind === 'download' || (kind === 'navigate' && raw.money !== undefined) ? describeMoney(raw.money) : undefined
   if (money !== undefined && 'error' in money) return money
   if (raw.last !== undefined && typeof raw.last !== 'boolean') return { error: '"last" must be true, or left out' }
+  for (const flag of ['try', 'optional', 'changes', 'newOnly'] as const) {
+    if (raw[flag] !== undefined && typeof raw[flag] !== 'boolean') return { error: `"${flag}" must be true, or left out` }
+  }
+  if (raw.optional === true && kind !== 'extract') return { error: '"optional" belongs to a read ("extract") only' }
+  if (raw.newOnly === true && !(raw.each === true && kind === 'click')) return { error: '"newOnly" belongs to the click that opens one item with "each": true' }
+  if (raw.text !== undefined) {
+    if (kind !== 'type' && kind !== 'select') return { error: '"text" belongs to "type" and "select" only' }
+    if (rawValue !== undefined) return { error: 'give "value" (an input name) or "text" (words the user wrote), not both' }
+    if (typeof raw.text !== 'string' || raw.text.trim() === '' || raw.text.length > TEXT_MAX_LENGTH) return { error: `"text" must be words the user wrote (1 to ${TEXT_MAX_LENGTH} characters)` }
+  }
   return {
     action: {
       kind: kind as StepType,
@@ -320,6 +345,11 @@ export function describeAction(raw: unknown): { action: GuidedAction } | { error
       ...(raw.each === true ? { each: true as const } : {}),
       ...(money !== undefined ? { money: money.money } : {}),
       ...(raw.last === true ? { last: true as const } : {}),
+      ...(raw.try === true ? { try: true as const } : {}),
+      ...(raw.optional === true ? { optional: true as const } : {}),
+      ...(raw.changes === true ? { changes: true as const } : {}),
+      ...(raw.newOnly === true ? { newOnly: true as const } : {}),
+      ...(typeof raw.text === 'string' ? { text: raw.text.trim() } : {}),
     },
   }
 }
@@ -372,12 +402,13 @@ export function describeQuestions(raw: unknown): { questions: string[]; options?
   return anyOptions ? { questions, options } : { questions }
 }
 
-const TEXT_MAX_LENGTH = 200
 const FILE_NAME_MAX_LENGTH = 120
 const COLUMN_NAME_MAX_LENGTH = 60
 const MAX_ROW_COLUMNS = 20
 
-const CONDITION_KEYS = new Set(['target', 'is', 'text', 'as', 'decimal', 'further'])
+const CONDITION_KEYS = new Set(['target', 'is', 'text', 'texts', 'as', 'decimal', 'further'])
+/** As many as the builder's condition holds. */
+const MAX_CONDITION_TEXTS = 10
 
 export function describeCondition(raw: unknown): { condition: GuidedCondition } | { error: string } {
   if (!isRecord(raw)) return { error: '"condition" must be { "target": "e12", "is": "contains", "text": "..." }' }
@@ -395,6 +426,15 @@ export function describeCondition(raw: unknown): { condition: GuidedCondition } 
   if (raw.further !== undefined && typeof raw.further !== 'boolean') return { error: '"condition.further" must be true, or left out' }
   const further = raw.further === true ? { further: true as const } : {}
   const noValue = is === 'empty' || is === 'not_empty'
+  if (raw.texts !== undefined) {
+    if (is !== 'contains' || raw.text !== undefined || raw.as !== undefined) return { error: '"condition.texts" goes with "is": "contains" alone, without "text" or "as"' }
+    const list = Array.isArray(raw.texts) ? raw.texts.map((entry) => (typeof entry === 'string' ? entry.trim() : '')) : []
+    if (list.length === 0 || list.length > MAX_CONDITION_TEXTS || list.some((entry) => entry === '' || entry.length > TEXT_MAX_LENGTH)) {
+      return { error: `"condition.texts" must list 1 to ${MAX_CONDITION_TEXTS} words the user wrote` }
+    }
+    const texts = [...new Set(list)]
+    return { condition: { target: raw.target, is, text: texts[0] as string, texts, ...further } }
+  }
   if (noValue) {
     if (raw.text !== undefined) return { error: `"condition.text" is not used with "${is}"` }
     return { condition: { target: raw.target, is, ...further } }

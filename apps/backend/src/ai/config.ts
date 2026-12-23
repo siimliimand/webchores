@@ -19,6 +19,8 @@ export interface AiRouteConfig {
   prices: AiPrices
   /** The model and prices of building turns, when they differ from the above. */
   build?: { vendor: AiVendor; prices: AiPrices }
+  /** The model and prices of a build turn that follows a failure, when one is set. */
+  buildStrong?: { vendor: AiVendor; prices: AiPrices }
   /** Monthly hosted-AI cost cap per account, micro-USD. */
   monthlyCapMicroUsd: number
   /** Hosted attempts per workflow per rolling day. */
@@ -68,10 +70,18 @@ export function buildAiRouteConfig(env: Env): AiRouteConfig | null {
           prices: { inputUsdPerMtok: env.AI_BUILD_INPUT_USD_PER_MTOK, outputUsdPerMtok: env.AI_BUILD_OUTPUT_USD_PER_MTOK },
         }
       : undefined
+  const buildStrong =
+    env.AI_BUILD_STRONG_MODEL !== undefined && env.AI_BUILD_STRONG_INPUT_USD_PER_MTOK !== undefined && env.AI_BUILD_STRONG_OUTPUT_USD_PER_MTOK !== undefined
+      ? {
+          vendor: vendorFor(env.AI_BUILD_STRONG_MODEL),
+          prices: { inputUsdPerMtok: env.AI_BUILD_STRONG_INPUT_USD_PER_MTOK, outputUsdPerMtok: env.AI_BUILD_STRONG_OUTPUT_USD_PER_MTOK },
+        }
+      : undefined
   return {
     vendor: vendorFor(env.AI_MODEL),
     prices,
     ...(build !== undefined ? { build } : {}),
+    ...(buildStrong !== undefined ? { buildStrong } : {}),
     monthlyCapMicroUsd: Math.round(env.AI_MONTHLY_CAP_USD * 1_000_000),
     workflowDailyAttempts: env.AI_WORKFLOW_DAILY_ATTEMPTS,
     // The trial caps (env defaults — decision-025 assumed values).

@@ -25,7 +25,8 @@ const PROMO = 'Promoted ad'
 const CHOSEN = [...ADS, PROMO]
 
 test('the group chosen by pointing and correcting is the one the run opens', async ({ runnerExtension }) => {
-  test.setTimeout(300_000)
+  // The run opens 31 ads with the default pause of 2 to 6 seconds between two of them.
+  test.setTimeout(540_000)
   const { context, background } = runnerExtension
   await seedOnboardingSeen(runnerExtension)
   const hits: string[] = []
@@ -122,7 +123,7 @@ test('the group chosen by pointing and correcting is the one the run opens', asy
   await cdp?.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: folder })
   await job.getByRole('button', { name: 'Run now' }).click()
   await expect(job.locator('[data-run-now="running"]')).toBeVisible()
-  await expect(job.locator('[data-run-now]')).toHaveCount(0, { timeout: 120_000 })
+  await expect(job.locator('[data-run-now]')).toHaveCount(0, { timeout: 300_000 })
   await expect(job.locator('.last-run')).toContainText('Succeeded · just now')
   expect([...hits].sort()).toEqual(CHOSEN.map((_, index) => `/ad/${index}`).sort())
   expect(hits).not.toContain('/banner')

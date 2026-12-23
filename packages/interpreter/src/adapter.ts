@@ -237,6 +237,14 @@ export interface PageSession {
    */
   dispatch(locator: Locator, event: PlainEvent): Promise<void>
   /**
+   * The address of the link the element is in (its closest `a[href]`), else of
+   * the only `a[href]` inside it, for a click step with `open: "address"`. The
+   * element is found exactly as `dispatch` finds it (inside the scope the last
+   * `read` resolved). Null when it has none: several links inside, or only one
+   * that loads no web page (`#`, `javascript:`, `mailto:`). Nothing is clicked.
+   */
+  readLinkAddress(locator: Locator): Promise<string | null>
+  /**
    * Resolve a target by trying its locators in declared order. Returns which
    * locator index matched so the run log can record fallback matches. The
    * read STOPS at the first locator with any visible match and reports its
@@ -540,6 +548,16 @@ export interface SeenItemsPort {
 }
 
 /**
+ * The device's memory of the items that earlier successful runs did, for loops
+ * with `skipKnown`. Read-only for the engine, like `SeenItemsPort`: the host
+ * commits `RunState.donePending` together with the `succeeded` record.
+ */
+export interface DoneItemsPort {
+  /** The hashed identities of the workflow's remembered items. */
+  load(workflowId: string): Promise<ReadonlySet<string>>
+}
+
+/**
  * The port the engine talks to. The adapter is stateful on purpose: acting
  * steps (task 3.5) reach the run's current page through `currentSession()`,
  * while a navigate step creates its session via `openPage`.
@@ -586,4 +604,6 @@ export interface PageAdapter {
    * DOWNLOADS_UNAVAILABLE. The port is read-only (design decision 2).
    */
   readonly seenItems: SeenItemsPort | null
+  /** The memory of items done; absent or null, a loop with `skipKnown` fails with SEEN_ITEMS_UNAVAILABLE. */
+  readonly doneItems?: DoneItemsPort | null
 }

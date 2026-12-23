@@ -269,6 +269,12 @@
             "target": {
               "$ref": "#/$defs/__schema6"
             },
+            "open": {
+              "type": "string",
+              "enum": [
+                "address"
+              ]
+            },
             "expect": {
               "$ref": "#/$defs/__schema3"
             },
@@ -696,6 +702,9 @@
                 "target"
               ],
               "additionalProperties": false
+            },
+            "skipKnown": {
+              "type": "boolean"
             },
             "pause": {
               "type": "object",

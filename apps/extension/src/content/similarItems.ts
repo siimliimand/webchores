@@ -35,6 +35,8 @@ export interface SimilarItems {
   names: string[]
   /** The names of the items that are clear payment buttons (links to a web address are none): no step may click them. */
   paymentButtons?: string[]
+  /** Every item has a web address of its own, different from the others' and from the open page's. */
+  linked?: true
 }
 
 /** A found group, with the elements the rule answers on this page (never sent as a message). */
@@ -194,6 +196,37 @@ function distance(found: readonly Element[], previous: readonly Element[]): numb
   for (const element of now) if (!before.has(element)) differing += 1
   for (const element of before) if (!now.has(element)) differing += 1
   return differing
+}
+
+/**
+ * The address an item is opened by: that of the link the element is in (or is), else of the only link inside it.
+ * Null when there is no such link or its address is no web address.
+ */
+export function itemAddress(element: Element): string | null {
+  let link = element.closest('a[href]')
+  if (link === null) {
+    const inside = element.querySelectorAll('a[href]')
+    link = inside.length === 1 ? (inside[0] as Element) : null
+  }
+  // By property, not `instanceof`: a link of a same-origin frame is of the frame's own class.
+  const href = (link as HTMLAnchorElement | null)?.href
+  return typeof href === 'string' && /^https?:\/\//i.test(href) ? href : null
+}
+
+const withoutFragment = (url: string): string => url.split('#')[0] ?? ''
+
+/** True when every element has an item address, no two the same and none the open page's (fragments aside). */
+export function allLinked(elements: readonly Element[], pageUrl: string): boolean {
+  const seen = new Set([withoutFragment(pageUrl)])
+  return (
+    elements.length > 0 &&
+    elements.every((element) => {
+      const address = itemAddress(element)
+      if (address === null || seen.has(withoutFragment(address))) return false
+      seen.add(withoutFragment(address))
+      return true
+    })
+  )
 }
 
 /**

@@ -12,8 +12,9 @@ import { resolveAiChoice } from '../../../drafting/aiChoice'
 import { loadSettings } from '../../../lib/stores'
 import * as api from '../api'
 import { effectiveBackendOrigin } from '../account-logic'
-import { HIDDEN_PAGE_LINE, nameFromSentence, NO_PAGE_LINE, PAGE_TEXT_LINE, PAGE_TEXT_LINK_LABEL, START_LABEL, START_QUESTION } from '../builder-logic'
+import { ACTS_ALONE_LINE, HIDDEN_PAGE_LINE, nameFromSentence, NO_PAGE_LINE, PAGE_TEXT_LINE, PAGE_TEXT_LINK_LABEL, START_LABEL, START_QUESTION } from '../builder-logic'
 import type { PlanPanelState } from '../plan-logic'
+import { useLedSetting } from '../use-led-setting'
 import { BuilderSessionPane, useBuilderSession } from './BuilderSessionPane'
 import { ConnectAccount } from './ConnectAccount'
 
@@ -43,6 +44,7 @@ export function BuilderView({ onDone, onDraftReady, plan = null }: BuilderViewPr
   /** The start that waits for an account: the sentence and the tab stay as they were at the click. */
   const [waiting, setWaiting] = useState<Parameters<typeof api.builderStart>[0] | null>(null)
   const trying = useRef(false)
+  const led = useLedSetting()
 
   useEffect(() => api.watchStartPage(setPage), [])
   useEffect(() => {
@@ -176,6 +178,11 @@ export function BuilderView({ onDone, onDraftReady, plan = null }: BuilderViewPr
           </>
         )}
       </p>
+      {led === true && (
+        <p className="notice notice--warn" data-acts-alone>
+          {ACTS_ALONE_LINE}
+        </p>
+      )}
       <div className="actions">
         <button
           type="button"

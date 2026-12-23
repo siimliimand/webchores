@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, test } from 'vitest'
 import { resolveLocatorCandidates } from '@bwa/interpreter'
-import { findGroup, findListAgain, isGeneratedClass } from './similarItems'
+import { allLinked, findGroup, findListAgain, isGeneratedClass, itemAddress } from './similarItems'
 
 function pick(html: string, selector: string) {
   document.body.innerHTML = html
@@ -134,5 +134,27 @@ describe('findGroup with several clicks', () => {
     expect(group?.count).toBe(1960)
     // The 200 ms budget is switched off here (the clock stands still) to measure the whole search in jsdom, which is slower than Chrome.
     expect(took).toBeLessThan(5000)
+  })
+})
+
+describe('itemAddress and allLinked', () => {
+  const all = (html: string): Element[] => {
+    document.body.innerHTML = html
+    return [...document.querySelectorAll('li')]
+  }
+
+  test('the link around the element or the element itself; only web addresses', () => {
+    all('<a href="https://x.example/around"><span id="a">in</span></a><a id="self" href="/relative">s</a><a href="mailto:a@x.example"><span id="mail">m</span></a>')
+    expect(itemAddress(document.getElementById('a') as Element)).toBe('https://x.example/around')
+    expect(itemAddress(document.getElementById('self') as Element)).toBe(new URL('/relative', document.baseURI).href)
+    expect(itemAddress(document.getElementById('mail') as Element)).toBeNull()
+  })
+
+  test('all linked: every item has its own address, none of them the open page', () => {
+    const items = all('<ul><li><a href="https://x.example/1">1</a></li><li><a href="https://x.example/2">2</a></li></ul>')
+    expect(allLinked(items, 'https://x.example/list')).toBe(true)
+    expect(allLinked(items, 'https://x.example/2#top')).toBe(false)
+    expect(allLinked(all('<ul><li><a href="https://x.example/1">1</a></li><li>2</li></ul>'), 'https://x.example/list')).toBe(false)
+    expect(allLinked([], 'https://x.example/list')).toBe(false)
   })
 })

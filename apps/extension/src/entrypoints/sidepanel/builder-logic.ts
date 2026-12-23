@@ -1102,6 +1102,9 @@ export const NO_PAGE_LINE = 'Open the page where the job starts, then come back 
 export const HIDDEN_PAGE_LINE = 'Click the WebChores icon in Chrome’s toolbar to use this page.'
 export const PAGE_TEXT_LINE = 'While you build, the text of the pages you work on is sent to the AI. What is typed into fields is hidden.'
 export const PAGE_TEXT_LINK_LABEL = 'What is sent, in full'
+/** Beside "Start" when the AI leads (decision 064). */
+export const ACTS_ALONE_LINE =
+  'The AI then clicks and types on the page by itself, signed in as you. It can send, change or delete things there. It asks you before anything it recognises as a payment. You can stop it at any time.'
 const NAME_MAX = 40
 
 /** A first name for the workflow: the first words of the sentence (it can be changed later). */

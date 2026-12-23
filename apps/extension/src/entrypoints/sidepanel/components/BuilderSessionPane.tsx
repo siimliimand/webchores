@@ -826,7 +826,7 @@ export function BuilderSessionPane({ controller, onDone, onDraftReady, plan = nu
       {pane !== 'draft-ready' && (
         <div className="actions">
           <button type="button" className="btn btn--link btn--hold" onClick={() => void cancelSession()} disabled={busy}>
-            {session.led !== undefined ? 'Stop' : 'Stop the session'}
+            {session.led !== undefined ? 'Cancel building' : 'Stop the session'}
           </button>
         </div>
       )}

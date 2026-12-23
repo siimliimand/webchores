@@ -105,20 +105,44 @@ export function namedOtherCaption(words: string, own: string, others: ReadonlyAr
 export const FIELD_TEXT_MAX = 60
 const MAX_FIELDS = 80
 
+export interface PageFields {
+  fields: Array<{ caption: string; value: string }>
+  /** Fields with a longer text: which of the asked words are in it. The text itself is not here. */
+  long: Array<{ caption: string; words: string[] }>
+}
+
+/** One entry per caption; a caption that stands at two different texts is left out. */
+function byCaption(found: ReadonlyArray<{ caption: string; value: string }>): Array<{ caption: string; value: string }> {
+  const out = new Map<string, { caption: string; value: string } | null>()
+  for (const field of found) {
+    const key = field.caption.toLowerCase()
+    const seen = out.get(key)
+    if (seen === undefined) out.set(key, field)
+    else if (seen !== null && seen.value !== field.value) out.set(key, null)
+  }
+  return [...out.values()].filter((field) => field !== null).slice(0, MAX_FIELDS)
+}
+
 /**
- * The page's fields with a short text, by caption (add-ai-led-building design decision 12). The same function finds
- * them as a run does. Form fields are left out, and so is a caption that stands at two different texts.
+ * The page's fields by caption: the short texts (add-ai-led-building design decision 12), and for the longer ones
+ * only which of `words` they hold. The same function finds them as a run does. Form fields are left out.
+ * A word counts anywhere in the text: tag lists are often written without anything between the tags.
  */
-export function shortFields(doc: ParentNode): Array<{ caption: string; value: string }> {
-  const byCaption = new Map<string, { caption: string; value: string } | null>()
+export function pageFields(doc: ParentNode, words: readonly string[] = []): PageFields {
+  const short: Array<{ caption: string; value: string }> = []
+  const long: Array<{ caption: string; value: string }> = []
   for (const pair of findCaptionPairs(doc)) {
     if (pair.value.matches('input, select, textarea') || pair.value.querySelector('input, select, textarea') !== null) continue
     const value = clean(pair.value.textContent, Infinity)
-    if (pair.captionText.length < CAPTION_MIN_LENGTH || value === '' || value.length > FIELD_TEXT_MAX) continue
-    const key = pair.captionText.toLowerCase()
-    const seen = byCaption.get(key)
-    if (seen === undefined) byCaption.set(key, { caption: pair.captionText, value })
-    else if (seen !== null && seen.value !== value) byCaption.set(key, null)
+    if (pair.captionText.length < CAPTION_MIN_LENGTH || value === '') continue
+    ;(value.length > FIELD_TEXT_MAX ? long : short).push({ caption: pair.captionText, value })
   }
-  return [...byCaption.values()].filter((field) => field !== null).slice(0, MAX_FIELDS)
+  const holds = (text: string, word: string): boolean => {
+    const wanted = clean(word, Infinity).toLowerCase()
+    return wanted !== '' && text.toLowerCase().includes(wanted)
+  }
+  return {
+    fields: byCaption(short),
+    long: byCaption(long).map(({ caption, value }) => ({ caption, words: words.filter((word) => holds(value, word)) })),
+  }
 }

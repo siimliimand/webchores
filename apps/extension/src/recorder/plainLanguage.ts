@@ -116,6 +116,7 @@ export function effectAnswerSentence(answer: 'changes' | 'show-only', dataSent: 
 export function captureContextSentences(capture: CaptureMeta): string[] {
   const lines: string[] = []
   if (capture.moneyLocked === true) lines.push(MONEY_LOCK_SENTENCE)
+  else if (capture.answeredBy === 'ai' && capture.dataSent === true) lines.push('This step sent data to the site while the AI built the workflow. Check that it changes nothing.')
   else if (capture.effectAnswer !== undefined) lines.push(effectAnswerSentence(capture.effectAnswer, capture.dataSent === true))
   if (capture.note !== undefined && capture.note !== '') lines.push(`Note: ${capture.note}`)
   return lines
@@ -138,7 +139,7 @@ export function stepSentence(step: RecordingStep): string {
       action = `Open ${step.url}.`
       break
     case 'click':
-      action = `Click ${target}.`
+      action = step.open === 'address' ? `Open each item's own page: the address of the link in ${target}.` : `Click ${target}.`
       break
     case 'type':
       action =

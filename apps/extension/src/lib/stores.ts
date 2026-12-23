@@ -40,6 +40,7 @@ import {
   type RunVerdict,
 } from '../host/autonomy'
 import { applyWatchCommitToStore, loadWatchStore, type WatchCommitInput } from '../host/watchStore'
+import { applyDoneItemsCommit, loadDoneItemsMap, type DoneItemsCommit } from '../host/doneItemsStore'
 import { googleFileKey } from '../google/choice'
 import { googleWaitingKey } from '../google/waiting'
 import { MEMORY_STORAGE_KEY, clearWorkflowMemory, loadMemoryMap, memoryWriteSet, type MemoryCommit } from '../host/memoryStore'
@@ -114,6 +115,12 @@ export const STORAGE_KEYS = {
    */
   watchItems: 'watchItems',
   /**
+   * workflowId → hashed identities of the items earlier successful runs did
+   * (loops with `skipKnown`). Written only with the `succeeded` terminal
+   * record; device only.
+   */
+  doneItems: 'doneItems',
+  /**
    * workflowId → remembered input values and the ids of its collecting steps
    * (add-workflow-memory task 3.1); every collection's rows sit under their
    * own `collection:<workflowId>:<stepId>` key. Device-only: never in a
@@ -177,6 +184,12 @@ export const STORAGE_KEYS = {
    * read by the backup/export builders (keys-exclusion.test.ts).
    */
   builderSession: 'builderSession',
+  /**
+   * "Stop" was pressed for this builder session (its uuid) and is not carried
+   * out yet. Written without the session's lock, which the running action
+   * holds, so it survives a service-worker death. Device-only.
+   */
+  builderStop: 'builderStop',
   /**
    * The guided builder's per-call AI usage rows (add-guided-builder task
    * 6.1), ONE ROW PER BUILDER AI SEND: purpose/session/step, the provider's
@@ -1330,6 +1343,13 @@ export async function deleteWorkflowRecord(id: string): Promise<void> {
      * with the same id starts from its defaults with an empty collection.
      */
     await clearWorkflowMemory(id)
+
+    // The items done before go too: a re-created workflow with the same id does every item.
+    const doneItems = (await driver.get<Record<string, unknown>>(STORAGE_KEYS.doneItems)) ?? {}
+    if (id in doneItems) {
+      delete doneItems[id]
+      await driver.set(STORAGE_KEYS.doneItems, doneItems)
+    }
   })
 }
 
@@ -1530,12 +1550,12 @@ export async function loadRunHistory(): Promise<RunRecord[]> {
  * The write throws when storage refuses it (quota); the caller then records
  * the run as a failure instead.
  */
-export async function appendRunRecord(record: RunRecord, watch?: WatchCommitInput, memory?: MemoryCommit): Promise<void> {
+export async function appendRunRecord(record: RunRecord, watch?: WatchCommitInput, memory?: MemoryCommit, done?: DoneItemsCommit): Promise<void> {
   await withStoreLock(STORAGE_KEYS.runHistory, async () => {
     const history = await loadRunHistory()
     history.push(record)
     const capped = history.slice(-RUN_HISTORY_LIMIT)
-    if (watch === undefined && memory === undefined) {
+    if (watch === undefined && memory === undefined && done === undefined) {
       await getStorageDriver().set(STORAGE_KEYS.runHistory, capped)
       return
     }
@@ -1546,6 +1566,11 @@ export async function appendRunRecord(record: RunRecord, watch?: WatchCommitInpu
       writes[STORAGE_KEYS.watchItems] = watchStore
     }
     if (memory !== undefined) Object.assign(writes, memoryWriteSet(await loadMemoryMap(), memory))
+    if (done !== undefined) {
+      const doneMap = await loadDoneItemsMap()
+      applyDoneItemsCommit(doneMap, done)
+      writes[STORAGE_KEYS.doneItems] = doneMap
+    }
     await getStorageDriver().setMany(writes)
   })
 }

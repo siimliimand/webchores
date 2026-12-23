@@ -96,6 +96,14 @@ export const captureMetaSchema = z.strictObject({
    * list's own page (the locators are relative to the item, nothing is opened or loaded again).
    */
   inItem: z.literal(true).optional(),
+  /** Guided builder: this step reads or presses inside the current item's row of the list, while items are opened. */
+  currentItem: z.literal(true).optional(),
+  /** Guided builder: each item of this repeat is opened by its own address, not by the click. */
+  openAddress: z.literal(true).optional(),
+  /** Guided builder: the repeat does only items no earlier successful run did. */
+  newOnly: z.literal(true).optional(),
+  /** AI-led building answered the effect question, not the user. */
+  answeredBy: z.literal('ai').optional(),
   /** Guided builder: this navigate step goes back to the list and ends the repeated steps. */
   endsEach: z.literal(true).optional(),
   /**

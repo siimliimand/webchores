@@ -123,7 +123,8 @@ export function registerDraftingRoutes(app: FastifyInstance, deps: DraftingRoute
       // ai_usage rows, so EVERY request must have one).
       const workflowId = await resolveOrCreateWorkflow(deps.db, device.accountId, body.workflowClientId)
       // Building turns may have a model of their own (decision-log 056).
-      const use = ai.build !== undefined && isGuidedPurpose(body.purpose) ? ai.build : ai
+      const guided = ai.build !== undefined && isGuidedPurpose(body.purpose) ? ai.build : ai
+      const use = body.afterFailure === true && body.purpose === 'build-step' ? (ai.buildStrong ?? guided) : guided
       const requestChars = body.turns.reduce((sum, turn) => sum + turn.content.length, 0)
       const worstCaseMicroUsd = estimateWorstCaseMicroUsd(requestChars, use.prices)
 
