@@ -387,4 +387,49 @@ test.describe('extension pick mode', () => {
     const after = await deleteButtonSnapshot(page)
     expect(after).toEqual(before)
   })
+
+  /**
+   * A modal `<dialog>` is painted in the browser's top layer, above any
+   * z-index. The highlight must still be painted over it — read from real
+   * pixels, since the DOM looks the same either way.
+   */
+  test('the highlight shows over a modal dialog', async ({ runnerExtension, portal }) => {
+    const page = await runnerExtension.context.newPage()
+    await openNoticesWithDeleteButton(page, portalUrl(portal))
+    await startPick(page)
+    // Opened AFTER pointing started, as a page's own click or script would.
+    await page.evaluate(`
+      (() => {
+        const dialog = window.document.createElement('dialog');
+        const button = window.document.createElement('button');
+        button.textContent = 'Apply';
+        dialog.append(button);
+        window.document.body.append(dialog);
+        dialog.showModal();
+      })()
+    `)
+
+    const box = await page.getByRole('button', { name: 'Apply' }).boundingBox()
+    if (box === null) throw new Error('the Apply button has no bounding box')
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+    await expect.poll(async () => (await shadowState(page)).labelText).toEqual(['button Apply'])
+
+    // One pixel of the ring, just left of the button: the pick-hover blue.
+    await expect
+      .poll(async () => {
+        const png = await page.screenshot({
+          clip: { x: Math.floor(box.x) - 1, y: Math.round(box.y + box.height / 2), width: 1, height: 1 },
+        })
+        return page.evaluate(`
+          (async () => {
+            const bytes = Uint8Array.from(atob('${png.toString('base64')}'), (c) => c.charCodeAt(0));
+            const bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
+            const context = new OffscreenCanvas(1, 1).getContext('2d');
+            context.drawImage(bitmap, 0, 0);
+            return Array.from(context.getImageData(0, 0, 1, 1).data.slice(0, 3)).join(',');
+          })()
+        `)
+      })
+      .toBe('29,78,216')
+  })
 })

@@ -22,6 +22,10 @@
  *                  group dashed, all numbered, "N similar" label; only what is
  *                  in the viewport is drawn (add-point-first-building 2.3).
  *
+ * The host is a manual popover, shown again on every redraw that draws
+ * something: a page's modal `<dialog>` and popovers are painted in the
+ * browser's top layer, above any z-index, and the last one shown is on top.
+ *
  * The layer redraws on scroll, resize and DOM mutation, throttled to
  * animation frames (requestAnimationFrame coalescing: at most one redraw
  * pending at a time).
@@ -305,6 +309,8 @@ export function createOverlay(deps: OverlayDeps = {}): Overlay {
   hostStyle.setProperty('background', 'transparent')
   hostStyle.setProperty('pointer-events', 'none')
   hostStyle.setProperty('z-index', OVERLAY_Z_INDEX)
+  // The browser's own popover style clips and recolours; ours must not.
+  hostStyle.setProperty('overflow', 'visible')
 
   const shadowRoot: ShadowRoot = host.attachShadow({ mode: 'closed' })
   const layer = doc.createElement('div')
@@ -318,6 +324,19 @@ export function createOverlay(deps: OverlayDeps = {}): Overlay {
   shadowRoot.appendChild(layer)
 
   ;(doc.body ?? doc.documentElement).appendChild(host)
+
+  // No popover support (jsdom): the attribute stays off, or the host would be hidden.
+  const topLayer = typeof host.showPopover === 'function'
+  if (topLayer) host.setAttribute('popover', 'manual')
+  let shown = false
+
+  /** Puts the host above whatever the page has put in the top layer by now. */
+  function raise(): void {
+    if (!topLayer || !host.isConnected) return
+    if (shown) host.hidePopover()
+    host.showPopover()
+    shown = true
+  }
 
   /* -------------------------------------------------------------- */
   /* State + redraw (rAF-coalesced)                                  */
@@ -337,6 +356,7 @@ export function createOverlay(deps: OverlayDeps = {}): Overlay {
 
   function redraw(): void {
     layer.textContent = '' // every visual node lives (only) here
+    if (state !== null || old !== null) raise()
     if (old !== null && old.isConnected) {
       const rect = getRect(old)
       const ring = ringElement(rect, PROPOSAL_BORDER_PX, OLD_COLOR)
