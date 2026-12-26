@@ -7,6 +7,10 @@ on:
 jobs:
   unit:
     runs-on: ubuntu-latest
+    env:
+      # CI has no Google client id (src/buildConfig/googleClientId.ts). The whole job says so:
+      # the install step's postinstall (`wxt prepare`) loads the build config too.
+      BWA_NO_GOOGLE: '1'
     steps:
       - uses: actions/checkout@v4
 
@@ -38,19 +42,17 @@ jobs:
       - name: Unit tests
         run: pnpm test
 
-      # CI has no Google client id: the build says so (src/build/googleClientId.ts).
       - name: Build extension (WXT, chrome-mv3)
         run: pnpm --filter @bwa/extension build
-        env:
-          BWA_NO_GOOGLE: '1'
 
       - name: Extension manifest guard
         run: pnpm --filter @bwa/extension test:manifest
-        env:
-          BWA_NO_GOOGLE: '1'
 
   e2e:
     runs-on: ubuntu-latest
+    env:
+      # A fake id, the one `pnpm e2e:build-ext` uses: the Google tests need a build with Google.
+      BWA_GOOGLE_CLIENT_ID: e2e-client.apps.googleusercontent.com
     steps:
       - uses: actions/checkout@v4
 
