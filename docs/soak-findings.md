@@ -9,3 +9,20 @@ Lessons from running workflows on real sites (started 2026-12-09). Code comments
 5. **Workflow authoring rule:** any content change to a workflow file MUST bump `version` — the device dedupes imports by (id, version), so same-version re-imports silently change nothing. Hand-authored pilot fixes MUST also carry a `changeNote` (plain text, ≤500 characters) saying what changed and why: the approval screen shows it as the author's words next to the computed diff (add-version-history-and-diff), so the approving user is not rubber-stamping an invisible edit.
 6. **Guided builder: "point at it again" without end (cvkeskus.ee, 2026-12-16).** The owner pointed at "Brutopalk 2000 €/kuus", plain text that is no entry of the page outline. The AI may only use ids from the outline, so it asked to point again each time. Fixed: the picked element is always added to the outline. Scripted AI answers had hidden this, so the test double now refuses an element that the outline lacks.
 7. **Fields made of plain blocks (cvkeskus.ee).** "Info" above a box of `<div>` fields was read as the caption of the whole box, so `beside=Brutopalk` found nothing and steps fell back to "the 4th row". Fixed in `findCaptionPairs` with a general rule (two or more caption-and-value rows make a box of fields), tested on eight common layouts, not only this site's.
+
+## weworkremotely.com, AI-led building (2026-12-23, second build)
+
+9 AI turns, ended in "stuck", no time zone filter, only skills and link saved. Task 6.3 stays open.
+
+- The site answers automated fetches with a bot check, so its pages were not looked at outside the owner's browser.
+- Items open in a preview over the list; each row is also a link to the job's page. The list had 318 entries for 317 jobs, and opening by address was not used.
+- No other item could be shown again (3 of 3, then the first one). Causes and fixes: tasks group 7 of `ai-acts-and-investigates-on-its-own`.
+- The AI asked for the job title with no preview open, named an element it was not sent and read "Privacy".
+
+## weworkremotely.com, third build (2026-12-23)
+
+26 AI turns, saved, both test runs failed on item 3.
+
+- The list holds a paid advert; its link (`/listing_ads/…/click`) redirects to the advertiser's site.
+- A job page offers no single element for its description or its country list.
+- The job page's sidebar and description are bullet lists. Fixes: tasks group 8 of `ai-acts-and-investigates-on-its-own`.

@@ -61,6 +61,19 @@ describe('withRepeats', () => {
     expect(byId(steps, 's4').expect).toMatchObject({ elementPresent: EACH.locator })
   })
 
+  test('an item page is never waited for by a block a rule reads, which other items may not have', async () => {
+    const value = (n: number, locator: string, extra: Partial<ConfirmedStepInput> = {}) =>
+      step({ step: n, kind: 'extract', extractName: `v${n}`, locators: [{ locator, matches: 1 }], ...extra })
+    const rule = value(2, 'css=aside > ul > li:nth-of-type(6)', { condition: { join: 'all', otherwise: 'skip', comparisons: [{ read: 's2', is: 'contains', value: 'React' }] } })
+    for (const opener of [open, step({ ...{ step: 1, kind: 'click' }, url: LIST, each: EACH, openAddress: true, locators: [{ locator: 'css=ul > li > a', matches: 24 }] })]) {
+      const withLater = await draft([opener, rule, value(3, 'css=h1'), step({ step: 4, kind: 'navigate', url: LIST, navigateUrl: LIST, endsEach: true })])
+      expect(byId(withLater.steps, 's1').expect).toMatchObject({ elementPresent: 'css=h1' })
+    }
+    const byAddress = step({ step: 1, kind: 'click', url: LIST, each: EACH, openAddress: true, locators: [{ locator: 'css=ul > li > a', matches: 24 }] })
+    const only = await draft([byAddress, rule, step({ step: 3, kind: 'navigate', url: LIST, navigateUrl: LIST, endsEach: true })])
+    expect(byId(only.steps, 's1')).toMatchObject({ open: 'address', expect: { elementPresent: 'css=body' } })
+  })
+
   test('goes back by itself when the session ended on the item page', async () => {
     const { steps } = await draft([open, download])
     expect(steps.map((s) => s.id)).toEqual(['open-start-page', 'repeat_s1', 's1', 's3', 'back_s1'])

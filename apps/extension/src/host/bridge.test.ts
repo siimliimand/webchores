@@ -138,6 +138,7 @@ describe('bridge round-trips (one method per namespace)', () => {
     const created = await h.bridged.windows.create({ focused: false, type: 'normal', url: 'about:blank' })
     expect(created.id).toBeGreaterThan(0)
     await expect(h.bridged.windows.update(created.id, { focused: true, state: 'normal' })).resolves.toBeDefined()
+    await expect(h.bridged.windows.getLastFocused?.()).resolves.toEqual({})
     expect(h.browser.updates).toHaveLength(1)
     await expect(h.bridged.windows.get(created.id)).resolves.toMatchObject({ id: created.id })
   })
@@ -236,10 +237,10 @@ describe('allowlist parity', () => {
     }
   })
 
-  test('the allowlist table is exactly the documented surface (18 pairs)', () => {
+  test('the allowlist table is exactly the documented surface (19 pairs)', () => {
     // add-watch-workflows: storage gained `setMany` (the seen-items commit's
     // one multi-key write rides the bridge like every other storage call).
     const total = Object.values(BRIDGE_METHODS).reduce((sum, methods) => sum + methods.length, 0)
-    expect(total).toBe(18)
+    expect(total).toBe(19)
   })
 })

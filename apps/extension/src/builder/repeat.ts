@@ -300,7 +300,10 @@ export function withRepeats(
       }
       if (!span.inItem && step.id === span.first.id && 'target' in step && step.target !== undefined) {
         const address = span.first.capture.openAddress === true && step.type === 'click' ? { open: 'address' as const } : {}
-        return { ...step, ...address, target: { locators: [`nth={{${loopId}_item}}|${span.each.locator}`] } } as WorkflowStep
+        // A page loaded by its address is there once it has loaded: a missing value must not fail the item.
+        const waitsFor = 'expect' in step ? step.expect?.elementPresent : undefined
+        const onMissing = address.open !== undefined && steps.some((other) => other.type === 'extract' && other.optional === true && other.target.locators[0] === waitsFor)
+        return { ...step, ...address, ...(onMissing ? { expect: { ...('expect' in step ? step.expect : {}), elementPresent: 'css=body' } } : {}), target: { locators: [`nth={{${loopId}_item}}|${span.each.locator}`] } } as WorkflowStep
       }
       // Back on the list: the list is there again.
       if (step.id === backId && step.type === 'navigate') {

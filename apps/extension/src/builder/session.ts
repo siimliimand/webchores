@@ -2020,11 +2020,20 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     return latest
   }
 
+  /** Why the last attempt to show an item of a list failed, in words for the AI and the panel. */
+  let itemFailureWhy: string | null = null
+  /** Why the last step that was done again did not work. */
+  let rerunWhy: string | null = null
+
   /** Shows the repeat's own item again, from its list. False when that did not work. */
   async function showItemAgain(session: BuilderSessionState, n?: number): Promise<boolean> {
     const open = openRepeat(session.log)
     if (open === null) return false
-    if (!(await openList(session, open)).ok) return false
+    const listed = await openList(session, open)
+    if (!listed.ok) {
+      itemFailureWhy = listed.reason
+      return false
+    }
     const repeat = openRepeat(session.log) ?? open
     const shown = n === undefined ? await reopenItem(session, repeat) : await openItemAt(session, repeat, n)
     await waitForFrame(session)
@@ -2032,17 +2041,32 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     return shown
   }
 
-  async function itemLost(session: BuilderSessionState): Promise<true> {
+  /** The AI gets one turn to find a way itself before the user is asked to open the item. */
+  async function itemLost(session: BuilderSessionState): Promise<boolean> {
+    const why = itemFailureWhy ?? 'it did not open'
+    if (session.led === true && !halted && remindOnce(session, `item-lost:${session.log.at(-1)?.id ?? ''}`)) {
+      return ledNext(session, {
+        lastResult: `The item could not be shown again: ${why}. The page shown now is not that item, and nothing was added. Answer "drop" for a step that cannot be done again on other items, "lookAround" for what was already read on them, or "stuck".`,
+      })
+    }
     await ledAsk(session, 'stuck')
-    session.notice = 'The item could not be opened again. Open it on the page yourself, then let the AI go on.'
+    session.notice = `The item could not be opened again: ${why}. Open it on the page yourself, then let the AI go on.`
     return true
   }
+
+  /** The AI names elements only from what it was sent: the page keeps ids for much more than that. */
+  function wasSent(session: BuilderSessionState, id: string): boolean {
+    return session.outline?.entries.some((entry) => entry.id === id) === true
+  }
+
+  const notSent = (id: string): string => `"${id}" is not in the latest outline: use an id from it, or answer "stuck"`
 
   /** Looks at what a field says on other items (design decision 12). Adds no step, and ends on the item shown before. */
   async function ledLookAround(session: BuilderSessionState, say: string, look: LedLook): Promise<boolean> {
     session.say = say
     const refuse = (reason: string): Promise<boolean> => sendBack(session, refusedTurn(session, reason))
     if ((session.change ?? null) !== null) return refuse('a confirmed step is being changed: propose the step that replaces it')
+    if (look.target !== undefined && !wasSent(session, look.target)) return refuse(notSent(look.target))
     const step = captionedReads(session).find((read) => read.set === look.value)
     if (step === undefined) {
       // The value was read, but not by a field's caption: say which step, and how to read it again.
@@ -2080,7 +2104,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
       const why = state.failures
       const told = why === undefined ? '' : [
         why['not-opened'] > 0 ? `${why['not-opened']} did not open` : '',
-        why['step-failed'] > 0 ? `${why['step-failed']} opened but a step on them failed` : '',
+        why['step-failed'] > 0 ? `${why['step-failed']} opened but a step on them failed${state.failureWhy === undefined ? '' : `: ${state.failureWhy}`}` : '',
         why['no-fields'] > 0 ? `${why['no-fields']} showed no field with a caption` : '',
       ].filter((part) => part !== '').join(', ')
       session.ledFailed = 'no other item could be read'
@@ -2147,6 +2171,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
         if (why !== null) {
           failures[why] += 1
           failed += 1
+          if (itemFailureWhy !== null) state.failureWhy = itemFailureWhy
         } else if (!(await note(n, before))) failures['no-fields'] += 1
       }
       if (!halted) state.surveyed = true
@@ -2932,6 +2957,10 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
 
     // Outline ids are resolved in the FRAME (it owns the live index): the
     // highlight doubles as the resolution — one round-trip (decision 1).
+    if (session.led === true && !wasSent(session, action.target)) return sendBack(session, refusedTurn(session, notSent(action.target)))
+    // The AI can only name headings and links. A rule about words reads all of what such a part stands for.
+    const words = extras.condition !== undefined ? toCondition(`s${stepNumber}`, extras.condition).comparisons[0]?.is : extras.further?.comparison.is
+    const whole = session.led === true && (words === 'contains' || words === 'not_contains')
     const highlight = asHighlight(
       await tabCommand(session, {
         type: 'builder-highlight-proposal',
@@ -2939,11 +2968,12 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
         id: action.target,
         step: stepNumber,
         kind: action.kind,
+        ...(whole ? { whole: true as const } : {}),
       }),
     )
     if (highlight === null || !highlight.ok || highlight.entry === undefined || highlight.locators === undefined) {
       // The AI named something that is not there: it is told, and asks again.
-      if (session.led === true) return sendBack(session, refusedTurn(session, `"${action.target}" is not in the latest outline: use an id from it, or answer "stuck"`))
+      if (session.led === true) return sendBack(session, refusedTurn(session, notSent(action.target)))
       await finishInstruction(session, { notice: ELEMENT_GONE_NOTICE, keepRestUrl: true })
       return true
     }
@@ -3374,7 +3404,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
     if (condition.texts !== undefined) {
       const texts = condition.texts
       const foreign = texts.filter((text) => !isUsersWord(session, text))
-      if (foreign.length > 0) return refuse(`${foreign.map((text) => JSON.stringify(text)).join(', ')} is not in anything the user wrote: name only words the user wrote`)
+      if (foreign.length > 0) return refuse(`${foreign.map((text) => JSON.stringify(text)).join(', ')} is not in anything the user wrote: name only words the user wrote. For the site's own words for what the job means (countries, kinds), read the field, answer "lookAround", then "onlyWhen"`)
       if (condition.further === true) return refuse('words of which any counts are a condition of their own: leave out "further"')
       return handleProposal(session, say, { kind: 'extract', target: condition.target, value: conditionName(session) }, { condition: { join: texts.length > 1 ? 'any' : 'all', otherwise: 'skip', comparisons: texts.map((text) => ({ read: own, is: 'contains' as const, value: text })) } })
     }
@@ -3698,9 +3728,33 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
       // What was done in another tab did nothing to the item's page.
       if (tabOfStep(session, step.id) !== tabOfStep(session, repeat.firstId)) continue
       const inRow = step.capture.currentItem === true ? { items: [repeat.each.locator], position: n } : undefined
-      if (['click', 'type', 'select', 'check'].includes(step.type) && !(await rerunStep(session, step, session.log.length + 1, inRow))) return false
+      if (['click', 'type', 'select', 'check'].includes(step.type) && !(await rerunStep(session, step, session.log.length + 1, inRow))) {
+        itemFailureWhy = `step ${session.log.findIndex((other) => other.id === step.id) + 1} ${rerunWhy ?? 'did not work'}${await leftForOwnPage(session, repeat)}`
+        return false
+      }
     }
     return true
+  }
+
+  /** Says so when the first item opened over its list and this one left it for a page of its own. */
+  async function leftForOwnPage(session: BuilderSessionState, repeat: Repeat): Promise<string> {
+    if (repeat.steps[1]?.capture.url !== repeat.listUrl) return ''
+    const here = await pageUrl(session)
+    return here === undefined || here === repeat.listUrl ? '' : ', and the item had opened a page of its own, not the panel over the list that the first item opened'
+  }
+
+  /** A page that was slow once gets the item opened from its list a second time. */
+  async function twiceFromList(session: BuilderSessionState, repeat: Repeat, show: (repeat: Repeat) => Promise<ItemFailure>): Promise<ItemFailure> {
+    itemFailureWhy = null
+    const first = await show(repeat)
+    if (first !== 'step-failed' || halted) return first
+    const why = itemFailureWhy
+    await pause(retryMs)
+    if (!(await openList(session, openRepeat(session.log) ?? repeat)).ok) {
+      itemFailureWhy = why
+      return first
+    }
+    return show(openRepeat(session.log) ?? repeat)
   }
 
   /**
@@ -3709,12 +3763,17 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
    * (add-pointing-led-steps design decision 6). False when it did not open.
    */
   async function reopenItem(session: BuilderSessionState, repeat: Repeat): Promise<boolean> {
-    const opener = repeat.steps[0]
-    if (opener === undefined || !('target' in opener) || opener.target === undefined) return false
-    const opened = await openOne(session, opener, opener.target.locators, session.log.length + 1)
-    if (!opened.ok) return false
-    await enterOpenedTab(session, opened.openedTab, opener.capture.url)
-    return redoInItem(session, repeat, 1)
+    return (await twiceFromList(session, repeat, async (current) => {
+      const opener = current.steps[0]
+      if (opener === undefined || !('target' in opener) || opener.target === undefined) return 'not-opened'
+      const opened = await openOne(session, opener, opener.target.locators, session.log.length + 1)
+      if (!opened.ok) {
+        itemFailureWhy = `it did not open (${opened.error ?? 'no answer'})`
+        return 'not-opened'
+      }
+      await enterOpenedTab(session, opened.openedTab, opener.capture.url)
+      return (await redoInItem(session, current, 1)) ? null : 'step-failed'
+    })) === null
   }
 
   /** From the list, looks for the first item after the one shown that does (or does not) meet the repeat's condition. */
@@ -3734,12 +3793,17 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
 
   /** Opens item `n` of the repeat's list and repeats what the repeat's steps did to the first item, so the next step can be made there. */
   async function openItemFailure(session: BuilderSessionState, repeat: Repeat, n: number, upTo?: string): Promise<ItemFailure> {
-    const opener = repeat.steps[0]
-    if (opener === undefined) return 'not-opened'
-    const opened = await openOne(session, opener, [`nth=${n}|${repeat.each.locator}`], session.log.length + 1)
-    if (!opened.ok) return 'not-opened'
-    await enterOpenedTab(session, opened.openedTab, opener.capture.url ?? repeat.listUrl)
-    return (await redoInItem(session, repeat, n, upTo)) ? null : 'step-failed'
+    return twiceFromList(session, repeat, async (current) => {
+      const opener = current.steps[0]
+      if (opener === undefined) return 'not-opened'
+      const opened = await openOne(session, opener, [`nth=${n}|${current.each.locator}`], session.log.length + 1)
+      if (!opened.ok) {
+        itemFailureWhy = `it did not open (${opened.error ?? 'no answer'})`
+        return 'not-opened'
+      }
+      await enterOpenedTab(session, opened.openedTab, opener.capture.url ?? current.listUrl)
+      return (await redoInItem(session, current, n, upTo)) ? null : 'step-failed'
+    })
   }
 
   async function openItemAt(session: BuilderSessionState, repeat: Repeat, n: number): Promise<boolean> {
@@ -4845,6 +4909,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
 
   /** Runs one confirmed step again in the session's tab (the page may still be loading), following a tab it opens. */
   async function rerunStep(session: BuilderSessionState, step: RecordingStep, stepNumber: number, inRow?: { items: string[]; position: number }): Promise<boolean> {
+    rerunWhy = null
     if (step.capture.openAddress === true && 'target' in step && step.target !== undefined) return (await openOne(session, step, step.target.locators, stepNumber)).ok && waitForFrame(session)
     const made = await runRequestFromDocStep(session, withUniqueTarget(step) as unknown as WorkflowStep, stepNumber)
     if (made === null) return false
@@ -4858,6 +4923,7 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
         if (opened !== null && opened !== undefined) session.tabId = opened.tabId
         return waitForFrame(session)
       }
+      rerunWhy = outcome.error === 'not-found' ? 'did not find its element' : `failed (${outcome.error ?? 'no answer'})`
       // Refused, not late: it will not be pressed at the next try either.
       if (outcome.paymentButton !== undefined) return false
     }
@@ -5095,7 +5161,9 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
           ? 'The next result pages were added: the repeat now goes through ALL result pages, and every item on every page is done. Never open another result page. What remains is what the job asks after the repeat, or "finished".'
           : missed
             ? `The last step was done and added as step ${session.log.length}, but what you expected did not show. If it did not do what you wanted, answer "drop" for step ${session.log.length} and do it another way.`
-            : 'The last step was done and its checks passed.'
+            : ran.conditionMatched === false
+              ? `The condition was added as step ${session.log.length}. The item shown does NOT meet it. If by the job this item should be kept, the words are not how this site says it: answer "drop" for step ${session.log.length} and do it another way.`
+              : 'The last step was done and its checks passed.'
       return { ok: true, stop: await ledNext(session, { lastResult, ...(ran.fromUrl !== undefined ? { from: ran.fromUrl } : {}), since: ran.startedAtIso, ...(ran.proposal.action.kind === 'click' && ran.proposal.openAddress !== true ? { clicked: true as const } : {}) }) }
     }
     await finishInstruction(session, { held: joinHeld(session.heldTurn, told) ?? told })
@@ -6972,8 +7040,10 @@ export function createBuilderSession(deps: BuilderSessionDeps): BuilderSession {
         if (!named.closed && !named.inItem) {
           // Back on the item the user was building on, so the next step can still be made there.
           if (ended === 'stopped' || !(await reopenItem(session, current()))) {
-            session.notice = 'Trying is done. The item could not be opened again: pause pointing and open it yourself, or end the repeat with “Done with this item”.'
+            const why = ended === 'stopped' ? null : itemFailureWhy
+            session.notice = `Trying is done. The item could not be opened again${why === null ? '' : ` (${why})`}: pause pointing and open it yourself, or end the repeat with “Done with this item”.`
             session.restUrl = null
+            if (why !== null) session.heldTurn = joinHeld(session.heldTurn, `The item the user was on could not be shown again: ${why}.`)
           } else {
             const here = await pageUrl(session)
             session.restUrl = here ?? null

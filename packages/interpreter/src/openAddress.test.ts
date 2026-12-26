@@ -5,7 +5,7 @@
  */
 import { describe, expect, test } from 'vitest'
 import type { WorkflowDocument, WorkflowStep } from '@bwa/workflow-schema'
-import { advance, startRun, type MachineOptions } from './machine'
+import { PAGE_NOT_READABLE, advance, startRun, type MachineOptions } from './machine'
 import { isTerminal, isWaiting, type RunState } from './runState'
 import type { FakeElement, FakePageAdapter, FakePageScript } from './fakeAdapter'
 import { SITE, makeAdapter, makeDoc, makeState } from './testSupport'
@@ -122,6 +122,44 @@ describe('opening an item by its own address', () => {
     expect(state.status).toBe('failed-and-notified')
     expect(state.failure?.code).toBe('OFF_SITE')
     expect(state.failure?.message).toContain('led to')
+  })
+
+  /** Opening `from` ends on a page of another site, which the real adapter cannot read. */
+  function redirecting(adapter: FakePageAdapter, from: string, to: string | undefined): void {
+    const openPage = adapter.openPage.bind(adapter)
+    adapter.openPage = async (url, options) => {
+      if (url === from) throw Object.assign(new Error('page-ready got no reply'), { name: PAGE_NOT_READABLE, url: to })
+      return openPage(url, options)
+    }
+  }
+
+  test.each([
+    ['whose address the extension may not see', undefined],
+    ['on another site', 'https://elsewhere.example.org/apply'],
+  ])('a redirect to a page %s skips that item only', async (_name, to) => {
+    const { adapter } = makeAdapter(site(addresses(3)))
+    redirecting(adapter, adUrl(2), to)
+    const done = await run(loopDoc(), adapter)
+    expect(done.status).toBe('succeeded')
+    expect(rowsOf(done)).toEqual([adUrl(1), adUrl(3)])
+    expect(done.progress?.leftOut.map((item) => item.reason)).toEqual([expect.stringContaining('led to')])
+  })
+
+  test('a test run skips such an item and does not fail', async () => {
+    const { adapter } = makeAdapter(site(addresses(3)))
+    redirecting(adapter, adUrl(3), undefined)
+    const done = await run(loopDoc(), adapter, {}, makeState({ resolvedInputs: {}, eachLimit: 3 }))
+    expect(done.status).toBe('succeeded')
+    expect(rowsOf(done)).toEqual([adUrl(1), adUrl(2)])
+    expect(done.log.filter((entry) => entry.status === 'failed')).toEqual([])
+    expect(done.log.some((entry) => entry.warnings?.some((warning) => warning.includes('skipped')))).toBe(true)
+  })
+
+  test('an unreadable page on an allowed site is still a page that did not load', async () => {
+    const { adapter } = makeAdapter(site(addresses(1)))
+    redirecting(adapter, adUrl(1), adUrl(1))
+    const state = await run(singleDoc(), adapter, { diagnostic: true })
+    expect(state.failure?.code).toBe('BROKEN_PAGE')
   })
 
   test('an item page without the expected result is waited for, as after navigate', async () => {

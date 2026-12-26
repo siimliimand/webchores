@@ -157,4 +157,51 @@ describe('itemAddress and allLinked', () => {
     expect(allLinked(all('<ul><li><a href="https://x.example/1">1</a></li><li>2</li></ul>'), 'https://x.example/list')).toBe(false)
     expect(allLinked([], 'https://x.example/list')).toBe(false)
   })
+
+  test('a long list may hold a "view all" entry and an item shown twice', () => {
+    const jobs = Array.from({ length: 40 }, (_, n) => `https://x.example/job/${n}`)
+    const rows = (addresses: string[]): Element[] => all(`<ul>${addresses.map((address) => `<li><a href="${address}">a</a></li>`).join('')}</ul>`)
+    expect(allLinked(rows([...jobs, jobs[0] as string, 'https://x.example/list']), 'https://x.example/list')).toBe(true)
+    // Rows whose links are all the same ("Apply") tell no items apart.
+    expect(allLinked(rows(jobs.map(() => 'https://x.example/apply')), 'https://x.example/list')).toBe(false)
+    expect(allLinked(rows(jobs.map((_, n) => `https://x.example/list#${n}`)), 'https://x.example/list')).toBe(false)
+  })
+})
+
+describe('a list with an advert among its items', () => {
+  const pick = (html: string, selector: string) => {
+    document.body.innerHTML = html
+    return findGroup(document, { include: [document.querySelector(selector) as Element], skipOdd: true })
+  }
+  const origin = window.location.origin
+  const list = (hrefs: string[]): string => `<ul id="jobs">${hrefs.map((href, n) => `<li><a href="${href}">Item ${n}</a></li>`).join('')}</ul>`
+  const jobs = Array.from({ length: 30 }, (_, n) => `/remote-jobs/job-${n}`)
+
+  test('the entry whose link leads elsewhere is left out of the rule', () => {
+    const group = pick(list([...jobs.slice(0, 2), '/listing_ads/13/click', ...jobs.slice(2)]), 'a[href="/remote-jobs/job-0"]')
+    expect(group?.locator).toContain('[href^="/remote-jobs/"]')
+    expect(group?.count).toBe(30)
+    expect(group?.elements.map((element) => element.getAttribute('href'))).toEqual(jobs)
+  })
+
+  test('links written with the site in front are read the same way', () => {
+    const full = jobs.map((href) => `${origin}${href}`)
+    expect(pick(list([...full, `${origin}/apply`]), 'a')?.count).toBe(30)
+  })
+
+  test.each([
+    ['links that lead all over the site', jobs.map((_, n) => `/section-${n % 3}/page-${n}`)],
+    ['a short list', [...jobs.slice(0, 10), '/listing_ads/13/click']],
+    ['several other entries', [...jobs, '/a/1', '/b/2', '/c/3']],
+  ])('%s are all kept', (_name, hrefs) => {
+    expect(pick(list(hrefs), 'a')?.count).toBe(hrefs.length)
+  })
+
+  test('the entry the user chose is never left out', () => {
+    expect(pick(list([...jobs, '/listing_ads/13/click']), 'a[href="/listing_ads/13/click"]')?.count).toBe(31)
+  })
+  test('a list the user points at is left as it is', () => {
+    document.body.innerHTML = list([...jobs, '/listing_ads/13/click'])
+    expect(findGroup(document, { include: [document.querySelector('a') as Element] })?.count).toBe(31)
+  })
 })

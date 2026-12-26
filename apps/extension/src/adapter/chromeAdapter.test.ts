@@ -273,6 +273,12 @@ describe('openPage', () => {
     expect(h.bus.sentOf('page-ready').length).toBeGreaterThanOrEqual(1)
   })
 
+  test('a finished tab that no page answers in says where it ended, for the run to judge', async () => {
+    const h = makeHarness({ pageReadyTimeoutMs: 10 })
+    h.bus.get = async (tabId) => ({ id: tabId, status: 'complete' })
+    await expect(h.adapter.openPage('https://portal.example/x')).rejects.toMatchObject({ name: 'PageNotReadableError', url: undefined })
+  })
+
   test('the first navigate has no correlation: raw tab creation in the automation window + late registration on the first arm', async () => {
     const h = makeHarness({ correlation: null })
     const pending = h.adapter.openPage('https://portal.example/statements')

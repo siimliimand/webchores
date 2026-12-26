@@ -56,7 +56,7 @@ import type {
   WaitCheck,
   WaitOutcome,
 } from '@bwa/interpreter'
-import { PaymentButtonError } from '@bwa/interpreter'
+import { PaymentButtonError, PAGE_NOT_READABLE } from '@bwa/interpreter'
 import type { AlarmsDep } from '../host/types'
 import { parseSignInExpireAlarmName } from '../host/signIn'
 import { parseStepAlarmName } from '../host/watchdog'
@@ -92,7 +92,8 @@ export class AdapterTimeoutError extends Error {
 /** The `chrome.tabs` slice the adapter acts through (injected for tests). */
 export interface TabsMessagingDep {
   create(createData: { windowId?: number; url?: string; active?: boolean }): Promise<{ id: number }>
-  get(tabId: number): Promise<{ id: number }>
+  /** `url` is present only for a site the extension may read. */
+  get(tabId: number): Promise<{ id: number; url?: string; status?: string }>
   remove(tabId: number): Promise<void>
   /** Loads an address in an open tab. Optional: without it a kept tab is taken up as it is. */
   update?(tabId: number, update: { url?: string; active?: boolean }): Promise<unknown>
@@ -295,6 +296,17 @@ export type PageCaptureSaver = (name: string, bytes: Uint8Array, mime: string, o
 /** True when Chrome reports that no page in the tab listens, or that the page went away before it answered. */
 function betweenPages(error: unknown): boolean {
   return error instanceof Error && /Receiving end does not exist|message (port|channel) closed|back\/forward cache/i.test(error.message)
+}
+
+/** The tab finished loading a page that cannot be read; `url` is missing for a site the extension may not see. */
+export class PageNotReadableError extends Error {
+  constructor(
+    message: string,
+    readonly url?: string,
+  ) {
+    super(message)
+    this.name = PAGE_NOT_READABLE
+  }
 }
 
 /** How long a wait whose page answered nothing goes on asking the page that replaces it, however short its deadline (ms). */
@@ -1276,9 +1288,20 @@ export function createChromePageAdapter(deps: ChromePageAdapterDeps): ChromePage
         notifiedTabs.add(entry.tabId)
         return
       }
-      if (deps.now().getTime() >= deadline) throw new AdapterTimeoutError(`page-ready for tab ${entry.tabId}`, timeoutMs)
+      if (deps.now().getTime() >= deadline) await noPage(entry.tabId, timeoutMs)
       await delay(100)
     }
+  }
+
+  /**
+   * No page answered. A tab that has finished loading holds one the run's
+   * script is not in: its address says whether the site sent it elsewhere.
+   */
+  async function noPage(tabId: number, timeoutMs: number): Promise<never> {
+    const timedOut = new AdapterTimeoutError(`page-ready for tab ${tabId}`, timeoutMs)
+    const tab = await deps.tabs.get(tabId).catch(() => null)
+    if (tab?.status === 'complete') throw new PageNotReadableError(timedOut.message, tab.url)
+    throw timedOut
   }
 
   async function waitForPageReady(tabId: number): Promise<void> {
@@ -1299,9 +1322,7 @@ export function createChromePageAdapter(deps: ChromePageAdapterDeps): ChromePage
         // retry until the deadline.
       }
       const remaining = deadline - deps.now().getTime()
-      if (remaining <= 0) {
-        throw new AdapterTimeoutError(`page-ready for tab ${tabId}`, timeoutMs)
-      }
+      if (remaining <= 0) await noPage(tabId, timeoutMs)
       await delay(Math.min(remaining, 250))
     }
   }

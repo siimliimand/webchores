@@ -342,6 +342,18 @@ function hasSeveralCaptions(step: WorkflowDocument['steps'][number]): step is Ex
 }
 
 /**
+ * The first target behind a step that every page it leads to has: a value that may be missing (also the one a
+ * condition reads) is looked past, with the conditions.
+ */
+function certainTargetAfter(steps: WorkflowDocument['steps'], index: number): string | undefined {
+  for (const step of steps.slice(index + 1)) {
+    if (step.type === 'branch' || (step.type === 'extract' && step.optional === true)) continue
+    return 'target' in step ? step.target?.locators[0] : undefined
+  }
+  return undefined
+}
+
+/**
  * A step that opens a page or clicks is done when the NEXT step's target is
  * there — true when the session ran, whether the click changed the page or
  * not, and it makes the run wait for pages that fill in slowly. (The
@@ -359,7 +371,10 @@ export function withNextTargetExpects(doc: WorkflowDocument): WorkflowDocument {
       if (hasSeveralCaptions(step)) return { ...step, expect: { ...step.expect, timeoutMs: SEVERAL_CAPTIONS_WAIT_MS } }
       if (step.type !== 'click' && step.type !== 'navigate') return step
       const next = doc.steps[index + 1]
-      const locator = next !== undefined && hasSeveralCaptions(next) ? undefined : next !== undefined && 'target' in next ? next.target?.locators[0] : undefined
+      const nextTarget = next !== undefined && 'target' in next ? next.target?.locators[0] : undefined
+      // A value that may be missing is missing on some pages: a later one that every page has is the better sign.
+      const mayLack = step.type === 'click' && next?.type === 'extract' && next.optional === true
+      const locator = next !== undefined && hasSeveralCaptions(next) ? undefined : mayLack ? (certainTargetAfter(doc.steps, index) ?? nextTarget) : nextTarget
       if (locator === undefined && step.type === 'navigate') return step
       // Another site may open slowly after the click: wait longer than the default.
       return { ...step, expect: { elementPresent: locator ?? 'css=body', timeoutMs: NEXT_TARGET_WAIT_MS } }

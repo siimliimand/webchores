@@ -44,3 +44,20 @@ All groups are in phase 3 (teaching loop).
 - [x] 6.1 End-to-end test with a scripted AI on a fixture job list with previews, filters and an optional salary, including Stop; verify with `pnpm e2e`
 - [x] 6.2 Typecheck, lint, unit tests, extension build and manifest test pass
 - [ ] 6.3 The owner builds the weworkremotely job from its sentence; record turns, cost and every wrong action in `docs/soak-findings.md`
+
+## 7. Faults of the second build
+
+- [x] 7.1 A long list with a "view all" entry or a repeated item is opened by address; verify with `similarItems` tests
+- [x] 7.2 A navigation waits for the tab to finish loading, and a failed item is opened from its list once more; verify with `pageLoad` and session tests
+- [x] 7.3 The AI gets one turn with the failed step before the user is asked; verify with a session test
+- [x] 7.4 An id that was not sent is refused; verify with a session test
+- [x] 7.5 The instructions keep a rule's value read when it is not saved; verify with the drafting tests
+
+## 8. Faults of the third build
+
+- [x] 8.1 An item whose address redirects off the sites is skipped, in test runs too; verify with `openAddress` and adapter tests
+- [x] 8.2 A list leaves out the odd link, such as an advert; verify with `similarItems` tests
+- [x] 8.3 A word rule on a heading or one list link reads the section or list; verify with `wholeField` and session tests
+- [x] 8.4 A list bullet is no caption of the next; verify with locator tests
+- [x] 8.5 The check of a loaded page skips values that may be missing; verify with a log test
+- [x] 8.6 The AI is told when the shown item does not meet its condition, and how to match the site's words; verify with a session test

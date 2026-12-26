@@ -42,6 +42,7 @@ import { computeLocatorCandidates } from '../recorder/locators'
 import { allLinked, findGroup, findListAgain, itemAddress, type Group } from './similarItems'
 import { captionOfValue, captionsAround, isMainHeading, pageFields } from './captions'
 import { rowAround } from './rows'
+import { wholeFieldOf } from './wholeField'
 import { isWebLink, paymentButtonName, pressLabel } from './paymentButton'
 
 /** The step-execution request the `builder-run-step` command carries. */
@@ -506,13 +507,14 @@ export function createBuilderFrame(deps: BuilderFrameDeps = {}): BuilderFrameCon
       }
       case 'builder-highlight-proposal': {
         if (outlineBuild === null) return { type: 'builder-highlight-proposal-result', ok: false, reason: 'no-outline' }
-        const element = outlineBuild.index.resolve(command.id)
-        if (element === null) {
+        const named = outlineBuild.index.resolve(command.id)
+        if (named === null) {
           return { type: 'builder-highlight-proposal-result', ok: false, reason: 'unknown-id' }
         }
+        const entry = outlineBuild.index.entryFor(named)
+        const element = command.whole === true && entry?.role !== 'caption' ? wholeFieldOf(named) : named
         overlayOf().setProposal(element, { step: command.step, kind: command.kind })
         const scope = element.ownerDocument ?? doc
-        const entry = outlineBuild.index.entryFor(element)
         // A caption entry stands for the value beside it: the ad's fields are
         // optional, so the caption (never a position) is what finds it again.
         const captionLocator = entry !== null && entry.role === 'caption' && entry.name !== '' ? `beside=${entry.name}` : null
@@ -522,6 +524,8 @@ export function createBuilderFrame(deps: BuilderFrameDeps = {}): BuilderFrameCon
             : computeLocatorCandidates(scope, element)
         // A value that is read: its caption finds it on the other items, its text and position may not.
         const readCaption = captionLocator === null && command.kind === 'extract' ? captionOfValue(scope, element) : null
+        // A whole section or list is found by its place: its own words are this one item's.
+        if (element !== named) candidates = candidates.filter((candidate) => candidate.locator.startsWith('css='))
         // Locators must stay in the schema's order (role first, css and position last), so those that would stand
         // before it go: they name this one item by its own words anyway.
         if (readCaption !== null) {
@@ -531,7 +535,7 @@ export function createBuilderFrame(deps: BuilderFrameDeps = {}): BuilderFrameCon
         }
         // A navigate runs from the target's address.
         const href = itemAddress(element)
-        const group = command.kind === 'click' || command.kind === 'download' ? findGroup(doc, { include: [element] }) : null
+        const group = command.kind === 'click' || command.kind === 'download' ? findGroup(doc, { include: [element], skipOdd: true }) : null
         const similar = infoOf(group)
         if (group !== null && similar !== null && allLinked(group.elements, currentUrl())) similar.linked = true
         return {

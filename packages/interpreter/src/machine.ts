@@ -1181,6 +1181,9 @@ async function actingPageExecutor(ctx: StepContext): Promise<StepOutcome> {
   return failed ?? { kind: 'passed' }
 }
 
+/** The `name` of the error an adapter throws when a tab finished loading a page it cannot read (it may carry `url`). */
+export const PAGE_NOT_READABLE = 'PageNotReadableError'
+
 /** The protocols an item's address may have: anything else opens no page. */
 function isWebAddress(url: string): boolean {
   try {
@@ -1232,6 +1235,13 @@ async function openItemAddress(ctx: StepContext, session: PageSession, step: Ext
         ? await ctx.adapter.openTab(ctx.activeTab, url, { load: true })
         : await ctx.adapter.openPage(url, { reuseExisting: true, load: true })
   } catch (e) {
+    // The site sent the tab to a page the run may not read: that is this item's doing, not a slow page.
+    if (e instanceof Error && e.name === PAGE_NOT_READABLE) {
+      const at = (e as Error & { url?: string }).url
+      const where = at === undefined ? undefined : checkUrlAllowed(at, domains)
+      if (where === undefined) return { kind: 'failed', code: FAILURE_CODES.OFF_SITE, itemOnly: true, message: `Step "${step.id}": the item's address led to a site outside the declared sites (${domains.join(', ')}); nothing is read or done there.` }
+      if (!where.allowed) return outside('led to', where.host)
+    }
     return {
       kind: 'failed',
       code: FAILURE_CODES.BROKEN_PAGE,
@@ -3309,7 +3319,9 @@ function handleItemFailure(
 ): RunState | null {
   const frame = state.loop
   const progress = frame === undefined ? undefined : progressOf(state, frame.loopStepId)
-  if (frame === undefined || frame.currentId === undefined || progress === undefined || state.eachLimit !== undefined) return null
+  // A test run keeps no progress, but an item that leads off the sites is no fault of the workflow there either.
+  if (state.eachLimit !== undefined) return outcome.itemOnly === true ? skipInTestRun(state, doc, step) : null
+  if (frame === undefined || frame.currentId === undefined || progress === undefined) return null
   // The progress of THIS repeat goes back where it belongs (an inner repeat keeps its own).
   const put = (base: RunState, level: ItemProgress): RunState => withProgressOf(doc, base, level)
   if (!frame.bodyIds.includes(step.id)) return null
@@ -3401,6 +3413,21 @@ function handleItemFailure(
     })
   }
   return leave('aside', { progress: failedProgress, attempt: 0 })
+}
+
+/** Leaves the item of a test run and goes on with the next one; the log says why, without failing the test. */
+function skipInTestRun(state: RunState, doc: WorkflowDocument, step: WorkflowStep): RunState | null {
+  const frame = state.loop
+  if (frame === undefined || !frame.bodyIds.includes(step.id)) return null
+  const lastId = frame.bodyIds[frame.bodyIds.length - 1] ?? ''
+  const lastIndex = stepIndexById(doc, lastId)
+  const loopIndex = stepIndexById(doc, frame.loopStepId)
+  if (lastIndex === undefined || loopIndex === undefined || step.id === lastId) return null
+  const failed = state.log[state.log.length - 1]
+  const log = failed === undefined ? state.log : [...state.log.slice(0, -1), { ...failed, status: 'warned' as const, warnings: [...(failed.warnings ?? []), 'this item leads outside the declared sites, so it was skipped'] }]
+  // The steps end by going back to the list: do that first.
+  if (doc.steps[lastIndex]?.type === 'navigate') return { ...state, log, stepIndex: lastIndex, loop: { ...frame, bodyPos: frame.bodyIds.length - 1, abort: 'aside' } }
+  return { ...state, log, stepIndex: loopIndex, loop: { ...frame, iteration: frame.iteration + 1, bodyPos: 0, abort: 'aside' } }
 }
 
 async function runCurrentStep(

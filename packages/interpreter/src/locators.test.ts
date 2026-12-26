@@ -7,7 +7,7 @@
  */
 import { describe, expect, test } from 'vitest'
 import { JSDOM } from 'jsdom'
-import { accessibleName, computedRole, deepQueryAll, isElementVisible, resolveLocator, resolveWithin } from './locators'
+import { accessibleName, computedRole, deepQueryAll, findCaptionPairs, isElementVisible, resolveLocator, resolveWithin } from './locators'
 
 function dom(html: string): { root: ParentNode; win: Window } {
   const jsdom = new JSDOM(`<!doctype html><html><body>${html}</body></html>`)
@@ -327,5 +327,17 @@ describe('one item of a list (nth=…|…)', () => {
     expect(resolveLocator('nth=2|css=li a', document)?.matchCount).toBe(1)
     expect(resolveLocator('nth=3|css=li a', document)).toBeNull()
     expect(resolveLocator('nth={{x}}|css=li a', document)).toBeNull()
+  })
+})
+
+describe('list bullets are no captions', () => {
+  test('one entry of a list is not the caption of the next, and a field inside an entry still has its own', () => {
+    const d = dom('<ul><li>Posted 24 hours ago</li><li>Apply before 21 January</li><li><div>Country</div><div><a>Estonia</a></div></li></ul><ul><li><span>5 years of experience</span></li><li><span>Good English</span></li><li><span>Remote</span></li></ul>')
+    expect(findCaptionPairs(d.root).map((pair) => pair.captionText)).toEqual(['Country'])
+  })
+
+  test('two entries side by side may still be a caption and its value', () => {
+    const d = dom('<ul><li>Price</li><li>20 EUR</li></ul>')
+    expect(findCaptionPairs(d.root).map((pair) => pair.captionText)).toEqual(['Price'])
   })
 })

@@ -118,6 +118,7 @@ export function createBridgedDeps(send: BridgeSend): BridgedDeps {
 
   const windows: WindowsDep = {
     create: async (createData) => (await callBridge(send, 'windows', 'create', [createData])) as { id: number },
+    getLastFocused: async () => (await callBridge(send, 'windows', 'getLastFocused', [])) as Awaited<ReturnType<NonNullable<WindowsDep['getLastFocused']>>>,
     get: async (windowId) => (await callBridge(send, 'windows', 'get', [windowId])) as { id: number },
     update: async (windowId, updateInfo) => callBridge(send, 'windows', 'update', [windowId, updateInfo]),
   }

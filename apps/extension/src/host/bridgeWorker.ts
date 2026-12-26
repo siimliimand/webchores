@@ -35,7 +35,7 @@ export const BRIDGE_METHODS = {
   storage: ['get', 'set', 'setMany', 'remove'],
   alarms: ['create', 'clear', 'get'],
   permissions: ['contains'],
-  windows: ['create', 'get', 'update'],
+  windows: ['create', 'get', 'getLastFocused', 'update'],
   tabs: ['create', 'get', 'sendMessage', 'remove'],
   badge: ['setBadgeText', 'setBadgeBackgroundColor', 'setTitle'],
 } as const satisfies Record<string, readonly string[]>
@@ -122,6 +122,8 @@ export async function executeBridgeCall(deps: BridgeWorkerDeps, namespace: strin
       return deps.windows.create(obj(first, 'windows.create createData'))
     case 'windows.get':
       return deps.windows.get(num(first, 'windows.get windowId'))
+    case 'windows.getLastFocused':
+      return deps.windows.getLastFocused?.() ?? {}
     case 'windows.update':
       return deps.windows.update(num(first, 'windows.update windowId'), obj(second, 'windows.update updateInfo'))
     // tabs (the automation window manager + the page adapter's messaging)

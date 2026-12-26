@@ -32,6 +32,7 @@
 
 import { browser, defineBackground } from '#imports'
 import { createTabRegistry } from '../builder/openedTabs'
+import { waitForLoadedPage } from '../builder/pageLoad'
 import {
   buildStatusSnapshot,
   createHost,
@@ -231,6 +232,10 @@ const windows: WindowsDep = {
     const tabId = created?.tabs?.[0]?.id
     return { id, ...(tabId !== undefined ? { tabId } : {}) }
   },
+  getLastFocused: async () => {
+    const { left, top, width, height } = await browser.windows.getLastFocused()
+    return { ...(left !== undefined ? { left } : {}), ...(top !== undefined ? { top } : {}), ...(width !== undefined ? { width } : {}), ...(height !== undefined ? { height } : {}) }
+  },
   get: async (windowId) => {
     const found = await browser.windows.get(windowId)
     const id = found?.id
@@ -260,8 +265,8 @@ const tabs: TabsDep = {
 const tabsMessaging: TabsMessagingDep = {
   create: tabs.create,
   get: async (tabId) => {
-    const found = await tabs.get(tabId)
-    return { id: found.id }
+    const found = await browser.tabs.get(tabId)
+    return { id: found.id ?? tabId, ...(found.url !== undefined ? { url: found.url } : {}), ...(found.status !== undefined ? { status: found.status } : {}) }
   },
   remove: (tabId) => browser.tabs.remove(tabId),
   update: (tabId, update) => browser.tabs.update(tabId, update),
@@ -1102,19 +1107,20 @@ async function runBuilderStepInTab(tab: BuilderTabTarget, request: BuilderRunReq
     } catch (error) {
       return { ok: false, error: `the page could not be opened: ${error instanceof Error ? error.message : String(error)}` }
     }
-    const deadline = Date.now() + BUILDER_NAVIGATE_SETTLE_MS
-    let landedUrl: string | null = null
-    while (Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, BUILDER_NAVIGATE_POLL_MS))
-      const reply = await sendBuilderCommand(tab, { type: 'builder-page-status', sessionId: tab.sessionId })
-      if (typeof reply === 'object' && reply !== null && (reply as { type?: unknown }).type === 'builder-page-status-result') {
-        const status = reply as { ready?: boolean; url?: string }
-        if (status.ready === true && typeof status.url === 'string') {
-          landedUrl = status.url
-          break
-        }
-      }
-    }
+    const landedUrl = await waitForLoadedPage(
+      {
+        frameUrl: async () => {
+          const reply = await sendBuilderCommand(tab, { type: 'builder-page-status', sessionId: tab.sessionId })
+          if (typeof reply !== 'object' || reply === null || (reply as { type?: unknown }).type !== 'builder-page-status-result') return null
+          const status = reply as { ready?: boolean; url?: string }
+          return status.ready === true && typeof status.url === 'string' ? status.url : null
+        },
+        loading: async () => (await browser.tabs.get(tab.tabId).catch(() => null))?.status === 'loading',
+        wait: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+        now: () => Date.now(),
+      },
+      BUILDER_NAVIGATE_SETTLE_MS,
+    )
     if (landedUrl === null) return { ok: false, error: 'the page did not finish loading within 20 seconds' }
     const settled = await checkExpectInTab(tab, request, landedUrl)
     return { ok: true, url: settled.url, checks: settled.checks }

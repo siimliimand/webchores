@@ -51,6 +51,8 @@ export interface GroupQuery {
   exclude?: readonly Element[]
   /** The group shown now: the rule that changes it least wins. */
   previous?: readonly Element[]
+  /** Leave out links that lead elsewhere than nearly all others do: for a list the AI names, never one the user points at. */
+  skipOdd?: true
 }
 
 const MAX_NAMES = 200
@@ -215,18 +217,55 @@ export function itemAddress(element: Element): string | null {
 
 const withoutFragment = (url: string): string => url.split('#')[0] ?? ''
 
-/** True when every element has an item address, no two the same and none the open page's (fragments aside). */
+/**
+ * True when every element has an item address and the addresses tell the items apart (fragments aside): no two the
+ * same and none the open page's. A long list may hold a few entries that break this ("view all", an advertised item
+ * shown twice): one odd entry in 20 leading to the open page, one repeated address in 10.
+ */
 export function allLinked(elements: readonly Element[], pageUrl: string): boolean {
-  const seen = new Set([withoutFragment(pageUrl)])
-  return (
-    elements.length > 0 &&
-    elements.every((element) => {
-      const address = itemAddress(element)
-      if (address === null || seen.has(withoutFragment(address))) return false
-      seen.add(withoutFragment(address))
-      return true
-    })
-  )
+  const addresses: string[] = []
+  for (const element of elements) {
+    const address = itemAddress(element)
+    if (address === null) return false
+    addresses.push(withoutFragment(address))
+  }
+  const own = addresses.filter((address) => address !== withoutFragment(pageUrl))
+  if (own.length === 0 || addresses.length - own.length > Math.floor(addresses.length / 20)) return false
+  return own.length - new Set(own).size <= Math.floor(own.length / 10)
+}
+
+/** A list shorter than this is too short to say which of its links is the odd one. */
+const MIN_ITEMS_FOR_ODD = 20
+
+/** The first folder of a link to a page inside a folder of this site, as written in the page: "/jobs/". */
+function folderOf(element: Element): string | null {
+  if (element.tagName !== 'A') return null
+  const written = element.getAttribute('href') ?? ''
+  const link = element as HTMLAnchorElement
+  if (link.origin !== element.ownerDocument.location.origin) return null
+  const start = written.startsWith(link.origin) ? link.origin : ''
+  const folder = /^\/[A-Za-z0-9._~%-]+\/(?=[^?#])/.exec(written.slice(start.length))?.[0]
+  return folder === undefined ? null : `${start}${folder}`
+}
+
+/**
+ * The same list without its odd entries (an advert, "view all"): when 19 links in 20 or more lead into one folder of
+ * the site and the rest elsewhere, the rule asks for that folder. Null when no such folder stands out, when an entry
+ * the user chose is outside it, or when the narrower rule would not find exactly those links.
+ */
+function withoutOddLinks(doc: Document, locator: string, elements: readonly Element[], include: readonly Element[]): { locator: string; elements: Element[] } | null {
+  if (elements.length < MIN_ITEMS_FOR_ODD || !locator.startsWith('css=')) return null
+  const folders = elements.map(folderOf)
+  const counts = new Map<string, number>()
+  for (const folder of folders) if (folder !== null) counts.set(folder, (counts.get(folder) ?? 0) + 1)
+  const [folder, count] = [...counts].sort((a, b) => b[1] - a[1])[0] ?? ['', 0]
+  if (count === elements.length || elements.length - count > Math.floor(elements.length / 20)) return null
+  const kept = elements.filter((_, index) => folders[index] === folder)
+  if (!include.every((element) => kept.includes(element))) return null
+  const narrower = `${locator}[href^="${folder}"]`
+  if (parseLocator(narrower) === null) return null
+  const found = resolveLocatorCandidates(narrower, doc)
+  return found.length === kept.length && kept.every((element) => found.includes(element)) ? { locator: narrower, elements: found } : null
 }
 
 /**
@@ -267,6 +306,8 @@ export function findGroup(doc: Document, query: GroupQuery, now: () => number = 
     if (best === null || away < best.distance) best = { locator, elements, distance: away }
   }
   if (best === null) return null
+  const narrowed = query.skipOdd === true ? withoutOddLinks(doc, best.locator, best.elements, include) : null
+  if (narrowed !== null) best = { ...best, ...narrowed }
   return { locator: best.locator, count: best.elements.length, names: namesOf(doc, best.elements), paymentButtons: paymentButtonsOf(best.elements), elements: best.elements }
 }
 

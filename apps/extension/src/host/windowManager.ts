@@ -138,11 +138,28 @@ export function createWindowManager(deps: WindowManagerDeps): AutomationWindowMa
         cachedWindowId = undefined
       }
     }
-    const created = await deps.windows.create({ focused: false, type: 'normal', url: 'about:blank' })
+    const created = await createWindow()
     cachedWindowId = created.id
     blankTabId = created.tabId
     await getStorageDriver().set(WINDOW_KEY, { windowId: created.id, ...(created.tabId !== undefined ? { blankTabId: created.tabId } : {}) } satisfies PersistedWindow)
     return created.id
+  }
+
+  /**
+   * The run's window is as large as the one the user is in, and lies over it: a site shows a run the page it
+   * showed the user, and nothing is cut off in a small window.
+   */
+  async function createWindow(): Promise<{ id: number; tabId?: number }> {
+    const plain = { focused: false, type: 'normal' as const, url: 'about:blank' }
+    const used = await deps.windows.getLastFocused?.().catch(() => undefined)
+    const { left, top, width, height } = used ?? {}
+    if (width === undefined || height === undefined) return deps.windows.create(plain)
+    try {
+      return await deps.windows.create({ ...plain, width, height, ...(left !== undefined && top !== undefined ? { left, top } : {}) })
+    } catch {
+      // Chrome refuses a place that is mostly off the screen.
+      return deps.windows.create(plain)
+    }
   }
 
   /**

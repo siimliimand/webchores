@@ -187,6 +187,87 @@ After a payment button was pressed, or may have been, the AI MUST NOT press it a
 - **WHEN** the button's words change after the user's "Yes"
 - **THEN** it is not pressed
 
+### Requirement: An item counts as shown only on the loaded page
+
+After the extension opens or reloads a page during a build, it MUST NOT act on the page that was there before. A page that does not finish loading MUST be taken as it is after a time limit. When a repeat's step fails on an item opened from its list, the item MUST be opened from the list once more before it counts as failed.
+
+#### Scenario: Slow reload of the list
+
+- **WHEN** the list is opened again and the old page still answers while the new one loads
+- **THEN** the item is opened only on the new page
+
+### Requirement: A few odd entries do not stop opening by address
+
+A long list MUST still be opened by address when one entry in 20 leads to the list's own page, or one address in 10 is repeated. A list whose links do not tell its items apart MUST be clicked.
+
+#### Scenario: "View all" in a list of jobs
+
+- **WHEN** 317 jobs are followed by a "view all" entry
+- **THEN** each job's own page is opened
+
+### Requirement: The AI learns why an item could not be shown
+
+When an item cannot be shown again, the AI MUST get one turn with the step that failed and why before the user is asked.
+
+#### Scenario: A tab that is not there
+
+- **WHEN** a step of the repeat finds nothing on a reopened item
+- **THEN** the next turn names that step, and the AI can take it out
+
+### Requirement: The AI names only elements it was sent
+
+An element that is not in the latest outline sent to the AI MUST be refused, also when the page still knows it.
+
+#### Scenario: A guessed id
+
+- **WHEN** the AI names an id it was not sent
+- **THEN** nothing is read or pressed and the AI is told to use an id from the outline
+
+### Requirement: Not saving a value does not drop a rule
+
+The AI MUST be told to keep reading a value that a rule of the job needs when the user only does not want it saved, and to say when a rule will not be checked.
+
+#### Scenario: "I do not want to keep region"
+
+- **WHEN** the job filters on region and the user does not want region saved
+- **THEN** region is left out of the saved row and the AI is told not to drop its read
+
+### Requirement: An advert is no item of a list
+
+In a list of 20 or more, when at least 19 links in 20 lead into one folder of the site, the others MUST be left out of a list the AI names. A list the user points at MUST stay as found.
+
+#### Scenario: An advert among jobs
+
+- **WHEN** 317 entries link into the jobs folder and one links to an advert
+- **THEN** the repeat runs over the 317 jobs
+
+### Requirement: A rule about words reads the whole field
+
+When the AI states a "contains" or "does not contain" rule on a section heading below the page title, the section MUST be read; on one link of a list of three or more, the list.
+
+#### Scenario: A country among many
+
+- **WHEN** the AI puts the rule "Estonia" on the Estonia link of a country list
+- **THEN** every item's whole country list is read
+
+### Requirement: The AI learns when the shown item fails its rule
+
+When the AI's condition does not hold for the item shown, the AI MUST be told so in its next turn.
+
+#### Scenario: Words the site does not use
+
+- **WHEN** the rule asks for "Europe" and the page lists countries
+- **THEN** the AI is told the item does not meet the rule it added
+
+### Requirement: The sign of a loaded page is always there
+
+The check that a clicked or opened page has loaded MUST NOT rest on a value that may be missing, nor on one a condition reads, when a later value can serve. A page opened by an item's address MUST NOT rest on such a value at all.
+
+#### Scenario: A rule on a block some pages lack
+
+- **WHEN** the first read on an item is that of a condition
+- **THEN** the check names a later value, or only that the page is there
+
 ## MODIFIED Requirements
 
 ### Requirement: The AI judges whether a step moves money

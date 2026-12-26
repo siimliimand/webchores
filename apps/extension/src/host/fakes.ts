@@ -99,13 +99,16 @@ interface FakeTab {
 export class FakeWindowsTabs {
   readonly windows = new Map<number, FakeWindow>()
   readonly tabs = new Map<number, FakeTab>()
-  readonly createdWindows: Array<{ focused?: boolean; type?: string; url?: string }> = []
+  readonly createdWindows: Array<{ focused?: boolean; type?: string; url?: string; left?: number; top?: number; width?: number; height?: number }> = []
+  /** The window the user is in; undefined when Chrome names no size. */
+  lastFocused: { left?: number; top?: number; width?: number; height?: number } = {}
   readonly createdTabs: Array<{ windowId?: number; url?: string; active?: boolean }> = []
   readonly updates: Array<{ windowId: number; updateInfo: { focused?: boolean; state?: string } }> = []
   private nextWindowId = 1
   private nextTabId = 1
 
   readonly windowsDep: WindowsDep = {
+    getLastFocused: async () => this.lastFocused,
     create: async (createData) => {
       this.createdWindows.push({ ...createData })
       const id = this.nextWindowId++

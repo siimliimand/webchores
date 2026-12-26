@@ -48,7 +48,10 @@ function inputOf(proposal: BuilderPendingProposal, ran: BuilderRanStep | null, v
     if (stored !== undefined || further !== undefined) {
       const condition = stored === undefined ? undefined : toCondition(`s${proposal.step}`, stored)
       const comparisons = further !== undefined ? [further.comparison] : (condition?.comparisons ?? [])
-      return { kind: 'condition', value: bare(action.value), comparisons, holds: ran?.conditionMatched === true }
+      // A condition's read has a name of the extension's own (`cond_1`): the field is called by its caption.
+      const own = bare(action.value)
+      const value = !/^cond_\d+$/.test(own) ? own : proposal.entry?.role === 'caption' && name !== '' ? name : 'value'
+      return { kind: 'condition', value, comparisons, ...(condition === undefined ? {} : { join: condition.join }), holds: ran?.conditionMatched === true }
     }
     switch (action.kind) {
       case 'click':

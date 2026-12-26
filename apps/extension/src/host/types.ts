@@ -50,10 +50,19 @@ export interface PermissionsDep {
   contains(request: { origins?: string[]; permissions?: string[] }): Promise<boolean>
 }
 
+export interface WindowBounds {
+  left: number
+  top: number
+  width: number
+  height: number
+}
+
 /** The `chrome.windows` slice the automation window manager uses (task 4.5). */
 export interface WindowsDep {
   /** `tabId` is the tab the window opened with, when Chrome names it. */
-  create(createData: { focused?: boolean; type?: 'normal' | 'popup'; url?: string }): Promise<{ id: number; tabId?: number }>
+  create(createData: { focused?: boolean; type?: 'normal' | 'popup'; url?: string } & Partial<WindowBounds>): Promise<{ id: number; tabId?: number }>
+  /** Where the window the user last used is, and how large. */
+  getLastFocused?(): Promise<Partial<WindowBounds>>
   /** Rejects when the window no longer exists (tab/window liveness probes). */
   get(windowId: number): Promise<{ id: number }>
   update(windowId: number, updateInfo: { focused?: boolean; state?: 'normal' | 'minimized' | 'maximized' | 'fullscreen' }): Promise<unknown>

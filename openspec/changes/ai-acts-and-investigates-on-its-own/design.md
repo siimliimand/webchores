@@ -96,6 +96,25 @@ Optional `AI_BUILD_STRONG_MODEL` with its two prices; the purpose `build-step` c
 - The "Yes" carries the button's words; a button that reads otherwise is not pressed.
 - In AI-led building a stored value is typed only when the user gave it (`text` from their words, or answered in the panel).
 
+### Added after the second build
+
+The next build (9 turns) read one item, could not show any item again and never made the time zone rule.
+
+- Decision 8 did not take effect: "linked" asked for a distinct address on every one of 318 entries. A long list now tolerates a few odd entries. Which entry broke it was not seen.
+- A navigation took the first "ready" answer, which the old page can still give while the new one loads. It now waits until the tab has finished, for at most 12 seconds. That this caused the failed clicks is inferred from the code, not observed.
+- The failure's reason was dropped and the user asked at once. The reason now goes to the AI, which gets one turn.
+- The page resolves ids the AI was never sent; a guessed id read the wrong element. Only ids in the latest outline count.
+
+### Added after the third build
+
+The workflow was saved, and both test runs failed on an advert in the list; it would also have saved nothing useful.
+
+- The advert's address is on the site and redirects off it. The tab then holds no page the run can read, which was told as "did not load" and ended the run. The adapter now says where a finished tab ended, and the item is skipped, in test runs too.
+- A list of 20 or more whose links lead into one folder, but for one in 20, is narrowed to that folder. Not checked on the real site: the advert's link was taken from the browser's history.
+- The outline has no entry for a block of text, so the AI put the word rule on the section's heading and the country rule on one country. In AI-led building a word rule on a heading now reads the section, and on one link of a list the list.
+- List bullets were read as captions of each other, so values were found by another item's own words. That this is the page's structure is inferred from the outline.
+- Still open: nothing checks a read on a second item before the repeat is closed.
+
 ## Risks / Trade-offs
 
 - [The AI sends, deletes or changes something on a signed-in site] → accepted by the owner for all users; warned on the start screen; Stop; every action is listed. It cannot be undone.

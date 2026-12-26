@@ -2062,7 +2062,8 @@ export type BuilderToContent =
    * view) and compute the element's ranked locator candidates. `ok: false`
    * with `reason: 'unknown-id'` names a stale/unknown outline id.
    */
-  | { type: 'builder-highlight-proposal'; sessionId: string; id: string; step: number; kind: string }
+  /** `whole`: a rule about words reads this, so a part of a section or list stands for all of it. */
+  | { type: 'builder-highlight-proposal'; sessionId: string; id: string; step: number; kind: string; whole?: true }
   /**
    * Resolve one locator in this frame and show EVERY match numbered ("N
    * matches") — the ambiguity display when a target's candidates are not

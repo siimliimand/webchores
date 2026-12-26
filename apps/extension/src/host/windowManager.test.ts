@@ -35,6 +35,22 @@ describe('ensureAutomationWindow', () => {
     expect(browser.createdWindows).toHaveLength(1) // reused, not recreated
   })
 
+  test('the window is as large as the one the user is in, at the same place, and still unfocused', async () => {
+    browser.lastFocused = { left: 0, top: 27, width: 1920, height: 1053 }
+    await manager().ensureAutomationWindow()
+
+    expect(browser.createdWindows).toEqual([{ focused: false, type: 'normal', url: 'about:blank', left: 0, top: 27, width: 1920, height: 1053 }])
+  })
+
+  test('a size Chrome refuses still opens a window', async () => {
+    browser.lastFocused = { left: -5000, top: 0, width: 800, height: 600 }
+    const create = browser.windowsDep.create
+    const windows = { ...browser.windowsDep, create: async (data: Parameters<typeof create>[0]) => { if (data.width !== undefined) throw new Error('Invalid value for bounds.'); return create(data) } }
+    await createWindowManager({ windows, tabs: browser.tabsDep }).ensureAutomationWindow()
+
+    expect(browser.createdWindows).toEqual([{ focused: false, type: 'normal', url: 'about:blank' }])
+  })
+
   test('rediscovers (or recreates) the persisted window after a worker restart', async () => {
     const first = manager()
     const windowId = await first.ensureAutomationWindow()

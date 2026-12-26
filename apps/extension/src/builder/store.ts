@@ -288,6 +288,8 @@ export interface BuilderSessionState {
     pages: Array<{ n: number; url: string; fields: Array<{ caption: string; value: string }>; long?: Array<{ caption: string; words: readonly string[] }> }>
     /** Items the last look could not read, by why. */
     failures?: Record<'not-opened' | 'step-failed' | 'no-fields', number>
+    /** What went wrong on the last of them that failed. */
+    failureWhy?: string
   }
   /** The texts the user ticks from, for the read step `stepId`. */
   ledChoice?: { stepId: string; names: string[]; texts: Array<{ text: string; count: number; ticked: boolean }>; looked: number; without: number }

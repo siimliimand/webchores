@@ -904,3 +904,11 @@ The server counted 0.026/0.26, so the spending caps counted several times too li
 **Accepted risks:** page text can steer the AI into clicking something that changes data on the site (not money), and this happens before the user can object; a payment button the AI judges harmless and whose name is not on the list is pressed; more AI requests and page actions happen between two looks at the panel. The warning beside the start button and the privacy policy say that the AI acts on its own.
 
 **Revisit trigger:** a report of an unwanted change on a site; users who want the question before every step back.
+
+## 065 — 2026-12-23 — decided by the owner — The run's window is as large as the user's own (amends the automation window of 006.3)
+
+**Context:** The window a run opened was much smaller than the window the user started it from.
+
+**Decision:** The automation window is created with the size and place of the window the user last used. It still opens unfocused. Where Chrome names no size, or refuses the place, the window opens as before.
+
+**Revisit trigger:** a user who wants the run's window out of the way.

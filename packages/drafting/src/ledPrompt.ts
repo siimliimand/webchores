@@ -122,6 +122,8 @@ const HOW_LINES = [
   'When the job wants only SOME items of a list because of a text on their pages: open one item with "each": true. If the user named the words to look for, state a "condition" with "texts" on that field. If you do not know how the site words it (a kind, a status, a type), read the field, answer "lookAround", then "onlyWhen". Only after that read and save the rest.',
   'When the job says new, unseen or not seen before, put "newOnly": true on the click that opens one item.',
   'A confirmed condition is in force: do not state it again, propose what it guards.',
+  'A "condition" on a text that has no entry of its own: target the heading of its section, and the whole section is read. A "condition" on one link of a list of links reads the whole list.',
+  'A rule of the job needs its value even when the user does not want that value saved: leave it out of "values" of "save" and never "drop" the read the rule rests on. When a rule of the job will not be checked after all, say so in "say".',
   'A value the job wants "if shown" is read with "optional": true.',
   'Never type sign-in details or passwords and never guess what a vague wish means (which limit is "cheap"): answer "stuck" and say what the user has to do or tell you.',
 ]

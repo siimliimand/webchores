@@ -6252,6 +6252,14 @@ describe('the AI acts and investigates on its own', () => {
   const named = (name: string, nearby = '') => highlighted((reply, id) => ({ ...reply, entry: { id, role: 'button', name, nearby }, webLink: false }))
 
   describe('what runs by itself, and what still needs the user', () => {
+    test('an element that was not sent to the AI is refused, although the page would find it', async () => {
+      const { h, requests, messages } = await acting([click('e999'), click('e2')])
+      await rests()
+      expect(messages.some((message) => message.type === 'builder-highlight-proposal' && message.id === 'e999')).toBe(false)
+      expect(turn(h, 1)).toContain('"e999" is not in the latest outline')
+      expect(requests).toHaveLength(1)
+    })
+
     test('a form: the user’s word is typed and the button pressed without a question', async () => {
       const { h, requests } = await acting([led({ action: { kind: 'type', target: 'e4', text: 'invoice' } }), click('e2')])
       await rests()
@@ -6813,11 +6821,31 @@ describe('the AI acts and investigates on its own', () => {
       expect(log[2]?.capture.condition).toMatchObject(contains(['Europe', 'worldwide']))
     })
 
+    test('the AI is told when the item shown does not meet the rule it set', async () => {
+      const { h } = await acting([click('e1', { each: true }), words('e4', ['worldwide'])], { goal, frame: items })
+      await rests()
+      expect(lastTurn(h)).toContain('does NOT meet it')
+    })
+
     test('a word the user did not write is refused', async () => {
       const { h } = await acting([click('e1', { each: true }), words('e4', ['TypeScript', 'Python'])], { goal, frame: items })
       await rests()
       expect(lastTurn(h)).toContain('"Python" is not in anything the user wrote')
       expect((await session()).log).toHaveLength(1)
+    })
+
+    test('a rule about words reads all of what the named part stands for; another read does not', async () => {
+      const asked: Array<true | undefined> = []
+      const frame = highlighted((reply, id) => (id === 'e1' ? { ...reply, similar: LIST } : reply))
+      await acting([click('e1', { each: true }), words('e4', ['TypeScript']), read('e2', 'title')], {
+        goal,
+        frame: (message, reply) => {
+          if (message.type === 'builder-highlight-proposal') asked.push(message.whole)
+          return frame(message, reply)
+        },
+      })
+      await rests()
+      expect(asked).toEqual([undefined, true, undefined])
     })
 
     test('a value not every item has is read as optional', async () => {
@@ -6931,7 +6959,28 @@ describe('the AI acts and investigates on its own', () => {
       const { h } = await looking(answers, options)
       await rests()
       const reason = why === 'the items did not open' ? '3 did not open' : why === 'a step on them failed' ? '3 opened but a step on them failed' : '5 showed no field with a caption'
-      expect(JSON.stringify(h.sentTurnLists)).toContain(`no other item could be read (${reason})`)
+      // A failed step also says which one and what went wrong with it.
+      expect(JSON.stringify(h.sentTurnLists)).toContain(`no other item could be read (${reason}${why === 'a step on them failed' ? ': step 2 ' : ')'}`)
+    })
+
+    test('an item whose step fails once is opened from the list again and then read', async () => {
+      // One showing of item 3 is ten tries of its step: all of them fail, the next showing works.
+      let failed = 0
+      const { h, opened } = await looking([openEach, click('e2'), readType, look], {
+        fails: (request, n) => request.locators[0] === 'css=#e2' && n === 3 && ++failed <= 10,
+      })
+      await rests()
+      expect(opened()).toEqual([2, 3, 3, 4, 5, 6])
+      expect(toldOfLook(h)).toContain('looked at 5 items')
+    })
+
+    test('when the item cannot be shown again the AI gets a turn with the reason before the user is asked', async () => {
+      let pressed = 0
+      const { h } = await looking([openEach, click('e2'), readType, look, led({ stuck: true }), led({ stuck: true })], {
+        fails: (request) => request.locators[0] === 'css=#e2' && ++pressed > 1,
+      })
+      await waitForState((s) => s?.status === 'pick' && s.ledHelp?.reason === 'stuck', 'the user being asked')
+      expect(JSON.stringify(h.sentTurnLists)).toContain('The item could not be shown again: step 2 did not find its element')
     })
 
     describe('"Stop"', () => {

@@ -466,6 +466,12 @@ function nextElementWithText(el: Element, opts: LocatorOptions): Element | null 
   return null
 }
 
+/** Two bullets of a list of three or more are two entries: the first is no caption of the second. */
+function isNextBullet(first: Element, second: Element): boolean {
+  if (first.tagName.toLowerCase() !== 'li' || second.tagName.toLowerCase() !== 'li') return false
+  return Array.from(first.parentElement?.children ?? []).filter((child) => child.tagName.toLowerCase() === 'li').length >= 3
+}
+
 /** The element that holds the value of a caption, or null when the caption has none. */
 function valueOfCaption(caption: Element, opts: LocatorOptions): Element | null {
   const tag = caption.tagName.toLowerCase()
@@ -485,10 +491,13 @@ function valueOfCaption(caption: Element, opts: LocatorOptions): Element | null 
   }
   // 2. the next sibling with text
   const sibling = nextElementWithText(caption, opts)
-  if (sibling !== null) return sibling
+  if (sibling !== null) return isNextBullet(caption, sibling) ? null : sibling
   // 3. the same for the parent, when the caption is all the parent's text
   const parent = caption.parentElement
-  if (parent !== null && norm(parent.textContent) === norm(caption.textContent)) return nextElementWithText(parent, opts)
+  if (parent !== null && norm(parent.textContent) === norm(caption.textContent)) {
+    const next = nextElementWithText(parent, opts)
+    return next !== null && !isNextBullet(parent, next) ? next : null
+  }
   return null
 }
 
