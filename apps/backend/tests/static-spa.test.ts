@@ -1,8 +1,9 @@
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
+import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi, afterEach } from 'vitest'
 import { buildApp, type AppHandle } from '../src/server.js'
 import { defaultWebDistPath } from '../src/static-spa.js'
 
@@ -27,8 +28,14 @@ function makeEnv(overrides: Record<string, string> = {}): NodeJS.ProcessEnv {
 }
 
 describe('static SPA serving: the default dist path (task 9.12)', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
   it('resolves to apps/web/dist under the monorepo root (no WEB_DIST set)', () => {
     // Pure path resolution — works from src/ (tsx) and dist/ (build) alike.
+    // From the backend package, as the server starts: a checkout with no built web app has no directory to find.
+    vi.spyOn(process, 'cwd').mockReturnValue(fileURLToPath(new URL('..', import.meta.url)))
     expect(defaultWebDistPath()).toContain(`${join('apps', 'web', 'dist')}`)
   })
 })
