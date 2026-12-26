@@ -92,6 +92,8 @@ test.describe('Save data', () => {
       await job.getByRole('button', { name: 'Run now' }).click()
       await job.locator('[data-run-now="running"]').waitFor({ timeout: 5_000 }).catch(() => undefined)
       await expect(job.locator('[data-run-now]')).toHaveCount(0, { timeout: 120_000 })
+      // A failed run says why here, which a row count cannot.
+      await expect(job.locator('.last-run')).toContainText('Succeeded')
     }
   }
 

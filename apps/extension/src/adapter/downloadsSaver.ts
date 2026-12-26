@@ -121,19 +121,15 @@ export async function saveCapturedFile(
   // 3. Download it into place. Overwrite keeps re-runs deterministic and lets a
   // growing collection file be replaced (add-workflow-memory); a per-run file
   // asks for `uniquify` so a second run on one day never replaces the first.
-  let downloadId: number
-  try {
-    downloadId = await deps.downloads.download({ url: blobUrl, filename: name, conflictAction: options.conflictAction ?? 'overwrite' })
-  } catch (error) {
-    void revoke(deps, blobUrl)
-    throw error
-  }
+  const watch = watchDownloads(deps)
 
   // 4. Wait for completion; 5. release the blob URL either way.
   try {
-    const filename = await waitForSettle(deps, downloadId, name)
+    const downloadId = await deps.downloads.download({ url: blobUrl, filename: name, conflictAction: options.conflictAction ?? 'overwrite' })
+    const filename = await watch.settled(downloadId, name)
     return { filename, downloadId }
   } finally {
+    watch.stop()
     void revoke(deps, blobUrl)
   }
 }
@@ -146,33 +142,47 @@ async function revoke(deps: DownloadsSaverDeps, url: string): Promise<void> {
   }
 }
 
-async function waitForSettle(deps: DownloadsSaverDeps, downloadId: number, requestedName: string): Promise<string> {
-  const timeoutMs = deps.timeoutMs ?? 60_000
-  return new Promise<string>((resolve, reject) => {
-    let finalName = requestedName
-    const listener = (delta: DownloadChangeDelta): void => {
-      if (delta.id !== downloadId) return
-      const renamed = delta.filename?.current
-      if (renamed !== undefined && renamed !== '') finalName = renamed
-      const state = delta.state?.current
-      if (state === 'complete') {
-        cleanup()
-        resolve(finalName)
-      } else if (state === 'interrupted') {
-        cleanup()
-        reject(new DownloadInterruptedError(downloadId))
+/**
+ * Listens from BEFORE the download starts: a small file can complete before
+ * `download()` has given its id, and that event is not sent again.
+ */
+function watchDownloads(deps: DownloadsSaverDeps): { settled(downloadId: number, requestedName: string): Promise<string>; stop(): void } {
+  const early: DownloadChangeDelta[] = []
+  let onDelta = (delta: DownloadChangeDelta): void => {
+    early.push(delta)
+  }
+  const listener = (delta: DownloadChangeDelta): void => onDelta(delta)
+  deps.downloads.onChanged.addListener(listener)
+  const stop = (): void => deps.downloads.onChanged.removeListener(listener)
+
+  const settled = (downloadId: number, requestedName: string): Promise<string> => {
+    const timeoutMs = deps.timeoutMs ?? 60_000
+    return new Promise<string>((resolve, reject) => {
+      let finalName = requestedName
+      const timer = globalThis.setTimeout(() => {
+        stop()
+        reject(new DownloadTimeoutError(downloadId, timeoutMs))
+      }, timeoutMs)
+      const cleanup = (): void => {
+        globalThis.clearTimeout(timer)
+        stop()
       }
-    }
-    const cleanup = (): void => {
-      // `timer` is initialised below before any cleanup can run (events and
-      // the deadline are both asynchronous from here).
-      globalThis.clearTimeout(timer)
-      deps.downloads.onChanged.removeListener(listener)
-    }
-    deps.downloads.onChanged.addListener(listener)
-    const timer = globalThis.setTimeout(() => {
-      cleanup()
-      reject(new DownloadTimeoutError(downloadId, timeoutMs))
-    }, timeoutMs)
-  })
+      onDelta = (delta) => {
+        if (delta.id !== downloadId) return
+        const renamed = delta.filename?.current
+        if (renamed !== undefined && renamed !== '') finalName = renamed
+        const state = delta.state?.current
+        if (state === 'complete') {
+          cleanup()
+          resolve(finalName)
+        } else if (state === 'interrupted') {
+          cleanup()
+          reject(new DownloadInterruptedError(downloadId))
+        }
+      }
+      for (const delta of early) onDelta(delta)
+    })
+  }
+
+  return { settled, stop }
 }

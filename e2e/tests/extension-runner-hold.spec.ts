@@ -82,8 +82,9 @@ test.describe('extension runner: hold and restart', () => {
       (records) => records.some((r) => r.workflowId === docA.id && r.state.status === 'stopped-by-user'),
     )
     expect(historyA.find((r) => r.workflowId === docA.id)?.state.status).toBe('stopped-by-user')
-    // The slot is freed (persisted as an explicit JSON null).
-    expect(await readStorage(panel, STORAGE_KEYS.activeRun)).toBeNull()
+    // The slot is freed (persisted as an explicit JSON null), a moment after
+    // the history record: the run's tab is closed in between.
+    await expect.poll(() => readStorage(panel, STORAGE_KEYS.activeRun)).toBeNull()
 
     // Badge: hold = needs-attention, "Runs are on hold" (recomputeBadge runs
     // async after the stop — poll).

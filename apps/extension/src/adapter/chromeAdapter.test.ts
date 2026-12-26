@@ -555,6 +555,18 @@ describe('command outcomes', () => {
     expect(h.bus.sentOf('page-ready').every((entry) => entry.frameId === 0)).toBe(true)
   })
 
+  test('currentUrl asks again when the page change leaves the first probe unanswered', async () => {
+    const h = makeHarness()
+    const pending = h.adapter.openPage('https://portal.example/x')
+    h.runtime.notify(100, 0, 'https://portal.example/x')
+    const session = await pending
+    h.bus.addFrame(100, matchingFrame(0, 'https://portal.example/next', 'x'))
+    const sendMessage = h.bus.sendMessage.bind(h.bus)
+    let empty = 1
+    h.bus.sendMessage = async (...args: Parameters<typeof sendMessage>) => (empty-- > 0 ? undefined : sendMessage(...args))
+    await expect(session.currentUrl()).resolves.toBe('https://portal.example/next')
+  })
+
   test('waitFor maps the page timeout to a WaitOutcome', async () => {
     const h = makeHarness()
     const pending = h.adapter.openPage('https://portal.example/x')

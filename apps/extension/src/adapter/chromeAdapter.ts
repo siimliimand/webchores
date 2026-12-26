@@ -521,13 +521,14 @@ export function createChromePageAdapter(deps: ChromePageAdapterDeps): ChromePage
             { frameId: 0, timeoutMs: commandTimeout() },
           )
           if (reply?.type === 'page-ready-result') return reply.url
-          throw new AdapterTimeoutError('currentUrl probe', commandTimeout())
+          // An empty answer also happens while the page changes: ask again.
+          if (deps.now().getTime() >= deadline) throw new AdapterTimeoutError('currentUrl probe', commandTimeout())
         } catch (error) {
           // Between two pages (a click that just changed the page) nobody
           // listens in the tab: the next page answers in a moment.
           if (!betweenPages(error) || deps.now().getTime() >= deadline) throw error
-          await delay(100)
         }
+        await delay(100)
       }
     }
 

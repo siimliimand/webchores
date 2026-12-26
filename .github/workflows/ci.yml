@@ -84,10 +84,11 @@ jobs:
         env:
           E2E_EXTENSION_PATH: apps/extension/.output/chrome-mv3-e2e
 
-      - name: Upload Playwright report
+      # The list reporter writes no HTML report: the failure details are in test-results.
+      - name: Upload test results
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: playwright-report
-          path: e2e/playwright-report/
+          name: e2e-test-results
+          path: e2e/test-results/
           retention-days: 7

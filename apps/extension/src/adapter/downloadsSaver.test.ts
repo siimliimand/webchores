@@ -173,6 +173,16 @@ describe('saveCapturedFile', () => {
     expect((await pending).filename).toBe('WebChores/prices-2026-12-15 (1).csv')
   })
 
+  test('a download that completes before its id is given back is still seen', async () => {
+    const h = makeHarness()
+    h.downloads.download = async () => {
+      h.downloads.fire({ id: 1, state: { current: 'complete', previous: 'in_progress' } })
+      return 1
+    }
+    await expect(saveCapturedFile({ ...h.deps, timeoutMs: 100 }, 'a.csv', BYTES, 'text/csv')).resolves.toEqual({ filename: 'a.csv', downloadId: 1 })
+    expect(h.downloads.listeners).toHaveLength(0)
+  })
+
   test('without options the file is overwritten, as before', async () => {
     const h = makeHarness()
     const pending = saveCapturedFile(h.deps, 'a.csv', BYTES, 'text/csv')
