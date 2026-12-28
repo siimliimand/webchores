@@ -912,3 +912,16 @@ The server counted 0.026/0.26, so the spending caps counted several times too li
 **Decision:** The automation window is created with the size and place of the window the user last used. It still opens unfocused. Where Chrome names no size, or refuses the place, the window opens as before.
 
 **Revisit trigger:** a user who wants the run's window out of the way.
+
+## 066 — 2026-12-27 — TypeScript 7 for type checks and the backend build; 5.9 stays for lint and e2e
+
+**Context:** `pnpm typecheck` took about 30 s on the owner's machine. TypeScript 7 has a native compiler that finds the same errors much faster, but its package no longer has the old programming interface. OpenSpec change `use-typescript-7-for-type-checks`.
+
+**Decision:**
+
+1. **`packages/*`, `apps/*` and `fixtures` use TypeScript 7.** They only call `tsc`. The backend's production build uses it too, so one compiler both checks and builds that code.
+2. **The repo root and `e2e` stay on 5.9**, because they import `typescript` as a library: `typescript-eslint` accepts versions below 6.1 only, and `extension-pick-mode.spec.ts` calls `ts.transpileModule`.
+3. **A package has one version, never both.** Both provide a command called `tsc`, so with two in one package it is unclear which one runs.
+4. **Packages that need Node types name them** (`"types": ["node"]`), because version 7 does not include installed `@types` packages by itself.
+
+**Revisit trigger:** `typescript-eslint` supports TypeScript 7. Then move the root, replace `ts.transpileModule` in the e2e test, and drop 5.9.

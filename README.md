@@ -96,6 +96,8 @@ pnpm test            # every unit test, one vitest run
 pnpm e2e             # builds the extension, then runs Playwright against the fixture portal
 ```
 
+The workspace packages are type-checked, and the backend is built, with TypeScript 7. The repo root (lint) and `e2e` stay on 5.9: a package that imports `typescript` as a library needs the older version, because version 7 no longer has that interface (decision-log 066).
+
 ### Extension
 
 ```sh
