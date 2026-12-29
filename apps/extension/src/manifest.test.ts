@@ -192,6 +192,17 @@ describe(`built ${STORE_THIN ? "chrome-mv3-store" : "chrome-mv3"} manifest`, () 
     expect(manifest.name).toBe("WebChores: Browser Workflow Automation");
   });
 
+  test("the Web Store accepts the version and description", () => {
+    const { version, description = "" } = manifest as ManifestJson & {
+      version: string;
+      description?: string;
+    };
+    // Not all zeros, and at most 132 characters of description.
+    expect(version).toMatch(/[1-9]/);
+    expect(description.length).toBeGreaterThan(0);
+    expect(description.length).toBeLessThanOrEqual(132);
+  });
+
   /**
    * The bundled sample ships (add-store-thin-build tasks 1.2 + 1.5): WXT
    * copies `src/public/sample-workflow.json` verbatim to the output root,

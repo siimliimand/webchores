@@ -21,7 +21,7 @@ guidance on one design question, in parallel with the review.
 on the user's own computer, only while it and Chrome are on, in a separate window, and
 never on our servers. A "workflow" is a JSON data document the user authors or imports
 from a local file via an explicit file pick. The interpreter is a fixed step vocabulary
-(16 named step types, no script step, no expression language) that ships inside the
+(18 named step types, no script step, no expression language) that ships inside the
 package; documents using anything outside it fail validation, write steps are refused
 outright, and validation errors are shown to the user before anything is stored.
 

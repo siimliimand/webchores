@@ -989,7 +989,7 @@ export function App() {
                     the way in there. */}
                 <button type="button" className="btn btn--small btn--new" onClick={() => (STORE_THIN ? openPage({ kind: 'files' }) : setScreen({ kind: 'builder' }))}>
                   <Icon name="plus" />
-                  New workflow
+                  {STORE_THIN ? 'Add from a file' : 'New workflow'}
                 </button>
               </div>
               <WorkflowList

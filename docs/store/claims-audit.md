@@ -111,7 +111,7 @@ R9–R12.
 
 | # | Claim | Shipped evidence | Status |
 | --- | --- | --- | --- |
-| R1 | 16 fixed step types; no script step; `transform` only bundled functions | `schema-spec` "The step vocabulary is fixed" | Shipped |
+| R1 | 18 fixed step types; no script step; `transform` only bundled functions | `schema-spec` "The step vocabulary is fixed" | Shipped |
 | R2 | Sample facts: `sample-workflow.json` at package root; RFC 2324; `www.rfc-editor.org`; immutable public page; ~14 KB text; saved as `Samples/rfc2324.txt`; on-demand; read-only | `apps/extension/src/public/sample-workflow.json`; `sample-workflow.test.ts`; WXT copies `src/public` to the output root | Shipped |
 | R3 | "Nothing in the build is pre-approved; the sample loads through the same path" | Import path identical for any document (`bg` `import-workflow`); approval required before run (L13); `sample-workflow.test.ts` ("nothing in the build is pre-approved") | Shipped |
 | R4 | Unpaired build makes zero backend calls | `host/heartbeat.ts`, `host/delivery.ts`, `host/schedule-sync.ts`, `host/backup-sync.ts` unpaired guards | Shipped |

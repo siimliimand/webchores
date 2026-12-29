@@ -1,6 +1,7 @@
 {
   "name": "@bwa/extension",
-  "version": "0.0.0",
+  "version": "0.1.0",
+  "description": "Runs your browser chores on your own computer, on a schedule, and saves the files to your Downloads folder.",
   "private": true,
   "type": "module",
   "scripts": {
