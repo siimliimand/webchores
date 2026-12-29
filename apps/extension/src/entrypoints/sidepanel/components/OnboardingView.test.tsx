@@ -313,6 +313,14 @@ describe('a first run (add-ai-led-building 3.4)', () => {
     expect(await loadOnboardingSeen()).toBeDefined()
   })
 
+  test('the store build does not speak of showing a chore on a website', () => {
+    render(<OnboardingView firstRun storeBuild onDone={vi.fn()} />)
+    const words = [copy.firstRun.title, copy.firstRun.storeBody, copy.firstRun.buttonLabel].join(' ').split(/\s+/)
+    expect(words.length).toBeLessThanOrEqual(40)
+    expect(container.textContent).toContain(copy.firstRun.storeBody)
+    expect(container.textContent).not.toContain('Show a chore')
+  })
+
   test('Help recommends the normal profile before any answer', async () => {
     render(<OnboardingView onDone={vi.fn()} />)
     await gotoProfileCard()

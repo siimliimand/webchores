@@ -36,7 +36,7 @@ The submission artefact is the **STORE_THIN build variant** (add-store-thin-buil
 pnpm install --frozen-lockfile
 PROD_WEB_ORIGIN=https://webchores.com \
 BWA_DEFAULT_BACKEND_URL=https://webchores.com \
-pnpm --filter @bwa/extension package:store     # STORE_THIN=1 wxt build && node scripts/store-pack.mjs
+pnpm --filter @bwa/extension package:store     # STORE_THIN=1 on both: wxt build, then scripts/store-pack.mjs
 STORE_THIN=1 pnpm --filter @bwa/extension test:manifest   # 8 guards incl. the shipped-sample + recorder-free checks
 STORE_THIN=1 node apps/extension/scripts/check-permission-warnings.mjs   # must print PASS, exit 0
 ```

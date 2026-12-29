@@ -48,7 +48,12 @@ echo "[bwa-backup] dumping to $dump"
 # NOTE: $PG_DUMP / $PG_RESTORE are deliberately UNQUOTED — they are command
 # PREFIXES (operator-set, e.g. 'docker exec bwa-pg pg_dump'), so they must
 # word-split into the binary + its wrapper args. Never pass untrusted data here.
-$PG_DUMP --format=custom --no-owner "$DATABASE_URL" | gzip > "$dump"
+# Files and list items waiting to be emailed are left out: the privacy policy
+# promises they are gone within days, and dumps are kept for months. The tables
+# themselves are dumped, so a restore gets them empty.
+$PG_DUMP --format=custom --no-owner \
+  --exclude-table-data=run_attachments --exclude-table-data=run_change_lines \
+  "$DATABASE_URL" | gzip > "$dump"
 
 # Integrity gate BEFORE pruning: never drop old dumps when the new one is bad.
 # pg_restore cannot read the .gz directly — decompress to a sibling temp file

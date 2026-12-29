@@ -92,7 +92,7 @@ R9–R12.
 | # | Claim | Shipped evidence | Status |
 | --- | --- | --- | --- |
 | P1 | "heartbeat … about every 15 minutes while Chrome runs" | `host/heartbeat.ts` `HEARTBEAT_INTERVAL_MINUTES = 15` (periodic `chrome.alarms`); payload = next due times (`buildHeartbeatNextDue`) | Shipped |
-| P2 | "run results … statuses and timings … no page content and no files" | `privacy-spec` data-leaves rule; step log entries carry stepId/status/startedAt (`panel` `get-run-log` usage in `AwaySummarySection.tsx`; `backend/src/db/schema/app.ts` `runs`/`stepLogs`) | Shipped |
+| P2 | "run results … statuses and timings … no page content and no files" | Run results only; what an email can carry is P15. `privacy-spec` data-leaves rule; step log entries carry stepId/status/startedAt (`panel` `get-run-log` usage in `AwaySummarySection.tsx`; `backend/src/db/schema/app.ts` `runs`/`stepLogs`) | Shipped |
 | P3 | "server keeps run results and step logs 30 days by default" | `privacy-spec` retention requirement; backend retention wave 9.9 (`backend/src/jobs`) | Shipped |
 | P4 | "server in the EU … PostgreSQL … Cloudflare in front … TLS in transit" | `decision-log` 010 (Contabo VPS, EU; Postgres 16 in Docker; Cloudflare); `deploy/` (Caddyfile/nginx service units) | Shipped (deployed state) |
 | P5 | "subprocessor list pending" | `decision-log` 010 item 1 — policy states it as pending, which is the honest state | Pending (policy wording already honest; B9) |
@@ -105,6 +105,7 @@ R9–R12.
 | P12 | "we never execute your workflows on our servers" | Same as L6 | Shipped |
 | P13 | "never read, store or type passwords, cookies, 2FA" | `privacy-spec` credentials requirement; recorder masking exists but the submitted build ships no recorder; runner never touches credential fields | Shipped |
 | P14 | permission table (required seven, optional site + downloads, optional backend origin, unused list) | `wxt`; `lib/approval.ts`; backend-origin in-gesture grant: `panel/components/AccountSection.tsx` `ensureBackendAccess` | Shipped |
+| P15 | a workflow that asks for it emails a downloaded file (up to 10 MB) or the new and removed items of a watched list; our copy is deleted once Postmark accepts, after 72 hours at the latest by an hourly clean-up, and is left out of database backups | `routes/attachments.ts` (size, 72 h), `ingest/apply.ts` (lines, 72 h), `jobs/email-worker.ts` (send-then-delete), `jobs/attachment-cleanup.ts`, `jobs/change-lines-cleanup.ts`, `deploy/backup-run.sh` (`--exclude-table-data`); `panel/approval-logic.ts` `attachmentLine` / `changeLinesLine` | Shipped |
 
 ## Reviewer-notes claims (`docs/store/reviewer-notes.md`)
 
@@ -240,11 +241,12 @@ appears in this section, so new copy cannot ship unaudited.
 | OB40 | createFlow.inspect — "The inspect view shows a workflow's steps in full detail — it is there for developers. You do not need it to build your first workflow." | The inspect view is the read-only recording detail (`recorder-get` → `recorder-detail` reply — a data read, no session); the guided path needs none of it (the session is driven by plain words + approve/confirm on the live page) | Shipped (read-only detail path); the guided flow is complete without it |
 | OB41 | firstRun.title — "Welcome to WebChores" | `copy.ts`; the one first-run card, `panel/OnboardingView.tsx` | Ships with add-ai-led-building |
 | OB42 | firstRun.body — "Show a chore on a website once, and WebChores repeats it. It never sees your passwords. It works only while your computer and Chrome are on." | Guided session + runs (`src/builder/session.ts`, scheduler in `bg`); passwords: sign-in pause, nothing typed or stored (OB3 evidence); computer/Chrome on: OB5 evidence | Ships with add-ai-led-building |
-| OB43 | firstRun.buttonLabel — "Get started" | `copy.ts`; leads to the start screen (`panel/App.tsx`) | Ships with add-ai-led-building |
-| OB44 | ledFlow.title — "How you create a workflow" | `copy.ts` `ledFlow`; `OnboardingView.tsx` (intro card, only with the AI-led setting on) | Behind the development setting (add-ai-led-building) |
-| OB45 | ledFlow.leads — the AI does the steps itself, can send/change/delete, asks before what it recognises as a payment; "Stop" and "Undo" | `copy.ts` `ledFlow`; `OnboardingView.tsx` (intro card, only with the AI-led setting on); `components/LedCard.tsx`, `builder/session.ts` `ledAction`; `e2e/tests/extension-builder-led.spec.ts` | Behind the development setting |
-| OB46 | ledFlow.sent — words and page text are sent while building or fixing; typed values hidden | `copy.ts` `ledFlow`; `OnboardingView.tsx` (intro card, only with the AI-led setting on); `builder/ledTurn.ts`, `packages/drafting/src/led.ts` `buildLedTurn`; the outline masking of add-guided-builder | Behind the development setting |
-| OB47 | ledFlow.tested — tested, and nothing runs on its own until approved | `copy.ts` `ledFlow`; `OnboardingView.tsx` (intro card, only with the AI-led setting on); the replay before draft-ready and the approval screen | Behind the development setting |
+| OB43 | firstRun.storeBody — "Add a workflow from a file, check what it does, and WebChores repeats it. It never sees your passwords. It works only while your computer and Chrome are on." | Store build only (`STORE_THIN`, passed by `panel/App.tsx`): import through the approval screen (R3); runs as in OB42 | Shipped |
+| OB44 | firstRun.buttonLabel — "Get started" | `copy.ts`; leads to the start screen (`panel/App.tsx`) | Ships with add-ai-led-building |
+| OB45 | ledFlow.title — "How you create a workflow" | `copy.ts` `ledFlow`; `OnboardingView.tsx` (intro card, only with the AI-led setting on) | Behind the development setting (add-ai-led-building) |
+| OB46 | ledFlow.leads — the AI does the steps itself, can send/change/delete, asks before what it recognises as a payment; "Stop" and "Undo" | `copy.ts` `ledFlow`; `OnboardingView.tsx` (intro card, only with the AI-led setting on); `components/LedCard.tsx`, `builder/session.ts` `ledAction`; `e2e/tests/extension-builder-led.spec.ts` | Behind the development setting |
+| OB47 | ledFlow.sent — words and page text are sent while building or fixing; typed values hidden | `copy.ts` `ledFlow`; `OnboardingView.tsx` (intro card, only with the AI-led setting on); `builder/ledTurn.ts`, `packages/drafting/src/led.ts` `buildLedTurn`; the outline masking of add-guided-builder | Behind the development setting |
+| OB48 | ledFlow.tested — tested, and nothing runs on its own until approved | `copy.ts` `ledFlow`; `OnboardingView.tsx` (intro card, only with the AI-led setting on); the replay before draft-ready and the approval screen | Behind the development setting |
 
 ## Chat-connector claims (`add-chat-connector`, `add-chatgpt-connector`)
 
@@ -357,7 +359,7 @@ files is tagged for submission.
 
 | # | Claim | Evidence | Verdict |
 | --- | --- | --- | --- |
-| A1 | Account page: running workflows works without an account; building with our AI needs a free account | `panel/account-logic.ts`; `drafting/hosted.ts` refuses without a device token before any request (`drafting/hosted.test.ts`) | Shipped with this change |
+| A1 | Account page: running workflows works without an account; building with our AI needs a free account (not in the store build, which has no AI: `pairingNotes`) | `panel/account-logic.ts`; `drafting/hosted.ts` refuses without a device token before any request (`drafting/hosted.test.ts`) | Shipped with this change |
 | A2 | The extension connects an account only from `/connect` of our own site, for a request started in the panel, once, within 10 minutes, and never over an existing connection | `account/connect.ts`; `account/connect.test.ts` | Shipped with this change; **[deployed]** needs the web page live |
 | A3 | While building, the request holds the user's sentence, the site, the confirmed steps in the extension's words, refused steps and corrections, names (not values) of unsaved reads, and an outline of the page | `builder/ledTurn.ts`; `builder/ledTurn.test.ts`; `builder/session.test.ts` "the AI leads" | Behind the development setting |
 | A4 | A value a step read, the chosen file and its column names are not sent as the result of a step, except the texts of A7. Text the page itself shows can be in the outline | `builder/ledTurn.ts` (`confirmedStepsOf`); `builder/ledTurn.test.ts` | Behind the development setting |

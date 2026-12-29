@@ -155,6 +155,8 @@ export const onboardingCopy = {
   firstRun: {
     title: 'Welcome to WebChores',
     body: 'Show a chore on a website once, and WebChores repeats it. It never sees your passwords. It works only while your computer and Chrome are on.',
+    /** The store build cannot record or build a workflow: it only adds them from a file. */
+    storeBody: 'Add a workflow from a file, check what it does, and WebChores repeats it. It never sees your passwords. It works only while your computer and Chrome are on.',
     buttonLabel: 'Get started',
   },
 

@@ -14,6 +14,7 @@ import {
   backendPermissionRefusedText,
   effectiveBackendOrigin,
   initialAccountState,
+  pairingNotes,
   reduceAccount,
   toAccountView,
   type AccountEvent,
@@ -342,5 +343,12 @@ describe('backendPermissionRefusedText (task 9.12)', () => {
     expect(backendPermissionRefusedText('https://bwa.example.com', 'restore')).toBe(
       'The backend site permission was refused — restore cannot reach https://bwa.example.com.',
     )
+  })
+})
+
+describe('the unpaired notes', () => {
+  test('the store build, which has no AI, does not mention it', () => {
+    expect(Object.values(pairingNotes(true)).join(' ')).not.toMatch(/\bAI\b/)
+    expect(pairingNotes(false).optional).toMatch(/\bAI\b/)
   })
 })

@@ -925,3 +925,11 @@ The server counted 0.026/0.26, so the spending caps counted several times too li
 4. **Packages that need Node types name them** (`"types": ["node"]`), because version 7 does not include installed `@types` packages by itself.
 
 **Revisit trigger:** `typescript-eslint` supports TypeScript 7. Then move the root, replace `ts.transpileModule` in the e2e test, and drop 5.9.
+
+## 067 — 2026-12-29 — decided by the owner — Database backups leave out files and list items waiting to be emailed
+
+**Context:** The privacy policy said run results carry no page content and no files. An email notice can carry an attached file or new and removed list items, which the server holds until the email is accepted, at most 72 hours. The daily dump took them too, and dumps are kept for up to 12 months.
+
+**Decision:** The policy now says what an email can carry and how long it is kept. `deploy/backup-run.sh` leaves out the rows of `run_attachments` and `run_change_lines`; the tables are still dumped, so a restore gets them empty.
+
+**Cost:** after a restore, a notice that was still waiting is sent without its file or items.

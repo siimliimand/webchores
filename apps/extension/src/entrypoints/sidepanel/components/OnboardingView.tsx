@@ -62,6 +62,8 @@ export interface OnboardingViewProps {
   onDone: () => void
   /** A first run (add-ai-led-building 3.4): one card, one button. Help shows the whole guide. */
   firstRun?: boolean
+  /** The store build: the first-run card does not speak of showing a chore on a website. */
+  storeBuild?: boolean
   /**
    * The first-site card's grant. Absent (tests, or a wrapper that cannot
    * ask) → the button still renders and its click reports the honest error
@@ -88,7 +90,7 @@ interface SiteMessage {
   text: string
 }
 
-export function OnboardingView({ startCard, onDone, requestSiteAccess, restrictedSites, termsUrl, firstRun = false, ledBuilding = false }: OnboardingViewProps) {
+export function OnboardingView({ startCard, onDone, requestSiteAccess, restrictedSites, termsUrl, firstRun = false, storeBuild = false, ledBuilding = false }: OnboardingViewProps) {
   const [cardIndex, setCardIndex] = useState<number>(
     startCard === 'whatVersion1CanDo' ? CARDS.indexOf('whatVersion1CanDo') : 0,
   )
@@ -160,7 +162,7 @@ export function OnboardingView({ startCard, onDone, requestSiteAccess, restricte
       <section className="onboarding" aria-label={copy.firstRun.title}>
         <div className="card onboarding-card">
           <h1 className="approval-title">{copy.firstRun.title}</h1>
-          <p>{copy.firstRun.body}</p>
+          <p>{storeBuild ? copy.firstRun.storeBody : copy.firstRun.body}</p>
           <button type="button" className="btn btn--primary" onClick={endGuide}>
             {copy.firstRun.buttonLabel}
           </button>

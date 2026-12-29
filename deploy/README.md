@@ -250,7 +250,9 @@ at creation means any copy of the file (off-host sync, USB, anything) is
 automatically safe. Then it prunes to **30 newest daily** + **the newest
 dump of each of the last 12 months** (the retention glob also matches
 legacy plaintext `.dump.gz` files, so pre-age backups keep pruning during
-the transition). DATABASE_URL comes from the same EnvironmentFile.
+the transition). DATABASE_URL comes from the same EnvironmentFile. The rows of
+`run_attachments` and `run_change_lines` (files and list items waiting to be
+emailed) are left out of the dump (decision-log 067).
 
 **One-time age setup (mandatory — the backup FAILS without it):**
 

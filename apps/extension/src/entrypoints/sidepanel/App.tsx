@@ -726,6 +726,7 @@ export function App() {
         <OnboardingGuide
           startCard={screen.focusCard}
           firstRun={screen.firstRun}
+          storeBuild={STORE_THIN}
           // The first-run button leads to the start screen; the store-thin build has none.
           onDone={screen.firstRun === true && !STORE_THIN ? () => setScreen({ kind: 'builder' }) : backToPage}
         />
@@ -1099,6 +1100,7 @@ export function App() {
           <>
             <PageHead title="Account" backLabel="Settings" onBack={toSettings} />
             <AccountSection
+              storeBuild={STORE_THIN}
               status={deliveryStatus}
               now={now}
               planState={planState}

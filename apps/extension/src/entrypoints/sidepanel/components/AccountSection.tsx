@@ -36,8 +36,7 @@ import {
   ACCOUNT_DELETED_NOTICE,
   PAIRING_CODE_HINT,
   PAIRING_DISMISSED_HEADLINE,
-  PAIRING_DISMISSED_NOTE,
-  PAIRING_OPTIONAL_NOTE,
+  pairingNotes,
   PAIRING_REOPEN_LABEL,
   PAIRING_SKIP_LABEL,
   backendPermissionRefusedText,
@@ -50,6 +49,8 @@ import {
 import { PLAN_LINE_LABELS, planLineNeedsUpgradeLink, planPrompt, UPGRADE_LINK_LABEL, type PlanPanelState } from '../plan-logic'
 
 export interface AccountSectionProps {
+  /** The store build, which has no AI: the unpaired notes do not mention it. */
+  storeBuild?: boolean
   /** The polled delivery status (null while the background has not answered yet). */
   status: DeliveryStatus | null
   now: Date
@@ -71,7 +72,8 @@ export interface AccountSectionProps {
 /** The click-gate's answer: a refusal always names the origin it was refused for. */
 type BackendAccessOutcome = { ok: true } | { ok: false; origin: string }
 
-export function AccountSection({ status, now, planState = null, onPair, onSync, onRestore }: AccountSectionProps) {
+export function AccountSection({ status, now, planState = null, onPair, onSync, onRestore, storeBuild = false }: AccountSectionProps) {
+  const notes = pairingNotes(storeBuild)
   const [state, dispatch] = useReducer(reduceAccount, undefined, initialAccountState)
   const [code, setCode] = useState('')
   // The local-only dismissal (task 1.4 of add-store-thin-build): the
@@ -353,7 +355,7 @@ export function AccountSection({ status, now, planState = null, onPair, onSync, 
         ) : isPairingFormCollapsed({ dismissed, reopened, error: view.error }) ? (
           <>
             <strong>{PAIRING_DISMISSED_HEADLINE}</strong>
-            <p className="muted account-meta">{PAIRING_DISMISSED_NOTE}</p>
+            <p className="muted account-meta">{notes.dismissed}</p>
             <span className="account-actions">
               <button type="button" className="btn btn--link" onClick={handleReopenPairing}>
                 {PAIRING_REOPEN_LABEL}
@@ -364,7 +366,7 @@ export function AccountSection({ status, now, planState = null, onPair, onSync, 
           <>
             <strong>Pair this device</strong>
             <p className="muted account-meta">
-              {PAIRING_OPTIONAL_NOTE} Enter the one-time code from the web app ({PAIRING_CODE_HINT}) so run results and
+              {notes.optional} Enter the one-time code from the web app ({PAIRING_CODE_HINT}) so run results and
               notices reach your account.
             </p>
             <span className="account-actions">

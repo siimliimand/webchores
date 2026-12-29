@@ -29,7 +29,7 @@ export const PAIRING_CODE_HINT = 'XXXX-XXXX'
  * text says so (add-ai-led-building 2.5).
  * These strings frame the unpaired state that way and carry the explicit
  * skip action; the collapsed expander keeps pairing discoverable without
- * nagging.
+ * nagging. The store build has no AI, so its two notes do not speak of it.
  */
 export const PAIRING_OPTIONAL_NOTE =
   'Running your workflows works without an account. Building one with our AI needs a free account; pairing also adds backup and email notices.'
@@ -38,6 +38,17 @@ export const PAIRING_DISMISSED_HEADLINE = 'This device stays local-only'
 export const PAIRING_DISMISSED_NOTE =
   'Runs and schedules stay on this device. Building with our AI needs a free account; backup and email notices do too.'
 export const PAIRING_REOPEN_LABEL = 'Pairing options'
+export const STORE_PAIRING_OPTIONAL_NOTE =
+  'Running your workflows works without an account. Pairing adds backup and email notices.'
+export const STORE_PAIRING_DISMISSED_NOTE =
+  'Runs and schedules stay on this device. Backup and email notices need an account.'
+
+/** The two notes of the unpaired state, for the build that is running. */
+export function pairingNotes(storeBuild: boolean): { optional: string; dismissed: string } {
+  return storeBuild
+    ? { optional: STORE_PAIRING_OPTIONAL_NOTE, dismissed: STORE_PAIRING_DISMISSED_NOTE }
+    : { optional: PAIRING_OPTIONAL_NOTE, dismissed: PAIRING_DISMISSED_NOTE }
+}
 
 /**
  * Whether the unpaired state's pairing form is collapsed to the expander:

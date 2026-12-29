@@ -25,6 +25,7 @@ Statements about the server reflect what it stores today.
 - This policy lives at [webchores.com/legal/privacy](https://webchores.com/legal/privacy)
   — that URL is the one in the Chrome Web Store listing.
 - Effective date: 2026-12-09 (the day this page was first published).
+- Last updated: 2026-12-29.
 - Contact: [support@webchores.com](mailto:support@webchores.com).
 
 ## The short version
@@ -34,7 +35,8 @@ browser. Files your workflows save land in your Downloads folder. Nothing leaves
 computer unless you pair the device with our server — and pairing is optional. If you
 pair, we store your account email, the workflow documents you chose to back up, and small
 status metadata, so you can restore your own workflows on another computer and get email
-notices. If you buy a paid plan, the payment itself is handled by our merchant of record,
+notices. If a workflow you approved emails you a downloaded file or the changes on a list,
+that file or those items pass through our server too (see below). If you buy a paid plan, the payment itself is handled by our merchant of record,
 Paddle, and your card details go to Paddle's checkout, never to us (see Paying for a plan
 below). We never sell data, never show ads, never track your browsing, and never run your
 workflows anywhere but your own machine. If you also draft a workflow in your chat
@@ -52,8 +54,8 @@ leaves the device unless you pair, and even then not all of it does:
 - Your schedules and the alarms that fire them.
 - Your run history and step logs — what ran, when, and whether it succeeded.
 - Your settings, including pairing state and the per-workflow notice preferences.
-- Files your workflows save. These are saved by your browser into your Downloads folder;
-  we never see them.
+- Files your workflows save. These are saved by your browser into your Downloads folder.
+  They do not reach us, unless you pair and approve a workflow that emails you the file.
 
 If you never pair, the extension makes no calls to our server at all. The heartbeat and
 every background sync loop check for a pairing first and do nothing without one (see
@@ -116,7 +118,8 @@ and fully skippable. If you pair, the following reaches our server:
   never stores the time of any individual contact), so the service can tell how often
   devices like yours check in.
 - **Run results**: statuses and timings (for example "succeeded at 09:04", or the step
-  list of a failed run). Run results carry no page content and no files. When a run pauses
+  list of a failed run). Run results carry no page content and no files (what an email can
+  carry is the next point). When a run pauses
   to ask you to sign in to one of the workflow's own sites, the server keeps that waiting
   period as metadata — which site (the site's address, like `https://bank.example`, never
   the page you were on), when the wait started and when it ended — so the service can
@@ -125,6 +128,13 @@ and fully skippable. If you pair, the following reaches our server:
   <!-- The waiting-period origin, the per-day heartbeat counter and the download's
   capture method ship with the add-soak-evidence-report build; until it lands, the
   server stores run results without them. -->
+- **What you asked to get by email.** A workflow can ask for more than a plain notice, and
+  the approval screen says so before you approve it. If it emails you a file it downloads,
+  that file (up to 10 MB) is uploaded to our server and attached to the email. If it watches
+  a list and emails you the changes, the text of the new and removed items is sent to our
+  server and put in the email. We delete our copy once our email provider (Postmark) accepts
+  the message. A copy that is never sent is removed after 72 hours by an hourly clean-up.
+  Our database backups leave both out.
 
 ## Your own AI key
 
