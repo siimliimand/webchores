@@ -52,7 +52,7 @@ const OUTPUT_DIR_NAME = STORE_THIN ? "chrome-mv3-store" : "chrome-mv3";
  * because the test reads the same process env the build used in CI pipelines
  * that set both. Nothing else may appear in externally_connectable.matches.
  */
-const PROD_ORIGIN = (process.env.PROD_WEB_ORIGIN ?? "https://webchores.com").replace(
+const PROD_ORIGIN = (process.env.PROD_WEB_ORIGIN || "https://webchores.com").replace(
   /\/+$/,
   "",
 );
@@ -177,6 +177,12 @@ describe(`built ${STORE_THIN ? "chrome-mv3-store" : "chrome-mv3"} manifest`, () 
     const isE2EBuild = permissionList(manifest.permissions, "permissions").includes("downloads");
     const expected = isE2EBuild ? [...DEV_ORIGINS] : [...DEV_ORIGINS, `${PROD_ORIGIN}/*`];
     expect([...matches].sort()).toEqual([...expected].sort());
+  });
+
+  test("every externally connectable origin is a whole web address", () => {
+    for (const match of (manifest.externally_connectable?.matches ?? []) as string[]) {
+      expect(match).toMatch(/^https?:\/\/[^/]+\/\*$/);
+    }
   });
 
   test("side panel is registered", () => {

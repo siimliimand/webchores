@@ -119,7 +119,8 @@ export const E2E_PORTAL_HOSTNAME = 'portal.e2e.test'
  * module: `process` is undefined in browser contexts and crashes the service
  * worker at startup.
  */
-const PROD_WEB_ORIGIN = (process.env.PROD_WEB_ORIGIN ?? 'https://webchores.com').replace(/\/+$/, '')
+// `||`, not `??`: CI passes an unset repository variable as an empty string.
+const PROD_WEB_ORIGIN = (process.env.PROD_WEB_ORIGIN || 'https://webchores.com').replace(/\/+$/, '')
 
 /**
  * The DEFAULT backend origin injected into the bundle as
@@ -134,7 +135,7 @@ const PROD_WEB_ORIGIN = (process.env.PROD_WEB_ORIGIN ?? 'https://webchores.com')
  * THIS FILE RUNS IN NODE ONLY (see above) — the `process.env` read must
  * never move into a bundled module.
  */
-const BWA_DEFAULT_BACKEND_URL = (process.env.BWA_DEFAULT_BACKEND_URL ?? 'https://webchores.com').replace(/\/+$/, '')
+const BWA_DEFAULT_BACKEND_URL = (process.env.BWA_DEFAULT_BACKEND_URL || 'https://webchores.com').replace(/\/+$/, '')
 
 /**
  * Web-app origins allowed to message the extension (task 9.10 dev origins +
