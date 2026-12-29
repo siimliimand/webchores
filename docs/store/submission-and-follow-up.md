@@ -33,6 +33,31 @@ Support request sent:    (date — docs/store/cws-support-request.md)
 Decision-log entry:      (NNN + date, added at submission — not by this file)
 ```
 
+### Submission 1: 2026-12-29
+
+```
+Date submitted:          2026-12-29
+Item ID:                 aboifodmflmednmfmnoemjgafnbnhfjf
+Visibility:              Unlisted was the plan (not confirmed from the dashboard)
+Artefact tag/branch:     none yet: built from 2aa9fcc plus the uncommitted version 1.0.0 and manifest description
+Artefact file:           apps/extension/dist-store/submitted-1.0.0.zip (git-ignored, on the owner's computer)
+                         sha256 48633e64a2892e5cc3679fa98e7a099d40068ce003235b93cad0761dce4444ff
+Build variant:           store (STORE_THIN=1)
+Build env:               PROD_WEB_ORIGIN=https://webchores.com
+                         BWA_DEFAULT_BACKEND_URL=https://webchores.com
+Manifest name/version:   WebChores: Browser Workflow Automation / 1.0.0
+Pre-submission gates:    not all closed. Known at submission: the first screen mentions showing a chore, Settings > Account
+                         mentions building with AI (neither is in this build), and the privacy policy does not say that
+                         email notices can carry list items or files
+Privacy policy URL:      https://webchores.com/legal/privacy
+```
+
+Item public key (public; the ID above is derived from it):
+
+```
+MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA6V6Ll72enkc5g8Iprm3beeQp2jp6m19iz54/XIiaM917u8N9GCJRemH9bJb9DaywMCRfFeyesXUvvWCkmMg8Rc475YAhUCubUB9etxLfz0QAN1iiws/ki91722pnCnTl0yIxtIFLJHfxmqaRgm5tXDArFL6LaQU0Q/lMV+EQ9TYCOaRvq/SHjOXQmQwk5/62NMbNGUBxCnzsgoc6q8YIfA70DO3wuHptVEQMjaWP/nY8Gg2aQ1SldRLAmQTA/s8HE9pYXTJYGO/iU3ANxQ/i1lKuNBoe827f5dTDyC/qWHDexm7/2rFYRwudVAiHpnnGTjTIYwpjx9/mltNe51stlwIDAQAB
+```
+
 ## 2. Monitoring and response plan
 
 - Check the developer dashboard and the developer-account email **daily** while the item

@@ -189,6 +189,8 @@ export default defineConfig({
   }),
   manifest: {
     name: 'WebChores: Browser Workflow Automation',
+    // The Web Store requires it and shows it as the listing's summary (132 characters at most).
+    description: 'Automate simple read-only browser tasks on a schedule, on your own computer, in your own Chrome. No account required.',
     // The badge host surface (task 4.12): WITHOUT an `action` manifest key
     // `chrome.action` is undefined and every applyBadge call is a silent
     // no-op — found by the e2e runner specs (the action shows the

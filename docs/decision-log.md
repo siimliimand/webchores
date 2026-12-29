@@ -925,3 +925,9 @@ The server counted 0.026/0.26, so the spending caps counted several times too li
 4. **Packages that need Node types name them** (`"types": ["node"]`), because version 7 does not include installed `@types` packages by itself.
 
 **Revisit trigger:** `typescript-eslint` supports TypeScript 7. Then move the root, replace `ts.transpileModule` in the e2e test, and drop 5.9.
+
+## 067 — 2026-12-29 — the store build is submitted to the Chrome Web Store
+
+Version 1.0.0 of the store (thin) build was uploaded for review by the owner. Item ID `aboifodmflmednmfmnoemjgafnbnhfjf`. The artefact, the open points known at submission and the item's public key are in `docs/store/submission-and-follow-up.md`, section 1.
+
+**Revisit trigger:** the review verdict.

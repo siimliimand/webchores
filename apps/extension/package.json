@@ -1,12 +1,12 @@
 {
   "name": "@bwa/extension",
-  "version": "0.0.0",
+  "version": "1.0.0",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "wxt",
     "build": "wxt build",
-    "package:store": "STORE_THIN=1 wxt build && node scripts/store-pack.mjs",
+    "package:store": "STORE_THIN=1 wxt build && STORE_THIN=1 node scripts/store-pack.mjs",
     "typecheck": "wxt prepare && tsc --noEmit",
     "test": "vitest run",
     "test:manifest": "vitest run --config vitest.manifest.config.ts",
